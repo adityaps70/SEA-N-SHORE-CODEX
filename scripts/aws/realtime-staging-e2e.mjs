@@ -272,15 +272,28 @@ async function socialJourney() {
     // first, the reader sees a new post through "N new posts", and the author sees a like or comment on a fresh page.
     await senderPage.goto(`${siteUrl}/people/rt-recipient-${runId}`, { waitUntil: 'domcontentloaded' })
     await openProbeSocket(senderPage, 'social_sender_connection')
-    const connectDiagnostics = watchConnectAction(senderPage, `/people/rt-recipient-${runId}`)
+    const recipientProfilePath = `/people/rt-recipient-${runId}`
+    const connectDiagnostics = watchConnectAction(senderPage, recipientProfilePath)
+    const connectAnswered = senderPage.waitForResponse(
+      (response) => response.request().method() === 'POST' && new URL(response.url()).pathname === recipientProfilePath,
+      { timeout: 20_000 },
+    ).catch(() => null)
     await senderPage.getByRole('button', { name: 'Connect', exact: true }).click()
     await expect(senderPage.getByText('Pending', { exact: true })).toBeVisible({ timeout: 20_000 })
     // A pending request can still be withdrawn: Cancel request sits in the profile's More menu. The footer also
     // has a "More" button (a disclosure, not a menu), so pick the one that opens the relationship menu.
     const relationshipMenu = senderPage.getByRole('button', { name: 'More', exact: true }).and(senderPage.locator('[aria-haspopup="menu"]'))
-    await relationshipMenu.click()
+    const cancelRequest = senderPage.getByRole('menuitem', { name: 'Cancel request' })
+    // Run 46290032798: the menu opened ~0.5 s after Connect showed Cancel request locked (the optimistic Pending waits
+    // for the server's relationship). Then the Connect answer (200, revalidated) re-rendered the profile, the controls
+    // remounted with the real request, and the open menu closed ("5 x disabled", then "not found"). So wait for the
+    // answer first, and reopen the menu if the re-render closed it, as a member would. A lock that never lifts fails.
+    await connectAnswered
     try {
-      await expect(senderPage.getByRole('menuitem', { name: 'Cancel request' })).toBeEnabled({ timeout: 20_000 })
+      await expect(async () => {
+        if (!(await cancelRequest.isVisible())) await relationshipMenu.click()
+        await expect(cancelRequest).toBeEnabled({ timeout: 2_000 })
+      }).toPass({ timeout: 20_000 })
     } catch (error) {
       // Runs 46234922161 and 46281082919: the item stayed disabled. Say why before failing: what the Connect
       // Server Action answered, and whether a reload (the server's own state) enables Cancel request.

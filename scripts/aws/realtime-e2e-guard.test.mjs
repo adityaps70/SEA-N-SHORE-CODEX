@@ -384,7 +384,8 @@ test('realtime social journey follows the audience-scoped feed hints', () => {
 test('realtime connect step diagnoses a locked Cancel request and still fails', () => {
   const browser = readFileSync(browserPath, 'utf8')
   const social = browser.slice(browser.indexOf('async function socialJourney()'), browser.indexOf('async function realtimeJourney()'))
-  assert.match(social, /const connectDiagnostics = watchConnectAction\(senderPage, `\/people\/rt-recipient-\$\{runId\}`\)/)
+  assert.match(social, /const recipientProfilePath = `\/people\/rt-recipient-\$\{runId\}`/)
+  assert.match(social, /const connectDiagnostics = watchConnectAction\(senderPage, recipientProfilePath\)/)
   const diag = social.slice(social.indexOf('} catch (error) {'), social.indexOf('connectDiagnostics.stop()'))
   assert.match(diag, /await connectDiagnostics\.report\(\)/)
   assert.match(diag, /REALTIME_E2E_CONNECT_DIAG_CANCEL_ENABLED_AFTER_RELOAD=/)
@@ -393,4 +394,21 @@ test('realtime connect step diagnoses a locked Cancel request and still fails', 
   assert.match(helper, /x-action-revalidated/)
   assert.match(helper, /\.slice\(0, 160\)/)
   assert.doesNotMatch(helper, /request\.postData|response\.text\(\)|response\.body\(\)/)
+})
+
+// Run 46290032798: the Connect answer (200, revalidated) re-rendered the profile and remounted its controls, which
+// closed the More menu the proof had opened ~0.5 s after Connect. The proof waits for that answer, then reopens the
+// menu if it closed, and still needs Cancel request enabled within 20 s.
+test('realtime connect step waits for the Connect answer before checking Cancel request', () => {
+  const browser = readFileSync(browserPath, 'utf8')
+  const social = browser.slice(browser.indexOf('async function socialJourney()'), browser.indexOf('async function realtimeJourney()'))
+  const waitIndex = social.indexOf('const connectAnswered = senderPage.waitForResponse(')
+  const clickIndex = social.indexOf("getByRole('button', { name: 'Connect', exact: true }).click()")
+  const awaitIndex = social.indexOf('await connectAnswered')
+  const checkIndex = social.indexOf('await expect(cancelRequest).toBeEnabled({ timeout: 2_000 })')
+  assert.ok(waitIndex > 0 && clickIndex > waitIndex, 'listen for the answer before clicking Connect')
+  assert.ok(awaitIndex > clickIndex && checkIndex > awaitIndex, 'check Cancel request only after the answer')
+  assert.match(social, /response\.request\(\)\.method\(\) === 'POST' && new URL\(response\.url\(\)\)\.pathname === recipientProfilePath/)
+  assert.match(social, /if \(!\(await cancelRequest\.isVisible\(\)\)\) await relationshipMenu\.click\(\)/)
+  assert.match(social, /\}\)\.toPass\(\{ timeout: 20_000 \}\)/)
 })
