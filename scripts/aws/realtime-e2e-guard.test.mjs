@@ -364,6 +364,8 @@ test('realtime social journey follows the audience-scoped feed hints', () => {
   assert.ok(accept > 0 && post > accept, 'the members connect before the post, so the hint has an audience')
   assert.doesNotMatch(social, /name: 'Post', exact: true/)
   assert.match(social, /getByRole\('menuitem', \{ name: 'Cancel request' \}\)/)
+  // Run 46229416682: the footer also has a "More" button; the relationship menu's is the one with aria-haspopup="menu".
+  assert.match(social, /getByRole\('button', \{ name: 'More', exact: true \}\)\.and\(senderPage\.locator\('\[aria-haspopup="menu"\]'\)\)/)
   assert.match(social, /getByRole\('button', \{ name: 'Message', exact: true \}\)/)
   assert.match(social, /getByRole\('button', \{ name: \/\^\\d\+ new posts\?\$\/ \}\)/)
   assert.match(social, /expectOnFreshHome\(senderContext, socialPostBody/)

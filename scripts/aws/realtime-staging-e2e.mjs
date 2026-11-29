@@ -224,8 +224,9 @@ async function socialJourney() {
     await openProbeSocket(senderPage, 'social_sender_connection')
     await senderPage.getByRole('button', { name: 'Connect', exact: true }).click()
     await expect(senderPage.getByText('Pending', { exact: true })).toBeVisible({ timeout: 20_000 })
-    // A pending request can still be withdrawn: Cancel request sits in the profile's More menu.
-    await senderPage.getByRole('button', { name: 'More', exact: true }).click()
+    // A pending request can still be withdrawn: Cancel request sits in the profile's More menu. The footer also
+    // has a "More" button (a disclosure, not a menu), so pick the one that opens the relationship menu.
+    await senderPage.getByRole('button', { name: 'More', exact: true }).and(senderPage.locator('[aria-haspopup="menu"]')).click()
     await expect(senderPage.getByRole('menuitem', { name: 'Cancel request' })).toBeEnabled({ timeout: 20_000 })
     await senderPage.keyboard.press('Escape')
 
