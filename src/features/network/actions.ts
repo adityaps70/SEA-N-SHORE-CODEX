@@ -37,6 +37,10 @@ function revalidateNetworkSurfaces() {
   revalidatePath('/network')
   revalidatePath('/home')
   revalidatePath('/notifications')
+  // A profile page's relationship controls wait for the re-rendered relationship before enabling their menu
+  // (Round 14, no extra route refresh). A Server Function only re-renders the page being viewed when its path is
+  // revalidated, so without this a Connect on someone's profile left "Cancel request" disabled until a reload.
+  revalidatePath('/people/[slug]', 'page')
 }
 
 /**
