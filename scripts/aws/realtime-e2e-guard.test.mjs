@@ -378,3 +378,19 @@ test('realtime social journey follows the audience-scoped feed hints', () => {
     assert.match(social, new RegExp(`assertSocialSignalMetadataOnly\\([^)]*'${signal.replace('.', '\\.')}'`))
   }
 })
+
+// Runs 46234922161 and 46281082919 (seanshore.net): Cancel request stayed disabled after Connect. The proof still
+// fails in that case, but first reports what the Connect Server Action answered and whether a reload enables it.
+test('realtime connect step diagnoses a locked Cancel request and still fails', () => {
+  const browser = readFileSync(browserPath, 'utf8')
+  const social = browser.slice(browser.indexOf('async function socialJourney()'), browser.indexOf('async function realtimeJourney()'))
+  assert.match(social, /const connectDiagnostics = watchConnectAction\(senderPage, `\/people\/rt-recipient-\$\{runId\}`\)/)
+  const diag = social.slice(social.indexOf('} catch (error) {'), social.indexOf('connectDiagnostics.stop()'))
+  assert.match(diag, /await connectDiagnostics\.report\(\)/)
+  assert.match(diag, /REALTIME_E2E_CONNECT_DIAG_CANCEL_ENABLED_AFTER_RELOAD=/)
+  assert.match(diag, /\n      throw error\n/)
+  const helper = browser.slice(browser.indexOf('function watchConnectAction('), browser.indexOf('// A card shows its comments'))
+  assert.match(helper, /x-action-revalidated/)
+  assert.match(helper, /\.slice\(0, 160\)/)
+  assert.doesNotMatch(helper, /request\.postData|response\.text\(\)|response\.body\(\)/)
+})
