@@ -412,3 +412,29 @@ test('realtime connect step waits for the Connect answer before checking Cancel 
   assert.match(social, /if \(!\(await cancelRequest\.isVisible\(\)\)\) await relationshipMenu\.click\(\)/)
   assert.match(social, /\}\)\.toPass\(\{ timeout: 20_000 \}\)/)
 })
+
+// Run 46296326633 (seanshore.net): the recipient's probe socket got feed.post_created, but "N new posts" never
+// showed. The proof still fails then, but first reports counts only: which page sockets got the hint, the count
+// checks after it, the feed's articles before the post, the tab's visibility, and the post after a fresh load.
+test('realtime new-posts step diagnoses a missing "N new posts" and still fails', () => {
+  const browser = readFileSync(browserPath, 'utf8')
+  const social = browser.slice(browser.indexOf('async function socialJourney()'), browser.indexOf('async function realtimeJourney()'))
+  const watchIndex = social.indexOf('const newPostsDiagnostics = watchNewPostsHint(recipientPage)')
+  const homeIndex = social.indexOf('await openRecentHome(recipientPage)', watchIndex)
+  const markIndex = social.indexOf('await newPostsDiagnostics.markBeforePost()')
+  const postIndex = social.indexOf("getByRole('button', { name: 'Post Update', exact: true })")
+  assert.ok(watchIndex > 0 && homeIndex > watchIndex, "watch the recipient's sockets before its home page opens")
+  assert.ok(markIndex > homeIndex && postIndex > markIndex, 'count the feed before the post')
+  const clickIndex = social.indexOf("getByRole('button', { name: /^\\d+ new posts?$/ }).click({ timeout: 30_000 })")
+  const diag = social.slice(clickIndex, social.indexOf('newPostsDiagnostics.stop()'))
+  assert.match(diag, /await newPostsDiagnostics\.report\(\)/)
+  assert.match(diag, /REALTIME_E2E_NEWPOSTS_DIAG_POST_VISIBLE_AFTER_RELOAD=/)
+  assert.match(diag, /\n      throw error\n/)
+  const helper = browser.slice(browser.indexOf('function watchNewPostsHint('), browser.indexOf('// A card shows its comments'))
+  for (const marker of ['FEED_ARTICLES_BEFORE', 'VISIBILITY', 'SOCKETS', 'SOCKET hints=', 'ACTIONS_AFTER_HINT', 'ACTION status=']) {
+    assert.match(helper, new RegExp(`REALTIME_E2E_NEWPOSTS_DIAG_${marker}`))
+  }
+  // Counts and statuses only: never a frame, a request or a response body.
+  assert.doesNotMatch(helper, /console\.log\([^)]*(frame\.payload|request\.postData|response\.text|response\.body)/)
+  assert.doesNotMatch(helper, /request\.postData|response\.text\(\)|response\.body\(\)/)
+})

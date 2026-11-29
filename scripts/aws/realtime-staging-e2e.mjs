@@ -250,6 +250,59 @@ function watchConnectAction(page, profilePath) {
   }
 }
 
+// Run 46296326633: the recipient's probe socket got feed.post_created, but "N new posts" never showed. Counts only:
+// the page's sockets (how many got the hint), the Server Action POSTs to /home after the hint (the count check), the
+// feed's article count before the post (an empty Recent feed has no "since"), and the tab's visibility.
+function watchNewPostsHint(page) {
+  const sockets = []
+  const actions = []
+  let hintAt = null
+  const onSocket = (socket) => {
+    const entry = { hints: 0, closed: false }
+    sockets.push(entry)
+    socket.on('framereceived', (frame) => {
+      try {
+        if (JSON.parse(String(frame.payload))?.eventType !== 'feed.post_created') return
+        entry.hints += 1
+        hintAt ??= Date.now()
+      } catch {}
+    })
+    socket.on('close', () => { entry.closed = true })
+  }
+  const onRequest = (request) => {
+    if (request.method() !== 'POST' || new URL(request.url()).pathname !== '/home' || hintAt === null) return
+    actions.push({ request, status: 'no-response', ms: Date.now() - hintAt })
+  }
+  const onResponse = (response) => {
+    const entry = actions.find((item) => item.request === response.request())
+    if (entry) entry.status = String(response.status())
+  }
+  page.on('websocket', onSocket)
+  page.on('request', onRequest)
+  page.on('response', onResponse)
+  const stop = () => {
+    page.off('websocket', onSocket)
+    page.off('request', onRequest)
+    page.off('response', onResponse)
+  }
+  let articlesBefore = null
+  return {
+    stop,
+    async markBeforePost() {
+      articlesBefore = await page.locator('article').count().catch(() => null)
+    },
+    async report() {
+      stop()
+      console.log('REALTIME_E2E_NEWPOSTS_DIAG_FEED_ARTICLES_BEFORE=' + articlesBefore)
+      console.log('REALTIME_E2E_NEWPOSTS_DIAG_VISIBILITY=' + await page.evaluate(() => document.visibilityState).catch(() => 'unknown'))
+      console.log('REALTIME_E2E_NEWPOSTS_DIAG_SOCKETS=' + sockets.length)
+      for (const entry of sockets) console.log(`REALTIME_E2E_NEWPOSTS_DIAG_SOCKET hints=${entry.hints} closed=${entry.closed}`)
+      console.log('REALTIME_E2E_NEWPOSTS_DIAG_ACTIONS_AFTER_HINT=' + actions.length)
+      for (const entry of actions) console.log(`REALTIME_E2E_NEWPOSTS_DIAG_ACTION status=${entry.status} after_hint_ms=${entry.ms}`)
+    },
+  }
+}
+
 // A card shows its comments in an open thread; desktop cards keep them behind the Comment button.
 async function expectCommentOnCard(card, commentBody) {
   const comment = card.getByText(commentBody, { exact: true }).first()
@@ -323,8 +376,10 @@ async function socialJourney() {
     await closeProbeSocket(recipientPage, 'social_recipient_connection')
 
     await openRecentHome(senderPage)
+    const newPostsDiagnostics = watchNewPostsHint(recipientPage)
     await openRecentHome(recipientPage)
     const recipientTicket = await openProbeSocket(recipientPage, 'social_recipient')
+    await newPostsDiagnostics.markBeforePost()
 
     await senderPage.getByRole('button', { name: 'Start a post' }).click()
     await senderPage.getByLabel('Post to Sea N Shore').fill(socialPostBody)
@@ -338,7 +393,19 @@ async function socialJourney() {
 
     const createdSignal = await waitForSignal(recipientPage, 'social_recipient', 'feed.post_created')
     assertSocialSignalMetadataOnly(createdSignal, 'feed.post_created', 'feed', socialPostBody)
-    await recipientPage.getByRole('button', { name: /^\d+ new posts?$/ }).click({ timeout: 30_000 })
+    try {
+      await recipientPage.getByRole('button', { name: /^\d+ new posts?$/ }).click({ timeout: 30_000 })
+    } catch (error) {
+      // Say why before failing: which of the page's sockets got the hint, whether the count check ran, and whether
+      // the post shows in Recent on a fresh load (the server's own answer).
+      await newPostsDiagnostics.report()
+      await openRecentHome(recipientPage)
+      const visibleAfterReload = await recipientPage.locator('article').filter({ hasText: socialPostBody }).first()
+        .waitFor({ state: 'visible', timeout: 20_000 }).then(() => true, () => false)
+      console.log('REALTIME_E2E_NEWPOSTS_DIAG_POST_VISIBLE_AFTER_RELOAD=' + visibleAfterReload)
+      throw error
+    }
+    newPostsDiagnostics.stop()
     const recipientPost = recipientPage.locator('article').filter({ hasText: socialPostBody }).first()
     await expect(recipientPost).toBeVisible({ timeout: 30_000 })
     console.log('REALTIME_E2E_FEED_POST_CREATED_VERIFIED=true')
