@@ -200,6 +200,56 @@ async function expectOnFreshHome(context, postBody, check) {
   }
 }
 
+// Records what the Connect button's Server Action did (a POST to the profile's own URL): status, response type,
+// whether Next marked it as revalidated, how long it took, and the page's own errors. Status codes, header values
+// and timings only; error text is cut short and never carries member data (the members are disposable).
+function watchConnectAction(page, profilePath) {
+  const actions = []
+  const pageErrors = []
+  const onRequest = (request) => {
+    if (request.method() !== 'POST' || new URL(request.url()).pathname !== profilePath) return
+    actions.push({ request, startedAt: Date.now(), status: 'no-response', ms: null, type: null, revalidated: null })
+  }
+  const onResponse = (response) => {
+    const entry = actions.find((item) => item.request === response.request())
+    if (!entry) return
+    entry.status = String(response.status())
+    entry.ms = Date.now() - entry.startedAt
+    entry.type = (response.headers()['content-type'] ?? '-').split(';')[0]
+    entry.revalidated = response.headers()['x-action-revalidated'] ?? '-'
+  }
+  const onFailed = (request) => {
+    const entry = actions.find((item) => item.request === request)
+    if (entry) entry.status = 'failed(' + (request.failure()?.errorText ?? 'unknown') + ')'
+  }
+  const onPageError = (error) => pageErrors.push(String(error?.message ?? error).slice(0, 160))
+  const onConsole = (message) => { if (message.type() === 'error') pageErrors.push(message.text().slice(0, 160)) }
+  page.on('request', onRequest)
+  page.on('response', onResponse)
+  page.on('requestfailed', onFailed)
+  page.on('pageerror', onPageError)
+  page.on('console', onConsole)
+  const stop = () => {
+    page.off('request', onRequest)
+    page.off('response', onResponse)
+    page.off('requestfailed', onFailed)
+    page.off('pageerror', onPageError)
+    page.off('console', onConsole)
+  }
+  return {
+    stop,
+    async report() {
+      stop()
+      console.log('REALTIME_E2E_CONNECT_DIAG_ACTIONS=' + actions.length)
+      for (const entry of actions) {
+        console.log(`REALTIME_E2E_CONNECT_DIAG_ACTION status=${entry.status} ms=${entry.ms ?? '-'} type=${entry.type ?? '-'} revalidated=${entry.revalidated ?? '-'}`)
+      }
+      console.log('REALTIME_E2E_CONNECT_DIAG_PAGE_ERRORS=' + pageErrors.length)
+      for (const text of pageErrors.slice(0, 5)) console.log('REALTIME_E2E_CONNECT_DIAG_PAGE_ERROR=' + JSON.stringify(text))
+    },
+  }
+}
+
 // A card shows its comments in an open thread; desktop cards keep them behind the Comment button.
 async function expectCommentOnCard(card, commentBody) {
   const comment = card.getByText(commentBody, { exact: true }).first()
@@ -222,12 +272,27 @@ async function socialJourney() {
     // first, the reader sees a new post through "N new posts", and the author sees a like or comment on a fresh page.
     await senderPage.goto(`${siteUrl}/people/rt-recipient-${runId}`, { waitUntil: 'domcontentloaded' })
     await openProbeSocket(senderPage, 'social_sender_connection')
+    const connectDiagnostics = watchConnectAction(senderPage, `/people/rt-recipient-${runId}`)
     await senderPage.getByRole('button', { name: 'Connect', exact: true }).click()
     await expect(senderPage.getByText('Pending', { exact: true })).toBeVisible({ timeout: 20_000 })
     // A pending request can still be withdrawn: Cancel request sits in the profile's More menu. The footer also
     // has a "More" button (a disclosure, not a menu), so pick the one that opens the relationship menu.
-    await senderPage.getByRole('button', { name: 'More', exact: true }).and(senderPage.locator('[aria-haspopup="menu"]')).click()
-    await expect(senderPage.getByRole('menuitem', { name: 'Cancel request' })).toBeEnabled({ timeout: 20_000 })
+    const relationshipMenu = senderPage.getByRole('button', { name: 'More', exact: true }).and(senderPage.locator('[aria-haspopup="menu"]'))
+    await relationshipMenu.click()
+    try {
+      await expect(senderPage.getByRole('menuitem', { name: 'Cancel request' })).toBeEnabled({ timeout: 20_000 })
+    } catch (error) {
+      // Runs 46234922161 and 46281082919: the item stayed disabled. Say why before failing: what the Connect
+      // Server Action answered, and whether a reload (the server's own state) enables Cancel request.
+      await connectDiagnostics.report()
+      await senderPage.keyboard.press('Escape')
+      await senderPage.reload({ waitUntil: 'domcontentloaded' })
+      await relationshipMenu.click()
+      const afterReload = await expect(senderPage.getByRole('menuitem', { name: 'Cancel request' })).toBeEnabled({ timeout: 20_000 }).then(() => true, () => false)
+      console.log('REALTIME_E2E_CONNECT_DIAG_CANCEL_ENABLED_AFTER_RELOAD=' + afterReload)
+      throw error
+    }
+    connectDiagnostics.stop()
     await senderPage.keyboard.press('Escape')
 
     await recipientPage.goto(`${siteUrl}/people/rt-sender-${runId}`, { waitUntil: 'domcontentloaded' })
