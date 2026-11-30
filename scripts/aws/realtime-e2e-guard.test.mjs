@@ -438,3 +438,19 @@ test('realtime new-posts step diagnoses a missing "N new posts" and still fails'
   assert.doesNotMatch(helper, /console\.log\([^)]*(frame\.payload|request\.postData|response\.text|response\.body)/)
   assert.doesNotMatch(helper, /request\.postData|response\.text\(\)|response\.body\(\)/)
 })
+
+// Run 46360032086 (seanshore.net): both of the recipient's sockets got the hint and the page asked for the count 2 s
+// later (200), but its Recent feed had 0 posts on screen before the sender posted. A list that loads after the post
+// already holds it, so "N new posts" stays at 0. openRecentHome now waits until Recent has loaded.
+test('openRecentHome waits until Recent has loaded before the proof goes on', () => {
+  const browser = readFileSync(browserPath, 'utf8')
+  const helper = browser.slice(browser.indexOf('async function openRecentHome('), browser.indexOf('async function expectOnFreshHome('))
+  const checked = helper.indexOf("toHaveAttribute('aria-checked', 'true'")
+  const loaded = helper.indexOf(`page.locator('article, [data-testid="feed-end"]').first()).toBeVisible({ timeout: 30_000 })`)
+  assert.ok(checked > 0 && loaded > checked, 'wait for a post or the end of Recent after Recent is chosen')
+  const social = browser.slice(browser.indexOf('async function socialJourney()'), browser.indexOf('async function realtimeJourney()'))
+  assert.ok(social.indexOf('await newPostsDiagnostics.markBeforePost()') < social.indexOf("getByRole('button', { name: 'Post Update', exact: true })"))
+  assert.match(social, /REALTIME_E2E_NEWPOSTS_DIAG_POST_ALREADY_IN_FEED=/)
+  // The app still renders the marker the helper waits for.
+  assert.match(readFileSync('src/features/feed/components/home-feed.tsx', 'utf8'), /data-testid="feed-end"/)
+})

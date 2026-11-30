@@ -184,6 +184,10 @@ async function openRecentHome(page) {
   await expect(recent).toBeVisible({ timeout: 20_000 })
   if ((await recent.getAttribute('aria-checked')) !== 'true') await recent.click()
   await expect(recent).toHaveAttribute('aria-checked', 'true', { timeout: 20_000 })
+  // Run 46360032086: Recent loads in the browser after the switch, and the recipient's had 0 posts on screen when the
+  // sender posted. A list that loads after the post already holds it, so "N new posts" (newer than the newest shown)
+  // stays at 0. Wait until Recent has loaded: a post, or "You've reached the end of Recent".
+  await expect(page.locator('article, [data-testid="feed-end"]').first()).toBeVisible({ timeout: 30_000 })
 }
 
 // A feed hint never re-renders the open page (Round ARCH), so the author checks a like or comment on a fresh
@@ -399,6 +403,8 @@ async function socialJourney() {
       // Say why before failing: which of the page's sockets got the hint, whether the count check ran, and whether
       // the post shows in Recent on a fresh load (the server's own answer).
       await newPostsDiagnostics.report()
+      const alreadyShown = await recipientPage.locator('article').filter({ hasText: socialPostBody }).count().catch(() => -1)
+      console.log('REALTIME_E2E_NEWPOSTS_DIAG_POST_ALREADY_IN_FEED=' + (alreadyShown > 0))
       await openRecentHome(recipientPage)
       const visibleAfterReload = await recipientPage.locator('article').filter({ hasText: socialPostBody }).first()
         .waitFor({ state: 'visible', timeout: 20_000 }).then(() => true, () => false)
