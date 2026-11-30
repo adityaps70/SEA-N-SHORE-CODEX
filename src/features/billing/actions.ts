@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { getAccessContext } from '@/features/access/server'
 import { requireAwsUser } from '@/features/auth/aws-queries'
 import { PHONE_INVALID_MESSAGE, PHONE_REJECTED_MESSAGE } from '@/features/payments/checkout-types'
+import { formatMoney } from '@/features/payments/currency'
 import { canBuyCreatorPro, canManageOrganizationBilling, organizationIsVerified } from './billing-access'
 import { formatBillingDate } from './billing-view'
 import {
@@ -15,6 +16,9 @@ import {
   checkoutStateCopy,
   type CancelAutoRenewResult,
   type CheckPlanCheckoutResult,
+  type FirstChargeNotice,
+  type ReopenPlanCheckoutResult,
+  type RestartPlanCheckoutResult,
   type PlanCheckoutState,
   type PlanCheckoutTarget,
   type StartPlanCheckoutResult,
@@ -82,6 +86,12 @@ function sameSubject(checkout: CheckoutRecord, subject: BillingSubject) {
     : subject.kind === 'company' && checkout.subject.companyId === subject.companyId
 }
 
+/** The scheduled first charge of a mandate (the ₹1 authorization case), or null when it is charged on approval. */
+function firstChargeOf(checkout: { amountMinor: number; startsAt: string | null }): FirstChargeNotice | null {
+  const on = formatBillingDate(checkout.startsAt)
+  return on ? { amountLabel: formatMoney(checkout.amountMinor, 'INR'), on } : null
+}
+
 function refresh(subject: BillingSubject) {
   for (const path of billingPaths(subject)) revalidatePath(path)
 }
@@ -115,7 +125,13 @@ export async function startPlanCheckoutAction(input: {
       label,
     })
     refresh(subject)
-    return { ok: true, checkoutId: started.checkoutId, subscriptionSessionId: started.subscriptionSessionId, mode: started.mode }
+    return {
+      ok: true,
+      checkoutId: started.checkoutId,
+      subscriptionSessionId: started.subscriptionSessionId,
+      mode: started.mode,
+      firstCharge: firstChargeOf(started),
+    }
   } catch (error) {
     if (error instanceof BillingForbiddenError) return { ok: false, error: error.userMessage }
     if (error instanceof BillingNotConfiguredError) return { ok: false, error: BILLING_NOT_CONFIGURED_MESSAGE }
@@ -219,6 +235,77 @@ export async function checkPlanCheckoutAction(checkoutId: string): Promise<Check
     if (error instanceof BillingForbiddenError) return { state: 'unknown', title: 'You can’t view this plan', message: error.userMessage }
     console.error('plan_checkout_check_failed', { message: error instanceof Error ? error.message : null })
     return checkoutStateCopy('unknown', { planLabel: 'Your plan' })
+  }
+}
+
+/** The member's (or organization's) own unfinished checkout, checked on the server; null when it is not theirs. */
+async function ownCheckout(checkoutId: string, purpose: 'buy' | 'manage') {
+  const id = z.string().uuid().safeParse(checkoutId)
+  if (!id.success) return null
+  const checkout = await subscriptionRepository.getCheckout(id.data)
+  if (!checkout) return null
+  const target: PlanCheckoutTarget = checkout.subject.kind === 'profile'
+    ? { kind: 'personal' }
+    : { kind: 'organization', companyId: checkout.subject.companyId }
+  const authorized = await authorize(target, purpose)
+  return sameSubject(checkout, authorized.subject) ? { checkout, ...authorized } : null
+}
+
+/**
+ * Owner (30 Nov): "Start again" on an unfinished auto-pay setup. Cancels the old mandate at Cashfree (unless it was
+ * approved after all), so the member can start a new checkout without ending up with two.
+ */
+export async function restartPlanCheckoutAction(checkoutId: string): Promise<RestartPlanCheckoutResult> {
+  try {
+    const own = await ownCheckout(checkoutId, 'manage')
+    if (!own) return { ok: false, error: 'We couldn’t find this setup. Refresh the page and try again.' }
+    const result = await subscriptionService.restartCheckout({ checkoutId: own.checkout.id, actorProfileId: own.user.id })
+    refresh(own.subject)
+    const planLabel = PLAN_LABELS[result.checkout.planCode]
+    if (result.outcome === 'active') {
+      const copy = checkoutStateCopy('active', { planLabel, renewsOn: formatBillingDate(result.checkout.nextChargeAt) })
+      return { ok: true, state: 'active', title: copy.title, message: `You had already approved it, so nothing was cancelled. ${copy.message}` }
+    }
+    if (result.outcome === 'pending_approval') {
+      const copy = checkoutStateCopy('pending_approval', { planLabel })
+      return { ok: true, state: 'pending_approval', title: copy.title, message: `Nothing was cancelled. ${copy.message}` }
+    }
+    return {
+      ok: true,
+      state: 'restarted',
+      title: 'The unfinished setup was cancelled',
+      message: 'No money was taken for it. Choose how often to pay below, then approve auto-pay in the new Cashfree window.',
+    }
+  } catch (error) {
+    if (error instanceof BillingForbiddenError) return { ok: false, error: error.userMessage }
+    if (error instanceof NothingToCancelError) return { ok: false, error: 'We couldn’t find this setup. Refresh the page and try again.' }
+    if (error instanceof BillingNotConfiguredError) return { ok: false, error: BILLING_NOT_CONFIGURED_MESSAGE }
+    if (error instanceof BillingGatewayError) {
+      return { ok: false, error: 'Our payment partner didn’t confirm that the unfinished setup was cancelled, so nothing was changed. Please try again in a few minutes.' }
+    }
+    console.error('plan_checkout_restart_failed', { message: error instanceof Error ? error.message : null })
+    return { ok: false, error: 'We couldn’t start again just now. Nothing was changed. Please try again.' }
+  }
+}
+
+/** Owner (30 Nov): "Reopen Cashfree window" for an unfinished setup, also after the page was reloaded. */
+export async function reopenPlanCheckoutAction(checkoutId: string): Promise<ReopenPlanCheckoutResult> {
+  try {
+    const own = await ownCheckout(checkoutId, 'buy')
+    if (!own || own.checkout.status !== 'created' || !own.checkout.sessionId) {
+      return { ok: false, error: 'This setup can’t be reopened any more. Select “Start again” to set up auto-pay afresh.' }
+    }
+    return {
+      ok: true,
+      checkoutId: own.checkout.id,
+      subscriptionSessionId: own.checkout.sessionId,
+      mode: own.checkout.environment,
+      firstCharge: firstChargeOf(own.checkout),
+    }
+  } catch (error) {
+    if (error instanceof BillingForbiddenError) return { ok: false, error: error.userMessage }
+    console.error('plan_checkout_reopen_failed', { message: error instanceof Error ? error.message : null })
+    return { ok: false, error: 'We couldn’t reopen the Cashfree window just now. Please try again.' }
   }
 }
 

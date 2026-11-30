@@ -11,6 +11,8 @@ export type StartPlanCheckoutResult =
       checkoutId: string
       subscriptionSessionId: string
       mode: 'sandbox' | 'production'
+      /** Set when the first charge is scheduled for later (a trial, or a plan starting later): Cashfree then takes ₹1. */
+      firstCharge: FirstChargeNotice | null
     }
   | {
       ok: false
@@ -20,6 +22,27 @@ export type StartPlanCheckoutResult =
       /** subscriptions_unavailable: Cashfree has not switched auto-pay on for Sea N Shore yet (a trial can carry on). */
       reason?: 'subscriptions_unavailable'
     }
+
+/** The first real charge of a mandate whose first charge is scheduled for later: "₹999" on "1 Mar 2027". */
+export type FirstChargeNotice = { amountLabel: string; on: string }
+
+/**
+ * Owner (30 Nov): a mandate with a scheduled first charge is set up with a refundable ₹1 authorization
+ * (cashfree-subscriptions.ts, MANDATE_AUTHORIZATION_RUPEES). Said before Cashfree opens and while setup is pending.
+ */
+export function authorizationNotice(notice: FirstChargeNotice) {
+  return `You’ll see ₹1 in Cashfree. It’s a refundable check to set up auto-pay. ${notice.amountLabel} is charged on ${notice.on}.`
+}
+
+/** "Start again" on an unfinished setup: what happened to the old one. */
+export type RestartPlanCheckoutResult =
+  | { ok: true; state: 'restarted' | 'active' | 'pending_approval'; title: string; message: string }
+  | { ok: false; error: string }
+
+/** "Reopen Cashfree window" on an unfinished setup, after a page reload. */
+export type ReopenPlanCheckoutResult =
+  | { ok: true; checkoutId: string; subscriptionSessionId: string; mode: 'sandbox' | 'production'; firstCharge: FirstChargeNotice | null }
+  | { ok: false; error: string }
 
 /** What the page shows while / after the customer approves the mandate. */
 export type PlanCheckoutState = 'waiting' | 'pending_approval' | 'active' | 'failed' | 'closed' | 'unknown'

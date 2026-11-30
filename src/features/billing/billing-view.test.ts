@@ -140,7 +140,12 @@ describe('billing page view', () => {
 
   it('shows a mandate waiting for the bank', () => {
     const waiting = view({ pendingCheckout: checkout({ id: 'c2', status: 'pending_approval', interval: 'year', amountMinor: 100000, paidThroughAt: null }) })
-    expect(waiting.pending).toEqual({ checkoutId: 'c2', status: 'pending_approval', interval: 'year', priceLabel: '₹1,000 per year', startsAt: null })
+    expect(waiting.pending).toEqual({ checkoutId: 'c2', status: 'pending_approval', interval: 'year', priceLabel: '₹1,000 per year', startsAt: null, firstCharge: null })
+  })
+
+  it('gives an unfinished setup with a scheduled first charge its amount and date, for the ₹1 notice (owner 30 Nov)', () => {
+    const scheduled = view({ pendingCheckout: checkout({ id: 'c3', status: 'created', interval: 'year', amountMinor: 99900, paidThroughAt: null, startsAt: '2027-01-31T18:30:00.000Z' }) })
+    expect(scheduled.pending).toMatchObject({ checkoutId: 'c3', status: 'created', startsAt: '1 Feb 2027', firstCharge: { amountLabel: '₹999', on: '1 Feb 2027' } })
   })
 
   it('lists billing history with plain statuses and periods', () => {

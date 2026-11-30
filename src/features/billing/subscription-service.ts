@@ -407,6 +407,58 @@ export function createSubscriptionService(deps: {
   }
 
   /**
+   * Owner (30 Nov): "Start again" on an unfinished auto-pay setup. First re-reads the mandate from Cashfree: if
+   * the member approved it after all, nothing is cancelled and the plan is simply active (or waiting for the bank).
+   * Otherwise the mandate is cancelled at Cashfree, then here, before the member starts a new checkout. A late
+   * approval of the cancelled mandate is then ignored ('mandate_closed'), and a late charge on it is kept for a
+   * refund review without starting a second plan (applyMandatePayment), so the new mandate is never taken over.
+   */
+  async function restartCheckout(input: { checkoutId: string; actorProfileId: string }): Promise<{
+    outcome: 'cancelled' | 'active' | 'pending_approval' | 'closed'
+    checkout: CheckoutRecord
+  }> {
+    const existing = await repository.getCheckout(input.checkoutId)
+    if (!existing) throw new NothingToCancelError()
+    if (CLOSED_CHECKOUT_STATUSES.includes(existing.status)) return { outcome: 'closed', checkout: existing }
+    const { config, client } = await requireClient()
+    if (config.environment !== existing.environment) throw new BillingNotConfiguredError()
+
+    let subscription: CashfreeSubscription
+    try {
+      subscription = await client.getSubscription(existing.providerSubscriptionId)
+    } catch (error) {
+      log('billing_restart_check_failed', { checkoutId: existing.id, message: error instanceof Error ? error.message : null })
+      throw new BillingGatewayError(error instanceof PaymentProviderError ? error.providerMessage : null)
+    }
+    const refreshed = await transaction((tx) => applyMandateUpdate(storeFor(tx), existing.id, statusUpdate(subscription), now(), { type: 'provider' }))
+    if (refreshed) await runFollowUps(client, refreshed.followUps)
+    if (refreshed?.changed) await syncContent(existing.subject)
+    const checkout = refreshed?.checkout ?? existing
+    if (checkout.status === 'active' || checkout.status === 'on_hold') return { outcome: 'active', checkout }
+    // The bank is reviewing it: cancelling now could throw away an approval that is on its way.
+    if (checkout.status === 'pending_approval') return { outcome: 'pending_approval', checkout }
+    if (CLOSED_CHECKOUT_STATUSES.includes(checkout.status)) return { outcome: 'closed', checkout }
+
+    // An expired link can no longer be approved, and a closed mandate needs no cancelling.
+    const providerStatus = subscription.status.toUpperCase()
+    if (!CLOSED_PROVIDER_STATUSES.has(providerStatus) && providerStatus !== 'LINK_EXPIRED') {
+      try {
+        await client.cancelSubscription(checkout.providerSubscriptionId)
+      } catch (error) {
+        log('billing_restart_cancel_failed', { checkoutId: checkout.id, message: error instanceof Error ? error.message : null })
+        throw new BillingGatewayError(error instanceof PaymentProviderError ? error.providerMessage : null)
+      }
+    }
+    const result = await transaction((tx) => applyCancellation(storeFor(tx), checkout.id, {
+      now: now(),
+      actor: { type: 'member', profileId: input.actorProfileId },
+      reason: 'member_restarted',
+    }))
+    await syncContent(checkout.subject)
+    return { outcome: 'cancelled', checkout: result?.checkout ?? checkout }
+  }
+
+  /**
    * Cashfree subscription webhook. Verifies the raw body (same HMAC as PG webhooks),
    * processes each delivery once, and applies it in one transaction.
    * Returns null when Cashfree is not set up (answer 503 so Cashfree retries later).
@@ -586,6 +638,7 @@ export function createSubscriptionService(deps: {
     refreshCheckout,
     cancelAutoRenew,
     cancelCheckout,
+    restartCheckout,
     handleWebhook,
     runSweep,
   }

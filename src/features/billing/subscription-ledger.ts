@@ -474,6 +474,13 @@ export async function applyMandatePayment(store: BillingStore, checkoutId: strin
     await auditCheckout(store, actor, checkout, 'charge_on_replaced_mandate', checkout.status, checkout.status, { paymentId: record.id })
     return { changed: true, checkout, access: null, followUps: [], payment: record, note: 'replaced_mandate_charged' }
   }
+  if ((checkout.status === 'cancelled' || checkout.status === 'ended') && !linked && !checkout.paidThroughAt) {
+    // Owner (30 Nov): money taken on a mandate that was closed before it ever gave access, e.g. the setup the
+    // member abandoned with "Start again" and then approved late. Kept for a refund review; it never starts a
+    // second plan or takes the plan over from the member's new mandate.
+    await auditCheckout(store, actor, checkout, 'charge_on_closed_mandate', checkout.status, checkout.status, { paymentId: record.id })
+    return { changed: true, checkout, access: null, followUps: [], payment: record, note: 'closed_mandate_charged' }
+  }
 
   checkout = await store.updateCheckout(checkout.id, {
     paidThroughAt: iso(later(paidThrough, periodEnd)!),

@@ -62,7 +62,15 @@ export type PlanBillingView = {
     autoRenew: boolean
   } | null
   /** A mandate waiting for the customer or their bank. */
-  pending: { checkoutId: string; status: 'created' | 'pending_approval' | 'failed'; interval: BillingInterval; priceLabel: string; startsAt: string | null } | null
+  pending: {
+    checkoutId: string
+    status: 'created' | 'pending_approval' | 'failed'
+    interval: BillingInterval
+    priceLabel: string
+    startsAt: string | null
+    /** Owner (30 Nov): a scheduled first charge (₹1 authorization now): its amount and date, for the notice. */
+    firstCharge: { amountLabel: string; on: string } | null
+  } | null
   /** When the last paid plan ended (for Free after a paid plan). */
   endedOn: string | null
   trial: {
@@ -178,6 +186,9 @@ export function buildPlanBillingView(input: {
         interval: pendingSource.interval,
         priceLabel: priceLabel(pendingSource.amountMinor, pendingSource.interval),
         startsAt: formatBillingDate(pendingSource.startsAt),
+        firstCharge: pendingSource.startsAt && formatBillingDate(pendingSource.startsAt)
+          ? { amountLabel: formatMoney(pendingSource.amountMinor, 'INR'), on: formatBillingDate(pendingSource.startsAt)! }
+          : null,
       }
     : null
 

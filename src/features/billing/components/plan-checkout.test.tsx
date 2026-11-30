@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
   cancel: vi.fn(),
   open: vi.fn(),
   refresh: vi.fn(),
+  reopen: vi.fn(),
+  restart: vi.fn(),
 }))
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: mocks.refresh, push: vi.fn() }) }))
@@ -14,10 +16,13 @@ vi.mock('../actions', () => ({
   startPlanCheckoutAction: mocks.start,
   checkPlanCheckoutAction: mocks.check,
   cancelAutoRenewAction: mocks.cancel,
+  reopenPlanCheckoutAction: mocks.reopen,
+  restartPlanCheckoutAction: mocks.restart,
 }))
 vi.mock('./subscription-sdk', () => ({ openSubscriptionCheckout: mocks.open }))
 
 import { CancelAutoRenewButton } from './cancel-auto-renew'
+import { UnfinishedCheckoutActions } from './plan-change'
 import { PlanCheckout } from './plan-checkout'
 
 const base = {
@@ -169,11 +174,79 @@ describe('PlanCheckout', () => {
     expect(screen.queryByRole('button', { name: /Set up auto-pay/ })).not.toBeInTheDocument()
   })
 
-  it('says nothing is charged today for a plan that starts later', () => {
+  it('says nothing but the refundable ₹1 check is charged before a plan that starts later', () => {
     render(<PlanCheckout {...base} onlyInterval="year" startsOn="1 Nov 2026" submitLabel="Switch to yearly · ₹999 per year" />)
     expect(screen.queryByRole('radio')).not.toBeInTheDocument()
-    expect(screen.getByText(/Nothing is charged today\. Your yearly plan starts on 1 Nov 2026/)).toBeInTheDocument()
+    expect(screen.getByText(/Your yearly plan starts on 1 Nov 2026, when your current period ends, and renews automatically\. Nothing is charged before then except a refundable ₹1 check/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Switch to yearly · ₹999 per year' })).toBeInTheDocument()
+  })
+})
+
+describe('the ₹1 check before Cashfree opens (owner 30 Nov)', () => {
+  it('explains the ₹1 and the real first charge, and opens Cashfree only when the member continues', async () => {
+    mocks.start.mockResolvedValue({ ok: true, checkoutId: 'c1', subscriptionSessionId: 's', mode: 'sandbox', firstCharge: { amountLabel: '₹999', on: '1 Feb 2027' } })
+    mocks.open.mockResolvedValue({ outcome: 'opened', target: '_blank' })
+    render(<PlanCheckout {...base} />)
+    fireEvent.click(screen.getByRole('button', { name: /Set up auto-pay/ }))
+    expect(await screen.findByTestId('authorization-notice')).toHaveTextContent(
+      'You’ll see ₹1 in Cashfree. It’s a refundable check to set up auto-pay. ₹999 is charged on 1 Feb 2027.',
+    )
+    expect(mocks.open).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: /Continue to Cashfree/ }))
+    await waitFor(() => expect(mocks.open).toHaveBeenCalledWith({ subscriptionSessionId: 's', mode: 'sandbox', target: '_blank' }))
+    // Still said while the member approves.
+    expect(await screen.findByText('You’ll see ₹1 in Cashfree. It’s a refundable check to set up auto-pay. ₹999 is charged on 1 Feb 2027.')).toBeInTheDocument()
+  })
+
+  it('opens Cashfree straight away when the first payment is taken on approval (no ₹1 check)', async () => {
+    mocks.start.mockResolvedValue({ ok: true, checkoutId: 'c1', subscriptionSessionId: 's', mode: 'sandbox', firstCharge: null })
+    mocks.open.mockResolvedValue({ outcome: 'opened', target: '_blank' })
+    render(<PlanCheckout {...base} />)
+    fireEvent.click(screen.getByRole('button', { name: /Set up auto-pay/ }))
+    await waitFor(() => expect(mocks.open).toHaveBeenCalledTimes(1))
+    expect(screen.queryByTestId('authorization-notice')).not.toBeInTheDocument()
+  })
+})
+
+describe('UnfinishedCheckoutActions (owner 30 Nov)', () => {
+  it('offers Check status, Reopen Cashfree window and Start again', () => {
+    render(<UnfinishedCheckoutActions checkoutId="c1" />)
+    expect(screen.getByRole('button', { name: /Check status/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Reopen Cashfree window/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Start again/ })).toBeInTheDocument()
+  })
+
+  it('reopens the saved Cashfree session', async () => {
+    mocks.reopen.mockResolvedValue({ ok: true, checkoutId: 'c1', subscriptionSessionId: 'saved', mode: 'production', firstCharge: null })
+    mocks.open.mockResolvedValue({ outcome: 'opened', target: '_blank' })
+    render(<UnfinishedCheckoutActions checkoutId="c1" />)
+    fireEvent.click(screen.getByRole('button', { name: /Reopen Cashfree window/ }))
+    await waitFor(() => expect(mocks.open).toHaveBeenCalledWith({ subscriptionSessionId: 'saved', mode: 'production', target: '_blank' }))
+    expect(mocks.reopen).toHaveBeenCalledWith('c1')
+  })
+
+  it('asks before cancelling the unfinished setup, then refreshes the page to start a new checkout', async () => {
+    mocks.restart.mockResolvedValue({ ok: true, state: 'restarted', title: 'The unfinished setup was cancelled', message: 'No money was taken for it.' })
+    render(<UnfinishedCheckoutActions checkoutId="c1" />)
+    fireEvent.click(screen.getByRole('button', { name: /Start again/ }))
+    expect(mocks.restart).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, start again' }))
+    await screen.findByText('The unfinished setup was cancelled. No money was taken for it.')
+    expect(mocks.restart).toHaveBeenCalledWith('c1')
+    expect(mocks.refresh).toHaveBeenCalled()
+  })
+
+  it('keeps the setup when the member changes their mind, and shows a refusal without refreshing', async () => {
+    render(<UnfinishedCheckoutActions checkoutId="c1" />)
+    fireEvent.click(screen.getByRole('button', { name: /Start again/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Keep this setup' }))
+    expect(screen.queryByRole('button', { name: 'Yes, start again' })).not.toBeInTheDocument()
+
+    mocks.restart.mockResolvedValue({ ok: false, error: 'Our payment partner didn’t confirm that the unfinished setup was cancelled, so nothing was changed.' })
+    fireEvent.click(screen.getByRole('button', { name: /Start again/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, start again' }))
+    await screen.findByText(/so nothing was changed/)
+    expect(mocks.refresh).not.toHaveBeenCalled()
   })
 })
 
