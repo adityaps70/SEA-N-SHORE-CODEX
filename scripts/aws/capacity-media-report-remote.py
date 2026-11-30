@@ -1761,8 +1761,34 @@ LISTABLE_SQL = (
 )
 
 
+BILLING_SETTINGS = ("CASHFREE_SUBSCRIPTION_PAYMENT_METHODS", "CASHFREE_SUBSCRIPTION_CHARGE_MODE")
+
+
+def billing_setting(container, name):
+    """Owner (30 Nov): a non-secret billing setting on the live task. The value is printed only when it is a plain
+    list of words (e.g. "upi,enach"); anything else prints as set_other, and one from Secrets Manager as set_by_secret."""
+    for e in container.get("environment", []) or []:
+        if e.get("name") == name:
+            value = str(e.get("value", ""))
+            return value if re.fullmatch(r"[a-z, ]{0,40}", value) else "set_other"
+    if any(s.get("name") == name for s in container.get("secrets", []) or []):
+        return "set_by_secret"
+    return "unset"
+
+
 def section_checks():
     out("=== CHECKS (read-only, counts only) ===")
+    clusters = (aws("ecs", "list-clusters") or {}).get("clusterArns", [])
+    cluster = next((a.split("/")[-1] for a in clusters if PREFIX in a), None)
+    names = [a.split("/")[-1] for a in ((aws("ecs", "list-services", "--cluster", cluster) or {}).get("serviceArns", []) if cluster else [])]
+    services = (aws("ecs", "describe-services", "--cluster", cluster, "--services", *names) or {}).get("services", []) if names else []
+    if not services:
+        out("CHECK_BILLING_SETTING", "UNAVAILABLE")
+    for svc in services:
+        td = (aws("ecs", "describe-task-definition", "--task-definition", svc["taskDefinition"]) or {}).get("taskDefinition", {})
+        for c in td.get("containerDefinitions", []):
+            out("CHECK_BILLING_SETTING", "service=%s" % svc.get("serviceName"), "container=%s" % c.get("name"),
+                *("%s=%s" % (name, billing_setting(c, name)) for name in BILLING_SETTINGS))
     name = os.environ.get("REPORT_PROBE_ORG_NAME", "")
     assert name and len(name) <= 120 and '"' not in name and "\\" not in name, "REPORT_PROBE_ORG_NAME must be one organization name"
     literal = "'" + name.replace("'", "''") + "'"
