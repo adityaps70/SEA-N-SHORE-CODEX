@@ -534,10 +534,11 @@ export async function setFeedMode(mode: string) {
  * Round G: "N new posts" for Top for you: a cheap count of unseen posts from the member's network
  * since the snapshot was built. It never builds or returns a page.
  */
-export async function countNewTopPosts(input: { since: string }) {
+export async function countNewTopPosts(input: { since: string | Date }) {
   // Round CAP: one auth and access read per call.
   return actionScope(async () => {
-    const since = z.string().datetime({ offset: true }).safeParse(input?.since)
+    // ISO text from the page; a Date (how a post's createdAt crosses from the server) is accepted as well.
+    const since = z.union([z.string().datetime({ offset: true }), z.date()]).safeParse(input?.since)
     if (!since.success) return { ok: false as const, count: 0 }
     try {
       const user = await requireAwsUser()

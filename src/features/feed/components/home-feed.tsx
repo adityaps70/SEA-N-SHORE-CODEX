@@ -23,6 +23,17 @@ export { REALTIME_HINT_DEBOUNCE_MS as NEW_POSTS_HINT_DEBOUNCE_MS } from '@/featu
 /** Who posting can reach this member's "N new posts": their network, which is exactly a new-post hint's audience. */
 const NEW_POST_HINTS = ['feed.post_created', 'feed.post_reposted'] as const
 
+/**
+ * Realtime run 46381081519: a post's createdAt reaches the browser as a Date (the database driver's timestamptz),
+ * though typed as text. Sent back as is, the count action refused it (ok: false) and "N new posts" never showed in
+ * Recent. The count always gets ISO text.
+ */
+export function isoTimestamp(value: string | Date | null | undefined) {
+  if (value === null || value === undefined) return null
+  const time = new Date(value).getTime()
+  return Number.isFinite(time) ? new Date(time).toISOString() : null
+}
+
 function contentId(post: FeedPost) {
   return post.repostOf?.id ?? post.id
 }
@@ -187,8 +198,12 @@ export function HomeFeed({
       failedRef.current = true
       setError('We could not load more posts.')
     } finally {
-      inFlightRef.current = false
-      setLoading(false)
+      // A list replaced meanwhile (a mode switch) keeps its own loading state: an older answer arriving late must
+      // not show "You've reached the end of Recent" while the new list is still loading.
+      if (generation === generationRef.current) {
+        inFlightRef.current = false
+        setLoading(false)
+      }
     }
   }, [applyTopPage, debug, top])
 
@@ -216,8 +231,12 @@ export function HomeFeed({
       failedRef.current = true
       setError('We could not load more posts.')
     } finally {
-      inFlightRef.current = false
-      setLoading(false)
+      // A list replaced meanwhile (a mode switch) keeps its own loading state: an older answer arriving late must
+      // not show "You've reached the end of Recent" while the new list is still loading.
+      if (generation === generationRef.current) {
+        inFlightRef.current = false
+        setLoading(false)
+      }
     }
   }, [category, recentCursor])
 
@@ -249,7 +268,7 @@ export function HomeFeed({
   // "N new posts": a cheap count, never a page refetch. Round ARCH: asked on a realtime hint that someone in the
   // member's network posted (broadcast fix); the 60-second check runs only while the realtime socket is down
   // (Phase 5), with one catch-up check when it drops and when it comes back.
-  const since = mode === 'top' ? top?.snapshotAt ?? null : posts[0]?.createdAt ?? null
+  const since = mode === 'top' ? top?.snapshotAt ?? null : isoTimestamp(posts[0]?.createdAt)
   const sinceRef = useRef(since)
   useEffect(() => { sinceRef.current = since }, [since])
   const checkNewPosts = useCallback(() => {
