@@ -390,7 +390,7 @@ test('realtime connect step diagnoses a locked Cancel request and still fails', 
   assert.match(diag, /await connectDiagnostics\.report\(\)/)
   assert.match(diag, /REALTIME_E2E_CONNECT_DIAG_CANCEL_ENABLED_AFTER_RELOAD=/)
   assert.match(diag, /\n      throw error\n/)
-  const helper = browser.slice(browser.indexOf('function watchConnectAction('), browser.indexOf('// A card shows its comments'))
+  const helper = browser.slice(browser.indexOf('function watchConnectAction('), browser.indexOf('// Run 46296326633'))
   assert.match(helper, /x-action-revalidated/)
   assert.match(helper, /\.slice\(0, 160\)/)
   assert.doesNotMatch(helper, /request\.postData|response\.text\(\)|response\.body\(\)/)
@@ -434,9 +434,32 @@ test('realtime new-posts step diagnoses a missing "N new posts" and still fails'
   for (const marker of ['FEED_ARTICLES_BEFORE', 'VISIBILITY', 'SOCKETS', 'SOCKET hints=', 'ACTIONS_AFTER_HINT', 'ACTION status=']) {
     assert.match(helper, new RegExp(`REALTIME_E2E_NEWPOSTS_DIAG_${marker}`))
   }
-  // Counts and statuses only: never a frame, a request or a response body.
-  assert.doesNotMatch(helper, /console\.log\([^)]*(frame\.payload|request\.postData|response\.text|response\.body)/)
-  assert.doesNotMatch(helper, /request\.postData|response\.text\(\)|response\.body\(\)/)
+  // Counts and statuses only: never a frame, a request or a response body. Run 46366630671 added two numbers read
+  // from the count action (its "since" age and its ok/count answer), only through the two parsers pinned below.
+  assert.doesNotMatch(helper, /console\.log\([^)]*(frame\.payload|request\.postData|response\.text|response\.body|\.answer\b[^?])/)
+  assert.doesNotMatch(helper, /response\.body\(\)/)
+  assert.equal((helper.match(/request\.postData\(\)/g) ?? []).length, 1)
+  assert.match(helper, /newPostsSinceAgeSeconds\(request\.postData\(\), hintAt\)/)
+  assert.equal((helper.match(/response\.text\(\)/g) ?? []).length, 1)
+  assert.match(helper, /response\.text\(\)\.then\(\(text\) => \{ entry\.answer = newPostsCountAnswer\(text\) \}/)
+})
+
+test('the count diagnostics keep only numbers from the count action', async () => {
+  const browser = readFileSync(browserPath, 'utf8')
+  const parsers = browser.slice(browser.indexOf('function newPostsSinceAgeSeconds('), browser.indexOf('function watchNewPostsHint('))
+  const load = new Function(`${parsers}; return { newPostsSinceAgeSeconds, newPostsCountAnswer }`)
+  const { newPostsSinceAgeSeconds, newPostsCountAnswer } = load()
+  const hintAt = Date.parse('2026-11-30T06:00:10.000Z')
+  assert.equal(newPostsSinceAgeSeconds('[{"since":"2026-11-30T06:00:00.000Z"}]', hintAt), 10)
+  assert.equal(newPostsSinceAgeSeconds('[{"since":"2026-11-30T06:05:10.000Z"}]', hintAt), -300)
+  assert.equal(newPostsSinceAgeSeconds('[{"note":"Placeholder text"}]', hintAt), null)
+  assert.equal(newPostsSinceAgeSeconds(null, hintAt), null)
+  assert.deepEqual(newPostsCountAnswer('0:{"a":"$@1"}\n1:{"ok":true,"count":0}'), { ok: true, count: 0 })
+  assert.deepEqual(newPostsCountAnswer('1:{"ok":false,"count":0}'), { ok: false, count: 0 })
+  assert.equal(newPostsCountAnswer('1:{"ok":true,"page":{"posts":[]}}'), null)
+  for (const result of [newPostsSinceAgeSeconds('[{"since":"2026-11-30T06:00:00.000Z"}]', hintAt), newPostsCountAnswer('1:{"ok":true,"count":3}')]) {
+    assert.doesNotMatch(JSON.stringify(result), /[A-Za-z]{6,}/)
+  }
 })
 
 // Run 46360032086 (seanshore.net): both of the recipient's sockets got the hint and the page asked for the count 2 s

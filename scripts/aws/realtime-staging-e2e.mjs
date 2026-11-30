@@ -257,6 +257,21 @@ function watchConnectAction(page, profilePath) {
 // Run 46296326633: the recipient's probe socket got feed.post_created, but "N new posts" never showed. Counts only:
 // the page's sockets (how many got the hint), the Server Action POSTs to /home after the hint (the count check), the
 // feed's article count before the post (an empty Recent feed has no "since"), and the tab's visibility.
+// Run 46366630671: the count check ran 2 s after the hint and got a 200, yet no button showed; the count query is
+// right on the real schema (feed-new-posts-count.integration.test.ts). Only two numbers are read from that Server
+// Action: how old its "since" was when the hint arrived (negative: newer than the hint), and its ok/count answer.
+// Nothing else from a request or response is kept or logged.
+function newPostsSinceAgeSeconds(body, hintAt) {
+  const since = /"since":"([0-9T:.+\-Z]{20,35})"/.exec(body ?? '')?.[1]
+  const at = since ? Date.parse(since) : Number.NaN
+  return Number.isFinite(at) ? Math.round((hintAt - at) / 1000) : null
+}
+
+function newPostsCountAnswer(text) {
+  const match = /"ok":(true|false),"count":(\d{1,6})\b/.exec(text ?? '')
+  return match ? { ok: match[1] === 'true', count: Number(match[2]) } : null
+}
+
 function watchNewPostsHint(page) {
   const sockets = []
   const actions = []
@@ -275,12 +290,15 @@ function watchNewPostsHint(page) {
   }
   const onRequest = (request) => {
     if (request.method() !== 'POST' || new URL(request.url()).pathname !== '/home' || hintAt === null) return
-    actions.push({ request, status: 'no-response', ms: Date.now() - hintAt })
+    actions.push({ request, status: 'no-response', ms: Date.now() - hintAt, sinceAgeS: newPostsSinceAgeSeconds(request.postData(), hintAt), answer: null })
   }
   const onResponse = (response) => {
     const entry = actions.find((item) => item.request === response.request())
-    if (entry) entry.status = String(response.status())
+    if (!entry) return
+    entry.status = String(response.status())
+    pendingAnswers.push(response.text().then((text) => { entry.answer = newPostsCountAnswer(text) }, () => {}))
   }
+  const pendingAnswers = []
   page.on('websocket', onSocket)
   page.on('request', onRequest)
   page.on('response', onResponse)
@@ -302,7 +320,12 @@ function watchNewPostsHint(page) {
       console.log('REALTIME_E2E_NEWPOSTS_DIAG_SOCKETS=' + sockets.length)
       for (const entry of sockets) console.log(`REALTIME_E2E_NEWPOSTS_DIAG_SOCKET hints=${entry.hints} closed=${entry.closed}`)
       console.log('REALTIME_E2E_NEWPOSTS_DIAG_ACTIONS_AFTER_HINT=' + actions.length)
-      for (const entry of actions) console.log(`REALTIME_E2E_NEWPOSTS_DIAG_ACTION status=${entry.status} after_hint_ms=${entry.ms}`)
+      await Promise.all(pendingAnswers)
+      for (const entry of actions) {
+        console.log(`REALTIME_E2E_NEWPOSTS_DIAG_ACTION status=${entry.status} after_hint_ms=${entry.ms} since_age_s=${entry.sinceAgeS ?? '-'} ok=${entry.answer?.ok ?? '-'} count=${entry.answer?.count ?? '-'}`)
+      }
+      console.log('REALTIME_E2E_NEWPOSTS_DIAG_FEED_ARTICLES_NOW=' + await page.locator('article').count().catch(() => null))
+      console.log('REALTIME_E2E_NEWPOSTS_DIAG_FEED_END_NOW=' + await page.locator('[data-testid="feed-end"]').isVisible().catch(() => null))
     },
   }
 }
