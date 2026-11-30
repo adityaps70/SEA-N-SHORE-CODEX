@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import test from 'node:test'
+import { crc32, inflateSync } from 'node:zlib'
 import { guardAction } from './guard-value.mjs'
 
 const actionPath = 'scripts/aws/realtime-e2e-action.txt'
@@ -513,5 +514,37 @@ test('message text on /messages is checked in the thread bubbles, not the list p
   // The app still marks each bubble, and the list still previews the newest message.
   assert.match(readFileSync('src/features/messaging/components/message-thread.tsx', 'utf8'), /data-testid=\{`message-bubble-\$\{message\.id\}`\}/)
   assert.match(readFileSync('src/features/messaging/components/conversation-list.tsx', 'utf8'), /item\.lastMessageBody/)
+})
+
+// Run 46468723261 (seanshore.net): messaging passed through edit, emoji and reply; the photo never became "Ready to send".
+// The fixture PNG's image data failed its CRC and zlib check, so Chromium could not decode it, and since Round P3 every
+// photo is decoded and re-encoded (WebP) in the browser before upload. The fixture is a valid PNG, checked here.
+test('the photo fixture is a valid PNG and arrives under its re-encoded WebP name', () => {
+  const browser = readFileSync(browserPath, 'utf8')
+  const encoded = /const onePixelPng = Buffer\.from\(\s*(?:\/\/[^\n]*\n\s*)*'([A-Za-z0-9+/=]+)'/.exec(browser)?.[1]
+  assert.ok(encoded, 'the photo fixture is inline base64')
+  const png = Buffer.from(encoded, 'base64')
+  assert.deepEqual([...png.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  const types = []
+  for (let offset = 8; offset < png.length;) {
+    const length = png.readUInt32BE(offset)
+    const type = png.subarray(offset + 4, offset + 8)
+    const data = png.subarray(offset + 8, offset + 8 + length)
+    assert.equal(png.readUInt32BE(offset + 8 + length), crc32(Buffer.concat([type, data])), `${type} CRC`)
+    if (type.toString() === 'IDAT') assert.ok(inflateSync(data).length > 0)
+    types.push(type.toString())
+    offset += 12 + length
+  }
+  assert.deepEqual(types, ['IHDR', 'IDAT', 'IEND'])
+  assert.match(browser, /const richPhotoSentName = `bridge-\$\{runId\}\.webp`/)
+  assert.match(browser, /getByRole\('img', \{ name: richPhotoSentName \}\)/)
+  // The app still re-encodes message photos, to WebP first.
+  const downscale = readFileSync('src/lib/images/downscale-image.ts', 'utf8')
+  assert.match(downscale, /message: 2048/)
+  assert.match(readFileSync('src/features/messaging/components/message-composer.tsx', 'utf8'), /downscaleImage\(picked, 'message'\)/)
+  // The diagnostics read the composer's own form and alert, not the page's last ones.
+  const helper = browser.slice(browser.indexOf('async function expectAttachmentReady('), browser.indexOf('async function closeProbeSocket('))
+  assert.match(helper, /page\.locator\('form'\)\.filter\(\{ has: page\.getByLabel\('Write a message', \{ exact: true \}\) \}\)/)
+  assert.doesNotMatch(helper, /page\.getByRole\('alert'\)\.last\(\)|page\.locator\('form'\)\.last\(\)/)
 })
 
