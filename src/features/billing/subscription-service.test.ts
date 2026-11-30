@@ -338,7 +338,7 @@ describe('starting again on an unfinished setup (owner 30 Nov)', () => {
 
   it('changes nothing when Cashfree does not confirm the cancellation', async () => {
     const client = pendingClient()
-    client.cancelSubscription = vi.fn(async () => { throw new PaymentProviderError('provider_request_failed', 'timeout', 502) }) as never
+    client.cancelSubscription = vi.fn(async () => { throw new PaymentProviderError('provider_request_failed', 502, 'timeout') }) as never
     const { service, memory } = setup({ client })
     const old = await startMonthly(service)
     await expect(service.restartCheckout({ checkoutId: old.checkoutId, actorProfileId: profileId })).rejects.toBeInstanceOf(BillingGatewayError)
