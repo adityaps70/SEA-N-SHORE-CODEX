@@ -109,8 +109,11 @@ async function expectAttachmentReady(page, label) {
   try {
     await expect(page.getByText('Ready to send', { exact: true })).toBeVisible({ timeout: 30_000 })
   } catch (error) {
-    const composerAlert = await page.getByRole('alert').last().textContent().catch(() => null)
-    const attachmentStatus = await page.locator('form').last().innerText().catch(() => null)
+    // Run 46468723261: the last form on the page is the footer's newsletter form and the last alert is the route
+    // announcer, so read the message composer's own form and alert.
+    const composer = page.locator('form').filter({ has: page.getByLabel('Write a message', { exact: true }) })
+    const composerAlert = await composer.getByRole('alert').first().textContent({ timeout: 2_000 }).catch(() => null)
+    const attachmentStatus = await composer.first().innerText({ timeout: 2_000 }).catch(() => null)
     console.log(`REALTIME_E2E_ATTACHMENT_STAGE=${label}`)
     console.log(`REALTIME_E2E_ATTACHMENT_COMPOSER_ERROR=${JSON.stringify(composerAlert)}`)
     console.log(`REALTIME_E2E_ATTACHMENT_FORM_STATE=${JSON.stringify(attachmentStatus?.slice(0, 500) ?? null)}`)
@@ -626,6 +629,8 @@ async function realtimeJourney() {
 
     const richReplyBody = `${messageBody} rich reply`
     const richPhotoName = `bridge-${runId}.png`
+    // Photos are re-encoded in the browser to WebP before upload (Round P3), so the photo arrives under that name.
+    const richPhotoSentName = `bridge-${runId}.webp`
     const richFileName = `certificate-${runId}.txt`
 
     await senderPage.getByRole('button', { name: 'Add emoji' }).click()
@@ -646,7 +651,9 @@ async function realtimeJourney() {
 
     const senderFileInput = senderPage.locator('input[type="file"]')
     const onePixelPng = Buffer.from(
-      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nMcAAAAASUVORK5CYII=',
+      // Run 46468723261: the old fixture's image data failed its CRC and zlib check, so the browser could not decode
+      // it; since Round P3 every photo is decoded and re-encoded before upload. This one is a valid 1x1 RGB PNG.
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQz+8HAAHOAR7AQOwLAAAAAElFTkSuQmCC',
       'base64',
     )
     await senderFileInput.setInputFiles({
@@ -656,7 +663,7 @@ async function realtimeJourney() {
     })
     await expectAttachmentReady(senderPage, 'photo')
     await senderPage.getByRole('button', { name: 'Send message' }).click()
-    await expect(recipientPage.getByRole('img', { name: richPhotoName })).toBeVisible({ timeout: 30_000 })
+    await expect(recipientPage.getByRole('img', { name: richPhotoSentName })).toBeVisible({ timeout: 30_000 })
     console.log('REALTIME_E2E_PHOTO_ATTACHMENT_VERIFIED=true')
 
     await senderFileInput.setInputFiles({
