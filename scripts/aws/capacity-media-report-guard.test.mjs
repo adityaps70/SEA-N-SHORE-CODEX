@@ -831,3 +831,37 @@ for secret in ("0123456789abcdef", "fedcba9876543210", "203.0.113.9", "someone-p
 `], { encoding: 'utf8' })
   assert.equal(run.status, 0, run.stderr || run.stdout)
 })
+
+// Owner (19 Nov): a week after the logout fix deploys, the sessions window also counts its recoveries per day
+// (RefreshTokenRecovered, dimension Area=auth only), next to the reused-token counts. Counts only.
+test('the sessions metric section counts recovered renewals per day as well as reused tokens', () => {
+  const run = spawnSync('python3', ['-I', '-c', `
+import importlib.util, io, contextlib, json, os
+spec = importlib.util.spec_from_file_location("r", "${remotePath}")
+r = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(r)
+os.environ["SESS_START"], os.environ["SESS_END"] = "2026-11-22T14:20:00Z", "2026-11-29T14:20:00Z"
+queries = []
+def fake_aws(*args):
+    if args[:2] == ("cloudwatch", "get-metric-data"):
+        path = args[args.index("--metric-data-queries") + 1][len("file://"):]
+        q = json.load(open(path))[0]["MetricStat"]["Metric"]
+        queries.append((q["MetricName"], [(d["Name"], d["Value"]) for d in q["Dimensions"]]))
+        return {"MetricDataResults": [{"Timestamps": ["2026-11-23T00:00:00Z"], "Values": [3.0]}]}
+    return 0
+r.aws = fake_aws
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    r.section_sessmetric()
+text = buf.getvalue()
+assert queries == [
+    ("RefreshTokenReuse", [("Area", "auth"), ("Source", "cognito")]),
+    ("RefreshTokenReuse", [("Area", "auth"), ("Source", "ledger")]),
+    ("RefreshTokenRecovered", [("Area", "auth")]),
+], queries
+assert "SESS_REUSE_METRIC cognito 2026-11-23=3" in text, text
+assert "SESS_REUSE_METRIC ledger 2026-11-23=3" in text, text
+assert "SESS_RECOVERED_METRIC 2026-11-23=3" in text, text
+`], { encoding: 'utf8' })
+  assert.equal(run.status, 0, run.stderr || run.stdout)
+})
