@@ -1053,9 +1053,12 @@ def section_sessmetric():
     out("=== REUSED SIGN-IN TOKENS PER UTC DAY (SeaNShore/App RefreshTokenReuse, by where it was caught; counts only) ===")
     start, end = sessions_window()
     first = start.replace(hour=0, minute=0)
-    for source in ("cognito", "ledger"):
-        q = [{"Id": "m", "MetricStat": {"Metric": {"Namespace": "SeaNShore/App", "MetricName": "RefreshTokenReuse",
-              "Dimensions": [{"Name": "Area", "Value": "auth"}, {"Name": "Source", "Value": source}]},
+    # Owner (19 Nov): the logout fix's recoveries (RefreshTokenRecovered, Area only) are counted per day as well.
+    for tag, metric, source in (("SESS_REUSE_METRIC", "RefreshTokenReuse", "cognito"),
+                                ("SESS_REUSE_METRIC", "RefreshTokenReuse", "ledger"),
+                                ("SESS_RECOVERED_METRIC", "RefreshTokenRecovered", None)):
+        dims = [{"Name": "Area", "Value": "auth"}] + ([{"Name": "Source", "Value": source}] if source else [])
+        q = [{"Id": "m", "MetricStat": {"Metric": {"Namespace": "SeaNShore/App", "MetricName": metric, "Dimensions": dims},
               "Period": 86400, "Stat": "Sum"}, "ReturnData": True}]
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
             json.dump(q, f)
@@ -1067,7 +1070,7 @@ def section_sessmetric():
             os.unlink(path)
         result = ((data or {}).get("MetricDataResults") or [{}])[0]
         pairs = list(zip(result.get("Timestamps", []), result.get("Values", [])))
-        out("SESS_REUSE_METRIC", source, " ".join("%s=%d" % (t[:10], int(v)) for t, v in pairs) or "none")
+        out(tag, *([source] if source else []), " ".join("%s=%d" % (t[:10], int(v)) for t, v in pairs) or "none")
     # The ledger cannot reach the database (logged by tag only), per day: a refresh then goes ahead unrecorded.
     day = first
     while day < end:
