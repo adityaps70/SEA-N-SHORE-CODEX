@@ -504,6 +504,13 @@ async function socialJourney() {
   }
 }
 
+// Run 46454593184: on /messages the conversation list beside the thread previews the newest message with the same
+// text (the recipient's without "You: "), so a page-wide getByText matched two elements. Message text is checked in
+// the open thread's bubbles; the compact dock shows its list or a chat, never both, so its checks stay page-wide.
+function threadMessage(page, text) {
+  return page.locator('[data-testid^="message-bubble-"]').getByText(text, { exact: true })
+}
+
 async function realtimeJourney() {
   const senderContext = await browser.newContext()
   const recipientContext = await browser.newContext()
@@ -548,7 +555,7 @@ async function realtimeJourney() {
     for (const body of [messageBody, unreadBurstTwoBody, unreadBurstThreeBody]) {
       await senderPage.getByLabel('Write a message').fill(body)
       await senderPage.getByRole('button', { name: 'Send message' }).click()
-      await expect(senderPage.getByText(body, { exact: true })).toBeVisible({ timeout: 20_000 })
+      await expect(threadMessage(senderPage, body)).toBeVisible({ timeout: 20_000 })
     }
 
     await recipientPage.waitForFunction(({ conversationId }) => {
@@ -571,9 +578,9 @@ async function realtimeJourney() {
 
     await recipientPage.getByRole('link', { name: `Open conversation with ${users.sender.fullName}` }).click()
     await recipientPage.waitForURL((url) => url.pathname === `/messages/${conversationId}`, { timeout: 20_000 })
-    await expect(recipientPage.getByText(messageBody, { exact: true })).toBeVisible({ timeout: 30_000 })
-    await expect(recipientPage.getByText(unreadBurstTwoBody, { exact: true })).toBeVisible({ timeout: 30_000 })
-    await expect(recipientPage.getByText(unreadBurstThreeBody, { exact: true })).toBeVisible({ timeout: 30_000 })
+    await expect(threadMessage(recipientPage, messageBody)).toBeVisible({ timeout: 30_000 })
+    await expect(threadMessage(recipientPage, unreadBurstTwoBody)).toBeVisible({ timeout: 30_000 })
+    await expect(threadMessage(recipientPage, unreadBurstThreeBody)).toBeVisible({ timeout: 30_000 })
     await expect(recipientPage.locator('[aria-label="1 unread message"]:visible')).toHaveCount(0, { timeout: 30_000 })
     await expect(recipientPage.getByLabel(`Unread conversation with ${users.sender.fullName}`)).toHaveCount(0, { timeout: 30_000 })
 
@@ -588,8 +595,8 @@ async function realtimeJourney() {
     const followUpBody = `${messageBody} live follow-up`
     await senderPage.getByLabel('Write a message').fill(followUpBody)
     await senderPage.getByRole('button', { name: 'Send message' }).click()
-    await expect(senderPage.getByText(followUpBody, { exact: true })).toBeVisible({ timeout: 20_000 })
-    await expect(recipientPage.getByText(followUpBody, { exact: true })).toBeVisible({ timeout: 30_000 })
+    await expect(threadMessage(senderPage, followUpBody)).toBeVisible({ timeout: 20_000 })
+    await expect(threadMessage(recipientPage, followUpBody)).toBeVisible({ timeout: 30_000 })
     await senderPage.waitForFunction(({ conversationId }) => {
       const signals = globalThis.__realtime_sender_signals ?? []
       return signals.filter((signal) => signal?.eventType === 'conversation.read_cursor_advanced' && signal?.payload?.conversationId === conversationId).length >= 2
@@ -600,8 +607,8 @@ async function realtimeJourney() {
     const editFinalBody = `${messageBody} edited final`
     await senderPage.getByLabel('Write a message').fill(editOriginalBody)
     await senderPage.getByRole('button', { name: 'Send message' }).click()
-    await expect(senderPage.getByText(editOriginalBody, { exact: true })).toBeVisible({ timeout: 20_000 })
-    await expect(recipientPage.getByText(editOriginalBody, { exact: true })).toBeVisible({ timeout: 30_000 })
+    await expect(threadMessage(senderPage, editOriginalBody)).toBeVisible({ timeout: 20_000 })
+    await expect(threadMessage(recipientPage, editOriginalBody)).toBeVisible({ timeout: 30_000 })
 
     const editMoreButtons = senderPage.getByRole('button', { name: 'More actions for your message', exact: true })
     await editMoreButtons.last().click({ force: true })
@@ -610,11 +617,11 @@ async function realtimeJourney() {
     await expect(editBox).toHaveValue(editOriginalBody)
     await editBox.fill(editFinalBody)
     await senderPage.getByRole('button', { name: 'Save edit' }).click()
-    await expect(senderPage.getByText(editFinalBody, { exact: true })).toBeVisible({ timeout: 20_000 })
-    await expect(senderPage.getByText(editOriginalBody, { exact: true })).toHaveCount(0, { timeout: 20_000 })
+    await expect(threadMessage(senderPage, editFinalBody)).toBeVisible({ timeout: 20_000 })
+    await expect(threadMessage(senderPage, editOriginalBody)).toHaveCount(0, { timeout: 20_000 })
     await expect(senderPage.getByText('Edited', { exact: true }).last()).toBeVisible({ timeout: 20_000 })
-    await expect(recipientPage.getByText(editFinalBody, { exact: true })).toBeVisible({ timeout: 30_000 })
-    await expect(recipientPage.getByText(editOriginalBody, { exact: true })).toHaveCount(0, { timeout: 30_000 })
+    await expect(threadMessage(recipientPage, editFinalBody)).toBeVisible({ timeout: 30_000 })
+    await expect(threadMessage(recipientPage, editOriginalBody)).toHaveCount(0, { timeout: 30_000 })
     console.log('REALTIME_E2E_EDIT_VERIFIED=true')
 
     const richReplyBody = `${messageBody} rich reply`
@@ -633,7 +640,7 @@ async function realtimeJourney() {
     await expect(recipientPage.getByText('Replying to message', { exact: true })).toBeVisible()
     await recipientPage.getByLabel('Write a message').fill(richReplyBody)
     await recipientPage.getByRole('button', { name: 'Send message' }).click()
-    await expect(senderPage.getByText(richReplyBody, { exact: true })).toBeVisible({ timeout: 30_000 })
+    await expect(threadMessage(senderPage, richReplyBody)).toBeVisible({ timeout: 30_000 })
     await expect(senderPage.getByText('Reply', { exact: true }).last()).toBeVisible({ timeout: 30_000 })
     console.log('REALTIME_E2E_REPLY_VERIFIED=true')
 
@@ -659,7 +666,7 @@ async function realtimeJourney() {
     })
     await expectAttachmentReady(senderPage, 'file')
     await senderPage.getByRole('button', { name: 'Send message' }).click()
-    await expect(recipientPage.getByText(richFileName, { exact: true })).toBeVisible({ timeout: 30_000 })
+    await expect(threadMessage(recipientPage, richFileName)).toBeVisible({ timeout: 30_000 })
     console.log('REALTIME_E2E_FILE_ATTACHMENT_VERIFIED=true')
 
     const recipientReactionButtons = recipientPage.getByRole('button', { name: `React to ${users.sender.fullName}'s message`, exact: true })
@@ -699,7 +706,7 @@ async function realtimeJourney() {
 
     await senderPage.getByLabel('Write a message').fill(dockFollowUpBody)
     await senderPage.getByRole('button', { name: 'Send message' }).click()
-    await expect(senderPage.getByText(dockFollowUpBody, { exact: true })).toBeVisible({ timeout: 20_000 })
+    await expect(threadMessage(senderPage, dockFollowUpBody)).toBeVisible({ timeout: 20_000 })
     await expect(recipientPage.locator('[aria-label="1 unread message"]:visible')).toBeVisible({ timeout: 30_000 })
 
     await recipientPage.getByRole('button', { name: 'Open messaging dock' }).click()
@@ -726,7 +733,7 @@ async function realtimeJourney() {
     await closeProbeSocket(recipientPage, 'recipient')
 
     await recipientPage.goto(`${siteUrl}/messages/${conversationId}`, { waitUntil: 'domcontentloaded' })
-    await expect(recipientPage.getByText(messageBody, { exact: true })).toBeVisible({ timeout: 20_000 })
+    await expect(threadMessage(recipientPage, messageBody)).toBeVisible({ timeout: 20_000 })
     console.log('REALTIME_E2E_CANONICAL_FALLBACK_VERIFIED=true')
   } catch (error) {
     try {

@@ -496,3 +496,22 @@ test('the repost and convergence checks expect Recent\'s one collapsed card', ()
   assert.match(card, /'reposted with thoughts' : 'reposted'/)
 })
 
+// Run 46454593184 (seanshore.net): the whole social journey passed; on /messages the conversation list previews the
+// newest message with the same text, so a page-wide getByText matched the preview and the bubble. Message text on
+// /messages is checked in the thread's bubbles; the compact dock (its list or a chat, never both) stays page-wide.
+test('message text on /messages is checked in the thread bubbles, not the list preview', () => {
+  const browser = readFileSync(browserPath, 'utf8')
+  const journey = browser.slice(browser.indexOf('async function realtimeJourney()'), browser.indexOf('} catch (error) {', browser.indexOf('async function realtimeJourney()')))
+  assert.match(browser, /function threadMessage\(page, text\) \{\n  return page\.locator\('\[data-testid\^="message-bubble-"\]'\)\.getByText\(text, \{ exact: true \}\)/)
+  for (const name of ['messageBody', 'unreadBurstTwoBody', 'unreadBurstThreeBody', 'followUpBody', 'editOriginalBody', 'editFinalBody', 'richReplyBody', 'richFileName']) {
+    assert.match(journey, new RegExp(`threadMessage\\(recipientPage|senderPage, ${name}\\)`.replace('recipientPage|senderPage', '(?:recipientPage|senderPage)')), name)
+    assert.doesNotMatch(journey, new RegExp(`Page\\.getByText\\(${name}, \\{ exact: true \\}\\)\\)\\.toBeVisible`), name)
+  }
+  // The dock check and the deleted-file checks stay page-wide.
+  assert.match(journey, /recipientPage\.getByText\(dockFollowUpBody, \{ exact: true \}\)\)\.toBeVisible/)
+  assert.match(journey, /recipientPage\.getByText\(richFileName, \{ exact: true \}\)\)\.toHaveCount\(0/)
+  // The app still marks each bubble, and the list still previews the newest message.
+  assert.match(readFileSync('src/features/messaging/components/message-thread.tsx', 'utf8'), /data-testid=\{`message-bubble-\$\{message\.id\}`\}/)
+  assert.match(readFileSync('src/features/messaging/components/conversation-list.tsx', 'utf8'), /item\.lastMessageBody/)
+})
+
