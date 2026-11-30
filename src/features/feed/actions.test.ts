@@ -39,6 +39,11 @@ import {
 import * as feedActions from './actions'
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+const countMocks = vi.hoisted(() => ({ countNewPosts: vi.fn<(viewerId: string, since: Date) => Promise<number>>(async () => 1) }))
+vi.mock('@/features/ranking/feed-candidates', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/features/ranking/feed-candidates')>()),
+  feedCandidateRepository: { countNewPosts: countMocks.countNewPosts },
+}))
 vi.mock('@/features/moderation/repository', () => ({
   moderationRepository: {
     flagContentAutomatically: moderationMocks.flagContentAutomatically,
@@ -543,5 +548,24 @@ describe('feed actions', () => {
   it('uses generic delete copy for permission or unavailable-target failures', async () => {
     mockedDeleteComment.mockRejectedValueOnce(new Error('feed_interaction_unavailable'))
     await expect(managedActions.deleteComment(commentId)).resolves.toEqual({ ok: false, error: 'We could not delete this comment.' })
+  })
+})
+
+// Realtime run 46381081519: a Recent post's createdAt reaches the browser as a Date (the database driver's
+// timestamptz), so the page sent a Date and the action answered ok: false; "N new posts" never showed in Recent.
+describe('countNewTopPosts', () => {
+  beforeEach(() => countMocks.countNewPosts.mockClear())
+
+  it('counts from ISO text, and from a Date as well', async () => {
+    await expect(feedActions.countNewTopPosts({ since: '2026-11-30T06:00:00.123Z' })).resolves.toEqual({ ok: true, count: 1 })
+    await expect(feedActions.countNewTopPosts({ since: new Date('2026-11-30T06:00:00.123Z') })).resolves.toEqual({ ok: true, count: 1 })
+    expect(countMocks.countNewPosts.mock.calls.map(([, since]) => since.toISOString())).toEqual(['2026-11-30T06:00:00.123Z', '2026-11-30T06:00:00.123Z'])
+  })
+
+  it('refuses anything that is not a time, without counting', async () => {
+    for (const since of ['yesterday', '', null, 1764482400000, { at: '2026-11-30' }]) {
+      await expect(feedActions.countNewTopPosts({ since } as never)).resolves.toEqual({ ok: false, count: 0 })
+    }
+    expect(countMocks.countNewPosts).not.toHaveBeenCalled()
   })
 })

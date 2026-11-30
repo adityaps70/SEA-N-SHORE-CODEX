@@ -184,6 +184,10 @@ async function openRecentHome(page) {
   await expect(recent).toBeVisible({ timeout: 20_000 })
   if ((await recent.getAttribute('aria-checked')) !== 'true') await recent.click()
   await expect(recent).toHaveAttribute('aria-checked', 'true', { timeout: 20_000 })
+  // Run 46360032086: Recent loads in the browser after the switch, and the recipient's had 0 posts on screen when the
+  // sender posted. A list that loads after the post already holds it, so "N new posts" (newer than the newest shown)
+  // stays at 0. Wait until Recent has loaded: a post, or "You've reached the end of Recent".
+  await expect(page.locator('article, [data-testid="feed-end"]').first()).toBeVisible({ timeout: 30_000 })
 }
 
 // A feed hint never re-renders the open page (Round ARCH), so the author checks a like or comment on a fresh
@@ -198,6 +202,137 @@ async function expectOnFreshHome(context, postBody, check) {
   } finally {
     await page.close()
   }
+}
+
+// Records what the Connect button's Server Action did (a POST to the profile's own URL): status, response type,
+// whether Next marked it as revalidated, how long it took, and the page's own errors. Status codes, header values
+// and timings only; error text is cut short and never carries member data (the members are disposable).
+function watchConnectAction(page, profilePath) {
+  const actions = []
+  const pageErrors = []
+  const onRequest = (request) => {
+    if (request.method() !== 'POST' || new URL(request.url()).pathname !== profilePath) return
+    actions.push({ request, startedAt: Date.now(), status: 'no-response', ms: null, type: null, revalidated: null })
+  }
+  const onResponse = (response) => {
+    const entry = actions.find((item) => item.request === response.request())
+    if (!entry) return
+    entry.status = String(response.status())
+    entry.ms = Date.now() - entry.startedAt
+    entry.type = (response.headers()['content-type'] ?? '-').split(';')[0]
+    entry.revalidated = response.headers()['x-action-revalidated'] ?? '-'
+  }
+  const onFailed = (request) => {
+    const entry = actions.find((item) => item.request === request)
+    if (entry) entry.status = 'failed(' + (request.failure()?.errorText ?? 'unknown') + ')'
+  }
+  const onPageError = (error) => pageErrors.push(String(error?.message ?? error).slice(0, 160))
+  const onConsole = (message) => { if (message.type() === 'error') pageErrors.push(message.text().slice(0, 160)) }
+  page.on('request', onRequest)
+  page.on('response', onResponse)
+  page.on('requestfailed', onFailed)
+  page.on('pageerror', onPageError)
+  page.on('console', onConsole)
+  const stop = () => {
+    page.off('request', onRequest)
+    page.off('response', onResponse)
+    page.off('requestfailed', onFailed)
+    page.off('pageerror', onPageError)
+    page.off('console', onConsole)
+  }
+  return {
+    stop,
+    async report() {
+      stop()
+      console.log('REALTIME_E2E_CONNECT_DIAG_ACTIONS=' + actions.length)
+      for (const entry of actions) {
+        console.log(`REALTIME_E2E_CONNECT_DIAG_ACTION status=${entry.status} ms=${entry.ms ?? '-'} type=${entry.type ?? '-'} revalidated=${entry.revalidated ?? '-'}`)
+      }
+      console.log('REALTIME_E2E_CONNECT_DIAG_PAGE_ERRORS=' + pageErrors.length)
+      for (const text of pageErrors.slice(0, 5)) console.log('REALTIME_E2E_CONNECT_DIAG_PAGE_ERROR=' + JSON.stringify(text))
+    },
+  }
+}
+
+// Run 46296326633: the recipient's probe socket got feed.post_created, but "N new posts" never showed. Counts only:
+// the page's sockets (how many got the hint), the Server Action POSTs to /home after the hint (the count check), the
+// feed's article count before the post (an empty Recent feed has no "since"), and the tab's visibility.
+// Run 46366630671: the count check ran 2 s after the hint and got a 200, yet no button showed; the count query is
+// right on the real schema (feed-new-posts-count.integration.test.ts). Only two numbers are read from that Server
+// Action: how old its "since" was when the hint arrived (negative: newer than the hint), and its ok/count answer.
+// Nothing else from a request or response is kept or logged.
+function newPostsSinceAgeSeconds(body, hintAt) {
+  const since = /"since":"([0-9T:.+\-Z]{20,35})"/.exec(body ?? '')?.[1]
+  const at = since ? Date.parse(since) : Number.NaN
+  return Number.isFinite(at) ? Math.round((hintAt - at) / 1000) : null
+}
+
+function newPostsCountAnswer(text) {
+  const match = /"ok":(true|false),"count":(\d{1,6})\b/.exec(text ?? '')
+  return match ? { ok: match[1] === 'true', count: Number(match[2]) } : null
+}
+
+function watchNewPostsHint(page) {
+  const sockets = []
+  const actions = []
+  let hintAt = null
+  const onSocket = (socket) => {
+    const entry = { hints: 0, closed: false }
+    sockets.push(entry)
+    socket.on('framereceived', (frame) => {
+      try {
+        if (JSON.parse(String(frame.payload))?.eventType !== 'feed.post_created') return
+        entry.hints += 1
+        hintAt ??= Date.now()
+      } catch {}
+    })
+    socket.on('close', () => { entry.closed = true })
+  }
+  const onRequest = (request) => {
+    if (request.method() !== 'POST' || new URL(request.url()).pathname !== '/home' || hintAt === null) return
+    actions.push({ request, status: 'no-response', ms: Date.now() - hintAt, sinceAgeS: newPostsSinceAgeSeconds(request.postData(), hintAt), answer: null })
+  }
+  const onResponse = (response) => {
+    const entry = actions.find((item) => item.request === response.request())
+    if (!entry) return
+    entry.status = String(response.status())
+    pendingAnswers.push(response.text().then((text) => { entry.answer = newPostsCountAnswer(text) }, () => {}))
+  }
+  const pendingAnswers = []
+  page.on('websocket', onSocket)
+  page.on('request', onRequest)
+  page.on('response', onResponse)
+  const stop = () => {
+    page.off('websocket', onSocket)
+    page.off('request', onRequest)
+    page.off('response', onResponse)
+  }
+  let articlesBefore = null
+  return {
+    stop,
+    async markBeforePost() {
+      articlesBefore = await page.locator('article').count().catch(() => null)
+    },
+    async report() {
+      stop()
+      console.log('REALTIME_E2E_NEWPOSTS_DIAG_FEED_ARTICLES_BEFORE=' + articlesBefore)
+      console.log('REALTIME_E2E_NEWPOSTS_DIAG_VISIBILITY=' + await page.evaluate(() => document.visibilityState).catch(() => 'unknown'))
+      console.log('REALTIME_E2E_NEWPOSTS_DIAG_SOCKETS=' + sockets.length)
+      for (const entry of sockets) console.log(`REALTIME_E2E_NEWPOSTS_DIAG_SOCKET hints=${entry.hints} closed=${entry.closed}`)
+      console.log('REALTIME_E2E_NEWPOSTS_DIAG_ACTIONS_AFTER_HINT=' + actions.length)
+      await Promise.all(pendingAnswers)
+      for (const entry of actions) {
+        console.log(`REALTIME_E2E_NEWPOSTS_DIAG_ACTION status=${entry.status} after_hint_ms=${entry.ms} since_age_s=${entry.sinceAgeS ?? '-'} ok=${entry.answer?.ok ?? '-'} count=${entry.answer?.count ?? '-'}`)
+      }
+      console.log('REALTIME_E2E_NEWPOSTS_DIAG_FEED_ARTICLES_NOW=' + await page.locator('article').count().catch(() => null))
+      console.log('REALTIME_E2E_NEWPOSTS_DIAG_FEED_END_NOW=' + await page.locator('[data-testid="feed-end"]').isVisible().catch(() => null))
+    },
+  }
+}
+
+// Recent's one card for a reposted post: it holds the post's text and the "reposted" label over the original.
+function repostedCard(page, postBody) {
+  return page.locator('article').filter({ hasText: postBody }).filter({ has: page.getByText('reposted', { exact: true }) }).first()
 }
 
 // A card shows its comments in an open thread; desktop cards keep them behind the Comment button.
@@ -222,12 +357,40 @@ async function socialJourney() {
     // first, the reader sees a new post through "N new posts", and the author sees a like or comment on a fresh page.
     await senderPage.goto(`${siteUrl}/people/rt-recipient-${runId}`, { waitUntil: 'domcontentloaded' })
     await openProbeSocket(senderPage, 'social_sender_connection')
+    const recipientProfilePath = `/people/rt-recipient-${runId}`
+    const connectDiagnostics = watchConnectAction(senderPage, recipientProfilePath)
+    const connectAnswered = senderPage.waitForResponse(
+      (response) => response.request().method() === 'POST' && new URL(response.url()).pathname === recipientProfilePath,
+      { timeout: 20_000 },
+    ).catch(() => null)
     await senderPage.getByRole('button', { name: 'Connect', exact: true }).click()
     await expect(senderPage.getByText('Pending', { exact: true })).toBeVisible({ timeout: 20_000 })
     // A pending request can still be withdrawn: Cancel request sits in the profile's More menu. The footer also
     // has a "More" button (a disclosure, not a menu), so pick the one that opens the relationship menu.
-    await senderPage.getByRole('button', { name: 'More', exact: true }).and(senderPage.locator('[aria-haspopup="menu"]')).click()
-    await expect(senderPage.getByRole('menuitem', { name: 'Cancel request' })).toBeEnabled({ timeout: 20_000 })
+    const relationshipMenu = senderPage.getByRole('button', { name: 'More', exact: true }).and(senderPage.locator('[aria-haspopup="menu"]'))
+    const cancelRequest = senderPage.getByRole('menuitem', { name: 'Cancel request' })
+    // Run 46290032798: the menu opened ~0.5 s after Connect showed Cancel request locked (the optimistic Pending waits
+    // for the server's relationship). Then the Connect answer (200, revalidated) re-rendered the profile, the controls
+    // remounted with the real request, and the open menu closed ("5 x disabled", then "not found"). So wait for the
+    // answer first, and reopen the menu if the re-render closed it, as a member would. A lock that never lifts fails.
+    await connectAnswered
+    try {
+      await expect(async () => {
+        if (!(await cancelRequest.isVisible())) await relationshipMenu.click()
+        await expect(cancelRequest).toBeEnabled({ timeout: 2_000 })
+      }).toPass({ timeout: 20_000 })
+    } catch (error) {
+      // Runs 46234922161 and 46281082919: the item stayed disabled. Say why before failing: what the Connect
+      // Server Action answered, and whether a reload (the server's own state) enables Cancel request.
+      await connectDiagnostics.report()
+      await senderPage.keyboard.press('Escape')
+      await senderPage.reload({ waitUntil: 'domcontentloaded' })
+      await relationshipMenu.click()
+      const afterReload = await expect(senderPage.getByRole('menuitem', { name: 'Cancel request' })).toBeEnabled({ timeout: 20_000 }).then(() => true, () => false)
+      console.log('REALTIME_E2E_CONNECT_DIAG_CANCEL_ENABLED_AFTER_RELOAD=' + afterReload)
+      throw error
+    }
+    connectDiagnostics.stop()
     await senderPage.keyboard.press('Escape')
 
     await recipientPage.goto(`${siteUrl}/people/rt-sender-${runId}`, { waitUntil: 'domcontentloaded' })
@@ -245,8 +408,10 @@ async function socialJourney() {
     await closeProbeSocket(recipientPage, 'social_recipient_connection')
 
     await openRecentHome(senderPage)
+    const newPostsDiagnostics = watchNewPostsHint(recipientPage)
     await openRecentHome(recipientPage)
     const recipientTicket = await openProbeSocket(recipientPage, 'social_recipient')
+    await newPostsDiagnostics.markBeforePost()
 
     await senderPage.getByRole('button', { name: 'Start a post' }).click()
     await senderPage.getByLabel('Post to Sea N Shore').fill(socialPostBody)
@@ -260,7 +425,21 @@ async function socialJourney() {
 
     const createdSignal = await waitForSignal(recipientPage, 'social_recipient', 'feed.post_created')
     assertSocialSignalMetadataOnly(createdSignal, 'feed.post_created', 'feed', socialPostBody)
-    await recipientPage.getByRole('button', { name: /^\d+ new posts?$/ }).click({ timeout: 30_000 })
+    try {
+      await recipientPage.getByRole('button', { name: /^\d+ new posts?$/ }).click({ timeout: 30_000 })
+    } catch (error) {
+      // Say why before failing: which of the page's sockets got the hint, whether the count check ran, and whether
+      // the post shows in Recent on a fresh load (the server's own answer).
+      await newPostsDiagnostics.report()
+      const alreadyShown = await recipientPage.locator('article').filter({ hasText: socialPostBody }).count().catch(() => -1)
+      console.log('REALTIME_E2E_NEWPOSTS_DIAG_POST_ALREADY_IN_FEED=' + (alreadyShown > 0))
+      await openRecentHome(recipientPage)
+      const visibleAfterReload = await recipientPage.locator('article').filter({ hasText: socialPostBody }).first()
+        .waitFor({ state: 'visible', timeout: 20_000 }).then(() => true, () => false)
+      console.log('REALTIME_E2E_NEWPOSTS_DIAG_POST_VISIBLE_AFTER_RELOAD=' + visibleAfterReload)
+      throw error
+    }
+    newPostsDiagnostics.stop()
     const recipientPost = recipientPage.locator('article').filter({ hasText: socialPostBody }).first()
     await expect(recipientPost).toBeVisible({ timeout: 30_000 })
     console.log('REALTIME_E2E_FEED_POST_CREATED_VERIFIED=true')
@@ -296,12 +475,12 @@ async function socialJourney() {
     await expect(recipientPage.locator('article').getByRole('status').filter({ hasText: 'Reposted to your feed.' })).toBeVisible({ timeout: 20_000 })
     const repostSignal = await waitForSignal(senderPage, 'social_sender', 'feed.post_reposted')
     assertSocialSignalMetadataOnly(repostSignal, 'feed.post_reposted', 'feed', socialPostBody)
+    // Run 46434034885: Recent collapses reposts of the same content into one card (Round G), the newest: the repost,
+    // which shows "reposted" over the original. So the author sees one card with the post, marked reposted, not two.
     const senderCheck = await senderContext.newPage()
     try {
       await openRecentHome(senderCheck)
-      await senderCheck.waitForFunction((body) => {
-        return Array.from(document.querySelectorAll('article')).filter((article) => article.textContent?.includes(body)).length >= 2
-      }, socialPostBody, { timeout: 30_000 })
+      await expect(repostedCard(senderCheck, socialPostBody)).toBeVisible({ timeout: 30_000 })
     } finally {
       await senderCheck.close()
     }
@@ -310,10 +489,13 @@ async function socialJourney() {
     await closeProbeSocket(senderPage, 'social_sender')
     await closeProbeSocket(recipientPage, 'social_recipient')
 
+    // A fresh Recent shows the repost (the collapsed card); the comment lives on the original, behind "View original post".
     await openRecentHome(recipientPage)
-    await expect(recipientPage.getByText(socialPostBody, { exact: true }).first()).toBeVisible({ timeout: 20_000 })
-    await expectCommentOnCard(recipientPage.locator('article').filter({ hasText: socialPostBody }).filter({ hasNotText: 'reposted' }).first(), socialCommentBody)
-    await expect(recipientPage.getByText('reposted', { exact: true }).first()).toBeVisible({ timeout: 20_000 })
+    const collapsed = repostedCard(recipientPage, socialPostBody)
+    await expect(collapsed).toBeVisible({ timeout: 20_000 })
+    await collapsed.getByRole('link', { name: 'View original post' }).click()
+    await expect(recipientPage).toHaveURL(/\/posts\/[0-9a-f-]{36}$/, { timeout: 20_000 })
+    await expectCommentOnCard(recipientPage.locator('article').filter({ hasText: socialPostBody }).first(), socialCommentBody)
     console.log('REALTIME_E2E_SOCIAL_RECONNECT_CONVERGENCE_VERIFIED=true')
     console.log('REALTIME_E2E_SOCIAL_BROWSER_VERIFIED=true')
   } finally {

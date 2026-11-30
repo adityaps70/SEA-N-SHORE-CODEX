@@ -378,3 +378,121 @@ test('realtime social journey follows the audience-scoped feed hints', () => {
     assert.match(social, new RegExp(`assertSocialSignalMetadataOnly\\([^)]*'${signal.replace('.', '\\.')}'`))
   }
 })
+
+// Runs 46234922161 and 46281082919 (seanshore.net): Cancel request stayed disabled after Connect. The proof still
+// fails in that case, but first reports what the Connect Server Action answered and whether a reload enables it.
+test('realtime connect step diagnoses a locked Cancel request and still fails', () => {
+  const browser = readFileSync(browserPath, 'utf8')
+  const social = browser.slice(browser.indexOf('async function socialJourney()'), browser.indexOf('async function realtimeJourney()'))
+  assert.match(social, /const recipientProfilePath = `\/people\/rt-recipient-\$\{runId\}`/)
+  assert.match(social, /const connectDiagnostics = watchConnectAction\(senderPage, recipientProfilePath\)/)
+  const diag = social.slice(social.indexOf('} catch (error) {'), social.indexOf('connectDiagnostics.stop()'))
+  assert.match(diag, /await connectDiagnostics\.report\(\)/)
+  assert.match(diag, /REALTIME_E2E_CONNECT_DIAG_CANCEL_ENABLED_AFTER_RELOAD=/)
+  assert.match(diag, /\n      throw error\n/)
+  const helper = browser.slice(browser.indexOf('function watchConnectAction('), browser.indexOf('// Run 46296326633'))
+  assert.match(helper, /x-action-revalidated/)
+  assert.match(helper, /\.slice\(0, 160\)/)
+  assert.doesNotMatch(helper, /request\.postData|response\.text\(\)|response\.body\(\)/)
+})
+
+// Run 46290032798: the Connect answer (200, revalidated) re-rendered the profile and remounted its controls, which
+// closed the More menu the proof had opened ~0.5 s after Connect. The proof waits for that answer, then reopens the
+// menu if it closed, and still needs Cancel request enabled within 20 s.
+test('realtime connect step waits for the Connect answer before checking Cancel request', () => {
+  const browser = readFileSync(browserPath, 'utf8')
+  const social = browser.slice(browser.indexOf('async function socialJourney()'), browser.indexOf('async function realtimeJourney()'))
+  const waitIndex = social.indexOf('const connectAnswered = senderPage.waitForResponse(')
+  const clickIndex = social.indexOf("getByRole('button', { name: 'Connect', exact: true }).click()")
+  const awaitIndex = social.indexOf('await connectAnswered')
+  const checkIndex = social.indexOf('await expect(cancelRequest).toBeEnabled({ timeout: 2_000 })')
+  assert.ok(waitIndex > 0 && clickIndex > waitIndex, 'listen for the answer before clicking Connect')
+  assert.ok(awaitIndex > clickIndex && checkIndex > awaitIndex, 'check Cancel request only after the answer')
+  assert.match(social, /response\.request\(\)\.method\(\) === 'POST' && new URL\(response\.url\(\)\)\.pathname === recipientProfilePath/)
+  assert.match(social, /if \(!\(await cancelRequest\.isVisible\(\)\)\) await relationshipMenu\.click\(\)/)
+  assert.match(social, /\}\)\.toPass\(\{ timeout: 20_000 \}\)/)
+})
+
+// Run 46296326633 (seanshore.net): the recipient's probe socket got feed.post_created, but "N new posts" never
+// showed. The proof still fails then, but first reports counts only: which page sockets got the hint, the count
+// checks after it, the feed's articles before the post, the tab's visibility, and the post after a fresh load.
+test('realtime new-posts step diagnoses a missing "N new posts" and still fails', () => {
+  const browser = readFileSync(browserPath, 'utf8')
+  const social = browser.slice(browser.indexOf('async function socialJourney()'), browser.indexOf('async function realtimeJourney()'))
+  const watchIndex = social.indexOf('const newPostsDiagnostics = watchNewPostsHint(recipientPage)')
+  const homeIndex = social.indexOf('await openRecentHome(recipientPage)', watchIndex)
+  const markIndex = social.indexOf('await newPostsDiagnostics.markBeforePost()')
+  const postIndex = social.indexOf("getByRole('button', { name: 'Post Update', exact: true })")
+  assert.ok(watchIndex > 0 && homeIndex > watchIndex, "watch the recipient's sockets before its home page opens")
+  assert.ok(markIndex > homeIndex && postIndex > markIndex, 'count the feed before the post')
+  const clickIndex = social.indexOf("getByRole('button', { name: /^\\d+ new posts?$/ }).click({ timeout: 30_000 })")
+  const diag = social.slice(clickIndex, social.indexOf('newPostsDiagnostics.stop()'))
+  assert.match(diag, /await newPostsDiagnostics\.report\(\)/)
+  assert.match(diag, /REALTIME_E2E_NEWPOSTS_DIAG_POST_VISIBLE_AFTER_RELOAD=/)
+  assert.match(diag, /\n      throw error\n/)
+  const helper = browser.slice(browser.indexOf('function watchNewPostsHint('), browser.indexOf('// A card shows its comments'))
+  for (const marker of ['FEED_ARTICLES_BEFORE', 'VISIBILITY', 'SOCKETS', 'SOCKET hints=', 'ACTIONS_AFTER_HINT', 'ACTION status=']) {
+    assert.match(helper, new RegExp(`REALTIME_E2E_NEWPOSTS_DIAG_${marker}`))
+  }
+  // Counts and statuses only: never a frame, a request or a response body. Run 46366630671 added two numbers read
+  // from the count action (its "since" age and its ok/count answer), only through the two parsers pinned below.
+  assert.doesNotMatch(helper, /console\.log\([^)]*(frame\.payload|request\.postData|response\.text|response\.body|\.answer\b[^?])/)
+  assert.doesNotMatch(helper, /response\.body\(\)/)
+  assert.equal((helper.match(/request\.postData\(\)/g) ?? []).length, 1)
+  assert.match(helper, /newPostsSinceAgeSeconds\(request\.postData\(\), hintAt\)/)
+  assert.equal((helper.match(/response\.text\(\)/g) ?? []).length, 1)
+  assert.match(helper, /response\.text\(\)\.then\(\(text\) => \{ entry\.answer = newPostsCountAnswer\(text\) \}/)
+})
+
+test('the count diagnostics keep only numbers from the count action', async () => {
+  const browser = readFileSync(browserPath, 'utf8')
+  const parsers = browser.slice(browser.indexOf('function newPostsSinceAgeSeconds('), browser.indexOf('function watchNewPostsHint('))
+  const load = new Function(`${parsers}; return { newPostsSinceAgeSeconds, newPostsCountAnswer }`)
+  const { newPostsSinceAgeSeconds, newPostsCountAnswer } = load()
+  const hintAt = Date.parse('2026-11-30T06:00:10.000Z')
+  assert.equal(newPostsSinceAgeSeconds('[{"since":"2026-11-30T06:00:00.000Z"}]', hintAt), 10)
+  assert.equal(newPostsSinceAgeSeconds('[{"since":"2026-11-30T06:05:10.000Z"}]', hintAt), -300)
+  assert.equal(newPostsSinceAgeSeconds('[{"note":"Placeholder text"}]', hintAt), null)
+  assert.equal(newPostsSinceAgeSeconds(null, hintAt), null)
+  assert.deepEqual(newPostsCountAnswer('0:{"a":"$@1"}\n1:{"ok":true,"count":0}'), { ok: true, count: 0 })
+  assert.deepEqual(newPostsCountAnswer('1:{"ok":false,"count":0}'), { ok: false, count: 0 })
+  assert.equal(newPostsCountAnswer('1:{"ok":true,"page":{"posts":[]}}'), null)
+  for (const result of [newPostsSinceAgeSeconds('[{"since":"2026-11-30T06:00:00.000Z"}]', hintAt), newPostsCountAnswer('1:{"ok":true,"count":3}')]) {
+    assert.doesNotMatch(JSON.stringify(result), /[A-Za-z]{6,}/)
+  }
+})
+
+// Run 46360032086 (seanshore.net): both of the recipient's sockets got the hint and the page asked for the count 2 s
+// later (200), but its Recent feed had 0 posts on screen before the sender posted. A list that loads after the post
+// already holds it, so "N new posts" stays at 0. openRecentHome now waits until Recent has loaded.
+test('openRecentHome waits until Recent has loaded before the proof goes on', () => {
+  const browser = readFileSync(browserPath, 'utf8')
+  const helper = browser.slice(browser.indexOf('async function openRecentHome('), browser.indexOf('async function expectOnFreshHome('))
+  const checked = helper.indexOf("toHaveAttribute('aria-checked', 'true'")
+  const loaded = helper.indexOf(`page.locator('article, [data-testid="feed-end"]').first()).toBeVisible({ timeout: 30_000 })`)
+  assert.ok(checked > 0 && loaded > checked, 'wait for a post or the end of Recent after Recent is chosen')
+  const social = browser.slice(browser.indexOf('async function socialJourney()'), browser.indexOf('async function realtimeJourney()'))
+  assert.ok(social.indexOf('await newPostsDiagnostics.markBeforePost()') < social.indexOf("getByRole('button', { name: 'Post Update', exact: true })"))
+  assert.match(social, /REALTIME_E2E_NEWPOSTS_DIAG_POST_ALREADY_IN_FEED=/)
+  // The app still renders the marker the helper waits for.
+  assert.match(readFileSync('src/features/feed/components/home-feed.tsx', 'utf8'), /data-testid="feed-end"/)
+})
+
+// Run 46434034885 (seanshore.net): "N new posts", likes and comments passed; the repost check waited for two cards with
+// the post, but Recent collapses reposts of the same content into one (Round G, getRecentFeedPage). The proof checks the
+// one card marked "reposted", and reads the comment on the original through "View original post".
+test('the repost and convergence checks expect Recent\'s one collapsed card', () => {
+  const browser = readFileSync(browserPath, 'utf8')
+  const social = browser.slice(browser.indexOf('async function socialJourney()'), browser.indexOf('async function realtimeJourney()'))
+  assert.doesNotMatch(social, /length >= 2/)
+  assert.doesNotMatch(social, /hasNotText: 'reposted'/)
+  assert.match(social, /await expect\(repostedCard\(senderCheck, socialPostBody\)\)\.toBeVisible/)
+  assert.match(social, /collapsed\.getByRole\('link', \{ name: 'View original post' \}\)\.click\(\)/)
+  assert.match(browser, /filter\(\{ has: page\.getByText\('reposted', \{ exact: true \}\) \}\)/)
+  // The app still collapses Recent's reposts and still links the original from the repost card.
+  assert.match(readFileSync('src/features/feed/queries.ts', 'utf8'), /const contentId = row\.repost_of_post_id \?\? row\.id/)
+  const card = readFileSync('src/features/feed/components/post-card.tsx', 'utf8')
+  assert.match(card, /View original post/)
+  assert.match(card, /'reposted with thoughts' : 'reposted'/)
+})
+

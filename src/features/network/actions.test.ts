@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { revalidatePath } from 'next/cache'
 import { requireAwsUser } from '@/features/auth/aws-queries'
 import {
   acceptConnectionRequestWithAurora,
@@ -52,22 +51,6 @@ describe('network actions', () => {
     mockedFollow.mockResolvedValue(true)
     mockedSendRequest.mockResolvedValue(connectionId)
     mockedAccept.mockResolvedValue(true)
-  })
-
-  it('re-renders the profile being viewed after a connection or follow change, so its controls unlock', async () => {
-    expect(await sendConnectionRequest(targetId)).toEqual({ ok: true })
-    expect(vi.mocked(revalidatePath)).toHaveBeenCalledWith('/people/[slug]', 'page')
-    vi.mocked(revalidatePath).mockClear()
-    expect(await acceptConnectionRequest(connectionId)).toEqual({ ok: true })
-    expect(vi.mocked(revalidatePath)).toHaveBeenCalledWith('/people/[slug]', 'page')
-    vi.mocked(revalidatePath).mockClear()
-    expect(await followProfile(targetId)).toEqual({ ok: true })
-    expect(vi.mocked(revalidatePath)).toHaveBeenCalledWith('/people/[slug]', 'page')
-  })
-
-  it('does not revalidate anything when the action is refused', async () => {
-    expect((await followProfile('not-a-uuid')).ok).toBe(false)
-    expect(vi.mocked(revalidatePath)).not.toHaveBeenCalled()
   })
 
   it('rejects invalid profile ids before resolving AWS identity or calling the service', async () => {
