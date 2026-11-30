@@ -477,3 +477,22 @@ test('openRecentHome waits until Recent has loaded before the proof goes on', ()
   // The app still renders the marker the helper waits for.
   assert.match(readFileSync('src/features/feed/components/home-feed.tsx', 'utf8'), /data-testid="feed-end"/)
 })
+
+// Run 46434034885 (seanshore.net): "N new posts", likes and comments passed; the repost check waited for two cards with
+// the post, but Recent collapses reposts of the same content into one (Round G, getRecentFeedPage). The proof checks the
+// one card marked "reposted", and reads the comment on the original through "View original post".
+test('the repost and convergence checks expect Recent\'s one collapsed card', () => {
+  const browser = readFileSync(browserPath, 'utf8')
+  const social = browser.slice(browser.indexOf('async function socialJourney()'), browser.indexOf('async function realtimeJourney()'))
+  assert.doesNotMatch(social, /length >= 2/)
+  assert.doesNotMatch(social, /hasNotText: 'reposted'/)
+  assert.match(social, /await expect\(repostedCard\(senderCheck, socialPostBody\)\)\.toBeVisible/)
+  assert.match(social, /collapsed\.getByRole\('link', \{ name: 'View original post' \}\)\.click\(\)/)
+  assert.match(browser, /filter\(\{ has: page\.getByText\('reposted', \{ exact: true \}\) \}\)/)
+  // The app still collapses Recent's reposts and still links the original from the repost card.
+  assert.match(readFileSync('src/features/feed/queries.ts', 'utf8'), /const contentId = row\.repost_of_post_id \?\? row\.id/)
+  const card = readFileSync('src/features/feed/components/post-card.tsx', 'utf8')
+  assert.match(card, /View original post/)
+  assert.match(card, /'reposted with thoughts' : 'reposted'/)
+})
+

@@ -330,6 +330,11 @@ function watchNewPostsHint(page) {
   }
 }
 
+// Recent's one card for a reposted post: it holds the post's text and the "reposted" label over the original.
+function repostedCard(page, postBody) {
+  return page.locator('article').filter({ hasText: postBody }).filter({ has: page.getByText('reposted', { exact: true }) }).first()
+}
+
 // A card shows its comments in an open thread; desktop cards keep them behind the Comment button.
 async function expectCommentOnCard(card, commentBody) {
   const comment = card.getByText(commentBody, { exact: true }).first()
@@ -470,12 +475,12 @@ async function socialJourney() {
     await expect(recipientPage.locator('article').getByRole('status').filter({ hasText: 'Reposted to your feed.' })).toBeVisible({ timeout: 20_000 })
     const repostSignal = await waitForSignal(senderPage, 'social_sender', 'feed.post_reposted')
     assertSocialSignalMetadataOnly(repostSignal, 'feed.post_reposted', 'feed', socialPostBody)
+    // Run 46434034885: Recent collapses reposts of the same content into one card (Round G), the newest: the repost,
+    // which shows "reposted" over the original. So the author sees one card with the post, marked reposted, not two.
     const senderCheck = await senderContext.newPage()
     try {
       await openRecentHome(senderCheck)
-      await senderCheck.waitForFunction((body) => {
-        return Array.from(document.querySelectorAll('article')).filter((article) => article.textContent?.includes(body)).length >= 2
-      }, socialPostBody, { timeout: 30_000 })
+      await expect(repostedCard(senderCheck, socialPostBody)).toBeVisible({ timeout: 30_000 })
     } finally {
       await senderCheck.close()
     }
@@ -484,10 +489,13 @@ async function socialJourney() {
     await closeProbeSocket(senderPage, 'social_sender')
     await closeProbeSocket(recipientPage, 'social_recipient')
 
+    // A fresh Recent shows the repost (the collapsed card); the comment lives on the original, behind "View original post".
     await openRecentHome(recipientPage)
-    await expect(recipientPage.getByText(socialPostBody, { exact: true }).first()).toBeVisible({ timeout: 20_000 })
-    await expectCommentOnCard(recipientPage.locator('article').filter({ hasText: socialPostBody }).filter({ hasNotText: 'reposted' }).first(), socialCommentBody)
-    await expect(recipientPage.getByText('reposted', { exact: true }).first()).toBeVisible({ timeout: 20_000 })
+    const collapsed = repostedCard(recipientPage, socialPostBody)
+    await expect(collapsed).toBeVisible({ timeout: 20_000 })
+    await collapsed.getByRole('link', { name: 'View original post' }).click()
+    await expect(recipientPage).toHaveURL(/\/posts\/[0-9a-f-]{36}$/, { timeout: 20_000 })
+    await expectCommentOnCard(recipientPage.locator('article').filter({ hasText: socialPostBody }).first(), socialCommentBody)
     console.log('REALTIME_E2E_SOCIAL_RECONNECT_CONVERGENCE_VERIFIED=true')
     console.log('REALTIME_E2E_SOCIAL_BROWSER_VERIFIED=true')
   } finally {
