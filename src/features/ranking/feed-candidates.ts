@@ -505,7 +505,9 @@ export function createFeedCandidateRepository(input: { query?: Query } = {}) {
 
   /**
    * "N new posts": how many unseen posts from the viewer's network arrived after `since`. One cheap
-   * count with the same visibility, mute and seen rules; it never builds a page.
+   * count with the same visibility, mute and seen rules; it never builds a page. `since` comes from the browser at
+   * millisecond precision while created_at keeps microseconds, so "after" means from the next millisecond on: the
+   * newest post the member already has never counts itself.
    */
   async function countNewPosts(viewerId: string, since: Date): Promise<number> {
     const rows = await queryRows(
@@ -513,7 +515,7 @@ export function createFeedCandidateRepository(input: { query?: Query } = {}) {
        select count(*)::int as total
        from public.posts p
        join public.profiles author on author.id = p.author_id
-       where p.created_at > $2 and p.author_id <> $1
+       where p.created_at >= $2::timestamptz + interval '1 millisecond' and p.author_id <> $1
          and (
            p.author_id in (select id from viewer_connections)
            or p.author_id in (select id from viewer_followed)

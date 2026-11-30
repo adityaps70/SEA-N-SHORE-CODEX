@@ -69,4 +69,22 @@ describe('"N new posts" count', () => {
     await post(author)
     expect(await repository().countNewPosts(viewer, since)).toBe(1)
   })
+
+  it("never counts the newest post the member already has, though the page's time keeps only milliseconds", async () => {
+    const viewer = await member()
+    const author = await member()
+    await connect(viewer, author)
+    const shown = await db.query(
+      `insert into public.posts (author_id, category, body, post_type, created_at) values ($1, 'technical_discussion', 'Placeholder text', 'standard', '2026-11-30 06:00:00.123456+00') returning id`,
+      [author],
+    )
+    expect(shown).toHaveLength(1)
+    const since = new Date('2026-11-30T06:00:00.123Z')
+    expect(await repository().countNewPosts(viewer, since)).toBe(0)
+    await db.query(
+      `insert into public.posts (author_id, category, body, post_type, created_at) values ($1, 'technical_discussion', 'Placeholder text', 'standard', '2026-11-30 06:00:00.124001+00')`,
+      [author],
+    )
+    expect(await repository().countNewPosts(viewer, since)).toBe(1)
+  })
 })
