@@ -7,7 +7,9 @@ import { checkPlanCheckoutAction, startPlanCheckoutAction } from '../actions'
 import {
   BILLING_NOT_CONFIGURED_MESSAGE,
   BILLING_NOT_CONFIGURED_TITLE,
+  authorizationNotice,
   type CheckPlanCheckoutResult,
+  type FirstChargeNotice,
   type PlanCheckoutTarget,
 } from '../checkout-messages'
 import { BILLING_INTERVALS, INTERVAL_LABELS, intervalSaving, type BillingInterval } from '../plans'
@@ -50,7 +52,8 @@ export type PlanCheckoutProps = {
   pollIntervalMs?: number
 }
 
-type Phase = 'choose' | 'starting' | 'contact' | 'opening' | 'approving' | 'done'
+/** confirm: the first charge is scheduled for later, so the ₹1 check is explained before Cashfree opens. */
+type Phase = 'choose' | 'starting' | 'contact' | 'confirm' | 'opening' | 'approving' | 'done'
 
 const POLL_MS = 5_000
 const POLL_LIMIT = 120
@@ -76,7 +79,7 @@ export function PlanCheckout(props: PlanCheckoutProps) {
   const [needs, setNeeds] = useState<{ phone: boolean; email: boolean }>({ phone: false, email: false })
   const [phone, setPhone] = useState('')
   const [email, setEmail] = useState('')
-  const [checkout, setCheckout] = useState<{ id: string; session: string; mode: 'sandbox' | 'production' } | null>(null)
+  const [checkout, setCheckout] = useState<{ id: string; session: string; mode: 'sandbox' | 'production'; firstCharge: FirstChargeNotice | null } | null>(null)
   const [status, setStatus] = useState<CheckPlanCheckoutResult | null>(null)
   const [checking, setChecking] = useState(false)
   const [windowProblem, setWindowProblem] = useState<string | null>(null)
@@ -194,8 +197,14 @@ export function PlanCheckout(props: PlanCheckoutProps) {
       setError(result.error)
       return
     }
-    const next = { id: result.checkoutId, session: result.subscriptionSessionId, mode: result.mode }
+    const next = { id: result.checkoutId, session: result.subscriptionSessionId, mode: result.mode, firstCharge: result.firstCharge ?? null }
     setCheckout(next)
+    // Owner (30 Nov): with a scheduled first charge Cashfree shows ₹1. Say so first; the member then opens Cashfree
+    // with their own click (which also keeps the new tab from being blocked as a pop-up).
+    if (next.firstCharge) {
+      setPhase('confirm')
+      return
+    }
     await open('_blank', next)
   }
 
@@ -241,6 +250,26 @@ export function PlanCheckout(props: PlanCheckoutProps) {
     )
   }
 
+  if (phase === 'confirm' && checkout?.firstCharge) {
+    return (
+      <div className="space-y-3 rounded-2xl border border-ocean-200 bg-ocean-50/60 p-4" role="status">
+        <div className="flex items-start gap-3">
+          <Info aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-ocean-700" />
+          <p className="min-w-0 text-sm leading-6 text-navy-900" data-testid="authorization-notice">{authorizationNotice(checkout.firstCharge)}</p>
+        </div>
+        <div className="flex flex-col gap-2">
+          <button type="button" onClick={() => { void open('_blank') }} className={primaryButton}>
+            <Lock aria-hidden="true" className="size-4" />
+            Continue to Cashfree
+          </button>
+          <button type="button" onClick={() => { setCheckout(null); setPhase('choose') }} className={`${secondaryButton} w-full`}>
+            Back
+          </button>
+        </div>
+      </div>
+    )
+  }
+
   if (phase === 'approving' || (phase === 'opening' && checkout)) {
     return (
       <div className="space-y-3 rounded-2xl border border-ocean-200 bg-ocean-50/60 p-4" aria-live="polite">
@@ -249,6 +278,7 @@ export function PlanCheckout(props: PlanCheckoutProps) {
           <div className="min-w-0">
             <p className="text-sm font-bold text-navy-950">{status?.title ?? 'Opening Cashfree…'}</p>
             <p className="mt-1 text-sm leading-6 text-navy-800">{status?.message ?? 'Approve the auto-pay mandate in the Cashfree window.'}</p>
+            {checkout?.firstCharge ? <p className="mt-1 text-sm leading-6 text-navy-800">{authorizationNotice(checkout.firstCharge)}</p> : null}
           </div>
         </div>
         {windowProblem ? <p className="text-sm font-medium text-rose-700">{windowProblem}</p> : null}
@@ -395,7 +425,7 @@ export function PlanCheckout(props: PlanCheckoutProps) {
           </button>
           <p className="text-xs leading-5 text-muted">
             {props.startsOn
-              ? `Nothing is charged today. Your ${INTERVAL_LABELS[interval].adjective.toLowerCase()} plan starts on ${props.startsOn}, when your current period ends, and renews automatically.`
+              ? `Your ${INTERVAL_LABELS[interval].adjective.toLowerCase()} plan starts on ${props.startsOn}, when your current period ends, and renews automatically. Nothing is charged before then except a refundable ₹1 check that Cashfree uses to set up auto-pay.`
               : `You approve a secure auto-pay mandate with UPI AutoPay, a card or your bank account through our payment partner, Cashfree.${amount !== null ? ` ${formatMoney(amount, 'INR')} is charged every ${INTERVAL_LABELS[interval].noun} until you cancel.` : ''} Cancel auto-renew any time; your plan stays active until the end of the period you paid for.`}
           </p>
           {amount !== null && amount > 1500000 ? (

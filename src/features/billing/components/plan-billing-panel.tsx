@@ -1,10 +1,10 @@
 import { AlertTriangle, CheckCircle2, Clock3, Crown, Building2, ReceiptText, XCircle } from 'lucide-react'
 import type { BillingHistoryRow, PlanBillingView } from '../billing-view'
-import type { CheckPlanCheckoutResult, PlanCheckoutTarget } from '../checkout-messages'
+import { authorizationNotice, type CheckPlanCheckoutResult, type PlanCheckoutTarget } from '../checkout-messages'
 import { BILLING_INTERVALS } from '../plans'
 import { CancelAutoRenewButton } from './cancel-auto-renew'
 import type { PlanPriceSummary } from './plan-cards'
-import { CheckoutStatusButton, PlanChangeButton } from './plan-change'
+import { CheckoutStatusButton, PlanChangeButton, UnfinishedCheckoutActions } from './plan-change'
 import { PlanCheckout } from './plan-checkout'
 import { TrialStartButton } from './trial-start-button'
 import { formatMoney } from '@/features/payments/currency'
@@ -137,9 +137,16 @@ export function PlanBillingPanel({ view, target, eyebrow, description, highlight
               ? `No money was taken for ${pending.priceLabel}. Try again below, or use a different UPI app, card or bank account.`
               : pending.status === 'pending_approval'
                 ? `${pending.priceLabel}. Bank account mandates can take up to 2 working days. ${view.planLabel} switches on${pending.startsAt ? ` from ${pending.startsAt}` : ''} as soon as it is approved.`
-                : `${pending.priceLabel}. If you approved it in the Cashfree window, check the status. Otherwise start again below.`}
+                : `${pending.priceLabel}. If you approved it in the Cashfree window, check the status. If not, reopen the Cashfree window or start again.`}
           </p>
-          {pending.status !== 'failed' ? <div className="mt-3"><CheckoutStatusButton checkoutId={pending.checkoutId} /></div> : null}
+          {pending.status !== 'failed' && pending.firstCharge ? (
+            <p className="mt-1 text-sm leading-6 text-navy-800" data-testid="pending-authorization-notice">{authorizationNotice(pending.firstCharge)}</p>
+          ) : null}
+          {pending.status === 'created'
+            ? <div className="mt-3"><UnfinishedCheckoutActions checkoutId={pending.checkoutId} /></div>
+            : pending.status === 'pending_approval'
+              ? <div className="mt-3"><CheckoutStatusButton checkoutId={pending.checkoutId} /></div>
+              : null}
         </div>
       ) : null}
 
@@ -149,7 +156,7 @@ export function PlanBillingPanel({ view, target, eyebrow, description, highlight
             <PlanChangeButton
               {...common}
               label="Turn auto-renew back on"
-              intro={`Approve a new auto-pay mandate. Nothing is charged before ${actions.chooseStartsOn ?? 'your current period ends'}; after that your plan renews automatically.`}
+              intro={`Approve a new auto-pay mandate. Nothing is charged before ${actions.chooseStartsOn ?? 'your current period ends'} except a refundable ₹1 check to set up auto-pay; after that your plan renews automatically.`}
               startsOn={actions.chooseStartsOn}
               defaultInterval={current?.interval ?? 'month'}
             />
@@ -196,7 +203,7 @@ export function PlanBillingPanel({ view, target, eyebrow, description, highlight
             {view.state === 'manual' ? 'Set up auto-renew' : trialing ? 'Choose a plan' : view.trial.canStart && !blockedMessage ? 'Or choose a paid plan now' : `Get ${view.planLabel}`}
           </h3>
           {trialing ? (
-            <p className="mt-1 text-sm leading-6 text-muted">Approve auto-pay now and keep {view.planLabel} without a break. The first payment is scheduled for {view.trial.endsOn ?? 'the day the trial ends'}; nothing is taken before then.</p>
+            <p className="mt-1 text-sm leading-6 text-muted">Approve auto-pay now and keep {view.planLabel} without a break. The first payment is scheduled for {view.trial.endsOn ?? 'the day the trial ends'}; nothing is taken before then except a refundable ₹1 check to set up auto-pay.</p>
           ) : null}
           <div className="mt-3">
             <PlanCheckout {...common} defaultInterval="year" startsOn={view.state === 'manual' || trialing ? actions.chooseStartsOn : null} />

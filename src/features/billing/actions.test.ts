@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   startCheckout: vi.fn(),
   refreshCheckout: vi.fn(),
   cancelAutoRenew: vi.fn(),
+  restartCheckout: vi.fn(),
   getCheckout: vi.fn(),
   revalidatePath: vi.fn(),
 }))
@@ -23,11 +24,12 @@ vi.mock('./subscription-service', async (importOriginal) => {
       startCheckout: mocks.startCheckout,
       refreshCheckout: mocks.refreshCheckout,
       cancelAutoRenew: mocks.cancelAutoRenew,
+      restartCheckout: mocks.restartCheckout,
     },
   }
 })
 
-import { cancelAutoRenewAction, checkPlanCheckoutAction, startPlanCheckoutAction } from './actions'
+import { cancelAutoRenewAction, checkPlanCheckoutAction, reopenPlanCheckoutAction, restartPlanCheckoutAction, startPlanCheckoutAction } from './actions'
 import { AlreadySubscribedError, BillingGatewayError, BillingNotConfiguredError, ContactDetailsRequiredError, NothingToCancelError } from './subscription-service'
 
 const companyId = '55555555-5555-4555-8555-555555555555'
@@ -58,9 +60,15 @@ beforeEach(() => {
 describe('starting a plan checkout', () => {
   it('starts Creator Pro for the signed-in member only', async () => {
     mocks.startCheckout.mockResolvedValue({ checkoutId, subscriptionSessionId: 'sub_session_1', mode: 'sandbox', amountMinor: 10000, interval: 'month', startsAt: null })
-    await expect(startPlanCheckoutAction({ target: { kind: 'personal' }, interval: 'month' })).resolves.toEqual({ ok: true, checkoutId, subscriptionSessionId: 'sub_session_1', mode: 'sandbox' })
+    await expect(startPlanCheckoutAction({ target: { kind: 'personal' }, interval: 'month' })).resolves.toEqual({ ok: true, checkoutId, subscriptionSessionId: 'sub_session_1', mode: 'sandbox', firstCharge: null })
     expect(mocks.startCheckout).toHaveBeenCalledWith(expect.objectContaining({ subject: { kind: 'profile', profileId: mocks.user.id }, interval: 'month' }))
     expect(mocks.revalidatePath).toHaveBeenCalledWith('/settings/billing')
+  })
+
+  it('returns the scheduled first charge (amount and date) when Cashfree will take the ₹1 check (owner 30 Nov)', async () => {
+    mocks.startCheckout.mockResolvedValue({ checkoutId, subscriptionSessionId: 's', mode: 'sandbox', amountMinor: 99900, interval: 'year', startsAt: '2027-01-31T18:30:00.000Z' })
+    await expect(startPlanCheckoutAction({ target: { kind: 'personal' }, interval: 'year' }))
+      .resolves.toMatchObject({ ok: true, firstCharge: { amountLabel: '₹999', on: '1 Feb 2027' } })
   })
 
   it('lets only an owner or administrator buy Organization Pro, and only for a verified organization', async () => {
@@ -158,5 +166,42 @@ describe('cancelling auto-renew', () => {
     await expect(cancelAutoRenewAction({ target: { kind: 'personal' } })).resolves.toMatchObject({ ok: false, error: expect.stringContaining('already off') })
     mocks.cancelAutoRenew.mockRejectedValueOnce(new BillingGatewayError(null))
     await expect(cancelAutoRenewAction({ target: { kind: 'personal' } })).resolves.toMatchObject({ ok: false, error: expect.stringContaining('auto-renew is still on') })
+  })
+})
+
+describe('an unfinished auto-pay setup (owner 30 Nov)', () => {
+  it('"Start again" cancels only the member’s own setup and explains what happened', async () => {
+    mocks.getCheckout.mockResolvedValue(checkoutRecord())
+    mocks.restartCheckout.mockResolvedValue({ outcome: 'cancelled', checkout: checkoutRecord({ status: 'cancelled' }) })
+    await expect(restartPlanCheckoutAction(checkoutId)).resolves.toMatchObject({ ok: true, state: 'restarted', title: 'The unfinished setup was cancelled' })
+    expect(mocks.restartCheckout).toHaveBeenCalledWith({ checkoutId, actorProfileId: mocks.user.id })
+    expect(mocks.revalidatePath).toHaveBeenCalledWith('/settings/billing')
+
+    mocks.restartCheckout.mockResolvedValue({ outcome: 'active', checkout: checkoutRecord({ status: 'active' }) })
+    await expect(restartPlanCheckoutAction(checkoutId)).resolves.toMatchObject({ ok: true, state: 'active' })
+
+    mocks.restartCheckout.mockClear()
+    mocks.getCheckout.mockResolvedValue(checkoutRecord({ subject: { kind: 'profile', profileId: '99999999-9999-4999-8999-999999999999' } }))
+    await expect(restartPlanCheckoutAction(checkoutId)).resolves.toMatchObject({ ok: false })
+    await expect(restartPlanCheckoutAction('not-a-uuid')).resolves.toMatchObject({ ok: false })
+    expect(mocks.restartCheckout).not.toHaveBeenCalled()
+  })
+
+  it('"Start again" changes nothing when Cashfree does not confirm the cancellation', async () => {
+    mocks.getCheckout.mockResolvedValue(checkoutRecord())
+    mocks.restartCheckout.mockRejectedValue(new BillingGatewayError(null))
+    const result = await restartPlanCheckoutAction(checkoutId)
+    expect(!result.ok && result.error).toContain('nothing was changed')
+  })
+
+  it('"Reopen Cashfree window" returns the saved session of the member’s own unfinished setup only', async () => {
+    mocks.getCheckout.mockResolvedValue(checkoutRecord({ sessionId: 'sub_session_9', environment: 'sandbox', startsAt: '2027-01-31T18:30:00.000Z', amountMinor: 9900 }))
+    await expect(reopenPlanCheckoutAction(checkoutId)).resolves.toEqual({
+      ok: true, checkoutId, subscriptionSessionId: 'sub_session_9', mode: 'sandbox', firstCharge: { amountLabel: '₹99', on: '1 Feb 2027' },
+    })
+    mocks.getCheckout.mockResolvedValue(checkoutRecord({ sessionId: 'sub_session_9', environment: 'sandbox', status: 'cancelled' }))
+    await expect(reopenPlanCheckoutAction(checkoutId)).resolves.toMatchObject({ ok: false })
+    mocks.getCheckout.mockResolvedValue(checkoutRecord({ sessionId: 'sub_session_9', environment: 'sandbox', subject: { kind: 'profile', profileId: '99999999-9999-4999-8999-999999999999' } }))
+    await expect(reopenPlanCheckoutAction(checkoutId)).resolves.toMatchObject({ ok: false })
   })
 })

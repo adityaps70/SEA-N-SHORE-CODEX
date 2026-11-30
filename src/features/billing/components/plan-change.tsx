@@ -1,11 +1,12 @@
 'use client'
 
 import { useRouter } from 'next/navigation'
-import { RefreshCw } from 'lucide-react'
+import { ExternalLink, RefreshCw, RotateCcw } from 'lucide-react'
 import { useEffect, useRef, useState, useTransition } from 'react'
-import { checkPlanCheckoutAction } from '../actions'
+import { checkPlanCheckoutAction, reopenPlanCheckoutAction, restartPlanCheckoutAction } from '../actions'
 import type { CheckPlanCheckoutResult } from '../checkout-messages'
 import { PlanCheckout, type PlanCheckoutProps } from './plan-checkout'
+import { openSubscriptionCheckout } from './subscription-sdk'
 
 const secondaryButton = 'inline-flex min-h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-mist-200 bg-white px-4 text-sm font-bold text-navy-900 transition hover:border-teal-300 hover:bg-teal-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto'
 
@@ -74,6 +75,107 @@ export function CheckoutStatusButton({ checkoutId }: { checkoutId: string }) {
         {result ? (
           <p className="text-sm leading-6 text-navy-800"><span className="font-bold">{result.title}.</span> {result.message}</p>
         ) : null}
+      </div>
+    </div>
+  )
+}
+
+type Reopened = { session: string; mode: 'sandbox' | 'production' }
+
+/**
+ * Owner (30 Nov): the saved "Auto-pay setup not finished" state. "Check status" as before, plus
+ * "Reopen Cashfree window" (the same setup, also after a reload) and "Start again", which cancels the
+ * unfinished setup on the server (only if it was not approved after all) so a new checkout can begin.
+ */
+export function UnfinishedCheckoutActions({ checkoutId }: { checkoutId: string }) {
+  const router = useRouter()
+  const [, startTransition] = useTransition()
+  const [busy, setBusy] = useState<'reopen' | 'restart' | null>(null)
+  const [confirming, setConfirming] = useState(false)
+  const [note, setNote] = useState<{ tone: 'info' | 'error'; text: string } | null>(null)
+  const [blocked, setBlocked] = useState<Reopened | null>(null)
+
+  async function reopen() {
+    setBusy('reopen')
+    setNote(null)
+    setBlocked(null)
+    try {
+      const result = await reopenPlanCheckoutAction(checkoutId)
+      if (!result.ok) {
+        setNote({ tone: 'error', text: result.error })
+        return
+      }
+      const reopened = { session: result.subscriptionSessionId, mode: result.mode }
+      const opened = await openSubscriptionCheckout({ subscriptionSessionId: reopened.session, mode: reopened.mode, target: '_blank' })
+      if (opened.outcome === 'unavailable') {
+        setNote({ tone: 'error', text: 'The secure Cashfree window could not load. Check your connection or turn off content blockers for this site, then try again. No money was taken.' })
+      } else if (opened.outcome === 'error') {
+        setBlocked(reopened)
+        setNote({ tone: 'error', text: 'The Cashfree window didn’t open. Allow pop-ups for this site, or open it in this tab instead. No money was taken.' })
+      } else {
+        setNote({ tone: 'info', text: 'Complete the approval in the Cashfree window, then select “Check status”.' })
+      }
+    } catch {
+      setNote({ tone: 'error', text: 'We couldn’t reach Sea N Shore. Check your connection and try again.' })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function restart() {
+    setBusy('restart')
+    setNote(null)
+    try {
+      const result = await restartPlanCheckoutAction(checkoutId)
+      if (!result.ok) {
+        setNote({ tone: 'error', text: result.error })
+        return
+      }
+      setConfirming(false)
+      setNote({ tone: 'info', text: `${result.title}. ${result.message}` })
+      startTransition(() => router.refresh())
+    } catch {
+      setNote({ tone: 'error', text: 'We couldn’t reach Sea N Shore. Check your connection and try again. Nothing was changed.' })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-start">
+        <CheckoutStatusButton checkoutId={checkoutId} />
+        <button type="button" onClick={() => { void reopen() }} disabled={busy !== null} aria-busy={busy === 'reopen' || undefined} className={secondaryButton}>
+          <ExternalLink aria-hidden="true" className="size-4" />
+          {busy === 'reopen' ? 'Opening Cashfree…' : 'Reopen Cashfree window'}
+        </button>
+        {blocked ? (
+          <button type="button" onClick={() => { void openSubscriptionCheckout({ subscriptionSessionId: blocked.session, mode: blocked.mode, target: '_self' }) }} className={secondaryButton}>
+            Open in this tab
+          </button>
+        ) : null}
+        {!confirming ? (
+          <button type="button" onClick={() => { setConfirming(true); setNote(null) }} disabled={busy !== null} className={secondaryButton}>
+            <RotateCcw aria-hidden="true" className="size-4" />
+            Start again
+          </button>
+        ) : null}
+      </div>
+      {confirming ? (
+        <div className="space-y-2 rounded-xl border border-mist-200 bg-white p-3" role="group" aria-label="Start again">
+          <p className="text-sm leading-6 text-navy-800">This cancels the unfinished setup (no money was taken for it), then you can set up auto-pay again. If you already approved it, nothing is cancelled.</p>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <button type="button" onClick={() => { void restart() }} disabled={busy !== null} aria-busy={busy === 'restart' || undefined} className={secondaryButton}>
+              {busy === 'restart' ? 'Cancelling the old setup…' : 'Yes, start again'}
+            </button>
+            <button type="button" onClick={() => setConfirming(false)} disabled={busy !== null} className={secondaryButton}>
+              Keep this setup
+            </button>
+          </div>
+        </div>
+      ) : null}
+      <div aria-live="polite">
+        {note ? <p className={`text-sm leading-6 ${note.tone === 'error' ? 'font-medium text-rose-700' : 'text-navy-800'}`}>{note.text}</p> : null}
       </div>
     </div>
   )

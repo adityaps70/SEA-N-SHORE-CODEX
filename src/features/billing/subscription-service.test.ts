@@ -271,6 +271,95 @@ describe('confirming with Cashfree', () => {
   })
 })
 
+describe('starting again on an unfinished setup (owner 30 Nov)', () => {
+  const pendingClient = () => fakeClient({
+    getSubscription: vi.fn(async (id: string) => ({
+      subscriptionId: id, cfSubscriptionId: 'cf1', sessionId: null, status: 'INITIALIZED',
+      nextScheduleDate: null, firstChargeTime: null, paymentMethod: null, authorizationStatus: 'INITIALIZED',
+    })),
+  } as Partial<CashfreeSubscriptionsClient>)
+  const idOf = (checkoutId: string) => `snss_${checkoutId.replace(/-/g, '')}`
+  const charge = (subscriptionId: string, paymentId: string) => signed({
+    data: { subscription_id: subscriptionId, payment_id: paymentId, cf_payment_id: `cf_${paymentId}`, payment_type: 'CHARGE', payment_amount: 100, payment_currency: 'INR', payment_status: 'SUCCESS', payment_initiated_date: '2026-10-01T12:30:00+05:30' },
+    event_time: '2026-10-01T12:31:00+05:30',
+    type: 'SUBSCRIPTION_PAYMENT_SUCCESS',
+  })
+
+  it('cancels the old mandate at Cashfree and here; a late approval or charge on it never makes a second plan or takes over the new one', async () => {
+    const client = pendingClient()
+    const { service, memory } = setup({ client })
+    const old = await startMonthly(service)
+    await expect(service.restartCheckout({ checkoutId: old.checkoutId, actorProfileId: profileId })).resolves.toMatchObject({ outcome: 'cancelled' })
+    expect(client.cancelSubscription).toHaveBeenCalledWith(idOf(old.checkoutId))
+    expect(memory.checkouts.get(old.checkoutId)).toMatchObject({ status: 'cancelled' })
+
+    // The new checkout is a new mandate, not the cancelled one reopened.
+    const fresh = await startMonthly(service)
+    expect(fresh.checkoutId).not.toBe(old.checkoutId)
+    await service.handleWebhook(signed(statusWebhook(idOf(fresh.checkoutId), 'ACTIVE')))
+    expect(memory.currentRows(subject)).toEqual([expect.objectContaining({ providerSubscriptionId: idOf(fresh.checkoutId) })])
+
+    // The member approves the old Cashfree window late: ignored.
+    await expect(service.handleWebhook(signed(statusWebhook(idOf(old.checkoutId), 'ACTIVE', '2026-10-01T12:00:00+05:30')))).resolves.toMatchObject({ status: 'handled', changed: false })
+    // ...and Cashfree charges it anyway: kept for a refund review, no second plan, the new mandate untouched.
+    await service.handleWebhook(charge(idOf(old.checkoutId), 'late1'))
+    expect(memory.currentRows(subject)).toEqual([expect.objectContaining({ providerSubscriptionId: idOf(fresh.checkoutId) })])
+    expect(memory.checkouts.get(fresh.checkoutId)).toMatchObject({ status: 'active' })
+    expect(memory.checkouts.get(old.checkoutId)).toMatchObject({ status: 'cancelled' })
+    expect(memory.audits.some((entry) => entry.action === 'charge_on_closed_mandate')).toBe(true)
+    expect(client.cancelSubscription).not.toHaveBeenCalledWith(idOf(fresh.checkoutId))
+  })
+
+  it('a late charge on the cancelled mandate before the new one is approved still starts no plan', async () => {
+    const { service, memory } = setup({ client: pendingClient() })
+    const old = await startMonthly(service)
+    await service.restartCheckout({ checkoutId: old.checkoutId, actorProfileId: profileId })
+    await service.handleWebhook(charge(idOf(old.checkoutId), 'late2'))
+    expect(memory.currentRows(subject)).toHaveLength(0)
+  })
+
+  it('cancels nothing when the member had approved after all, or the bank is still reviewing', async () => {
+    const approved = setup()
+    const started = await startMonthly(approved.service)
+    await expect(approved.service.restartCheckout({ checkoutId: started.checkoutId, actorProfileId: profileId })).resolves.toMatchObject({ outcome: 'active' })
+    expect(approved.client.cancelSubscription).not.toHaveBeenCalled()
+    expect(approved.memory.currentRows(subject)).toHaveLength(1)
+
+    const reviewing = setup({ client: fakeClient({
+      getSubscription: vi.fn(async (id: string) => ({
+        subscriptionId: id, cfSubscriptionId: 'cf1', sessionId: null, status: 'BANK_APPROVAL_PENDING',
+        nextScheduleDate: null, firstChargeTime: null, paymentMethod: 'enach', authorizationStatus: 'PENDING',
+      })),
+    } as Partial<CashfreeSubscriptionsClient>) })
+    const waiting = await startMonthly(reviewing.service)
+    await expect(reviewing.service.restartCheckout({ checkoutId: waiting.checkoutId, actorProfileId: profileId })).resolves.toMatchObject({ outcome: 'pending_approval' })
+    expect(reviewing.client.cancelSubscription).not.toHaveBeenCalled()
+  })
+
+  it('changes nothing when Cashfree does not confirm the cancellation', async () => {
+    const client = pendingClient()
+    client.cancelSubscription = vi.fn(async () => { throw new PaymentProviderError('provider_request_failed', 'timeout', 502) }) as never
+    const { service, memory } = setup({ client })
+    const old = await startMonthly(service)
+    await expect(service.restartCheckout({ checkoutId: old.checkoutId, actorProfileId: profileId })).rejects.toBeInstanceOf(BillingGatewayError)
+    expect(memory.checkouts.get(old.checkoutId)).toMatchObject({ status: 'created' })
+  })
+
+  it('does not ask Cashfree to cancel an expired link, and closes it here', async () => {
+    const client = fakeClient({
+      getSubscription: vi.fn(async (id: string) => ({
+        subscriptionId: id, cfSubscriptionId: 'cf1', sessionId: null, status: 'LINK_EXPIRED',
+        nextScheduleDate: null, firstChargeTime: null, paymentMethod: null, authorizationStatus: null,
+      })),
+    } as Partial<CashfreeSubscriptionsClient>)
+    const { service, memory } = setup({ client })
+    const old = await startMonthly(service)
+    await expect(service.restartCheckout({ checkoutId: old.checkoutId, actorProfileId: profileId })).resolves.toMatchObject({ outcome: 'cancelled' })
+    expect(client.cancelSubscription).not.toHaveBeenCalled()
+    expect(memory.checkouts.get(old.checkoutId)).toMatchObject({ status: 'cancelled' })
+  })
+})
+
 describe('subscription webhooks', () => {
   it('verifies the signature over the raw body before anything else', async () => {
     const { service, memory } = setup()
