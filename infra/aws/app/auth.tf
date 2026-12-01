@@ -236,10 +236,19 @@ resource "aws_lambda_function" "cognito_pre_sign_up_link" {
   # Round ARCH (Phase 5): reserved so neither realtime nor sign-up can starve the other (25 also caps it).
   reserved_concurrent_executions = 25
 
+  # Sign-up protection (signup-protection.tf): the ticket key parameter and report/enforce mode.
+  environment {
+    variables = {
+      SIGNUP_TICKET_PARAMETER = aws_ssm_parameter.signup_ticket_key.name
+      SIGNUP_TICKET_MODE      = var.signup_ticket_mode
+    }
+  }
+
   depends_on = [
     aws_cloudwatch_log_group.cognito_pre_sign_up_link,
     aws_iam_role_policy_attachment.cognito_pre_sign_up_link_logs,
-    aws_iam_role_policy.cognito_pre_sign_up_link
+    aws_iam_role_policy.cognito_pre_sign_up_link,
+    aws_iam_role_policy.cognito_pre_sign_up_ticket_key
   ]
 
   tags = local.common_tags

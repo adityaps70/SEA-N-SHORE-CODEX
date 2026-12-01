@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { chromium, expect } from '@playwright/test'
+import { sendSignupTestRunHeader } from './e2e-signup-test-run.mjs'
 
 const siteUrl = process.env.SITE_URL
 const phase = process.env.E2E_PHASE
@@ -73,6 +74,8 @@ function runFailedJobProbe() {
 
 async function signUp(user) {
   const context = await browser.newContext()
+  // Our CI runs only: the secret test-run header (GitHub secret SIGNUP_TEST_RUN_KEY), to this site only.
+  await sendSignupTestRunHeader(context, siteUrl)
   const page = await context.newPage()
   const postObservations = []
   const requestFailures = []

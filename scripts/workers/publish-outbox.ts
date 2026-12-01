@@ -24,6 +24,7 @@ import { createOrganizationReviewEmailSweep } from '../../src/features/organizat
 import { createNotificationEmailWorker } from '../../src/features/notification-emails/sending'
 import { createProductionAccountSecurityEmailWorker } from '../../src/features/account-security/security-email-runtime'
 import { createMediaTranscodeSweep } from '../../src/features/learning/media-transcode-worker'
+import { createSignupSpikeCheck } from '../../src/features/admin/signup-spike'
 
 const busName = process.env.SOCIAL_EVENT_BUS_NAME
 if (!busName) throw new Error('SOCIAL_EVENT_BUS_NAME is required')
@@ -122,6 +123,10 @@ const MEDIA_TRANSCODE_SWEEP_MS = 60 * 1000
 let nextMediaTranscodeSweepAt = 0
 const mediaTranscodeSweep = createMediaTranscodeSweep()
 const accountSecurityEmailWorker = createProductionAccountSecurityEmailWorker()
+// Sign-up protection (owner, 1 Dec), rule 5: once an hour, email the owner once per sign-up spike (more accounts in
+// the last hour than Admin › Settings › Sign-up protection allows). Counts only; nothing is blocked.
+const signupSpikeCheck = createSignupSpikeCheck()
+let nextSignupSpikeCheckAt = 0
 let stopping = false
 process.on('SIGTERM', () => { stopping = true })
 process.on('SIGINT', () => { stopping = true })
@@ -454,6 +459,19 @@ async function runMediaTranscodeSweepIfDue() {
   }
 }
 
+async function runSignupSpikeCheckIfDue() {
+  const now = Date.now()
+  if (now < nextSignupSpikeCheckAt) return
+  nextSignupSpikeCheckAt = now + signupSpikeCheck.everyMs
+  try {
+    // Counts only: no names, addresses or IPs in the logs.
+    const result = await signupSpikeCheck.run()
+    if (result.status !== 'quiet') console.info('[signup_spike_check]', result)
+  } catch (error) {
+    console.error('[signup_spike_check_error]', error instanceof Error ? error.message : 'unknown_error')
+  }
+}
+
 async function main() {
   // Round 14 (3.10): loop straight on while batches claim work; when idle, back off from 5 s to
   // 10 s (outboxIdleDelayMs) and log only batches that claimed something.
@@ -485,6 +503,7 @@ async function main() {
       await runNotificationEmailSweepIfDue()
       await runAccountSecurityEmailSweepIfDue()
       await runMediaTranscodeSweepIfDue()
+      await runSignupSpikeCheckIfDue()
       if (consecutiveIdleBatches > 0) await sleep(outboxIdleDelayMs(consecutiveIdleBatches))
       if (result.failed > 0) await sleep(2000)
     } catch (error) {

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { CognitoApiError } from '@/lib/auth/cognito-api'
-import { DISPOSABLE_EMAIL_MESSAGE } from '@/lib/errors/user-messages'
+import { BLOCKED_EMAIL_MESSAGE } from '@/features/auth/signup-rules'
 import { createEmailChange, EMAIL_CHANGE_MESSAGES } from './email-change'
 import { maskEmail } from './email-mask'
 
@@ -61,7 +61,7 @@ describe('change email (Round H, H3; Cognito mocked)', () => {
     const { deps, flows } = setup()
     await expect(flows.requestEmailChange({ status: 'idle' }, form({ email: 'not-an-email' }))).resolves.toMatchObject({ field: 'email', error: EMAIL_CHANGE_MESSAGES.invalidEmail })
     await expect(flows.requestEmailChange({ status: 'idle' }, form({ email: 'old-placeholder@example.com' }))).resolves.toMatchObject({ error: EMAIL_CHANGE_MESSAGES.sameEmail })
-    await expect(flows.requestEmailChange({ status: 'idle' }, form({ email: 'someone@mailinator.com' }))).resolves.toMatchObject({ error: DISPOSABLE_EMAIL_MESSAGE })
+    await expect(flows.requestEmailChange({ status: 'idle' }, form({ email: 'someone@mailinator.com' }))).resolves.toMatchObject({ error: BLOCKED_EMAIL_MESSAGE })
     deps.getAccountState.mockResolvedValueOnce({ kind: 'federated' as never, email: 'old-placeholder@example.com' })
     await expect(flows.requestEmailChange({ status: 'idle' }, form({ email: 'new-placeholder@example.com' }))).resolves.toMatchObject({ error: EMAIL_CHANGE_MESSAGES.federated })
     deps.allowAttempt.mockResolvedValueOnce(false)

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { chromium, expect } from '@playwright/test'
+import { sendSignupTestRunHeader } from './e2e-signup-test-run.mjs'
 import { stayOnSite } from './e2e-site-host.mjs'
 import { chooseSeafarerMaster } from './e2e-onboarding.mjs'
 
@@ -40,6 +41,8 @@ const assertStayedOnSite = stayOnSite(browser, siteUrl)
 
 async function signUp(user) {
   const context = await browser.newContext()
+  // Our CI runs only: the secret test-run header (GitHub secret SIGNUP_TEST_RUN_KEY), to this site only.
+  await sendSignupTestRunHeader(context, siteUrl)
   const page = await context.newPage()
   await page.goto(`${siteUrl}/auth/sign-up`, { waitUntil: 'networkidle' })
   await page.getByLabel('Full name').fill(user.fullName)

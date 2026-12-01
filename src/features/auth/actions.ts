@@ -10,6 +10,8 @@ import { trustedClientIp } from '@/lib/http/client-ip'
 import { createAuthActionHandlers, type AuthActionState } from './action-handlers'
 import { createCognitoAuthActions } from './cognito-actions'
 import { createProductionAuthEmailLimiter } from './email-limits-runtime'
+import { TEST_RUN_HEADER } from './signup-gate'
+import { signupGate } from './signup-gate-runtime'
 import { createMfaSignInActions, createMfaSignInHandler } from './mfa-sign-in'
 import { getAwsVerifiedUser } from './aws-queries'
 import { accountSecurityKey } from '@/features/account-security/keys'
@@ -39,6 +41,8 @@ async function getProductionActions(): Promise<CognitoActions> {
     emailLimiter: authEmailLimiter,
     clientIp: trustedClientIp(await headers()),
     signMfaChallenge: (challenge) => signMfaChallenge(accountSecurityKey('mfa-challenge-binding'), challenge),
+    signupGate,
+    testRunHeader: (await headers()).get(TEST_RUN_HEADER),
   })
 }
 

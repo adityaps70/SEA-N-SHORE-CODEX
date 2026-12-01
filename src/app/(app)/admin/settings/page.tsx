@@ -2,10 +2,12 @@ import type { Metadata } from 'next'
 import { AdminPageHeader, AdminPanel } from '@/features/admin/components/admin-ui'
 import { AboutContentForm } from '@/features/site-settings/components/about-content-form'
 import { GrievanceOfficerForm } from '@/features/site-settings/components/grievance-officer-form'
+import { SignupProtectionForm } from '@/features/site-settings/components/signup-protection-form'
 import { SocialHandlesForm } from '@/features/site-settings/components/social-handles-form'
 import { getMemberNumbers } from '@/features/site-settings/queries'
 import { siteSettingsRepository } from '@/features/site-settings/repository'
 import { signedAboutImageUrls } from '@/features/site-settings/images'
+import { signupProtectionFormValues } from '@/features/site-settings/signup-protection-form-values'
 import { requireAdminAccess } from '@/features/admin/admin-access'
 
 export const metadata: Metadata = { title: 'Site settings · Admin' }
@@ -21,13 +23,14 @@ const PAGE_WIDTH = 'max-w-4xl' // Round H (H6) width token: switch to max-w-page
 export default async function AdminSiteSettingsPage() {
   // Round GP (Part C): platform administrators only (default deny for country admins).
   await requireAdminAccess('platform')
-  const [officer, about, socials] = await Promise.all([
+  const [officer, about, socials, signupProtection] = await Promise.all([
     siteSettingsRepository.get('grievance_officer').catch(() => null),
     siteSettingsRepository.get('about_page').catch(() => null),
     siteSettingsRepository.get('social_handles').catch(() => null),
+    siteSettingsRepository.get('signup_protection').catch(() => null),
   ])
 
-  if (!officer || !about || !socials) {
+  if (!officer || !about || !socials || !signupProtection) {
     return (
       <div className={`w-full ${PAGE_WIDTH} space-y-5`}>
         <AdminPageHeader title="Site settings" />
@@ -75,6 +78,16 @@ export default async function AdminSiteSettingsPage() {
         <p className="mt-1 text-sm text-muted">Shown in the footer of the images posters make with Share job. The partner strip on those images uses the About page partner logos.</p>
         <div className="mt-4">
           <SocialHandlesForm initial={socials} />
+        </div>
+      </AdminPanel>
+      <AdminPanel className="p-4 sm:p-5">
+        <h3 className="text-base font-semibold text-navy-950">Sign-up protection</h3>
+        <p className="mt-1 text-sm text-muted">
+          Email domains and reserved words refused at sign-up, the sign-up spike email and the linked accounts window. Nothing here bans an
+          existing account: see Admin › Users › Sign-up review and Possibly linked accounts.
+        </p>
+        <div className="mt-4">
+          <SignupProtectionForm initial={signupProtectionFormValues(signupProtection)} />
         </div>
       </AdminPanel>
     </div>

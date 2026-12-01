@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { TurnstileWidget } from "./turnstile-widget";
 import { useActionState, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
@@ -23,6 +24,8 @@ type AuthFormProps = {
   initialEmail?: string;
   /** Rendered between the title and the form, e.g. the phone-only Google / mobile buttons. */
   lead?: ReactNode;
+  /** Sign-up protection (owner 1 Dec): the invisible bot check, when configured. */
+  botCheck?: { siteKey: string; nonce: string | null } | null;
 };
 
 /** Phone-only line under the title (desktop shows the title alone, as before). */
@@ -40,7 +43,7 @@ const labels: Record<AuthMode, { title: string; submit: string }> = {
   "verify-mfa": { title: "Enter your authenticator code", submit: "Verify and sign in" },
 };
 
-export function AuthForm({ mode, action, flow, initialEmail, lead }: AuthFormProps) {
+export function AuthForm({ mode, action, flow, initialEmail, lead, botCheck }: AuthFormProps) {
   const [state, formAction, pending] = useActionState(action, {});
   const [confirmationError, setConfirmationError] = useState<string>();
   const [password, setPassword] = useState("");
@@ -73,6 +76,7 @@ export function AuthForm({ mode, action, flow, initialEmail, lead }: AuthFormPro
         {showName && <Field label="Full name" name="fullName" autoComplete="name" required />}
         {/* Round H (H7): offer to fix a name typed in ALL CAPS or all lowercase. */}
         {showName && <NameCaseSuggestion inputId="fullName" />}
+        {showName && botCheck ? <TurnstileWidget siteKey={botCheck.siteKey} nonce={botCheck.nonce} attempt={state} /> : null}
         {showEmail && (
           <Field
             label="Email"

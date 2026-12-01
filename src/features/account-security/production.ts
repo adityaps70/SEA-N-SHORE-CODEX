@@ -1,7 +1,8 @@
 import { cookies } from 'next/headers'
 import { CognitoApiError } from '@/lib/auth/cognito-api'
 import { COGNITO_COOKIE_NAMES, createCognitoCookieManager } from '@/lib/auth/cognito-cookies'
-import { isDisposableEmail } from '@/lib/auth/disposable-email'
+import { isBlockedEmail } from '@/features/auth/signup-rules'
+import { siteSettingsRepository } from '@/features/site-settings/repository'
 import { getCognitoEnvironment, publicEnvironment } from '@/lib/env'
 import { describeMfaStatus } from '@/features/auth/mfa'
 import { currentAccessToken, productionCognitoApi } from '@/features/auth/mfa-status'
@@ -43,7 +44,7 @@ export function productionAccountFlows(user: { id: string; cognitoSub: string })
     },
     requestEmailChange: (input) => api.requestEmailChange(input),
     verifyEmailChange: (input) => api.verifyEmailChange(input),
-    isDisposableEmail,
+    isDisposableEmail: async (email: string) => isBlockedEmail(email, (await siteSettingsRepository.get('signup_protection')).blockedEmailDomains),
     allowAttempt: (action) => accountTransaction((query) => consumeAccountSecurityAttempt(query, user.id, action)),
     recordChange: ({ oldEmail, newEmail }) => accountTransaction(async (query) => {
       await query(UPDATE_IDENTITY_EMAIL_SQL, [user.id, user.cognitoSub, newEmail])

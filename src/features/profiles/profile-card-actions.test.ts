@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   revalidatePath: vi.fn(),
 }))
 
+// Sign-up protection (owner 1 Dec): the reserved-word check with its default words, without a database.
+vi.mock('@/features/auth/name-rules-server', () => import('@/features/auth/testing/name-rules-default'))
 vi.mock('next/cache', () => ({ revalidatePath: mocks.revalidatePath }))
 vi.mock('@/features/auth/aws-queries', () => ({ requireAwsUser: mocks.requireAwsUser }))
 vi.mock('@/features/moderation/repository', () => ({ moderationRepository: { flagContentAutomatically: vi.fn() } }))

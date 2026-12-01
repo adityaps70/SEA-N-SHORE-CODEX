@@ -392,6 +392,8 @@ export function createCognitoApi(config: CognitoConfig, transport: Transport = f
       username: string
       password: string
       fullName: string
+      /** Sign-up protection (owner 1 Dec): seen only by the PreSignUp Lambda, never stored on the user. */
+      validationData?: Record<string, string>
     }): Promise<CognitoSignUpResult> {
       const response = await request<CognitoSignUpResponse>('SignUp', {
         ClientId: config.clientId,
@@ -401,6 +403,9 @@ export function createCognitoApi(config: CognitoConfig, transport: Transport = f
           { Name: 'email', Value: input.username },
           { Name: 'name', Value: input.fullName },
         ],
+        ...(input.validationData && Object.keys(input.validationData).length
+          ? { ValidationData: Object.entries(input.validationData).map(([Name, Value]) => ({ Name, Value })) }
+          : {}),
       })
 
       if (!response.UserSub) throw new CognitoApiError('UnexpectedResponse')

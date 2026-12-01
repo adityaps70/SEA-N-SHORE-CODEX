@@ -4,7 +4,8 @@ import { createCognitoAuthActions } from './cognito-actions'
 import { createAuthEmailLimiter, deriveAuthEmailLimitKey, type AuthEmailLimitDecision, type AuthEmailLimiter } from './email-limits'
 
 const RATE_LIMITED = 'Too many attempts. Please wait a while and try again.'
-const PERMANENT_EMAIL = 'Please use a permanent email address.'
+// Owner (1 Dec): the sign-up protection wording.
+const PERMANENT_EMAIL = 'Please sign up with your regular email address.'
 
 function fakeApi() {
   return {

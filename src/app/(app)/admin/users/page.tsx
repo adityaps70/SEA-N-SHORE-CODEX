@@ -163,12 +163,19 @@ export default async function AdminUsersPage({ searchParams }: { searchParams: S
         description={viewingDeletionRecords
           ? 'These are not active or manageable users. They are anonymized tombstones retained only so moderation history and integrity records remain traceable.'
           : undefined}
-        actions={country ? (
+        actions={(
           <>
-            <AdminChip tone="info">Country: {countryLabel(countryCode ?? null)}</AdminChip>
-            <Link href={`/admin/users${query || status !== 'all' ? `?${new URLSearchParams({ ...(query ? { q: query } : {}), ...(status !== 'all' ? { status } : {}) }).toString()}` : ''}`} className="text-sm font-semibold text-ocean-700 hover:underline">All countries</Link>
+            {country ? (
+              <>
+                <AdminChip tone="info">Country: {countryLabel(countryCode ?? null)}</AdminChip>
+                <Link href={`/admin/users${query || status !== 'all' ? `?${new URLSearchParams({ ...(query ? { q: query } : {}), ...(status !== 'all' ? { status } : {}) }).toString()}` : ''}`} className="text-sm font-semibold text-ocean-700 hover:underline">All countries</Link>
+              </>
+            ) : null}
+            {/* Sign-up protection (owner, 1 Dec), rules 6 to 8. */}
+            <Link href="/admin/users/linked" className="text-sm font-semibold text-ocean-700 hover:underline">Possibly linked accounts</Link>
+            <Link href="/admin/users/signup-review" className="text-sm font-semibold text-ocean-700 hover:underline">Sign-up review</Link>
           </>
-        ) : undefined}
+        )}
       />
 
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
