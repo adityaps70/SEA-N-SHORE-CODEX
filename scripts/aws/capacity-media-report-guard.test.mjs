@@ -865,3 +865,44 @@ assert "SESS_RECOVERED_METRIC 2026-11-23=3" in text, text
 `], { encoding: 'utf8' })
   assert.equal(run.status, 0, run.stderr || run.stdout)
 })
+
+// Owner (30 Nov): before turning on card mandates, read what the live web task sends Cashfree. The checks section
+// prints each container's two Cashfree subscription settings: the value only when it is a plain list of words,
+// set_other for anything else, set_by_secret from Secrets Manager, unset when absent. Read only.
+test('the checks section reads the live Cashfree subscription settings without printing anything but plain words', () => {
+  const run = spawnSync('python3', ['-I', '-c', `
+import importlib.util, io, contextlib
+spec = importlib.util.spec_from_file_location("r", "${remotePath}")
+r = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(r)
+calls = []
+def fake_aws(*args, **kwargs):
+    calls.append(args[:2])
+    if args[:2] == ("ecs", "list-clusters"):
+        return {"clusterArns": ["arn:aws:ecs:ap-south-1:1:cluster/sea-n-shore-staging-cluster"]}
+    if args[:2] == ("ecs", "list-services"):
+        return {"serviceArns": ["arn:aws:ecs:ap-south-1:1:service/sea-n-shore-staging-cluster/web"]}
+    if args[:2] == ("ecs", "describe-services"):
+        return {"services": [{"serviceName": "web", "taskDefinition": "web:42"}]}
+    if args[:2] == ("ecs", "describe-task-definition"):
+        return {"taskDefinition": {"containerDefinitions": [
+            {"name": "web", "environment": [{"name": "CASHFREE_SUBSCRIPTION_PAYMENT_METHODS", "value": "upi,enach"}, {"name": "OTHER", "value": "x"}]},
+            {"name": "worker", "environment": [{"name": "CASHFREE_SUBSCRIPTION_PAYMENT_METHODS", "value": "https://example.com/?k=secret"}],
+             "secrets": [{"name": "CASHFREE_SUBSCRIPTION_CHARGE_MODE", "valueFrom": "arn:aws:secretsmanager:x"}]},
+        ]}}
+    raise AssertionError(args)
+r.aws = fake_aws
+r.sql_rows = lambda statements: [[{"claimed": True, "verified": True, "listable": True, "open_applications": 0}]]
+r.os.environ["REPORT_PROBE_ORG_NAME"] = "Probe Org"
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    r.section_checks()
+text = buf.getvalue()
+assert "CHECK_BILLING_SETTING service=web container=web CASHFREE_SUBSCRIPTION_PAYMENT_METHODS=upi,enach CASHFREE_SUBSCRIPTION_CHARGE_MODE=unset" in text, text
+assert "CHECK_BILLING_SETTING service=web container=worker CASHFREE_SUBSCRIPTION_PAYMENT_METHODS=set_other CASHFREE_SUBSCRIPTION_CHARGE_MODE=set_by_secret" in text, text
+assert "secret" not in text.replace("set_by_secret", ""), text
+assert "OTHER" not in text and "example.com" not in text, text
+assert all(call[1].startswith(("list-", "describe-")) for call in calls), calls
+`], { encoding: 'utf8' })
+  assert.equal(run.status, 0, run.stderr || run.stdout)
+})
