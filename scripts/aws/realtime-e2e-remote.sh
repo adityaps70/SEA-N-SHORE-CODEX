@@ -100,6 +100,8 @@ case "$PHASE" in
     READ_COUNT=$(cut -f7 <<<"$ROW")
     LEAK_COUNT=$(cut -f8 <<<"$ROW")
     READ_CURSOR_AT_OR_AFTER_FOLLOWUP=$(cut -f9 <<<"$ROW")
+    # Counts only (no message text, no ids), so a failed check below says which one.
+    echo "REALTIME_E2E_DURABLE_COUNTS message=$MSG_COUNT burst2=$BURST_TWO_COUNT burst3=$BURST_THREE_COUNT followup=$FOLLOWUP_COUNT injected=$INJECTED_COUNT created_events=$CREATED_COUNT read_events=$READ_COUNT leaks=$LEAK_COUNT read_cursor_ok=$READ_CURSOR_AT_OR_AFTER_FOLLOWUP"
     [[ "$MSG_COUNT" == 1 && "$BURST_TWO_COUNT" == 1 && "$BURST_THREE_COUNT" == 1 && "$FOLLOWUP_COUNT" == 1 && "$INJECTED_COUNT" == 0 ]]
     [[ "$CREATED_COUNT" -ge 4 && "$READ_COUNT" -ge 2 ]]
     [[ "$READ_CURSOR_AT_OR_AFTER_FOLLOWUP" == 1 ]]
@@ -110,10 +112,13 @@ case "$PHASE" in
     [[ "$RUN_TOKEN" =~ ^[0-9]+$ ]]
     RICH_REPLY_BODY="$MESSAGE_BODY rich reply"
     EDITED_BODY="$MESSAGE_BODY edited final"
-    RICH_PHOTO_NAME="bridge-$RUN_TOKEN.png"
+    # Run 46587771761: since Round P3 the browser re-encodes every message photo to WebP before upload, so the
+    # photo sent as bridge-<run>.png is stored as bridge-<run>.webp (image/webp).
+    RICH_PHOTO_NAME="bridge-$RUN_TOKEN.webp"
     RICH_FILE_NAME="certificate-$RUN_TOKEN.txt"
-    RICH_ROW=$(sql "SELECT (SELECT count(*) FROM public.messages WHERE conversation_id='$CONVERSATION_ID'::uuid AND body='🫡' AND deleted_at IS NULL)::text,(SELECT count(*) FROM public.messages WHERE conversation_id='$CONVERSATION_ID'::uuid AND body='$RICH_REPLY_BODY' AND reply_to_message_id IS NOT NULL AND deleted_at IS NULL)::text,(SELECT count(*) FROM public.messages WHERE conversation_id='$CONVERSATION_ID'::uuid AND body='$EDITED_BODY' AND edited_at IS NOT NULL AND deleted_at IS NULL)::text,(SELECT count(*) FROM public.messages WHERE conversation_id='$CONVERSATION_ID'::uuid AND attachment_name='$RICH_PHOTO_NAME' AND attachment_mime_type='image/png' AND attachment_storage_path IS NOT NULL AND deleted_at IS NULL)::text,(SELECT count(*) FROM public.messages WHERE conversation_id='$CONVERSATION_ID'::uuid AND sender_profile_id=($sender_id_sql) AND deleted_at IS NOT NULL)::text,(SELECT count(*) FROM public.message_reactions mr JOIN public.messages m ON m.id=mr.message_id WHERE m.conversation_id='$CONVERSATION_ID'::uuid AND m.sender_profile_id=($sender_id_sql) AND m.deleted_at IS NOT NULL AND mr.profile_id=($recipient_id_sql) AND mr.emoji='🧭')::text,(SELECT count(*) FROM public.event_outbox WHERE event_type='message.updated' AND payload->>'conversationId'='$CONVERSATION_ID')::text,(SELECT count(*) FROM public.messages WHERE conversation_id='$CONVERSATION_ID'::uuid AND attachment_name='$RICH_FILE_NAME' AND deleted_at IS NULL)::text" | jq -r '.records[0] | map(.stringValue // "") | @tsv')
+    RICH_ROW=$(sql "SELECT (SELECT count(*) FROM public.messages WHERE conversation_id='$CONVERSATION_ID'::uuid AND body='🫡' AND deleted_at IS NULL)::text,(SELECT count(*) FROM public.messages WHERE conversation_id='$CONVERSATION_ID'::uuid AND body='$RICH_REPLY_BODY' AND reply_to_message_id IS NOT NULL AND deleted_at IS NULL)::text,(SELECT count(*) FROM public.messages WHERE conversation_id='$CONVERSATION_ID'::uuid AND body='$EDITED_BODY' AND edited_at IS NOT NULL AND deleted_at IS NULL)::text,(SELECT count(*) FROM public.messages WHERE conversation_id='$CONVERSATION_ID'::uuid AND attachment_name='$RICH_PHOTO_NAME' AND attachment_mime_type='image/webp' AND attachment_storage_path IS NOT NULL AND deleted_at IS NULL)::text,(SELECT count(*) FROM public.messages WHERE conversation_id='$CONVERSATION_ID'::uuid AND sender_profile_id=($sender_id_sql) AND deleted_at IS NOT NULL)::text,(SELECT count(*) FROM public.message_reactions mr JOIN public.messages m ON m.id=mr.message_id WHERE m.conversation_id='$CONVERSATION_ID'::uuid AND m.sender_profile_id=($sender_id_sql) AND m.deleted_at IS NOT NULL AND mr.profile_id=($recipient_id_sql) AND mr.emoji='🧭')::text,(SELECT count(*) FROM public.event_outbox WHERE event_type='message.updated' AND payload->>'conversationId'='$CONVERSATION_ID')::text,(SELECT count(*) FROM public.messages WHERE conversation_id='$CONVERSATION_ID'::uuid AND attachment_name='$RICH_FILE_NAME' AND deleted_at IS NULL)::text" | jq -r '.records[0] | map(.stringValue // "") | @tsv')
     IFS=$'\t' read -r EMOJI_COUNT REPLY_COUNT EDITED_COUNT PHOTO_COUNT DELETED_COUNT REACTION_COUNT UPDATED_EVENT_COUNT LIVE_FILE_COUNT <<<"$RICH_ROW"
+    echo "REALTIME_E2E_DURABLE_RICH_COUNTS emoji=$EMOJI_COUNT reply=$REPLY_COUNT edited=$EDITED_COUNT photo=$PHOTO_COUNT deleted=$DELETED_COUNT reaction=$REACTION_COUNT updated_events=$UPDATED_EVENT_COUNT live_file=$LIVE_FILE_COUNT"
     [[ "$EMOJI_COUNT" == 1 ]]
     [[ "$REPLY_COUNT" == 1 ]]
     [[ "$EDITED_COUNT" == 1 ]]
@@ -123,7 +128,7 @@ case "$PHASE" in
     [[ "$UPDATED_EVENT_COUNT" -ge 2 ]]
     [[ "$LIVE_FILE_COUNT" == 0 ]]
     PHOTO_STORAGE_PATH=$(sql "SELECT attachment_storage_path FROM public.messages WHERE conversation_id='$CONVERSATION_ID'::uuid AND attachment_name='$RICH_PHOTO_NAME' AND deleted_at IS NULL LIMIT 1" | jq -r '.records[0][0].stringValue // empty')
-    [[ "$PHOTO_STORAGE_PATH" == messages/*/"$CONVERSATION_ID"/*.png ]]
+    [[ "$PHOTO_STORAGE_PATH" == messages/*/"$CONVERSATION_ID"/*.webp ]]
     MEDIA_BUCKET='sea-n-shore-staging-310356785722-media'
     echo "REALTIME_E2E_RICH_PHOTO_STORAGE_PATH=$PHOTO_STORAGE_PATH"
     echo "REALTIME_E2E_RICH_MEDIA_BUCKET=$MEDIA_BUCKET"
@@ -140,6 +145,7 @@ case "$PHASE" in
     [[ "$REPOST_ID" =~ ^[0-9a-f-]{36}$ ]]
     ROW=$(sql "SELECT (SELECT count(*) FROM public.post_reactions WHERE post_id='$POST_ID'::uuid AND user_id=($recipient_id_sql))::text,(SELECT count(*) FROM public.post_comments WHERE post_id='$POST_ID'::uuid AND author_id=($recipient_id_sql) AND body='$SOCIAL_COMMENT_BODY' AND deleted_at IS NULL)::text,(SELECT count(*) FROM public.connections WHERE user_low_id IN ($profile_ids_sql) AND user_high_id IN ($profile_ids_sql) AND status='accepted')::text,(SELECT count(*) FROM public.event_outbox WHERE event_type='feed.post_created' AND aggregate_id='$POST_ID'::uuid)::text,(SELECT count(*) FROM public.event_outbox WHERE event_type='feed.post_reaction_changed' AND aggregate_id='$POST_ID'::uuid)::text,(SELECT count(*) FROM public.event_outbox WHERE event_type='feed.post_comments_changed' AND aggregate_id='$POST_ID'::uuid)::text,(SELECT count(*) FROM public.event_outbox WHERE event_type='feed.post_reposted' AND aggregate_id='$REPOST_ID'::uuid)::text,(SELECT count(*) FROM public.event_outbox WHERE event_type='connection.accepted' AND payload->>'actorId' IN ($profile_id_texts_sql) AND payload->>'targetId' IN ($profile_id_texts_sql))::text,(SELECT count(*) FROM public.event_outbox WHERE event_type IN ('feed.post_created','feed.post_reaction_changed','feed.post_comments_changed','feed.post_reposted','connection.accepted') AND (payload::text LIKE '%' || '$SOCIAL_POST_BODY' || '%' OR payload::text LIKE '%' || '$SOCIAL_COMMENT_BODY' || '%'))::text" | jq -r '.records[0] | map(.stringValue // "") | @tsv')
     IFS=$'\t' read -r REACTION_COUNT COMMENT_COUNT CONNECTION_COUNT CREATED_COUNT REACTION_EVENT_COUNT COMMENT_EVENT_COUNT REPOST_EVENT_COUNT CONNECTION_EVENT_COUNT LEAK_COUNT <<<"$ROW"
+    echo "REALTIME_E2E_SOCIAL_DURABLE_COUNTS reaction=$REACTION_COUNT comment=$COMMENT_COUNT connection=$CONNECTION_COUNT created_events=$CREATED_COUNT reaction_events=$REACTION_EVENT_COUNT comment_events=$COMMENT_EVENT_COUNT repost_events=$REPOST_EVENT_COUNT connection_events=$CONNECTION_EVENT_COUNT leaks=$LEAK_COUNT"
     [[ "$REACTION_COUNT" == 0 ]]
     [[ "$COMMENT_COUNT" == 1 && "$CONNECTION_COUNT" == 1 ]]
     [[ "$CREATED_COUNT" -ge 1 && "$REACTION_EVENT_COUNT" -ge 2 && "$COMMENT_EVENT_COUNT" -ge 1 && "$REPOST_EVENT_COUNT" -ge 1 && "$CONNECTION_EVENT_COUNT" -ge 1 ]]
