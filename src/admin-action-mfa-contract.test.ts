@@ -25,6 +25,8 @@ const ADMIN_ACTION_MODULES: Array<[path: string, exports: string[]]> = [
   ['src/features/verifications/actions.ts', ['reviewCreatorVerificationApplication']],
   ['src/features/organizations/access-request-actions.ts', ['decideOrganizationAccessRequest']],
   ['src/features/billing/admin-actions.ts', ['updatePlanPriceAction', 'adminCancelSubscriptionAction', 'adminExtendTrialAction', 'adminEndTrialAction']],
+  // Plan coupons (owner, 30 Nov): Admin › Billing › Coupons.
+  ['src/features/billing/plan-coupon-actions.ts', ['createPlanCouponAction', 'setPlanCouponDisabledAction']],
   ['src/features/community/admin-actions.ts', ['createGroupAsAdmin', 'updateGroupAsAdmin', 'setGroupOwnerAsAdmin', 'archiveGroupAsAdmin', 'unarchiveGroupAsAdmin']],
   // Round I (I2): Admin › Communities › Categories.
   ['src/features/community/category-admin-actions.ts', ['createCommunityCategory', 'updateCommunityCategory', 'moveCommunityCategory', 'setCommunityCategoryHidden', 'moveCommunityCategoryCommunities', 'deleteCommunityCategory']],

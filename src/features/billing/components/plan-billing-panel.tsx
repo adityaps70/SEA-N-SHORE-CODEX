@@ -206,7 +206,7 @@ export function PlanBillingPanel({ view, target, eyebrow, description, highlight
             <p className="mt-1 text-sm leading-6 text-muted">Approve auto-pay now and keep {view.planLabel} without a break. The first payment is scheduled for {view.trial.endsOn ?? 'the day the trial ends'}; nothing is taken before then except a refundable ₹1 check to set up auto-pay.</p>
           ) : null}
           <div className="mt-3">
-            <PlanCheckout {...common} defaultInterval="year" startsOn={view.state === 'manual' || trialing ? actions.chooseStartsOn : null} />
+            <PlanCheckout {...common} defaultInterval="year" startsOn={view.state === 'manual' || trialing ? actions.chooseStartsOn : null} allowCoupon />
           </div>
         </div>
       ) : null}

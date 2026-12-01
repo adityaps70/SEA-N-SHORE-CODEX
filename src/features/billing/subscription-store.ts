@@ -95,6 +95,7 @@ export function mapCheckout(row: Row): CheckoutRecord {
     providerStatus: str(row.provider_status),
     paymentMethod: str(row.payment_method),
     startsAt: iso(row.starts_at),
+    couponFreeUntil: iso(row.coupon_free_until),
     nextChargeAt: iso(row.next_charge_at),
     paidThroughAt: iso(row.paid_through_at),
     replacesCheckoutId: str(row.replaces_checkout_id),
@@ -236,14 +237,15 @@ export async function insertCheckout(tx: DatabaseQueryClient, input: CheckoutIns
   const result = await tx.query<Row>(
     `insert into public.subscription_checkouts (
        id, ${column}, created_by, plan_code, plan_price_id, billing_interval, amount_minor, currency,
-       provider, provider_environment, provider_subscription_id, status, starts_at, replaces_checkout_id
+       provider, provider_environment, provider_subscription_id, status, starts_at, replaces_checkout_id, coupon_free_until
      )
      values ($1::uuid, $2::uuid, $3::uuid, $4::text, $5::uuid, $6::text, $7::bigint, 'INR',
-       'cashfree', $8::text, $9::text, 'created', $10::timestamptz, $11::uuid)
+       'cashfree', $8::text, $9::text, 'created', $10::timestamptz, $11::uuid, $12::timestamptz)
      returning *`,
     [
       input.id, id, input.createdBy, input.price.planCode, input.price.id, input.price.interval, input.price.amountMinor,
       input.environment, input.providerSubscriptionId, input.startsAt?.toISOString() ?? null, input.replacesCheckoutId,
+      input.couponFreeUntil?.toISOString() ?? null,
     ],
   )
   const checkout = mapCheckout(result.rows[0]!)

@@ -13,7 +13,7 @@ function checkout(overrides: Partial<CheckoutRecord> = {}): CheckoutRecord {
   return {
     id: 'c1', subject: { kind: 'profile', profileId }, createdBy: profileId, planCode: 'creator_pro', planPriceId: prices[0]!.id,
     interval: 'month', amountMinor: 10000, currency: 'INR', environment: 'sandbox', providerSubscriptionId: 'snss_c1', cfSubscriptionId: null,
-    sessionId: null, status: 'active', providerStatus: 'ACTIVE', paymentMethod: 'upi', startsAt: null, nextChargeAt: '2026-11-01T06:00:00.000Z',
+    sessionId: null, status: 'active', providerStatus: 'ACTIVE', paymentMethod: 'upi', startsAt: null, couponFreeUntil: null, nextChargeAt: '2026-11-01T06:00:00.000Z',
     paidThroughAt: '2026-11-01T06:00:00.000Z', replacesCheckoutId: null, failureReason: null, lastCheckedAt: null, lastStatusEventAt: null,
     activatedAt: '2026-10-01T06:00:00.000Z', cancelledAt: null, createdAt: '2026-10-01T06:00:00.000Z', updatedAt: '2026-10-01T06:00:00.000Z',
     ...overrides,

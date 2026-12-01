@@ -17,6 +17,7 @@ import {
   type CancelAutoRenewResult,
   type CheckPlanCheckoutResult,
   type FirstChargeNotice,
+  type PreviewPlanCouponResult,
   type ReopenPlanCheckoutResult,
   type RestartPlanCheckoutResult,
   type PlanCheckoutState,
@@ -28,9 +29,11 @@ import { trialService } from './trial-service'
 import { TrialNotAvailableError } from './trials'
 import { billingRepository } from './repository'
 import { subscriptionRepository } from './subscription-repository'
+import { couponPriceLine, couponRefusalMessage } from './plan-coupons'
 import {
   AlreadySubscribedError,
   BillingGatewayError,
+  CouponRefusedError,
   BillingNotConfiguredError,
   billingPaths,
   ContactDetailsRequiredError,
@@ -50,6 +53,7 @@ const startSchema = z.object({
   interval: z.enum(BILLING_INTERVALS),
   phone: z.string().trim().max(30).optional(),
   email: z.string().trim().max(120).optional(),
+  couponCode: z.string().trim().max(40).optional(),
 })
 
 type Authorized = { user: Awaited<ReturnType<typeof requireAwsUser>>; subject: BillingSubject; label: string | null }
@@ -111,6 +115,7 @@ export async function startPlanCheckoutAction(input: {
   interval: BillingInterval
   phone?: string
   email?: string
+  couponCode?: string
 }): Promise<StartPlanCheckoutResult> {
   const parsed = startSchema.safeParse(input)
   if (!parsed.success) return { ok: false, error: 'Choose monthly, half-yearly or yearly, then try again.' }
@@ -123,6 +128,7 @@ export async function startPlanCheckoutAction(input: {
       typedPhone: parsed.data.phone || null,
       typedEmail: parsed.data.email || null,
       label,
+      couponCode: parsed.data.couponCode || null,
     })
     refresh(subject)
     return {
@@ -131,9 +137,13 @@ export async function startPlanCheckoutAction(input: {
       subscriptionSessionId: started.subscriptionSessionId,
       mode: started.mode,
       firstCharge: firstChargeOf(started),
+      coupon: started.coupon ? { code: started.coupon.code, label: started.coupon.label } : null,
     }
   } catch (error) {
     if (error instanceof BillingForbiddenError) return { ok: false, error: error.userMessage }
+    if (error instanceof CouponRefusedError) {
+      return { ok: false, error: couponRefusalMessage(error.refusal, { planLabel: PLAN_LABELS[parsed.data.target.kind === 'personal' ? 'creator_pro' : 'organization_pro'], interval: parsed.data.interval }), couponRefused: true }
+    }
     if (error instanceof BillingNotConfiguredError) return { ok: false, error: BILLING_NOT_CONFIGURED_MESSAGE }
     if (error instanceof PlanPriceUnavailableError) return { ok: false, error: 'This plan isn’t available to buy right now. Please try again later or contact the Sea N Shore team.' }
     if (error instanceof AlreadySubscribedError) {
@@ -157,6 +167,35 @@ export async function startPlanCheckoutAction(input: {
     }
     console.error('plan_checkout_start_failed', { message: error instanceof Error ? error.message : null })
     return { ok: false, error: 'We couldn’t start auto-pay just now. No money was taken. Please try again.' }
+  }
+}
+
+/**
+ * Plan coupons (owner 30 Nov): what a code gives, before checkout. Computed by the server exactly as the checkout will,
+ * so the price shown is the price charged. Changes nothing.
+ */
+export async function previewPlanCouponAction(input: { target: PlanCheckoutTarget; interval: BillingInterval; code: string }): Promise<PreviewPlanCouponResult> {
+  const parsed = z.object({ target: targetSchema, interval: z.enum(BILLING_INTERVALS), code: z.string().trim().min(1).max(40) }).safeParse(input)
+  if (!parsed.success) return { ok: false, error: 'Enter a code, then select Apply.' }
+  const planLabel = PLAN_LABELS[parsed.data.target.kind === 'personal' ? 'creator_pro' : 'organization_pro']
+  try {
+    const { subject } = await authorize(parsed.data.target, 'buy')
+    const result = await subscriptionService.previewCoupon({ subject, interval: parsed.data.interval, code: parsed.data.code })
+    if (!result.ok) return { ok: false, error: couponRefusalMessage(result.refusal, { planLabel, interval: parsed.data.interval }) }
+    const on = formatBillingDate(result.firstChargeAt)
+    return {
+      ok: true,
+      code: result.terms.code,
+      label: result.terms.label,
+      line: couponPriceLine(result.terms, parsed.data.interval, (iso) => formatBillingDate(iso)),
+      firstCharge: on ? { amountLabel: formatMoney(result.terms.amountMinor, 'INR'), on } : null,
+    }
+  } catch (error) {
+    if (error instanceof BillingForbiddenError) return { ok: false, error: error.userMessage }
+    if (error instanceof AlreadySubscribedError) return { ok: false, error: couponRefusalMessage('not_with_plan_change') }
+    if (error instanceof PlanPriceUnavailableError) return { ok: false, error: 'This plan isn’t available to buy right now.' }
+    console.error('plan_coupon_preview_failed', { message: error instanceof Error ? error.message : null })
+    return { ok: false, error: 'We couldn’t check the code just now. Please try again.' }
   }
 }
 

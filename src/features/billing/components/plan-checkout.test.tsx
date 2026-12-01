@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   refresh: vi.fn(),
   reopen: vi.fn(),
   restart: vi.fn(),
+  preview: vi.fn(),
 }))
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: mocks.refresh, push: vi.fn() }) }))
@@ -18,6 +19,7 @@ vi.mock('../actions', () => ({
   cancelAutoRenewAction: mocks.cancel,
   reopenPlanCheckoutAction: mocks.reopen,
   restartPlanCheckoutAction: mocks.restart,
+  previewPlanCouponAction: mocks.preview,
 }))
 vi.mock('./subscription-sdk', () => ({ openSubscriptionCheckout: mocks.open }))
 
@@ -205,6 +207,43 @@ describe('the ₹1 check before Cashfree opens (owner 30 Nov)', () => {
     fireEvent.click(screen.getByRole('button', { name: /Set up auto-pay/ }))
     await waitFor(() => expect(mocks.open).toHaveBeenCalledTimes(1))
     expect(screen.queryByTestId('authorization-notice')).not.toBeInTheDocument()
+  })
+})
+
+describe('a coupon code before checkout (owner 30 Nov)', () => {
+  it('shows the server’s price line for the code and sends the code with the checkout', async () => {
+    mocks.preview.mockResolvedValue({ ok: true, code: 'WELCOME3', label: '3 extra months free', line: '3 extra months free: free until 1 Mar 2027, then ₹99 per month.', firstCharge: { amountLabel: '₹99', on: '1 Mar 2027' } })
+    mocks.start.mockResolvedValue({ ok: true, checkoutId: 'c1', subscriptionSessionId: 's', mode: 'sandbox', firstCharge: { amountLabel: '₹99', on: '1 Mar 2027' }, coupon: { code: 'WELCOME3', label: '3 extra months free' } })
+    render(<PlanCheckout {...base} defaultInterval="month" allowCoupon />)
+    fireEvent.click(screen.getByRole('button', { name: 'Have a coupon code?' }))
+    fireEvent.change(screen.getByLabelText('Coupon code'), { target: { value: 'welcome3' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    expect(await screen.findByText(/3 extra months free: free until 1 Mar 2027, then ₹99 per month\./)).toBeInTheDocument()
+    expect(mocks.preview).toHaveBeenCalledWith({ target: { kind: 'personal' }, interval: 'month', code: 'WELCOME3' })
+    fireEvent.click(screen.getByRole('button', { name: 'Set up auto-pay · 3 extra months free' }))
+    await waitFor(() => expect(mocks.start).toHaveBeenCalledWith({ target: { kind: 'personal' }, interval: 'month', couponCode: 'WELCOME3' }))
+    // The ₹1 check and the first real payment come straight from the checkout.
+    expect(await screen.findByTestId('authorization-notice')).toHaveTextContent('₹99 is charged on 1 Mar 2027.')
+  })
+
+  it('checks the code again for a new interval, and shows a refusal', async () => {
+    mocks.preview
+      .mockResolvedValueOnce({ ok: true, code: 'MONTHLY', label: '1 extra month free', line: '1 extra month free: free until 1 Jan 2027, then ₹99 per month.', firstCharge: null })
+      .mockResolvedValueOnce({ ok: false, error: 'This code isn’t for yearly billing. Choose another payment interval.' })
+    render(<PlanCheckout {...base} defaultInterval="month" allowCoupon />)
+    fireEvent.click(screen.getByRole('button', { name: 'Have a coupon code?' }))
+    fireEvent.change(screen.getByLabelText('Coupon code'), { target: { value: 'MONTHLY' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    await screen.findByText(/1 extra month free: free until/)
+    fireEvent.click(screen.getByRole('radio', { name: /Yearly/ }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('This code isn’t for yearly billing.')
+    expect(mocks.preview).toHaveBeenLastCalledWith({ target: { kind: 'personal' }, interval: 'year', code: 'MONTHLY' })
+    expect(screen.queryByText(/1 extra month free: free until/)).not.toBeInTheDocument()
+  })
+
+  it('offers no code field in plan changes such as Switch to yearly', () => {
+    render(<PlanCheckout {...base} onlyInterval="year" startsOn="1 Nov 2026" />)
+    expect(screen.queryByTestId('coupon-field')).not.toBeInTheDocument()
   })
 })
 

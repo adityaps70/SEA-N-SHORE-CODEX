@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   refreshCheckout: vi.fn(),
   cancelAutoRenew: vi.fn(),
   restartCheckout: vi.fn(),
+  previewCoupon: vi.fn(),
   getCheckout: vi.fn(),
   revalidatePath: vi.fn(),
 }))
@@ -25,12 +26,13 @@ vi.mock('./subscription-service', async (importOriginal) => {
       refreshCheckout: mocks.refreshCheckout,
       cancelAutoRenew: mocks.cancelAutoRenew,
       restartCheckout: mocks.restartCheckout,
+      previewCoupon: mocks.previewCoupon,
     },
   }
 })
 
-import { cancelAutoRenewAction, checkPlanCheckoutAction, reopenPlanCheckoutAction, restartPlanCheckoutAction, startPlanCheckoutAction } from './actions'
-import { AlreadySubscribedError, BillingGatewayError, BillingNotConfiguredError, ContactDetailsRequiredError, NothingToCancelError } from './subscription-service'
+import { cancelAutoRenewAction, checkPlanCheckoutAction, previewPlanCouponAction, reopenPlanCheckoutAction, restartPlanCheckoutAction, startPlanCheckoutAction } from './actions'
+import { AlreadySubscribedError, BillingGatewayError, BillingNotConfiguredError, ContactDetailsRequiredError, CouponRefusedError, NothingToCancelError } from './subscription-service'
 
 const companyId = '55555555-5555-4555-8555-555555555555'
 const checkoutId = '0f7e5b1c-1111-4111-8111-111111111111'
@@ -60,7 +62,7 @@ beforeEach(() => {
 describe('starting a plan checkout', () => {
   it('starts Creator Pro for the signed-in member only', async () => {
     mocks.startCheckout.mockResolvedValue({ checkoutId, subscriptionSessionId: 'sub_session_1', mode: 'sandbox', amountMinor: 10000, interval: 'month', startsAt: null })
-    await expect(startPlanCheckoutAction({ target: { kind: 'personal' }, interval: 'month' })).resolves.toEqual({ ok: true, checkoutId, subscriptionSessionId: 'sub_session_1', mode: 'sandbox', firstCharge: null })
+    await expect(startPlanCheckoutAction({ target: { kind: 'personal' }, interval: 'month' })).resolves.toEqual({ ok: true, checkoutId, subscriptionSessionId: 'sub_session_1', mode: 'sandbox', firstCharge: null, coupon: null })
     expect(mocks.startCheckout).toHaveBeenCalledWith(expect.objectContaining({ subject: { kind: 'profile', profileId: mocks.user.id }, interval: 'month' }))
     expect(mocks.revalidatePath).toHaveBeenCalledWith('/settings/billing')
   })
@@ -203,5 +205,39 @@ describe('an unfinished auto-pay setup (owner 30 Nov)', () => {
     await expect(reopenPlanCheckoutAction(checkoutId)).resolves.toMatchObject({ ok: false })
     mocks.getCheckout.mockResolvedValue(checkoutRecord({ sessionId: 'sub_session_9', environment: 'sandbox', subject: { kind: 'profile', profileId: '99999999-9999-4999-8999-999999999999' } }))
     await expect(reopenPlanCheckoutAction(checkoutId)).resolves.toMatchObject({ ok: false })
+  })
+})
+
+describe('plan coupons (owner 30 Nov)', () => {
+  it('previews a code with the date and plan price the checkout will use', async () => {
+    mocks.previewCoupon.mockResolvedValue({
+      ok: true, firstChargeAt: '2027-02-28T18:30:00.000Z',
+      terms: { code: 'WELCOME3', label: '3 extra months free', freeUntil: new Date('2027-02-28T18:30:00.000Z'), amountMinor: 9900 },
+    })
+    await expect(previewPlanCouponAction({ target: { kind: 'personal' }, interval: 'month', code: 'welcome3' })).resolves.toEqual({
+      ok: true, code: 'WELCOME3', label: '3 extra months free',
+      line: '3 extra months free: free until 1 Mar 2027, then ₹99 per month.',
+      firstCharge: { amountLabel: '₹99', on: '1 Mar 2027' },
+    })
+    expect(mocks.previewCoupon).toHaveBeenCalledWith({ subject: { kind: 'profile', profileId: mocks.user.id }, interval: 'month', code: 'welcome3' })
+  })
+
+  it('explains a refused code, and refuses a preview for someone who may not buy', async () => {
+    mocks.previewCoupon.mockResolvedValue({ ok: false, refusal: 'already_used' })
+    await expect(previewPlanCouponAction({ target: { kind: 'personal' }, interval: 'month', code: 'ONCE' }))
+      .resolves.toEqual({ ok: false, error: 'You’ve already used this code the most times allowed.' })
+    mocks.access = accessWith('recruiter')
+    await expect(previewPlanCouponAction({ target: { kind: 'organization', companyId }, interval: 'year', code: 'ONCE' })).resolves.toMatchObject({ ok: false })
+  })
+
+  it('passes the code to the checkout and reports a refusal without setting anything up', async () => {
+    mocks.startCheckout.mockResolvedValue({ checkoutId, subscriptionSessionId: 's', mode: 'sandbox', amountMinor: 9900, interval: 'month', startsAt: '2027-02-28T18:30:00.000Z', coupon: { code: 'WELCOME3', label: '3 extra months free', freeUntil: '2027-02-28T18:30:00.000Z' } })
+    await expect(startPlanCheckoutAction({ target: { kind: 'personal' }, interval: 'month', couponCode: 'WELCOME3' }))
+      .resolves.toMatchObject({ ok: true, firstCharge: { amountLabel: '₹99', on: '1 Mar 2027' }, coupon: { code: 'WELCOME3', label: '3 extra months free' } })
+    expect(mocks.startCheckout).toHaveBeenCalledWith(expect.objectContaining({ couponCode: 'WELCOME3' }))
+
+    mocks.startCheckout.mockRejectedValue(new CouponRefusedError('wrong_interval'))
+    await expect(startPlanCheckoutAction({ target: { kind: 'personal' }, interval: 'year', couponCode: 'MONTHLY' }))
+      .resolves.toEqual({ ok: false, error: 'This code isn’t for yearly billing. Choose another payment interval.', couponRefused: true })
   })
 })

@@ -23,8 +23,10 @@ import {
   type CashfreeSubscription,
   type CashfreeSubscriptionsClient,
 } from './cashfree-subscriptions'
+import { sqlCouponGate, type CouponGate } from './plan-coupon-repository'
+import { couponRefusalAt, couponTerms, normalisePlanCouponCode, type CouponRefusal, type CouponTerms, type PlanCoupon } from './plan-coupons'
 import { syncPlanContentVisibility } from './plan-visibility'
-import { INTERVAL_LABELS, PLAN_LABELS, planForSubject, type BillingInterval, type BillingSubject } from './plans'
+import { INTERVAL_LABELS, PLAN_LABELS, planForSubject, type BillingInterval, type BillingSubject, type PaidPlanCode } from './plans'
 import { applyCancellation, applyMandatePayment, applyMandateUpdate, expireAllLapsedAccess } from './subscription-ledger'
 import { subscriptionRepository, type SubscriptionRepository } from './subscription-repository'
 import { createSqlBillingStore } from './subscription-store'
@@ -49,6 +51,10 @@ export class ContactDetailsRequiredError extends Error {
     super('contact_details_required')
     this.name = 'ContactDetailsRequiredError'
   }
+}
+/** Plan coupons (owner 30 Nov): the code cannot be used for this checkout; nothing was set up. */
+export class CouponRefusedError extends Error {
+  constructor(readonly refusal: CouponRefusal) { super(`coupon_${refusal}`); this.name = 'CouponRefusedError' }
 }
 export class BillingGatewayError extends Error {
   constructor(
@@ -79,6 +85,8 @@ export type StartedSubscriptionCheckout = {
   interval: BillingInterval
   /** First charge date when the new plan starts at the end of the current one. */
   startsAt: string | null
+  /** The coupon used, if any: its label and the date its free time ends (the first payment). */
+  coupon: { code: string; label: string; freeUntil: string } | null
 }
 
 type RunInTransaction = <T>(fn: (client: DatabaseQueryClient) => Promise<T>) => Promise<T>
@@ -122,6 +130,8 @@ export function createSubscriptionService(deps: {
   syncVisibility?: (subject: BillingSubject | null) => Promise<unknown>
   /** Closes ended free trials and sends their reminders (trial-service.ts). */
   trialSweep?: (now: Date) => Promise<{ closed: number; reminders: number; failures: number }>
+  /** Plan coupons (owner 30 Nov). */
+  coupons?: CouponGate
 } = {}) {
   const loadConfig = deps.loadConfig ?? (() => loadCashfreeConfig())
   const createClient = deps.createClient ?? ((config: CashfreeConfig) => createCashfreeSubscriptionsClient(config, cashfreeReportingFetch('pg')))
@@ -138,6 +148,7 @@ export function createSubscriptionService(deps: {
   const log = deps.log ?? logBillingEvent
   const syncVisibility = deps.syncVisibility ?? ((subject: BillingSubject | null) => syncPlanContentVisibility(subject))
   const trialSweep = deps.trialSweep ?? ((at: Date) => runTrialSweep(at))
+  const coupons = deps.coupons ?? sqlCouponGate
 
   /**
    * Plan-gated items follow the plan: hidden when it ends, back when it is renewed. The
@@ -210,6 +221,8 @@ export function createSubscriptionService(deps: {
     typedEmail?: string | null
     /** e.g. the organization name, for Cashfree's dashboard. */
     label?: string | null
+    /** Plan coupons (owner 30 Nov): one code per subscription. */
+    couponCode?: string | null
   }): Promise<StartedSubscriptionCheckout> {
     const { config, client } = await requireClient()
     const plan = planForSubject(input.subject)
@@ -228,27 +241,39 @@ export function createSubscriptionService(deps: {
     }
 
     const at = now()
-    const billing = await repository.getSubjectBilling(input.subject, at)
-    let startsAt: Date | null = null
-    let replacesCheckoutId: string | null = null
-    if (billing.access && billing.accessIsCurrent) {
-      const { access, checkout } = billing
-      const renewing = access.billingProvider === 'cashfree' && !access.cancelAtPeriodEnd && checkout && !CLOSED_CHECKOUT_STATUSES.includes(checkout.status)
-      if (renewing && checkout.interval === input.interval && access.status !== 'past_due') throw new AlreadySubscribedError('same_plan_renewing')
-      if (!access.periodEndsAt) throw new AlreadySubscribedError('open_ended_plan')
-      const paidThrough = parseTime(checkout?.paidThroughAt) ?? (access.billingProvider === 'cashfree' ? null : parseTime(access.periodEndsAt))
-      const cancelledThrough = access.cancelAtPeriodEnd ? parseTime(access.periodEndsAt) : null
-      const carryOver = paidThrough ?? cancelledThrough
-      if (carryOver && carryOver.getTime() - at.getTime() > SCHEDULED_START_MIN_MS) startsAt = carryOver
-      // A free trial: the first charge is the day the trial ends, never earlier. When the trial has
-      // less than the pre-debit notice period left, the charge waits that period out instead.
-      if (access.billingProvider === TRIAL_BILLING_PROVIDER && carryOver && !startsAt) startsAt = new Date(at.getTime() + SCHEDULED_START_MIN_MS)
-      replacesCheckoutId = checkout?.id ?? null
+    const schedule = await planStart(input.subject, input.interval, at)
+    let startsAt = schedule.startsAt
+    const replacesCheckoutId = schedule.replacesCheckoutId
+
+    // Plan coupons (owner 30 Nov): checked first without a lock (a clear refusal before Cashfree), again under a lock
+    // when the checkout is saved. The free time starts where the first payment would have been.
+    const couponCode = input.couponCode ? normalisePlanCouponCode(input.couponCode) : ''
+    let coupon: PlanCoupon | null = null
+    let terms: CouponTerms | null = null
+    if (couponCode) {
+      coupon = await coupons.findByCode(couponCode)
+      if (!coupon) throw new CouponRefusedError('not_found')
+      const refusal = couponRefusalAt(coupon, { plan: plan, interval: input.interval, now: at }) ?? (schedule.renewingPaid ? 'not_with_plan_change' : null)
+      if (refusal) throw new CouponRefusedError(refusal)
+      terms = couponTerms(coupon, { interval: input.interval, base: startsAt ?? at, amountMinor: price.amountMinor })
+      startsAt = terms.freeUntil
     }
 
     const reusable = await repository.findReusableCheckout(input.subject, price.id, config.environment, new Date(at.getTime() - REUSE_WINDOW_MS))
-    if (reusable?.sessionId && (reusable.startsAt ?? null) === (startsAt?.toISOString() ?? null)) {
-      return { checkoutId: reusable.id, subscriptionSessionId: reusable.sessionId, mode: config.environment, amountMinor: reusable.amountMinor, interval: reusable.interval, startsAt: reusable.startsAt }
+    if (reusable?.sessionId) {
+      // A double click or a reload reopens the same Cashfree session: same start, and the same coupon (or none).
+      const reusableCoupon = reusable.couponFreeUntil ? await coupons.couponIdForCheckout(reusable.id) : null
+      const sameCoupon = (reusableCoupon ?? null) === (coupon?.id ?? null)
+      const sameStart = coupon
+        ? Boolean(reusable.startsAt && startsAt && Math.abs(Date.parse(reusable.startsAt) - startsAt.getTime()) <= REUSE_WINDOW_MS)
+        : (reusable.startsAt ?? null) === (startsAt?.toISOString() ?? null)
+      if (sameCoupon && sameStart) {
+        return {
+          checkoutId: reusable.id, subscriptionSessionId: reusable.sessionId, mode: config.environment, amountMinor: reusable.amountMinor,
+          interval: reusable.interval, startsAt: reusable.startsAt,
+          coupon: coupon && reusable.couponFreeUntil ? { code: coupon.code, label: terms!.label, freeUntil: reusable.couponFreeUntil } : null,
+        }
+      }
     }
 
     let planId: string
@@ -268,17 +293,34 @@ export function createSubscriptionService(deps: {
 
     const checkoutId = newId()
     const providerSubscriptionId = cashfreeSubscriptionIdFor(checkoutId)
-    // Saved before calling Cashfree so an early webhook always finds its mandate.
-    const created = await transaction((tx) => storeFor(tx).insertCheckout({
-      id: checkoutId,
-      subject: input.subject,
-      createdBy: input.actor.id,
-      price,
-      environment: config.environment,
-      providerSubscriptionId,
-      startsAt,
-      replacesCheckoutId,
-    }))
+    // Saved before calling Cashfree so an early webhook always finds its mandate. With a coupon, its row is locked
+    // while its uses are counted, and the use is recorded with the checkout (one coupon per subscription).
+    const created = await transaction(async (tx) => {
+      if (coupon && terms) {
+        const locked = await coupons.lockByCode(tx, coupon.code)
+        if (!locked) throw new CouponRefusedError('not_found')
+        const refusal = await couponRefusalFor(tx, locked, input.subject, plan, input.interval, at)
+        if (refusal) throw new CouponRefusedError(refusal)
+      }
+      const row = await storeFor(tx).insertCheckout({
+        id: checkoutId,
+        subject: input.subject,
+        createdBy: input.actor.id,
+        price,
+        environment: config.environment,
+        providerSubscriptionId,
+        startsAt,
+        replacesCheckoutId,
+        couponFreeUntil: terms?.freeUntil ?? null,
+      })
+      if (coupon && terms) {
+        await coupons.insertRedemption(tx, {
+          couponId: coupon.id, checkoutId: row.id, subject: input.subject, code: coupon.code, coupon,
+          baseAmountMinor: price.amountMinor, freeUntil: terms.freeUntil, createdBy: input.actor.id,
+        })
+      }
+      return row
+    })
 
     let subscription: CashfreeSubscription
     try {
@@ -333,7 +375,68 @@ export function createSubscriptionService(deps: {
       amountMinor: created.amountMinor,
       interval: created.interval,
       startsAt: created.startsAt,
+      coupon: coupon && terms ? { code: coupon.code, label: terms.label, freeUntil: terms.freeUntil.toISOString() } : null,
     }
+  }
+
+  /**
+   * When a new mandate's first payment is due: at once, or the end of a free trial or of the current period. Shared by
+   * the checkout and the coupon preview, so the date shown is the date charged.
+   */
+  async function planStart(subject: BillingSubject, interval: BillingInterval, at: Date) {
+    const billing = await repository.getSubjectBilling(subject, at)
+    let startsAt: Date | null = null
+    let replacesCheckoutId: string | null = null
+    let renewingPaid = false
+    if (billing.access && billing.accessIsCurrent) {
+      const { access, checkout } = billing
+      const renewing = access.billingProvider === 'cashfree' && !access.cancelAtPeriodEnd && checkout && !CLOSED_CHECKOUT_STATUSES.includes(checkout.status)
+      if (renewing && checkout.interval === interval && access.status !== 'past_due') throw new AlreadySubscribedError('same_plan_renewing')
+      if (!access.periodEndsAt) throw new AlreadySubscribedError('open_ended_plan')
+      renewingPaid = Boolean(renewing)
+      const paidThrough = parseTime(checkout?.paidThroughAt) ?? (access.billingProvider === 'cashfree' ? null : parseTime(access.periodEndsAt))
+      const cancelledThrough = access.cancelAtPeriodEnd ? parseTime(access.periodEndsAt) : null
+      const carryOver = paidThrough ?? cancelledThrough
+      if (carryOver && carryOver.getTime() - at.getTime() > SCHEDULED_START_MIN_MS) startsAt = carryOver
+      // A free trial: the first charge is the day the trial ends, never earlier. When the trial has
+      // less than the pre-debit notice period left, the charge waits that period out instead.
+      if (access.billingProvider === TRIAL_BILLING_PROVIDER && carryOver && !startsAt) startsAt = new Date(at.getTime() + SCHEDULED_START_MIN_MS)
+      replacesCheckoutId = checkout?.id ?? null
+    }
+    return { startsAt, replacesCheckoutId, renewingPaid }
+  }
+
+  /** Everything that can refuse a coupon, read under the checkout's transaction (the coupon row is locked by then). */
+  async function couponRefusalFor(tx: DatabaseQueryClient, coupon: PlanCoupon, subject: BillingSubject, plan: PaidPlanCode, interval: BillingInterval, at: Date): Promise<CouponRefusal | null> {
+    const simple = couponRefusalAt(coupon, { plan, interval, now: at })
+    if (simple) return simple
+    const usage = await coupons.usage(tx, coupon.id, subject)
+    if (coupon.usageLimit !== null && usage.total >= coupon.usageLimit) return 'used_up'
+    if (coupon.perSubjectLimit !== null && usage.mine >= coupon.perSubjectLimit) return 'already_used'
+    if (coupon.newSubscribersOnly && await coupons.hadPaidPlan(tx, subject, plan)) return 'new_subscribers_only'
+    return null
+  }
+
+  /**
+   * Plan coupons (owner 30 Nov): what a code gives before checkout, computed exactly as the checkout will (same start,
+   * same free time, same plan price), so the price shown is the price charged. Changes nothing.
+   */
+  async function previewCoupon(input: { subject: BillingSubject; interval: BillingInterval; code: string }): Promise<
+    { ok: true; terms: CouponTerms; firstChargeAt: string } | { ok: false; refusal: CouponRefusal }
+  > {
+    const plan = planForSubject(input.subject)
+    const price = await repository.getActivePrice(plan, input.interval)
+    if (!price) throw new PlanPriceUnavailableError()
+    const at = now()
+    const code = normalisePlanCouponCode(input.code)
+    const coupon = code ? await coupons.findByCode(code) : null
+    if (!coupon) return { ok: false, refusal: 'not_found' }
+    const schedule = await planStart(input.subject, input.interval, at)
+    if (schedule.renewingPaid) return { ok: false, refusal: 'not_with_plan_change' }
+    const refusal = await transaction((tx) => couponRefusalFor(tx, coupon, input.subject, plan, input.interval, at))
+    if (refusal) return { ok: false, refusal }
+    const terms = couponTerms(coupon, { interval: input.interval, base: schedule.startsAt ?? at, amountMinor: price.amountMinor })
+    return { ok: true, terms, firstChargeAt: terms.freeUntil.toISOString() }
   }
 
   /**
@@ -635,6 +738,7 @@ export function createSubscriptionService(deps: {
   return {
     isConfigured,
     startCheckout,
+    previewCoupon,
     refreshCheckout,
     cancelAutoRenew,
     cancelCheckout,

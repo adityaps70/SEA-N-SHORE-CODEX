@@ -68,6 +68,8 @@ export default async function AdminBillingPage({ searchParams }: { searchParams?
         meta={`${subscriptions.length} subscription${subscriptions.length === 1 ? '' : 's'}`}
       />
 
+      <p className="text-sm"><Link href="/admin/billing/coupons" className="font-semibold text-ocean-700 hover:underline">Coupons →</Link></p>
+
       <AdminPanel className="p-4">
         <ul className="flex flex-wrap gap-2">
           <li>

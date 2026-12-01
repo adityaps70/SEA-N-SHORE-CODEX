@@ -10,10 +10,12 @@ import {
   BillingGatewayError,
   BillingNotConfiguredError,
   ContactDetailsRequiredError,
+  CouponRefusedError,
   createSubscriptionService,
   NothingToCancelError,
 } from './subscription-service'
 import { createMemoryBillingStore, testPrice } from './testing/memory-billing-store'
+import { createMemoryCouponGate } from './testing/memory-coupon-gate'
 
 const config = { clientId: 'TEST10123456789', clientSecret: 'cfsk_ma_test_secret', environment: 'sandbox' as const, international: false }
 const profileId = '33333333-3333-4333-8333-333333333333'
@@ -43,6 +45,7 @@ function fakeClient(overrides: Partial<CashfreeSubscriptionsClient> = {}) {
 
 function setup(options: { configured?: boolean; phone?: string | null; email?: string | null; client?: ReturnType<typeof fakeClient>; chargeMode?: 'auto' | 'merchant' } = {}) {
   const memory = createMemoryBillingStore(() => NOW)
+  const couponGate = createMemoryCouponGate(memory.checkouts, () => NOW)
   const deliveries = new Set<string>()
   const prices = [monthly, yearly].map((price) => ({ ...price }))
   const client = options.client ?? fakeClient()
@@ -72,7 +75,8 @@ function setup(options: { configured?: boolean; phone?: string | null; email?: s
       const checkout = access?.providerSubscriptionId ? checkoutsOf().find((row) => row.providerSubscriptionId === access.providerSubscriptionId) ?? null : null
       return { access, accessIsCurrent: Boolean(current), checkout, pendingCheckout: null, payments: [] }
     }),
-    findReusableCheckout: vi.fn(async (_subject: unknown, priceId: string, environment: string, since: Date) => checkoutsOf().find((row) => row.planPriceId === priceId && row.environment === environment && row.status === 'created' && row.sessionId && Date.parse(row.createdAt) > since.getTime()) ?? null),
+    // Same subject, as the real query (subscription-repository.ts) filters by profile_id or company_id.
+    findReusableCheckout: vi.fn(async (target: typeof subject, priceId: string, environment: string, since: Date) => checkoutsOf().find((row) => JSON.stringify(row.subject) === JSON.stringify(target) && row.planPriceId === priceId && row.environment === environment && row.status === 'created' && row.sessionId && Date.parse(row.createdAt) > since.getTime()) ?? null),
     getCheckout: vi.fn(async (id: string) => memory.checkouts.get(id) ?? null),
     getCheckoutByProviderSubscriptionId: vi.fn(async (id: string) => checkoutsOf().find((row) => row.providerSubscriptionId === id) ?? null),
     listCheckoutsToReconcile: vi.fn(async () => checkoutsOf().filter((row) => ['created', 'pending_approval', 'active', 'on_hold', 'replaced'].includes(row.status))),
@@ -85,6 +89,7 @@ function setup(options: { configured?: boolean; phone?: string | null; email?: s
   const service = createSubscriptionService({
     syncVisibility,
     trialSweep,
+    coupons: couponGate.gate,
     loadConfig: async () => (options.configured === false ? null : config),
     createClient: () => client,
     repository: repository as unknown as SubscriptionRepository,
@@ -101,7 +106,7 @@ function setup(options: { configured?: boolean; phone?: string | null; email?: s
     newId: () => `0f7e5b1c-1111-4111-8111-${String(++ids).padStart(12, '0')}`,
     log,
   })
-  return { service, memory, client, repository, prices, log, syncVisibility, trialSweep }
+  return { service, memory, client, repository, prices, log, syncVisibility, trialSweep, couponGate }
 }
 
 function signed(body: unknown, secret = config.clientSecret) {
@@ -357,6 +362,133 @@ describe('starting again on an unfinished setup (owner 30 Nov)', () => {
     await expect(service.restartCheckout({ checkoutId: old.checkoutId, actorProfileId: profileId })).resolves.toMatchObject({ outcome: 'cancelled' })
     expect(client.cancelSubscription).not.toHaveBeenCalled()
     expect(memory.checkouts.get(old.checkoutId)).toMatchObject({ status: 'cancelled' })
+  })
+})
+
+describe('plan coupons, Part A (owner 30 Nov)', () => {
+  const actor = { id: profileId, email: 'meera@example.com' }
+  const firstChargeAt = (client: ReturnType<typeof fakeClient>, call = 0) => (client.createSubscription as ReturnType<typeof vi.fn>).mock.calls[call]![0].firstChargeAt as Date | null
+  const activate = (service: ReturnType<typeof setup>['service'], checkoutId: string) =>
+    service.handleWebhook(signed(statusWebhook(`snss_${checkoutId.replace(/-/g, '')}`, 'ACTIVE')))
+
+  it('free extra months move the first payment later, record the use, and the preview shows the same date and price', async () => {
+    const { service, client, couponGate, memory } = setup()
+    couponGate.add({ code: 'WELCOME3', freeMonths: 3 })
+    const preview = await service.previewCoupon({ subject, interval: 'month', code: ' welcome3 ' })
+    expect(preview).toMatchObject({ ok: true, firstChargeAt: '2027-01-01T06:00:00.000Z', terms: { code: 'WELCOME3', label: '3 extra months free', amountMinor: 10000 } })
+
+    const started = await service.startCheckout({ subject, actor, interval: 'month', couponCode: 'welcome3' })
+    expect(started).toMatchObject({ startsAt: '2027-01-01T06:00:00.000Z', amountMinor: 10000, coupon: { code: 'WELCOME3', label: '3 extra months free', freeUntil: '2027-01-01T06:00:00.000Z' } })
+    // The price shown is the price charged: the same date, and the plan price (unchanged) from then on.
+    expect(preview.ok && preview.firstChargeAt).toBe(started.startsAt)
+    expect(firstChargeAt(client)).toEqual(new Date('2027-01-01T06:00:00.000Z'))
+    expect(memory.checkouts.get(started.checkoutId)).toMatchObject({ couponFreeUntil: '2027-01-01T06:00:00.000Z', amountMinor: 10000 })
+    expect(couponGate.redemptions).toEqual([expect.objectContaining({ code: 'WELCOME3', checkoutId: started.checkoutId, baseAmountMinor: 10000 })])
+    expect(couponGate.locked).toEqual(['WELCOME3'])
+
+    // Approved: the member has the plan until the first payment.
+    await activate(service, started.checkoutId)
+    const [row] = memory.currentRows(subject)
+    expect(Date.parse(row!.periodEndsAt!)).toBeGreaterThanOrEqual(Date.parse('2027-01-01T06:00:00.000Z'))
+    expect(memory.checkouts.get(started.checkoutId)).toMatchObject({ paidThroughAt: '2027-01-01T06:00:00.000Z', nextChargeAt: '2027-01-01T06:00:00.000Z' })
+  })
+
+  it('after a free trial, the coupon covers the first paid periods after the trial, with no gap in access', async () => {
+    const { service, client, couponGate, memory } = setup()
+    memory.seedAccess({ subject, planCode: 'creator_pro', status: 'trialing', billingProvider: 'trial', providerSubscriptionId: 'trial_t1', periodStartedAt: NOW.toISOString(), periodEndsAt: '2027-01-01T06:00:00.000Z', cancelAtPeriodEnd: false })
+    couponGate.add({ code: 'YEARFREE', discountKind: 'percent', percentOff: 100, freeMonths: null, periods: 1 })
+    const started = await service.startCheckout({ subject, actor, interval: 'year', couponCode: 'YEARFREE' })
+    // Trial ends 1 Jan 2027; the first yearly payment is free, so the first charge is a year later.
+    expect(started.startsAt).toBe('2028-01-01T06:00:00.000Z')
+    expect(firstChargeAt(client)).toEqual(new Date('2028-01-01T06:00:00.000Z'))
+    expect(started.coupon?.label).toBe('First yearly payment free')
+
+    await activate(service, started.checkoutId)
+    const [row] = memory.currentRows(subject)
+    // Without the coupon fix, access would stop at the trial's end (1 Jan 2027).
+    expect(Date.parse(row!.periodEndsAt!)).toBeGreaterThanOrEqual(Date.parse('2028-01-01T06:00:00.000Z'))
+    expect(row).toMatchObject({ billingProvider: 'cashfree', providerSubscriptionId: `snss_${started.checkoutId.replace(/-/g, '')}` })
+  })
+
+  it('the first payment after the free time pays the first period from the end of the free time', async () => {
+    const { service, couponGate, memory } = setup()
+    couponGate.add({ code: 'WELCOME3', freeMonths: 3 })
+    const started = await service.startCheckout({ subject, actor, interval: 'month', couponCode: 'WELCOME3' })
+    await activate(service, started.checkoutId)
+    await service.handleWebhook(signed({
+      data: { subscription_id: `snss_${started.checkoutId.replace(/-/g, '')}`, payment_id: 'p1', cf_payment_id: '201', payment_type: 'CHARGE', payment_amount: 100, payment_currency: 'INR', payment_status: 'SUCCESS', payment_initiated_date: '2027-01-01T11:30:00+05:30' },
+      event_time: '2027-01-01T11:31:00+05:30',
+      type: 'SUBSCRIPTION_PAYMENT_SUCCESS',
+    }))
+    expect(memory.checkouts.get(started.checkoutId)).toMatchObject({ paidThroughAt: '2027-02-01T06:00:00.000Z' })
+  })
+
+  it('refuses a code before anything is set up at Cashfree: unknown, off, dates, plan, interval, smaller percentage', async () => {
+    const cases: Array<[Parameters<ReturnType<typeof setup>['couponGate']['add']>[0], string]> = [
+      [{ code: 'OFFCODE', disabledAt: '2026-09-01T00:00:00.000Z' }, 'disabled'],
+      [{ code: 'LATER', validFrom: '2026-12-01T00:00:00.000Z' }, 'not_started'],
+      [{ code: 'OLDCODE', validUntil: '2026-09-30T00:00:00.000Z' }, 'expired'],
+      [{ code: 'ORGONLY', planCodes: ['organization_pro'] }, 'wrong_plan'],
+      [{ code: 'YEARONLY', intervals: ['year'] }, 'wrong_interval'],
+      [{ code: 'TWENTY', discountKind: 'percent', percentOff: 20, freeMonths: null, periods: 3 }, 'not_available_yet'],
+    ]
+    for (const [coupon, refusal] of cases) {
+      const { service, client, couponGate } = setup()
+      couponGate.add(coupon)
+      await expect(service.startCheckout({ subject, actor, interval: 'month', couponCode: coupon.code })).rejects.toMatchObject({ refusal })
+      await expect(service.previewCoupon({ subject, interval: 'month', code: coupon.code })).resolves.toEqual({ ok: false, refusal })
+      expect(client.createSubscription).not.toHaveBeenCalled()
+    }
+    const { service } = setup()
+    await expect(service.startCheckout({ subject, actor, interval: 'month', couponCode: 'NOPE' })).rejects.toBeInstanceOf(CouponRefusedError)
+  })
+
+  it('total uses and uses per member stop repeat use; an abandoned setup frees its use again after a day', async () => {
+    const { service, client, couponGate, memory } = setup()
+    couponGate.add({ code: 'ONCE', perSubjectLimit: 1, usageLimit: 2 })
+    const first = await service.startCheckout({ subject, actor, interval: 'month', couponCode: 'ONCE' })
+    // A double click reopens the same setup: one use, one Cashfree subscription.
+    const again = await service.startCheckout({ subject, actor, interval: 'month', couponCode: 'ONCE' })
+    expect(again.checkoutId).toBe(first.checkoutId)
+    expect(couponGate.redemptions).toHaveLength(1)
+    expect(client.createSubscription).toHaveBeenCalledTimes(1)
+    // Approved: the member has used it once, which is the most allowed.
+    await activate(service, first.checkoutId)
+    await service.cancelAutoRenew({ subject, actorProfileId: profileId })
+    await expect(service.previewCoupon({ subject, interval: 'year', code: 'ONCE' })).resolves.toEqual({ ok: false, refusal: 'already_used' })
+
+    // Another member uses the second and last use; a third is refused.
+    const other = { kind: 'profile' as const, profileId: '77777777-7777-4777-8777-777777777777' }
+    await service.startCheckout({ subject: other, actor: { id: other.profileId, email: 'ravi@example.com' }, interval: 'month', couponCode: 'ONCE' })
+    const third = { kind: 'profile' as const, profileId: '88888888-8888-4888-8888-888888888888' }
+    await expect(service.startCheckout({ subject: third, actor: { id: third.profileId, email: 'asha@example.com' }, interval: 'month', couponCode: 'ONCE' }))
+      .rejects.toMatchObject({ refusal: 'used_up' })
+
+    // The other member's setup was never approved: a day later it no longer counts.
+    const stale = [...memory.checkouts.values()].find((row) => row.subject.kind === 'profile' && row.subject.profileId === other.profileId)!
+    memory.checkouts.set(stale.id, { ...stale, createdAt: '2026-09-29T06:00:00.000Z' })
+    await expect(service.previewCoupon({ subject: third, interval: 'month', code: 'ONCE' })).resolves.toMatchObject({ ok: true })
+  })
+
+  it('"new subscribers only" refuses anyone who already had the plan on auto-pay, and allows a trial member', async () => {
+    const { service, couponGate, memory } = setup()
+    couponGate.add({ code: 'NEWONLY', newSubscribersOnly: true })
+    memory.seedAccess({ subject, planCode: 'creator_pro', status: 'trialing', billingProvider: 'trial', providerSubscriptionId: 'trial_t1', periodStartedAt: NOW.toISOString(), periodEndsAt: '2027-01-01T06:00:00.000Z', cancelAtPeriodEnd: false })
+    await expect(service.previewCoupon({ subject, interval: 'month', code: 'NEWONLY' })).resolves.toMatchObject({ ok: true })
+
+    const returning = { kind: 'profile' as const, profileId: '99999999-9999-4999-8999-999999999999' }
+    const earlier = memory.seedCheckout({ price: monthly, subject: returning, status: 'ended' })
+    memory.checkouts.set(earlier.id, { ...earlier, activatedAt: '2026-05-01T06:00:00.000Z' })
+    await expect(service.previewCoupon({ subject: returning, interval: 'month', code: 'NEWONLY' })).resolves.toEqual({ ok: false, refusal: 'new_subscribers_only' })
+  })
+
+  it('is not used while a paid plan renews (Switch to yearly), and one coupon per subscription', async () => {
+    const { service, couponGate, memory } = setup()
+    couponGate.add({ code: 'WELCOME3' })
+    const checkout = memory.seedCheckout({ price: monthly, subject, status: 'active', paidThroughAt: '2026-10-20T00:00:00.000Z' })
+    memory.seedAccess({ subject, planCode: 'creator_pro', status: 'active', billingProvider: 'cashfree', providerSubscriptionId: checkout.providerSubscriptionId, periodStartedAt: null, periodEndsAt: '2026-10-23T00:00:00.000Z', cancelAtPeriodEnd: false })
+    await expect(service.startCheckout({ subject, actor, interval: 'year', couponCode: 'WELCOME3' })).rejects.toMatchObject({ refusal: 'not_with_plan_change' })
+    expect(couponGate.redemptions).toHaveLength(0)
   })
 })
 
