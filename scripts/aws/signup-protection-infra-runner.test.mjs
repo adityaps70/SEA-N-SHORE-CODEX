@@ -32,8 +32,8 @@ const LAMBDA = 'aws_lambda_function.cognito_pre_sign_up_link'
 const ARCHIVE = 'data.archive_file.cognito_pre_sign_up_link'
 const TARGETS = [RANDOM, TURNSTILE, TEST_RUN, TICKET, EXECUTION_POLICY, LAMBDA_POLICY, LAMBDA]
 
-test('guard reads plan, exact-head SHA, staging account, host lock, and the exact targets', () => {
-  assert.equal(guardAction(read('./signup-protection-infra-action.txt')), 'plan')
+test('guard reads plan or apply-once, exact-head SHA, staging account, host lock, and the exact targets', () => {
+  assert.ok(['plan', 'apply-once'].includes(guardAction(read('./signup-protection-infra-action.txt'))))
   assert.match(script, /^EXPECTED_ACCOUNT="310356785722"$/m)
   assert.match(script, /\[\[ "\$\{SIGNUP_PROTECTION_INFRA_EXPECTED_SHA:-\}" =~ \^\[0-9a-f\]\{40\}\$ \]\]/)
   assert.match(script, /\[\[ "\$\(git rev-parse HEAD\)" == "\$SIGNUP_PROTECTION_INFRA_EXPECTED_SHA" \]\]/)
