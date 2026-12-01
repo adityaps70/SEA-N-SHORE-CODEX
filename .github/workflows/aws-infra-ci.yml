@@ -133,6 +133,8 @@ jobs:
         run: node --test scripts/aws/phase3-reliability-infra.test.mjs
       - name: Verify realtime fan-out infra contract (Round ARCH broadcast fix)
         run: node --test scripts/aws/realtime-fanout-infra.test.mjs
+      - name: Verify sign-up protection infrastructure runner contract
+        run: node --test scripts/aws/signup-protection-infra-runner.test.mjs
       - name: Verify bootstrap host concurrency contract
         run: node --test scripts/aws/bootstrap-host-concurrency.test.mjs
       - name: Verify private migration relocate release contract
@@ -287,6 +289,8 @@ jobs:
         run: node --test scripts/aws/resend-domain-verify.test.mjs
       - name: Verify domain move browser E2E site-host guard (stays on the site it was pointed at)
         run: node --test scripts/aws/e2e-site-host.test.mjs
+      - name: Verify the E2E sign-up test-run header (CI secret, site origin only, never printed)
+        run: node --test scripts/aws/e2e-signup-test-run.test.mjs
       - name: Verify the uploaded-avatar source check (signed CDN photo on the site's host, or first-party profiles/)
         run: node --test scripts/aws/e2e-media-src.test.mjs
       - name: Verify the feed avatar E2E contract (repost answers before reload, Recent feed, cleanup-safe)
@@ -352,6 +356,15 @@ jobs:
       - name: Verify disposable email block in the pre-sign-up Lambda
         if: needs.remote-execution-contract.outputs.guard == 'true'
         run: node --test scripts/aws/cognito-pre-sign-up-disposable.test.mjs
+      - name: Verify the sign-up ticket check in the pre-sign-up Lambda (report / enforce, app format)
+        if: needs.remote-execution-contract.outputs.guard == 'true'
+        run: node --test scripts/aws/cognito-pre-sign-up-ticket.test.mjs
+      - name: Verify the custom email sender never mails an @example.com address
+        if: needs.remote-execution-contract.outputs.guard == 'true'
+        run: node --test scripts/aws/cognito-email-sender-example-com.test.mjs
+      - name: Verify the sign-up protection parameters and permissions
+        if: needs.remote-execution-contract.outputs.guard == 'true'
+        run: node --test scripts/aws/signup-protection-infra.test.mjs
       - name: Verify live Google auth probe contract
         if: needs.remote-execution-contract.outputs.guard == 'true'
         run: node --test scripts/aws/google-auth-live-probe.test.mjs
@@ -416,6 +429,12 @@ jobs:
         run: node --test scripts/aws/aurora-app-secret-rotation.test.mjs
       - name: Verify disposable email block in the pre-sign-up Lambda
         run: node --test scripts/aws/cognito-pre-sign-up-disposable.test.mjs
+      - name: Verify the sign-up ticket check in the pre-sign-up Lambda (report / enforce, app format)
+        run: node --test scripts/aws/cognito-pre-sign-up-ticket.test.mjs
+      - name: Verify the custom email sender never mails an @example.com address
+        run: node --test scripts/aws/cognito-email-sender-example-com.test.mjs
+      - name: Verify the sign-up protection parameters and permissions
+        run: node --test scripts/aws/signup-protection-infra.test.mjs
       - name: Verify live Google auth probe contract
         run: node --test scripts/aws/google-auth-live-probe.test.mjs
 

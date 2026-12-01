@@ -90,8 +90,10 @@ describe('tightened Content Security Policy (Round H, H4)', () => {
       'https://*.cashfree.com',
       'https://api.razorpay.com',
       'https://checkout.razorpay.com',
+      // Sign-up protection (owner 1 Dec): Cloudflare Turnstile's challenge iframe.
+      'https://challenges.cloudflare.com',
     ])
-    expect(policy.get('script-src')).toEqual(["'self'", "'nonce-n0nce=='", "'strict-dynamic'", 'https://sdk.cashfree.com', 'https://checkout.razorpay.com'])
+    expect(policy.get('script-src')).toEqual(["'self'", "'nonce-n0nce=='", "'strict-dynamic'", 'https://sdk.cashfree.com', 'https://checkout.razorpay.com', 'https://challenges.cloudflare.com'])
     // Fonts are self-hosted: no Google Fonts hosts.
     expect(policy.get('style-src')).toEqual(["'self'", "'unsafe-inline'"])
     expect(policy.get('font-src')).toEqual(["'self'", 'data:'])

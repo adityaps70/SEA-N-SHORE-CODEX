@@ -199,9 +199,11 @@ export async function generateAvailableUsername(
   input: { fullName?: string | null; email?: string | null },
   findTaken: TakenUsernameLookup,
   random: () => number = Math.random,
+  /** Sign-up protection (owner 1 Dec): candidates never to suggest, e.g. ones containing a reserved word. */
+  avoid: (candidate: string) => boolean = () => false,
 ): Promise<string> {
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const candidates = usernameCandidates(input, random)
+    const candidates = usernameCandidates(input, random).filter((candidate) => !avoid(candidate))
     const taken = await findTaken(candidates)
     const available = candidates.find((candidate) => !taken.has(candidate))
     if (available) return available

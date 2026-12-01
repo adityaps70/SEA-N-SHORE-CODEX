@@ -12,6 +12,7 @@ vi.mock('@/features/site-settings/admin-actions', () => ({
   saveGrievanceOfficerAction: vi.fn(),
   saveAboutPageAction: vi.fn(),
   saveSocialHandlesAction: vi.fn(),
+  saveSignupProtectionAction: vi.fn(),
   createSiteImageUploadAction: vi.fn(),
 }))
 
@@ -26,11 +27,14 @@ const ABOUT = {
 
 const SOCIALS = { instagram: 'placeholder.handle', linkedin: '', facebook: '', x: 'placeholder_x', youtube: '' }
 
+const SIGNUP_PROTECTION = { blockedEmailDomains: ['duck.com', 'mailinator.com'], reservedWords: ['qa', 'sea n shore'], spikeThresholdPerHour: 50, linkedWindowHours: 6 }
+
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.get.mockImplementation(async (key: string) => {
     if (key === 'about_page') return ABOUT
     if (key === 'social_handles') return SOCIALS
+    if (key === 'signup_protection') return SIGNUP_PROTECTION
     return { name: '', email: '', responseTime: '' }
   })
   mocks.getMemberNumbers.mockResolvedValue([{ key: 'members', value: 120, label: 'members' }])
@@ -61,6 +65,18 @@ describe('Admin › Site settings (round H, H7)', () => {
     expect(screen.getByLabelText('X')).toHaveValue('placeholder_x')
     expect(screen.getByLabelText('LinkedIn')).toHaveValue('')
     expect(screen.getByRole('button', { name: 'Save social handles' })).toBeEnabled()
+  })
+
+  it('edits sign-up protection: one domain or word per line, the spike threshold and the linked window', async () => {
+    render(await AdminSiteSettingsPage())
+    expect(screen.getByRole('heading', { name: 'Sign-up protection' })).toBeVisible()
+    expect(screen.getByLabelText('Blocked email domains')).toHaveValue('duck.com\nmailinator.com')
+    expect(screen.getByLabelText('Reserved words')).toHaveValue('qa\nsea n shore')
+    expect(screen.getByLabelText('Sign-up spike alert (accounts an hour)')).toHaveValue(50)
+    expect(screen.getByLabelText('Linked accounts window (hours)')).toHaveValue(6)
+    expect(screen.getByText(/privaterelay\.appleid\.com \(Sign in with Apple\) is never blocked/)).toBeVisible()
+    expect(screen.getByText(/whole words only/)).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Save sign-up protection' })).toBeEnabled()
   })
 
   it('refuses to show editable forms when the settings cannot be read', async () => {

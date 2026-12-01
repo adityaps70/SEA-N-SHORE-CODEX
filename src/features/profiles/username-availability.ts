@@ -55,11 +55,12 @@ export function createUsernameAvailabilityRepository(input: { query: UsernameQue
   }
 
   /** A rule-valid username nobody else owns, built from the member's name or email. */
-  async function suggest(profileId: string, identity: { fullName?: string | null; email?: string | null }) {
+  async function suggest(profileId: string, identity: { fullName?: string | null; email?: string | null }, avoid?: (candidate: string) => boolean) {
     return generateAvailableUsername(
       identity,
       (candidates) => findTaken(profileId, candidates),
       input.random,
+      avoid,
     )
   }
 

@@ -1,6 +1,7 @@
 'use server'
 
 import { actionScope } from '@/lib/server/action-scope'
+import { reservedNameFieldErrors } from '@/features/auth/name-rules-server'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { requireAwsUser } from '@/features/auth/aws-queries'
@@ -208,6 +209,14 @@ export async function updateProfileIdentitySection(
       return nextFailure(previousState, { error: 'We could not check the organization you chose. Please try again.' })
     }
   
+    // Sign-up protection (owner 1 Dec): a changed name or username may not contain a reserved word.
+    const reserved = await reservedNameFieldErrors({
+      fullName: identity.fullName !== profile.fullName ? identity.fullName : null,
+      slug: identity.slug !== profile.slug ? identity.slug : null,
+      email: user.email,
+    })
+    if (reserved) return nextFailure(previousState, { fieldErrors: reserved })
+
     const moderation = assessProfileSection({ ...identity, ...preferences?.data, ...preferences?.retained })
     if (moderation.decision === 'block') return nextFailure(previousState, { error: moderationBlockMessage() })
   

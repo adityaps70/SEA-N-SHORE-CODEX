@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { DEFAULT_BLOCKED_EMAIL_DOMAINS, DEFAULT_RESERVED_WORDS, nameWords, normaliseEmailDomain } from '@/features/auth/signup-rules'
 
 /**
  * Round H (H7): admin-edited site settings (Admin › Site settings), stored one row per key in
@@ -7,7 +8,7 @@ import { z } from 'zod'
  * content). Pure, safe to import from client and server code.
  */
 
-export const SITE_SETTING_KEYS = ['grievance_officer', 'about_page', 'social_handles'] as const
+export const SITE_SETTING_KEYS = ['grievance_officer', 'about_page', 'social_handles', 'signup_protection'] as const
 export type SiteSettingKey = (typeof SITE_SETTING_KEYS)[number]
 
 const optionalText = (max: number, message: string) => z.string().trim().max(max, { error: message })
@@ -130,10 +131,39 @@ export const socialHandlesSchema = z.object({
 
 export type SocialHandles = z.infer<typeof socialHandlesSchema>
 
+/**
+ * Sign-up protection (owner, 1 Dec): the alias and throwaway email domains refused at sign-up, the reserved words
+ * refused in names and usernames (whole words), the sign-up spike alert threshold and the "possibly linked accounts"
+ * window. Apple's privaterelay.appleid.com is never refused (signup-rules.ts), even if listed here.
+ */
+export const signupProtectionSchema = z.object({
+  blockedEmailDomains: z.array(z.string()).max(5000, { error: 'Keep the list under 5,000 domains.' })
+    .transform((values, context) => {
+      const domains = new Set<string>()
+      for (const value of values) {
+        if (!value.trim()) continue
+        const domain = normaliseEmailDomain(value)
+        if (!domain) {
+          context.addIssue({ code: 'custom', message: `“${value.trim().slice(0, 60)}” isn’t a domain like mailinator.com.` })
+          return z.NEVER
+        }
+        domains.add(domain)
+      }
+      return [...domains].sort()
+    }),
+  reservedWords: z.array(z.string()).max(500, { error: 'Keep the list under 500 words.' })
+    .transform((values) => [...new Set(values.map((value) => nameWords(value).join(' ')).filter(Boolean))]),
+  spikeThresholdPerHour: z.number().int({ error: 'Enter a whole number of accounts.' }).min(5, { error: 'Use at least 5 accounts an hour.' }).max(100_000, { error: 'Use at most 100,000 accounts an hour.' }),
+  linkedWindowHours: z.number().int({ error: 'Enter a whole number of hours.' }).min(1, { error: 'Use at least 1 hour.' }).max(168, { error: 'Use at most 168 hours (a week).' }),
+})
+
+export type SignupProtection = z.infer<typeof signupProtectionSchema>
+
 export const SITE_SETTING_SCHEMAS = {
   grievance_officer: grievanceOfficerSchema,
   about_page: aboutPageSchema,
   social_handles: socialHandlesSchema,
+  signup_protection: signupProtectionSchema,
 } as const satisfies Record<SiteSettingKey, z.ZodType>
 
 export type SiteSettingValue<K extends SiteSettingKey> = z.infer<(typeof SITE_SETTING_SCHEMAS)[K]>
@@ -143,6 +173,12 @@ export const SITE_SETTING_DEFAULTS: { [K in SiteSettingKey]: SiteSettingValue<K>
   about_page: { founders: [], team: [], partners: [], memberNumbers: { enabled: false, members: true, organizations: true, courses: true } },
   // The accounts already linked in the site footer (components/navigation/social-links.ts) until an admin edits them.
   social_handles: { instagram: 'seaandshore.in', linkedin: '', facebook: 'seaandshore.in', x: 'inseaandshore', youtube: '' },
+  signup_protection: {
+    blockedEmailDomains: [...DEFAULT_BLOCKED_EMAIL_DOMAINS],
+    reservedWords: [...DEFAULT_RESERVED_WORDS],
+    spikeThresholdPerHour: 50,
+    linkedWindowHours: 6,
+  },
 }
 
 /** A stored value read through its schema; anything that no longer validates reads as the default. */

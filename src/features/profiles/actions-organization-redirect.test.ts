@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { completeActivationWithAurora } from './onboarding-service'
 import { completeActivation } from './actions'
 
+// Sign-up protection (owner 1 Dec): the reserved-word check with its default words, without a database.
+vi.mock('@/features/auth/name-rules-server', () => import('@/features/auth/testing/name-rules-default'))
 vi.mock('next/navigation', () => ({
   redirect: vi.fn((path: string) => {
     throw new Error(`NEXT_REDIRECT:${path}`)

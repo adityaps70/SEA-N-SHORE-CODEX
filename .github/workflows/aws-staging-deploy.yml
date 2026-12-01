@@ -175,6 +175,16 @@ jobs:
       # Round 15: phone/SMS sign-in is retired; OTP_LIMITS_TABLE and ALLOWED_PHONE_CALLING_CODES are
       # removed from the web task. The deep health check token is injected from Secrets Manager.
       HEALTH_CHECK_TOKEN_SECRET_NAME: sea-n-shore-staging/health-check-token
+      # Sign-up protection (infra/aws/app/signup-protection.tf): the web task reads TURNSTILE_SECRET_KEY,
+      # SIGNUP_TICKET_KEY and SIGNUP_TEST_RUN_KEY from these SSM SecureString parameters (created by the
+      # signup-protection-infra runner), and the public Turnstile site key from the repository variable
+      # TURNSTILE_SITE_KEY (empty turns the widget off). ECS cannot start a task whose parameter is missing, and
+      # the deploy role cannot look parameters up, so they are added only once the owner sets the repository
+      # variable SIGNUP_PROTECTION_READY=true after the runner's apply. Until then deploys run exactly as before.
+      SIGNUP_PROTECTION_READY: ${{ vars.SIGNUP_PROTECTION_READY }}
+      SIGNUP_PARAMETER_PREFIX: /sea-n-shore/staging/signup
+      SIGNUP_PARAMETER_ARN_PREFIX: arn:aws:ssm:ap-south-1:310356785722:parameter/sea-n-shore/staging/signup
+      TURNSTILE_SITE_KEY: ${{ vars.TURNSTILE_SITE_KEY }}
       AWS_MEDIA_BUCKET: sea-n-shore-staging-310356785722-media
       AURORA_HOST: sea-n-shore-staging-aurora.cluster-cvaiukw021g5.ap-south-1.rds.amazonaws.com
       AURORA_PORT: "5432"
@@ -253,6 +263,23 @@ jobs:
             || { echo "Unexpected health check token secret ARN." >&2; exit 1; }
           echo "HEALTH_CHECK_TOKEN_SECRET_ARN=$HEALTH_CHECK_TOKEN_SECRET_ARN" >> "$GITHUB_ENV"
           echo "HEALTH_CHECK_TOKEN_SECRET_ARN=$HEALTH_CHECK_TOKEN_SECRET_ARN"
+
+      - name: Resolve sign-up protection parameters
+        if: env.DEPLOY_TO_ECS == 'true'
+        run: |
+          set -euo pipefail
+          # No parameter is read here (no AWS call at all): the owner sets SIGNUP_PROTECTION_READY=true only after the
+          # signup-protection-infra apply has created all three parameters.
+          [[ "$TURNSTILE_SITE_KEY" =~ ^[A-Za-z0-9_-]{0,128}$ ]] \
+            || { echo "The TURNSTILE_SITE_KEY repository variable is not a plain Turnstile site key." >&2; exit 1; }
+          [[ "$SIGNUP_PARAMETER_ARN_PREFIX" == "arn:aws:ssm:${AWS_REGION}:310356785722:parameter${SIGNUP_PARAMETER_PREFIX}" ]] \
+            || { echo "Unexpected sign-up protection parameter ARN prefix." >&2; exit 1; }
+          case "${SIGNUP_PROTECTION_READY:-}" in
+            true) echo "SIGNUP_SECRETS=true" >> "$GITHUB_ENV"; echo "SIGNUP_PROTECTION=on" ;;
+            ''|false) echo "SIGNUP_SECRETS=false" >> "$GITHUB_ENV"; echo "SIGNUP_PROTECTION=off (repository variable SIGNUP_PROTECTION_READY not set)" ;;
+            *) echo "SIGNUP_PROTECTION_READY must be true or unset." >&2; exit 1 ;;
+          esac
+          echo "TURNSTILE_SITE_KEY_SET=$([[ -n "$TURNSTILE_SITE_KEY" ]] && echo true || echo false)"
 
       - name: Login to Amazon ECR
         id: ecr
@@ -405,6 +432,9 @@ jobs:
             --arg AURORA_PASSWORD_SECRET "$AURORA_PASSWORD_SECRET" \
             --arg DB_CREDENTIALS_SECRET_ARN "$DB_CREDENTIALS_SECRET_ARN" \
             --arg HEALTH_CHECK_TOKEN_SECRET "$HEALTH_CHECK_TOKEN_SECRET_ARN" \
+            --arg SIGNUP_PARAMETER_ARN_PREFIX "$SIGNUP_PARAMETER_ARN_PREFIX" \
+            --arg TURNSTILE_SITE_KEY "$TURNSTILE_SITE_KEY" \
+            --arg SIGNUP_SECRETS "${SIGNUP_SECRETS:-false}" \
             --arg APP_CLOUDFRONT_DISTRIBUTION_ID "$APP_CLOUDFRONT_DISTRIBUTION_ID" \
             '
             del(
@@ -439,6 +469,7 @@ jobs:
                             and .name != "AURORA_SSL"
                             and .name != "AURORA_SECRET_ARN"
                             and .name != "APP_CLOUDFRONT_DISTRIBUTION_ID"
+                            and .name != "TURNSTILE_SITE_KEY"
                           )))
                       + [
                           {"name":"NEXT_PUBLIC_SITE_URL","value":$SITE},
@@ -451,6 +482,8 @@ jobs:
                           {"name":"AURORA_SECRET_ARN","value":$DB_CREDENTIALS_SECRET_ARN},
                           {"name":"APP_CLOUDFRONT_DISTRIBUTION_ID","value":$APP_CLOUDFRONT_DISTRIBUTION_ID}
                         ]
+                      # Sign-up protection: the public Turnstile site key, only when the repository variable is set.
+                      + (if $SIGNUP_SECRETS != "true" or $TURNSTILE_SITE_KEY == "" then [] else [{"name":"TURNSTILE_SITE_KEY","value":$TURNSTILE_SITE_KEY}] end)
                     )
                   | .secrets = (
                       ((.secrets // [])
@@ -458,12 +491,21 @@ jobs:
                             .name != "AURORA_USER"
                             and .name != "AURORA_PASSWORD"
                             and .name != "HEALTH_CHECK_TOKEN"
+                            and .name != "TURNSTILE_SECRET_KEY"
+                            and .name != "SIGNUP_TICKET_KEY"
+                            and .name != "SIGNUP_TEST_RUN_KEY"
                           )))
                       + [
                           {"name":"AURORA_USER","valueFrom":$AURORA_USER_SECRET},
                           {"name":"AURORA_PASSWORD","valueFrom":$AURORA_PASSWORD_SECRET},
                           {"name":"HEALTH_CHECK_TOKEN","valueFrom":$HEALTH_CHECK_TOKEN_SECRET}
                         ]
+                      # Sign-up protection: only once the owner has set SIGNUP_PROTECTION_READY=true (parameters exist).
+                      + (if $SIGNUP_SECRETS != "true" then [] else [
+                          {"name":"TURNSTILE_SECRET_KEY","valueFrom":($SIGNUP_PARAMETER_ARN_PREFIX + "/turnstile-secret")},
+                          {"name":"SIGNUP_TICKET_KEY","valueFrom":($SIGNUP_PARAMETER_ARN_PREFIX + "/ticket-key")},
+                          {"name":"SIGNUP_TEST_RUN_KEY","valueFrom":($SIGNUP_PARAMETER_ARN_PREFIX + "/test-run-key")}
+                        ] end)
                     )
                 else . end
               )

@@ -40,6 +40,8 @@ const ADMIN_ACTION_MODULES: Array<[path: string, exports: string[]]> = [
   ['src/features/country-admins/admin-actions.ts', ['grantCountryAdminAction', 'updateCountryAdminAction', 'removeCountryAdminAction']],
   // Admin two-step (owner, 21 Nov): a platform administrator resets a locked-out member's two-step verification.
   ['src/features/admin/mfa-reset-actions.ts', ['resetMemberTwoStepAction']],
+  // Sign-up protection (owner, 1 Dec): Admin › Users › Possibly linked accounts › Suspend selected.
+  ['src/features/admin/bulk-suspend-actions.ts', ['bulkSuspendAccountsAction']],
   ['src/features/legacy-invites/admin-actions.ts', ['prepareLegacyInviteBatch', 'startPreparedLegacyInvites', 'cancelPreparedLegacyInvites', 'stopUnsentLegacyInvites', 'prepareLegacyReminderBatch', 'startPreparedLegacyReminders', 'cancelPreparedLegacyReminders', 'stopUnsentLegacyReminders', 'sendLegacyReminderTest']],
   // P4: the final legacy reminder (Resume also needs the admin step-up).
   ['src/features/legacy-invites/final-reminder-admin-actions.ts', ['prepareLegacyFinalReminderBatch', 'startPreparedLegacyFinalReminders', 'cancelPreparedLegacyFinalReminders', 'stopUnsentLegacyFinalReminders', 'resumeLegacyFinalReminders', 'sendLegacyFinalReminderTest']],
@@ -66,7 +68,7 @@ const ADMIN_ACTION_MODULES: Array<[path: string, exports: string[]]> = [
   ['src/features/ranking/admin-actions.ts', ['setRankingModeAction', 'sendTestJobAlertAction', 'sendTestDigestAction']],
   // Round H (H7): Admin › Support (answer, close, reopen Contact page requests) and Admin › Site settings.
   ['src/features/support/admin-actions.ts', ['replyToTicketAsAdmin', 'closeTicketAsAdmin', 'reopenTicketAsAdmin']],
-  ['src/features/site-settings/admin-actions.ts', ['saveGrievanceOfficerAction', 'saveAboutPageAction', 'saveSocialHandlesAction', 'createSiteImageUploadAction']],
+  ['src/features/site-settings/admin-actions.ts', ['saveGrievanceOfficerAction', 'saveAboutPageAction', 'saveSocialHandlesAction', 'saveSignupProtectionAction', 'createSiteImageUploadAction']],
   // Round H: administrators hide or restore a course owner's reply to a review (the owner's own actions are not admin).
   ['src/features/learning/course-review-reply-actions.ts', ['setCourseReviewReplyStatus']],
 ]
@@ -113,7 +115,7 @@ describe('platform-admin server actions are MFA-gated (Round 15)', () => {
 
   it('lists every exported action of the admin-only modules', () => {
     const adminOnly = ADMIN_ACTION_MODULES.filter(([path]) => /(^src\/features\/admin\/|admin-actions\.ts$)/.test(path))
-    expect(adminOnly.length).toBe(18)
+    expect(adminOnly.length).toBe(19)
     for (const [path, names] of adminOnly) {
       const exported = [...read(path).matchAll(/^export async function (\w+)\(/gm)].map((match) => match[1])
       expect(exported.sort(), path).toEqual([...names].sort())

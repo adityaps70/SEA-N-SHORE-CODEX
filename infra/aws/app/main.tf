@@ -412,7 +412,8 @@ resource "aws_ecs_task_definition" "web" {
         { name = "AURORA_SSL", value = "true" },
         { name = "NODE_ENV", value = "production" },
         { name = "PORT", value = "3000" },
-        { name = "HOSTNAME", value = "0.0.0.0" }
+        { name = "HOSTNAME", value = "0.0.0.0" },
+        { name = "TURNSTILE_SITE_KEY", value = var.turnstile_site_key }
       ]
 
       secrets = [
@@ -435,6 +436,19 @@ resource "aws_ecs_task_definition" "web" {
         {
           name      = "HEALTH_CHECK_TOKEN"
           valueFrom = aws_secretsmanager_secret.health_check_token.arn
+        },
+        # Sign-up protection (signup-protection.tf): SSM SecureString parameters.
+        {
+          name      = "TURNSTILE_SECRET_KEY"
+          valueFrom = aws_ssm_parameter.signup_turnstile_secret.arn
+        },
+        {
+          name      = "SIGNUP_TICKET_KEY"
+          valueFrom = aws_ssm_parameter.signup_ticket_key.arn
+        },
+        {
+          name      = "SIGNUP_TEST_RUN_KEY"
+          valueFrom = aws_ssm_parameter.signup_test_run_key.arn
         }
       ]
 
@@ -472,6 +486,7 @@ resource "aws_ecs_task_definition" "web" {
     aws_iam_role_policy.ecs_execution_realtime_ticket_secret,
     aws_iam_role_policy.ecs_execution_newsletter_token_secret,
     aws_iam_role_policy.ecs_execution_health_check_token_secret,
+    aws_iam_role_policy.ecs_execution_signup_parameters,
     aws_iam_role_policy.ecs_task_aurora_secret,
     aws_iam_role_policy.ecs_task_media,
     aws_iam_role_policy.ecs_task_cognito_admin

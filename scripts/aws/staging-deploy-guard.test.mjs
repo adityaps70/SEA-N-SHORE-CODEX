@@ -192,6 +192,48 @@ test('Round 15: the web task drops the phone OTP settings and gets HEALTH_CHECK_
   assert.doesNotMatch(workers, /HEALTH_CHECK_TOKEN/)
 })
 
+test('sign-up protection: the web task gets the three SSM parameters as secrets and the Turnstile site key, never a value', () => {
+  const workflow = readFileSync(workflowPath, 'utf8')
+  assert.match(workflow, /^      SIGNUP_PARAMETER_PREFIX: \/sea-n-shore\/staging\/signup$/m)
+  assert.match(workflow, /^      SIGNUP_PARAMETER_ARN_PREFIX: arn:aws:ssm:ap-south-1:310356785722:parameter\/sea-n-shore\/staging\/signup$/m)
+  assert.match(workflow, /^      TURNSTILE_SITE_KEY: \$\{\{ vars\.TURNSTILE_SITE_KEY \}\}$/m)
+  // The same names Terraform gives the parameters (infra/aws/app/signup-protection.tf).
+  const terraform = readFileSync('infra/aws/app/signup-protection.tf', 'utf8')
+  assert.match(terraform, /signup_parameter_prefix = "\/\$\{var\.project_name\}\/\$\{var\.environment\}\/signup"/)
+  for (const name of ['turnstile-secret', 'ticket-key', 'test-run-key']) assert.match(terraform, new RegExp(`\\$\\{local\\.signup_parameter_prefix\\}/${name}"`), name)
+
+  // ECS cannot start a task whose parameter is missing, and the deploy role cannot look parameters up: the three
+  // secrets (and the site key) are added only after the owner sets SIGNUP_PROTECTION_READY=true, which they do once
+  // the signup-protection-infra apply has created the parameters. Unset, deploys run exactly as before. No AWS call.
+  assert.match(workflow, /^      SIGNUP_PROTECTION_READY: \$\{\{ vars\.SIGNUP_PROTECTION_READY \}\}$/m)
+  const resolve = workflow.slice(workflow.indexOf('- name: Resolve sign-up protection parameters'), workflow.indexOf('- name: Login to Amazon ECR'))
+  assert.match(resolve, /if: env\.DEPLOY_TO_ECS == 'true'/)
+  assert.doesNotMatch(resolve, /\baws /)
+  assert.match(resolve, /true\) echo "SIGNUP_SECRETS=true" >> "\$GITHUB_ENV"/)
+  assert.match(resolve, /''\|false\) echo "SIGNUP_SECRETS=false" >> "\$GITHUB_ENV"/)
+  assert.match(resolve, /\*\) echo "SIGNUP_PROTECTION_READY must be true or unset\." >&2; exit 1 ;;/)
+  assert.match(resolve, /\[\[ "\$TURNSTILE_SITE_KEY" =~ \^\[A-Za-z0-9_-\]\{0,128\}\$ \]\]/)
+  assert.ok(workflow.indexOf('- name: Resolve sign-up protection parameters') < workflow.indexOf('Build and push immutable application image'))
+  assert.doesNotMatch(workflow, /ssm get-parameter|get-parameters? |--with-decryption|WithDecryption/)
+
+  // Web container only, the same drop-then-add pattern as HEALTH_CHECK_TOKEN, and only when SIGNUP_SECRETS is true.
+  const web = workflow.slice(workflow.indexOf('- name: Create new ECS task definition revision'), workflow.indexOf('- name: Deploy ECS service and wait for stability'))
+  assert.match(web, /--arg SIGNUP_PARAMETER_ARN_PREFIX "\$SIGNUP_PARAMETER_ARN_PREFIX"/)
+  assert.match(web, /--arg TURNSTILE_SITE_KEY "\$TURNSTILE_SITE_KEY"/)
+  assert.match(web, /--arg SIGNUP_SECRETS "\$\{SIGNUP_SECRETS:-false\}"/)
+  for (const [name, parameter] of [['TURNSTILE_SECRET_KEY', 'turnstile-secret'], ['SIGNUP_TICKET_KEY', 'ticket-key'], ['SIGNUP_TEST_RUN_KEY', 'test-run-key']]) {
+    assert.match(web, new RegExp(`and \\.name != "${name}"`), name)
+    assert.match(web, new RegExp(`\\{"name":"${name}","valueFrom":\\(\\$SIGNUP_PARAMETER_ARN_PREFIX \\+ "/${parameter}"\\)\\}`), name)
+  }
+  assert.match(web, /\+ \(if \$SIGNUP_SECRETS != "true" then \[\] else \[\n\s+\{"name":"TURNSTILE_SECRET_KEY"/)
+  assert.match(web, /and \.name != "TURNSTILE_SITE_KEY"/)
+  assert.match(web, /\+ \(if \$SIGNUP_SECRETS != "true" or \$TURNSTILE_SITE_KEY == "" then \[\] else \[\{"name":"TURNSTILE_SITE_KEY","value":\$TURNSTILE_SITE_KEY\}\] end\)/)
+  // The existing secrets stay, in their order.
+  assert.match(web, /\{"name":"HEALTH_CHECK_TOKEN","valueFrom":\$HEALTH_CHECK_TOKEN_SECRET\}\n\s+\]/)
+  const workers = workflow.slice(workflow.indexOf('- name: Promote event worker task definitions'), workflow.indexOf('- name: Deploy event workers and wait for stability'))
+  assert.doesNotMatch(workers, /HEALTH_CHECK_TOKEN/)
+})
+
 test('the job that waits for exact-head CI can read the Actions API (a job-level permissions block replaces the workflow one)', () => {
   const workflow = readFileSync(workflowPath, 'utf8')
   // Each job is a two-space-indented key under jobs:; find the one that runs the exact-head CI wait.

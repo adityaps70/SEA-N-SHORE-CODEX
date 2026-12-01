@@ -39,6 +39,8 @@ const CASHFREE_HOSTS = 'https://*.cashfree.com'
 const RAZORPAY_SCRIPT = 'https://checkout.razorpay.com'
 const RAZORPAY_FRAMES = ['https://api.razorpay.com', 'https://checkout.razorpay.com']
 const RAZORPAY_CONNECT = ['https://api.razorpay.com', 'https://lumberjack.razorpay.com']
+// Sign-up protection (owner 1 Dec): Cloudflare Turnstile's script and its challenge iframe on the sign-up form.
+const TURNSTILE = 'https://challenges.cloudflare.com'
 // External lesson embeds (material-player.tsx builds only these two).
 const VIDEO_EMBEDS = ['https://www.youtube-nocookie.com', 'https://player.vimeo.com']
 
@@ -113,7 +115,7 @@ export function pageContentSecurityPolicy(nonce: string, sources?: ContentSecuri
   const { mediaOrigins, realtimeOrigins, signInOrigins, development } = sources ?? (runtimeSources ??= contentSecurityPolicySources())
   return [
     "default-src 'self'",
-    directive('script-src', "'self'", `'nonce-${nonce}'`, "'strict-dynamic'", development ? ["'unsafe-eval'"] : [], CASHFREE_SDK, RAZORPAY_SCRIPT),
+    directive('script-src', "'self'", `'nonce-${nonce}'`, "'strict-dynamic'", development ? ["'unsafe-eval'"] : [], CASHFREE_SDK, RAZORPAY_SCRIPT, TURNSTILE),
     // Tailwind and component style attributes are inline; styles cannot run code.
     directive('style-src', "'self'", "'unsafe-inline'"),
     // data: and blob: cover inline icons and local previews of photos before they upload.
@@ -125,7 +127,7 @@ export function pageContentSecurityPolicy(nonce: string, sources?: ContentSecuri
     // GETs; blob: plays local previews of videos before they upload.
     directive('media-src', "'self'", 'blob:', mediaOrigins),
     // SCORM packages (own origin), lesson PDFs (pre-signed S3), video embeds and payment checkouts.
-    directive('frame-src', "'self'", mediaOrigins, VIDEO_EMBEDS, CASHFREE_HOSTS, RAZORPAY_FRAMES),
+    directive('frame-src', "'self'", mediaOrigins, VIDEO_EMBEDS, CASHFREE_HOSTS, RAZORPAY_FRAMES, TURNSTILE),
     "worker-src 'self' blob:",
     "object-src 'none'",
     "base-uri 'self'",

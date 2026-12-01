@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { CognitoApiError } from '@/lib/auth/cognito-api'
 import type { MfaAccountKind } from '@/features/auth/mfa'
-import { DISPOSABLE_EMAIL_MESSAGE } from '@/lib/errors/user-messages'
+import { BLOCKED_EMAIL_MESSAGE } from '@/features/auth/signup-rules'
 import type { AccountSecurityAction } from './rate-limit'
 
 /**
@@ -50,7 +50,8 @@ type Dependencies = {
   getAccountState(accessToken: string): Promise<AccountState>
   requestEmailChange(input: { accessToken: string; email: string }): Promise<void>
   verifyEmailChange(input: { accessToken: string; code: string }): Promise<void>
-  isDisposableEmail(email: string): boolean
+  /** Sign-up protection (owner 1 Dec): the alias and throwaway domains from Admin › Settings (async), or the fixed list. */
+  isDisposableEmail(email: string): boolean | Promise<boolean>
   allowAttempt(action: Extract<AccountSecurityAction, 'email_change_code' | 'email_change_verify'>): Promise<boolean>
   /** Updates the app's copy, queues the notice to the old address and audits, in one transaction. */
   recordChange(input: { oldEmail: string | null; newEmail: string }): Promise<void>
@@ -77,7 +78,7 @@ export function createEmailChange(deps: Dependencies) {
       const parsed = emailSchema.safeParse(formData.get('email'))
       if (!parsed.success) return { status: 'error', error: EMAIL_CHANGE_MESSAGES.invalidEmail, field: 'email' }
       const email = parsed.data
-      if (deps.isDisposableEmail(email)) return { status: 'error', error: DISPOSABLE_EMAIL_MESSAGE, field: 'email' }
+      if (await deps.isDisposableEmail(email)) return { status: 'error', error: BLOCKED_EMAIL_MESSAGE, field: 'email' }
 
       const accessToken = await deps.getAccessToken()
       if (!accessToken) return { status: 'error', error: EMAIL_CHANGE_MESSAGES.sessionExpired }

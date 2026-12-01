@@ -20,7 +20,7 @@ vi.mock('./repository', async (importOriginal) => ({
   siteSettingsRepository: { set: mocks.set },
 }))
 
-import { createSiteImageUploadAction, saveAboutPageAction, saveGrievanceOfficerAction, saveSocialHandlesAction } from './admin-actions'
+import { createSiteImageUploadAction, saveAboutPageAction, saveGrievanceOfficerAction, saveSignupProtectionAction, saveSocialHandlesAction } from './admin-actions'
 
 const ADMIN = '44444444-4444-4444-8444-444444444444'
 
@@ -43,6 +43,7 @@ describe('Admin › Site settings actions (round H, H7)', () => {
     expect((await saveAboutPageAction({ status: 'idle' }, form({ about: '{}' }))).status).toBe('error')
     expect(await createSiteImageUploadAction({ contentType: 'image/png', size: 1000 })).toMatchObject({ ok: false })
     expect((await saveSocialHandlesAction({ status: 'idle' }, form({ instagram: 'placeholder' }))).status).toBe('error')
+    expect((await saveSignupProtectionAction({ status: 'idle' }, form({ blockedEmailDomains: 'duck.com', reservedWords: 'qa', spikeThresholdPerHour: '50', linkedWindowHours: '6' }))).status).toBe('error')
     expect(mocks.set).not.toHaveBeenCalled()
     expect(mocks.createMediaUploadUrl).not.toHaveBeenCalled()
   })
@@ -87,5 +88,42 @@ describe('Admin › Site settings actions (round H, H7)', () => {
     expect(result).toMatchObject({ ok: true, uploadUrl: 'https://upload.example.com/signed' })
     if (result.ok) expect(result.path).toMatch(/^site\/about\/[0-9a-f-]{36}\.webp$/)
     expect(mocks.createMediaUploadUrl).toHaveBeenCalledWith(expect.objectContaining({ contentType: 'image/webp', contentLength: 2048 }))
+  })
+
+  it('validates and saves sign-up protection, one domain or word per line (owner, 1 Dec)', async () => {
+    const invalid = await saveSignupProtectionAction({ status: 'idle' }, form({
+      blockedEmailDomains: 'duck.com\nnot a domain',
+      reservedWords: 'qa',
+      spikeThresholdPerHour: '2',
+      linkedWindowHours: 'six',
+    }))
+    expect(invalid).toMatchObject({
+      status: 'error',
+      fieldErrors: {
+        blockedEmailDomains: expect.stringContaining('isn’t a domain'),
+        spikeThresholdPerHour: 'Use at least 5 accounts an hour.',
+        linkedWindowHours: 'Enter a whole number of hours.',
+      },
+      values: { linkedWindowHours: 'six' },
+    })
+    expect(mocks.set).not.toHaveBeenCalled()
+
+    const saved = await saveSignupProtectionAction({ status: 'idle' }, form({
+      blockedEmailDomains: ' Mailinator.com \r\n\n@duck.com\nmailinator.com',
+      reservedWords: 'QA\nSea-N-Shore\n',
+      spikeThresholdPerHour: '75',
+      linkedWindowHours: '12',
+    }))
+    expect(saved).toMatchObject({
+      status: 'success',
+      values: { blockedEmailDomains: 'duck.com\nmailinator.com', reservedWords: 'qa\nsea n shore', spikeThresholdPerHour: '75', linkedWindowHours: '12' },
+    })
+    expect(mocks.set).toHaveBeenCalledWith('signup_protection', {
+      blockedEmailDomains: ['duck.com', 'mailinator.com'],
+      reservedWords: ['qa', 'sea n shore'],
+      spikeThresholdPerHour: 75,
+      linkedWindowHours: 12,
+    }, ADMIN)
+    expect(mocks.revalidatePath).toHaveBeenCalledWith('/admin/settings')
   })
 })

@@ -8,6 +8,7 @@ on:
       - scripts/aws/events-e2e-guard.test.mjs
       - scripts/aws/events-staging-e2e.mjs
       - scripts/aws/e2e-onboarding.mjs
+      - scripts/aws/e2e-signup-test-run.mjs
       - scripts/aws/events-e2e-ssm.mjs
       - scripts/aws/events-e2e-remote.sh
       - .github/workflows/aws-events-e2e.yml
@@ -148,6 +149,9 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: Public sign-up disposable users
+        env:
+          # Sign-up protection: the CI-only test-run key (masked secret), sent as x-sns-test-run to the site only.
+          SIGNUP_TEST_RUN_KEY: ${{ secrets.SIGNUP_TEST_RUN_KEY }}
         run: E2E_PHASE=signup node scripts/aws/events-staging-e2e.mjs
       - name: Confirm disposable users through guarded AWS control plane
         run: node scripts/aws/events-e2e-ssm.mjs confirm

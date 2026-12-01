@@ -9,12 +9,14 @@ import { createMediaUploadUrl } from '@/lib/aws/storage'
 import { prepareMediaForCdn } from '@/lib/media-cdn/prepare-media'
 import { plainIssueMessage } from '@/lib/validation/plain-messages'
 import { siteSettingsRepository, SiteSettingValidationError } from './repository'
+import { formLines, signupProtectionFormValues, type SignupProtectionFormValues } from './signup-protection-form-values'
 import {
   aboutPageSchema,
   grievanceOfficerSchema,
   SITE_IMAGE_MAX_BYTES,
   SITE_IMAGE_TYPES,
   SOCIAL_HANDLE_NETWORKS,
+  signupProtectionSchema,
   socialHandlesSchema,
   type AboutPageContent,
   type GrievanceOfficer,
@@ -115,6 +117,56 @@ export async function saveSocialHandlesAction(
   } catch (error) {
     if (error instanceof SiteSettingValidationError) return { status: 'error', message: error.issues[0] ?? SAVE_FAILED, values }
     console.error('[site_settings_save_failed]', { key: 'social_handles', code: (error as { code?: string } | null)?.code ?? null })
+    return { status: 'error', message: SAVE_FAILED, values }
+  }
+}
+
+const WHOLE_NUMBER_MESSAGES = {
+  spikeThresholdPerHour: 'Enter a whole number of accounts.',
+  linkedWindowHours: 'Enter a whole number of hours.',
+} as const
+
+/**
+ * Sign-up protection (owner, 1 Dec): the refused email domains, the reserved words, the sign-up spike alert threshold
+ * and the "possibly linked accounts" window. Apple's private relay is never refused, whatever the list says.
+ */
+export async function saveSignupProtectionAction(
+  _previous: SiteSettingsFormState<SignupProtectionFormValues>,
+  formData: FormData,
+): Promise<SiteSettingsFormState<SignupProtectionFormValues>> {
+  const values: SignupProtectionFormValues = {
+    blockedEmailDomains: String(formData.get('blockedEmailDomains') ?? ''),
+    reservedWords: String(formData.get('reservedWords') ?? ''),
+    spikeThresholdPerHour: String(formData.get('spikeThresholdPerHour') ?? '').trim(),
+    linkedWindowHours: String(formData.get('linkedWindowHours') ?? '').trim(),
+  }
+  let adminId: string
+  try {
+    adminId = (await requireSiteSettingsAdmin()).id
+  } catch {
+    return { status: 'error', message: NOT_ALLOWED, values }
+  }
+  const numberErrors: Record<string, string> = {}
+  for (const key of ['spikeThresholdPerHour', 'linkedWindowHours'] as const) {
+    if (!/^\d{1,7}$/.test(values[key])) numberErrors[key] = WHOLE_NUMBER_MESSAGES[key]
+  }
+  const parsed = signupProtectionSchema.safeParse({
+    blockedEmailDomains: formLines(values.blockedEmailDomains),
+    reservedWords: formLines(values.reservedWords),
+    spikeThresholdPerHour: Number(values.spikeThresholdPerHour),
+    linkedWindowHours: Number(values.linkedWindowHours),
+  })
+  if (!parsed.success || Object.keys(numberErrors).length) {
+    const fieldErrors = { ...(parsed.success ? {} : fieldErrorsFrom(parsed.error)), ...numberErrors }
+    return { status: 'error', message: 'Please fix the highlighted fields and try again.', fieldErrors, values }
+  }
+  try {
+    const saved = await siteSettingsRepository.set('signup_protection', parsed.data, adminId)
+    revalidatePath('/admin/settings')
+    return { status: 'success', message: 'Saved. Sign-up and the admin reviews use these lists from now on.', values: signupProtectionFormValues(saved) }
+  } catch (error) {
+    if (error instanceof SiteSettingValidationError) return { status: 'error', message: error.issues[0] ?? SAVE_FAILED, values }
+    console.error('[site_settings_save_failed]', { key: 'signup_protection', code: (error as { code?: string } | null)?.code ?? null })
     return { status: 'error', message: SAVE_FAILED, values }
   }
 }

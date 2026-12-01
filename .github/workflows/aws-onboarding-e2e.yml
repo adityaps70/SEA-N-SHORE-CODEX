@@ -17,6 +17,7 @@ on:
       - scripts/aws/onboarding-e2e-stale-feed-proof-runs.txt
       - scripts/aws/feed-avatar-staging-e2e.mjs
       - scripts/aws/e2e-site-host.mjs
+      - scripts/aws/e2e-signup-test-run.mjs
       - scripts/aws/e2e-media-src.mjs
       - .github/workflows/aws-onboarding-e2e.yml
   workflow_dispatch:
@@ -414,6 +415,8 @@ jobs:
         if: steps.action.outputs.run_e2e == 'true'
         env:
           E2E_PHASE: signup
+          # Sign-up protection: the CI-only test-run key (masked secret), sent as x-sns-test-run to the site only.
+          SIGNUP_TEST_RUN_KEY: ${{ secrets.SIGNUP_TEST_RUN_KEY }}
         shell: bash
         run: node scripts/aws/onboarding-staging-e2e.mjs
 

@@ -1,11 +1,13 @@
 import { z } from 'zod'
+import { SIGNUP_TICKET_ATTRIBUTE, type SignupGateDecision } from './signup-gate'
 import { CognitoApiError } from '@/lib/auth/cognito-api'
 import {
   COGNITO_COOKIE_NAMES,
   createCognitoCookieManager,
 } from '@/lib/auth/cognito-cookies'
 import { isDisposableEmail } from '@/lib/auth/disposable-email'
-import { AUTH_EMAIL_RATE_LIMITED_MESSAGE, DISPOSABLE_EMAIL_MESSAGE } from '@/lib/errors/user-messages'
+import { AUTH_EMAIL_RATE_LIMITED_MESSAGE } from '@/lib/errors/user-messages'
+import { BLOCKED_EMAIL_MESSAGE } from './signup-rules'
 import type { AuthEmailAction, AuthEmailLimiter } from './email-limits'
 import { resetPasswordSchema, signInSchema, signUpSchema } from './schemas'
 import { cognitoPasswordRule, failedPasswordRules, PASSWORD_MAX_LENGTH, passwordRulesMessage } from './password-rules'
@@ -46,6 +48,7 @@ type CognitoActionsApi = {
     username: string
     password: string
     fullName: string
+    validationData?: Record<string, string>
   }): Promise<{ userSub: string; userConfirmed: boolean }>
   resendConfirmationCode(username: string): Promise<void>
   confirmSignUp(input: { username: string; code: string }): Promise<void>
@@ -115,6 +118,10 @@ export function createCognitoAuthActions(input: {
   clientIp?: string | null
   /** Round H (H3): signs the MFA challenge to its user, so a backup code is only checked for that member. */
   signMfaChallenge?: (challenge: { session: string; username: string }) => string | null
+  /** Sign-up protection (owner 1 Dec): email and name rules, the bot check and the PreSignUp ticket. */
+  signupGate?: { check: (input: { email: string; fullName: string; botToken: string | null; testRunHeader: string | null; ip: string | null }) => Promise<SignupGateDecision> }
+  /** The request's x-sns-test-run header (our CI runs only; see signup-gate.ts). */
+  testRunHeader?: string | null
 }) {
   const cookies = createCognitoCookieManager(input.cookieStore, input.siteUrl, {
     allowInsecureHttp: input.allowInsecureHttpCookies === true,
@@ -239,7 +246,21 @@ export function createCognitoAuthActions(input: {
       // typo does not count against the sign-up email limit).
       const failedRules = failedPasswordRules(parsed.data.password)
       if (failedRules.length > 0) return { error: passwordRulesMessage(failedRules) }
-      if (isDisposableEmail(parsed.data.email)) return { error: DISPOSABLE_EMAIL_MESSAGE }
+      let ticket: string | null = null
+      if (input.signupGate) {
+        const botToken = formData.get('cf-turnstile-response')
+        const decision = await input.signupGate.check({
+          email: parsed.data.email,
+          fullName: parsed.data.fullName,
+          botToken: typeof botToken === 'string' && botToken ? botToken : null,
+          testRunHeader: input.testRunHeader ?? null,
+          ip: input.clientIp ?? null,
+        })
+        if (!decision.ok) return { error: decision.error }
+        ticket = decision.ticket
+      } else if (isDisposableEmail(parsed.data.email)) {
+        return { error: BLOCKED_EMAIL_MESSAGE }
+      }
       const limited = await emailLimitError('sign_up', parsed.data.email, 'We could not create your account. Please try again.')
       if (limited) return { error: limited }
 
@@ -248,6 +269,7 @@ export function createCognitoAuthActions(input: {
           username: parsed.data.email,
           password: parsed.data.password,
           fullName: parsed.data.fullName,
+          ...(ticket ? { validationData: { [SIGNUP_TICKET_ATTRIBUTE]: ticket } } : {}),
         })
         return { message: 'Check your email to continue.' }
       } catch (error) {

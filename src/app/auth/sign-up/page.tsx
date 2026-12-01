@@ -1,5 +1,8 @@
 import type { Metadata } from 'next'
-import { cookies } from 'next/headers'
+import { cookies, headers } from 'next/headers'
+import { turnstileSiteKey } from '@/features/auth/signup-gate-runtime'
+import { CONTENT_SECURITY_POLICY_HEADER } from '@/lib/security/content-security-policy'
+import { nonceFromContentSecurityPolicy } from '@/lib/security/csp-reporter-script'
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { AuthForm } from "@/features/auth/components/auth-form";
@@ -23,6 +26,9 @@ export default async function SignUpPage({
   const confirming = params.confirm === "1";
   if (!confirming) await continueIfSignedIn({ error: params.oauthError });
   const googleEnabled = getCognitoEnvironment().AWS_COGNITO_GOOGLE_ENABLED;
+  // Sign-up protection (owner 1 Dec): Cloudflare Turnstile, loaded with this page's CSP nonce.
+  const siteKey = turnstileSiteKey();
+  const botCheck = siteKey ? { siteKey, nonce: nonceFromContentSecurityPolicy((await headers()).get(CONTENT_SECURITY_POLICY_HEADER)) } : null;
   const claimEmail = params.legacy === "1"
     ? (await cookies()).get(LEGACY_CLAIM_EMAIL_COOKIE)?.value
     : undefined;
@@ -66,6 +72,7 @@ export default async function SignUpPage({
           <AuthForm
             mode="sign-up"
             action={signUp}
+            botCheck={botCheck}
             initialEmail={claimEmail}
             lead={<AuthMethodLinks intent="sign-up" googleEnabled={googleEnabled} placement="above" />}
           />
