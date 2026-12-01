@@ -136,11 +136,16 @@ jobs:
           PASSWORD="Sbx!$(openssl rand -hex 12)Aa9"
           echo "::add-mask::$PASSWORD"
           echo "E2E_MEMBER_PASSWORD=$PASSWORD" >> "$GITHUB_ENV"
-          sudo -E env E2E_MEMBER_PASSWORD="$PASSWORD" "$(command -v node)" scripts/e2e/cashfree-sandbox/fake-cognito.mjs /tmp/fake-cognito/cert.pem /tmp/fake-cognito/key.pem 443 > /tmp/fake-cognito/log.txt 2>&1 &
+          # The runner's sudo no longer honours -E ("preserving the entire environment is not supported"), so the
+          # stand-in's four settings are passed to it explicitly (1 Dec).
+          sudo env E2E_MEMBER_PASSWORD="$PASSWORD" E2E_MEMBER_EMAIL="$E2E_MEMBER_EMAIL" E2E_MEMBER_SUB="$E2E_MEMBER_SUB" \
+            AWS_COGNITO_CLIENT_ID="$AWS_COGNITO_CLIENT_ID" \
+            "$(command -v node)" scripts/e2e/cashfree-sandbox/fake-cognito.mjs /tmp/fake-cognito/cert.pem /tmp/fake-cognito/key.pem 443 > /tmp/fake-cognito/log.txt 2>&1 &
           for i in $(seq 1 20); do grep -q FAKE_COGNITO_LISTENING /tmp/fake-cognito/log.txt && break; sleep 0.5; done
+          # A stand-in that never started is reported with its log below, not as curl's bare exit code.
           STATUS=$(curl -s --cacert /tmp/fake-cognito/cert.pem -o /dev/null -w '%{http_code}' -X POST \
             -H 'x-amz-target: AWSCognitoIdentityProviderService.GetUser' -H 'content-type: application/x-amz-json-1.1' \
-            -d '{"AccessToken":"nope"}' "https://cognito-idp.${AWS_COGNITO_REGION}.amazonaws.com/")
+            -d '{"AccessToken":"nope"}' "https://cognito-idp.${AWS_COGNITO_REGION}.amazonaws.com/" || true)
           [[ "$STATUS" == 400 ]] || { echo "The Cognito stand-in did not answer ($STATUS)." >&2; cat /tmp/fake-cognito/log.txt >&2; exit 1; }
           echo "FAKE_COGNITO_READY=true"
 

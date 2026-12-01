@@ -167,3 +167,14 @@ test('the Cognito stand-in answers only sign-in, page-load and sign-out calls', 
   assert.equal(handle('GlobalSignOut', { AccessToken }).status, 200)
   assert.equal(handle('GetUser', { AccessToken }).status, 400)
 })
+
+// 1 Dec: the runner's sudo ignores -E, which left the Cognito stand-in without its settings. They are passed
+// explicitly, and a stand-in that never started is reported with its log.
+test('the Cognito stand-in gets its four settings explicitly, never through sudo -E', () => {
+  assert.doesNotMatch(workflow, /sudo -E/)
+  const start = workflow.slice(workflow.indexOf('- name: Start the Cognito stand-in'), workflow.indexOf('- name: Apply every migration'))
+  for (const name of ['E2E_MEMBER_PASSWORD', 'E2E_MEMBER_EMAIL', 'E2E_MEMBER_SUB', 'AWS_COGNITO_CLIENT_ID']) {
+    assert.match(start, new RegExp(`sudo env [^\\n]*${name}=|\\\\\\n\\s+${name}=`), `${name} is passed to the stand-in`)
+  }
+  assert.match(start, /"https:\/\/cognito-idp\.\$\{AWS_COGNITO_REGION\}\.amazonaws\.com\/" \|\| true\)/)
+})
