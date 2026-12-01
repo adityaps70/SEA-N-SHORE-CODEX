@@ -1,4 +1,5 @@
-// Cashfree sandbox checkout E2E: one signed-in member buys a course, an organization Pro plan and an event ticket
+// Cashfree sandbox checkout E2E: one signed-in member buys a course, an organization Pro plan, an event ticket and
+// (owner 30 Nov) Creator Pro after its free trial, with Start again
 // through Cashfree's SANDBOX, on the app copy built with the Content Security Policy ENFORCED. Each checkout must end
 // paid in the runner's database (the server's own confirmation with Cashfree), with no CSP violation on our pages.
 import { readFileSync } from 'node:fs'
@@ -231,6 +232,65 @@ test('sandbox checkouts with the CSP enforced: course, organization Pro plan, ev
     console.log('SANDBOX_CHECKOUT_PAID item=organization_pro')
   })
 
+  // Owner (30 Nov): the Creator Pro free trial, then auto-pay with its first charge after the trial (Cashfree's
+  // refundable ₹1 check, said before Cashfree opens). The first Cashfree window is abandoned, "Start again" cancels
+  // that setup, and the second is approved: exactly one plan, on the new mandate, and the old one stays cancelled.
+  if (!runPro) console.log('SANDBOX_CHECKOUT_SKIPPED item=creator_pro_trial_restart reason=sandbox_subscriptions_not_enabled')
+  if (runPro) await test.step('Creator Pro trial: ₹1 notice, Start again, one plan', async () => {
+    await page.goto('/settings/billing')
+    await page.getByRole('button', { name: /^Start free trial — \d+ months of Creator Pro$/ }).click()
+    await expect(page.getByRole('status').filter({ hasText: /Creator Pro is on\. Your \d+-month free trial ends on / })).toBeVisible({ timeout: 30_000 })
+    await page.reload()
+
+    const notice = /^You’ll see ₹1 in Cashfree\. It’s a refundable check to set up auto-pay\. ₹[\d,]+ is charged on \d{1,2} [A-Z][a-z]{2} \d{4}\.$/
+    // First setup: the ₹1 notice comes before Cashfree opens; the window is then closed without approving.
+    await page.getByRole('button', { name: /^Set up auto-pay/ }).filter({ visible: true }).first().click()
+    await expect(page.getByTestId('authorization-notice')).toHaveText(notice, { timeout: 30_000 })
+    const abandoned = page.context().waitForEvent('page', { timeout: 60_000 })
+    await page.getByRole('button', { name: 'Continue to Cashfree' }).click()
+    await (await abandoned).close()
+    const first = await one(
+      `select id, status from public.subscription_checkouts where profile_id = $1 and plan_code = 'creator_pro' and provider_environment = 'sandbox'
+        order by created_at desc limit 1`, [fixtures.memberId],
+    )
+    expect(first).toMatchObject({ status: 'created' })
+
+    // The saved state after a reload: the notice, Check status, Reopen and Start again.
+    await page.reload()
+    await expect(page.getByText('Auto-pay setup not finished')).toBeVisible()
+    await expect(page.getByTestId('pending-authorization-notice')).toHaveText(notice)
+    await expect(page.getByRole('button', { name: /Check status/ })).toBeVisible()
+    await expect(page.getByRole('button', { name: /Reopen Cashfree window/ })).toBeVisible()
+    await page.getByRole('button', { name: /^Start again$/ }).click()
+    await page.getByRole('button', { name: 'Yes, start again' }).click()
+    await expect(page.getByText(/^The unfinished setup was cancelled\./)).toBeVisible({ timeout: 60_000 })
+    expect(await one(`select status, provider_status from public.subscription_checkouts where id = $1`, [first.id]))
+      .toMatchObject({ status: 'cancelled', provider_status: 'CANCELLED' })
+
+    // Second setup, approved in Cashfree's sandbox.
+    await page.reload()
+    await page.getByRole('button', { name: /^Set up auto-pay/ }).filter({ visible: true }).first().click()
+    await expect(page.getByTestId('authorization-notice')).toHaveText(notice, { timeout: 30_000 })
+    const popup = page.context().waitForEvent('page', { timeout: 60_000 }).catch(() => null)
+    await page.getByRole('button', { name: 'Continue to Cashfree' }).click()
+    await popup
+    await completeSandboxPayment(page, async () => Boolean(await one(
+      `select 1 from public.subscription_checkouts c join public.account_subscriptions s on s.provider_subscription_id = c.provider_subscription_id
+        where c.profile_id = $1 and c.plan_code = 'creator_pro' and c.status = 'active' and c.provider_environment = 'sandbox'
+          and c.id <> $2 and c.starts_at is not null and s.billing_provider = 'cashfree' and s.status in ('active', 'trialing')`,
+      [fixtures.memberId, first.id],
+    )), 'creator-pro-trial')
+
+    // Exactly one current plan, on the new mandate; the abandoned one is still cancelled.
+    const plans = await db.query(
+      `select provider_subscription_id from public.account_subscriptions where profile_id = $1 and plan_code = 'creator_pro'
+        and status in ('trialing', 'active', 'past_due')`, [fixtures.memberId],
+    )
+    expect(plans.rows).toHaveLength(1)
+    expect(await one(`select status from public.subscription_checkouts where id = $1`, [first.id])).toMatchObject({ status: 'cancelled' })
+    console.log('SANDBOX_CHECKOUT_PAID item=creator_pro_trial_restart')
+  })
+
   expectNoViolations()
-  console.log(`SANDBOX_CHECKOUT_RESULT course=paid event_ticket=paid organization_pro=${runPro ? 'active' : 'skipped'} csp_violations=0`)
+  console.log(`SANDBOX_CHECKOUT_RESULT course=paid event_ticket=paid organization_pro=${runPro ? 'active' : 'skipped'} creator_pro_trial_restart=${runPro ? 'active' : 'skipped'} csp_violations=0`)
 })
