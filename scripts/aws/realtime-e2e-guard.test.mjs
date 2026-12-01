@@ -548,3 +548,29 @@ test('the photo fixture is a valid PNG and arrives under its re-encoded WebP nam
   assert.doesNotMatch(helper, /page\.getByRole\('alert'\)\.last\(\)|page\.locator\('form'\)\.last\(\)/)
 })
 
+// Run 46587771761 (seanshore.net): the whole browser journey passed (REALTIME_E2E_BROWSER_VERIFIED=true); the durable check
+// then failed silently: it still looked for the photo as bridge-<run>.png (image/png), which the browser now stores as
+// bridge-<run>.webp (image/webp). The durable phases also print their counts (numbers only) before checking them.
+test('the durable check expects the re-encoded WebP photo and prints its counts before checking', () => {
+  const remote = readFileSync(remotePath, 'utf8')
+  const durable = remote.slice(remote.indexOf('  verify-durable)'), remote.indexOf('  verify-social-durable)'))
+  assert.match(durable, /RICH_PHOTO_NAME="bridge-\$RUN_TOKEN\.webp"/)
+  assert.match(durable, /attachment_name='\$RICH_PHOTO_NAME' AND attachment_mime_type='image\/webp'/)
+  assert.match(durable, /\[\[ "\$PHOTO_STORAGE_PATH" == messages\/\*\/"\$CONVERSATION_ID"\/\*\.webp \]\]/)
+  assert.doesNotMatch(durable, /bridge-\$RUN_TOKEN\.png|attachment_mime_type='image\/png'/)
+  // The browser sends the same photo and expects the same name.
+  assert.match(readFileSync(browserPath, 'utf8'), /const richPhotoSentName = `bridge-\$\{runId\}\.webp`/)
+  const social = remote.slice(remote.indexOf('  verify-social-durable)'))
+  for (const [section, marker, firstCheck] of [
+    [durable, 'REALTIME_E2E_DURABLE_COUNTS', '[[ "$MSG_COUNT" == 1'],
+    [durable, 'REALTIME_E2E_DURABLE_RICH_COUNTS', '[[ "$EMOJI_COUNT" == 1 ]]'],
+    [social, 'REALTIME_E2E_SOCIAL_DURABLE_COUNTS', '[[ "$REACTION_COUNT" == 0 ]]'],
+  ]) {
+    const at = section.indexOf(`echo "${marker} `)
+    assert.ok(at > 0 && at < section.indexOf(firstCheck), `${marker} is printed before its checks`)
+    const line = section.slice(at, section.indexOf('\n', at))
+    // Numbers only: every value is a *_COUNT (or the read-cursor flag), never a body, name, id or path.
+    for (const value of line.match(/\$[A-Z_]+/g)) assert.match(value, /_COUNT$|^\$READ_CURSOR_AT_OR_AFTER_FOLLOWUP$/, `${marker} ${value}`)
+  }
+})
+
