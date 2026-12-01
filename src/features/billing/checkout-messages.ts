@@ -13,6 +13,8 @@ export type StartPlanCheckoutResult =
       mode: 'sandbox' | 'production'
       /** Set when the first charge is scheduled for later (a trial, or a plan starting later): Cashfree then takes ₹1. */
       firstCharge: FirstChargeNotice | null
+      /** Plan coupons (owner 30 Nov): the coupon used for this checkout. */
+      coupon?: { code: string; label: string } | null
     }
   | {
       ok: false
@@ -21,7 +23,14 @@ export type StartPlanCheckoutResult =
       needsContact?: { phone: boolean; email: boolean }
       /** subscriptions_unavailable: Cashfree has not switched auto-pay on for Sea N Shore yet (a trial can carry on). */
       reason?: 'subscriptions_unavailable'
+      /** The coupon code was refused; nothing was set up. */
+      couponRefused?: boolean
     }
+
+/** Plan coupons (owner 30 Nov): a code's effect before checkout, from the server. */
+export type PreviewPlanCouponResult =
+  | { ok: true; code: string; label: string; line: string; firstCharge: FirstChargeNotice | null }
+  | { ok: false; error: string }
 
 /** The first real charge of a mandate whose first charge is scheduled for later: "₹999" on "1 Mar 2027". */
 export type FirstChargeNotice = { amountLabel: string; on: string }

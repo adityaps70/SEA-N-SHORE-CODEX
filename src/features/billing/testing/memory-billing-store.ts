@@ -94,6 +94,7 @@ export function createMemoryBillingStore(clock: () => Date = () => new Date()) {
         providerStatus: null,
         paymentMethod: null,
         startsAt: input.startsAt?.toISOString() ?? null,
+        couponFreeUntil: input.couponFreeUntil?.toISOString() ?? null,
         nextChargeAt: null,
         paidThroughAt: null,
         replacesCheckoutId: input.replacesCheckoutId,
@@ -229,7 +230,7 @@ export function createMemoryBillingStore(clock: () => Date = () => new Date()) {
     audits,
     locks,
     /** Seeds a checkout row as if checkout had started. */
-    seedCheckout(input: { price: PlanPrice; subject: BillingSubject; id?: string; providerSubscriptionId?: string; startsAt?: Date | null; status?: CheckoutRecord['status']; paidThroughAt?: string | null; nextChargeAt?: string | null; environment?: 'sandbox' | 'production' }) {
+    seedCheckout(input: { price: PlanPrice; subject: BillingSubject; id?: string; providerSubscriptionId?: string; startsAt?: Date | null; couponFreeUntil?: string | null; status?: CheckoutRecord['status']; paidThroughAt?: string | null; nextChargeAt?: string | null; environment?: 'sandbox' | 'production' }) {
       const id = input.id ?? nextId()
       const row: CheckoutRecord = {
         id,
@@ -248,6 +249,7 @@ export function createMemoryBillingStore(clock: () => Date = () => new Date()) {
         providerStatus: 'INITIALIZED',
         paymentMethod: null,
         startsAt: input.startsAt?.toISOString() ?? null,
+        couponFreeUntil: input.couponFreeUntil ?? null,
         nextChargeAt: input.nextChargeAt ?? null,
         paidThroughAt: input.paidThroughAt ?? null,
         replacesCheckoutId: null,

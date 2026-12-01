@@ -44,6 +44,8 @@ export type CheckoutRecord = {
   providerStatus: string | null
   paymentMethod: string | null
   startsAt: string | null
+  /** Plan coupons (owner 30 Nov): the coupon's free time ends here and the first payment is taken. */
+  couponFreeUntil: string | null
   nextChargeAt: string | null
   paidThroughAt: string | null
   replacesCheckoutId: string | null
@@ -152,6 +154,8 @@ export type CheckoutInsert = {
   providerSubscriptionId: string
   startsAt: Date | null
   replacesCheckoutId: string | null
+  /** Set with a coupon: the first payment is taken on this date (it equals startsAt). */
+  couponFreeUntil?: Date | null
 }
 
 /**

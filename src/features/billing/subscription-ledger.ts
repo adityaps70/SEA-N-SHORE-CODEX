@@ -257,6 +257,17 @@ async function activate(store: BillingStore, checkout: CheckoutRecord, update: M
     }
   }
 
+  // Plan coupons (owner 30 Nov): the coupon's free time is covered like a paid period, so access runs until the first
+  // payment, also after a free trial (whose end would otherwise be the last day of access).
+  const couponUntil = time(current.couponFreeUntil)
+  if (couponUntil && couponUntil.getTime() > now.getTime() && (!paidThrough || couponUntil.getTime() > paidThrough.getTime())) {
+    paidThrough = couponUntil
+    current = await store.updateCheckout(current.id, {
+      paidThroughAt: iso(couponUntil),
+      nextChargeAt: iso(later(time(current.nextChargeAt), couponUntil)!),
+    })
+  }
+
   const firstCharge = update.nextScheduleDate ?? time(current.startsAt)
   const accessUntil = paidThrough && paidThrough.getTime() > now.getTime()
     ? autoRenewAccessUntil(paidThrough)

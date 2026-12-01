@@ -3,7 +3,7 @@
 import { useRouter } from 'next/navigation'
 import { CheckCircle2, Clock3, ExternalLink, Info, Lock, RefreshCw, Smartphone, XCircle } from 'lucide-react'
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useTransition } from 'react'
-import { checkPlanCheckoutAction, startPlanCheckoutAction } from '../actions'
+import { checkPlanCheckoutAction, previewPlanCouponAction, startPlanCheckoutAction } from '../actions'
 import {
   BILLING_NOT_CONFIGURED_MESSAGE,
   BILLING_NOT_CONFIGURED_TITLE,
@@ -50,6 +50,8 @@ export type PlanCheckoutProps = {
   onCancel?: () => void
   /** How often to ask the server while the customer approves (tests shorten it). */
   pollIntervalMs?: number
+  /** Plan coupons (owner 30 Nov): offer a coupon code field (the main plan chooser only). */
+  allowCoupon?: boolean
 }
 
 /** confirm: the first charge is scheduled for later, so the ₹1 check is explained before Cashfree opens. */
@@ -84,6 +86,11 @@ export function PlanCheckout(props: PlanCheckoutProps) {
   const [checking, setChecking] = useState(false)
   const [windowProblem, setWindowProblem] = useState<string | null>(null)
   const [autoPayUnavailable, setAutoPayUnavailable] = useState(false)
+  const [couponOpen, setCouponOpen] = useState(false)
+  const [couponInput, setCouponInput] = useState('')
+  const [coupon, setCoupon] = useState<{ code: string; label: string; line: string } | null>(null)
+  const [couponError, setCouponError] = useState<string | null>(null)
+  const [couponChecking, setCouponChecking] = useState(false)
   const firstFieldRef = useRef<HTMLInputElement>(null)
   const pollCount = useRef(0)
 
@@ -176,11 +183,17 @@ export function PlanCheckout(props: PlanCheckoutProps) {
     setPhase('starting')
     let result: Awaited<ReturnType<typeof startPlanCheckoutAction>>
     try {
-      result = await startPlanCheckoutAction({ target: props.target, interval, ...(contact ?? {}) })
+      result = await startPlanCheckoutAction({ target: props.target, interval, ...(contact ?? {}), ...(coupon ? { couponCode: coupon.code } : {}) })
     } catch {
       result = { ok: false, error: 'We couldn’t reach Sea N Shore. Check your connection and try again. No money was taken.' }
     }
     if (!result.ok) {
+      if (result.couponRefused) {
+        setPhase('choose')
+        setCoupon(null)
+        setCouponError(result.error)
+        return
+      }
       if (result.needsContact && (result.needsContact.phone || result.needsContact.email)) {
         setNeeds(result.needsContact)
         setPhase('contact')
@@ -206,6 +219,37 @@ export function PlanCheckout(props: PlanCheckoutProps) {
       return
     }
     await open('_blank', next)
+  }
+
+  /** Asks the server what the code gives for this interval (the same calculation the checkout uses). */
+  async function applyCoupon(code: string, forInterval: BillingInterval) {
+    const trimmed = code.trim()
+    if (!trimmed) {
+      setCouponError('Enter a code, then select Apply.')
+      return
+    }
+    setCouponChecking(true)
+    setCouponError(null)
+    try {
+      const result = await previewPlanCouponAction({ target: props.target, interval: forInterval, code: trimmed })
+      if (result.ok) {
+        setCoupon({ code: result.code, label: result.label, line: result.line })
+      } else {
+        setCoupon(null)
+        setCouponError(result.error)
+      }
+    } catch {
+      setCoupon(null)
+      setCouponError('We couldn’t check the code just now. Please try again.')
+    } finally {
+      setCouponChecking(false)
+    }
+  }
+
+  function chooseInterval(option: BillingInterval) {
+    setChosenInterval(option)
+    // The free time depends on the interval: check the applied code again for the new one.
+    if (coupon) void applyCoupon(coupon.code, option)
   }
 
   function submitContact(event: React.FormEvent<HTMLFormElement>) {
@@ -387,7 +431,7 @@ export function PlanCheckout(props: PlanCheckoutProps) {
                     name={`${fieldId}-interval`}
                     value={option}
                     checked={interval === option}
-                    onChange={() => setChosenInterval(option)}
+                    onChange={() => chooseInterval(option)}
                     className="sr-only"
                   />
                   <span className="flex items-center justify-between gap-2">
@@ -411,6 +455,45 @@ export function PlanCheckout(props: PlanCheckoutProps) {
         </fieldset>
       ) : null}
 
+      {props.allowCoupon && !props.blockedMessage ? (
+        <div className="space-y-2" data-testid="coupon-field">
+          {coupon ? (
+            <div className="flex items-start justify-between gap-3 rounded-xl border border-teal-200 bg-teal-50 px-4 py-3" role="status">
+              <p className="min-w-0 text-sm leading-6 text-teal-950"><span className="font-bold">{coupon.code}</span> · {coupon.line}</p>
+              <button type="button" onClick={() => { setCoupon(null); setCouponInput(''); setCouponError(null) }} className="shrink-0 text-sm font-semibold text-teal-800 underline underline-offset-2">
+                Remove
+              </button>
+            </div>
+          ) : couponOpen ? (
+            <form
+              onSubmit={(event) => { event.preventDefault(); void applyCoupon(couponInput, interval) }}
+              className="flex flex-col gap-2 sm:flex-row"
+              noValidate
+            >
+              <label htmlFor={`${fieldId}-coupon`} className="sr-only">Coupon code</label>
+              <input
+                id={`${fieldId}-coupon`}
+                value={couponInput}
+                onChange={(event) => { setCouponInput(event.target.value.toUpperCase()); setCouponError(null) }}
+                placeholder="Coupon code"
+                autoComplete="off"
+                autoCapitalize="characters"
+                aria-invalid={couponError ? true : undefined}
+                className={inputClass}
+              />
+              <button type="submit" disabled={couponChecking} aria-busy={couponChecking || undefined} className={`${secondaryButton} sm:w-auto`}>
+                {couponChecking ? 'Checking…' : 'Apply'}
+              </button>
+            </form>
+          ) : (
+            <button type="button" onClick={() => setCouponOpen(true)} className="text-sm font-semibold text-teal-800 underline underline-offset-2">
+              Have a coupon code?
+            </button>
+          )}
+          {couponError ? <p className="text-sm font-medium text-rose-700" role="alert">{couponError}</p> : null}
+        </div>
+      ) : null}
+
       {props.blockedMessage ? (
         <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-950">{props.blockedMessage}</p>
       ) : (
@@ -421,10 +504,12 @@ export function PlanCheckout(props: PlanCheckoutProps) {
               ? 'Setting up auto-pay…'
               : phase === 'opening'
                 ? 'Opening Cashfree…'
-                : props.submitLabel ?? `Set up auto-pay${priceText ? ` · ${priceText}` : ''}`}
+                : props.submitLabel ?? `Set up auto-pay${coupon ? ` · ${coupon.label}` : priceText ? ` · ${priceText}` : ''}`}
           </button>
           <p className="text-xs leading-5 text-muted">
-            {props.startsOn
+            {coupon
+              ? 'Cashfree takes a refundable ₹1 check today to set up auto-pay. Nothing more is taken before your free time ends, and you can cancel auto-renew any time before then.'
+              : props.startsOn
               ? `Your ${INTERVAL_LABELS[interval].adjective.toLowerCase()} plan starts on ${props.startsOn}, when your current period ends, and renews automatically. Nothing is charged before then except a refundable ₹1 check that Cashfree uses to set up auto-pay.`
               : `You approve a secure auto-pay mandate with UPI AutoPay, a card or your bank account through our payment partner, Cashfree.${amount !== null ? ` ${formatMoney(amount, 'INR')} is charged every ${INTERVAL_LABELS[interval].noun} until you cancel.` : ''} Cancel auto-renew any time; your plan stays active until the end of the period you paid for.`}
           </p>

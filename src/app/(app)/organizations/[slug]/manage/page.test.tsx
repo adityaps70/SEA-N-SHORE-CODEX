@@ -57,7 +57,7 @@ const subject = { kind: 'company' as const, companyId: 'c1' }
 const proCheckout: CheckoutRecord = {
   id: 'k1', subject, createdBy: 'user-1', planCode: 'organization_pro', planPriceId: 'om',
   interval: 'month', amountMinor: 500000, currency: 'INR', environment: 'sandbox', providerSubscriptionId: 'snss_k1', cfSubscriptionId: null,
-  sessionId: null, status: 'active', providerStatus: 'ACTIVE', paymentMethod: 'upi', startsAt: null, nextChargeAt: '2026-11-01T06:00:00.000Z',
+  sessionId: null, status: 'active', providerStatus: 'ACTIVE', paymentMethod: 'upi', startsAt: null, couponFreeUntil: null, nextChargeAt: '2026-11-01T06:00:00.000Z',
   paidThroughAt: '2026-11-01T06:00:00.000Z', replacesCheckoutId: null, failureReason: null, lastCheckedAt: null, lastStatusEventAt: null,
   activatedAt: '2026-10-01T06:00:00.000Z', cancelledAt: null, createdAt: '2026-10-01T06:00:00.000Z', updatedAt: '2026-10-01T06:00:00.000Z',
 }
