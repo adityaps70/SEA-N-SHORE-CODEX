@@ -81,7 +81,12 @@ test('the seed only ever writes to the runner database', () => {
 test('success is the server confirming with Cashfree, read from the database, for all three items', () => {
   for (const table of ['course_payment_orders', 'event_payment_orders', 'subscription_checkouts']) assert.ok(spec.includes(`public.${table}`), table)
   assert.match(spec, /c\.provider_environment = 'sandbox'/)
-  assert.match(spec, /SANDBOX_CHECKOUT_RESULT course=paid event_ticket=paid organization_pro=\$\{runPro \? 'active' : 'skipped'\} creator_pro_trial_restart=\$\{runPro \? 'active' : 'skipped'\} csp_violations=0/)
+  assert.match(spec, /SANDBOX_CHECKOUT_RESULT course=paid event_ticket=paid organization_pro=\$\{runPro \? 'active' : 'skipped'\} creator_pro_trial_restart=\$\{runPro \? 'active' : 'skipped'\} organization_pro_coupon=\$\{runPro \? 'active' : 'skipped'\} csp_violations=0/)
+  // Owner (1 Dec): the coupon step proves Cashfree accepted a first charge about two years ahead (a session was
+  // created), and ends with the mandate active and access running to the coupon's date, from the database.
+  assert.match(spec, /expect\(months\)\.toBeGreaterThan\(23\.5\)/)
+  assert.match(spec, /s\.period_ends_at >= c\.coupon_free_until/)
+  assert.match(seed, /insert into public\.plan_coupons/)
   // Owner (30 Nov): the trial step proves the ₹1 notice, Start again cancelling the old setup at Cashfree and here, and
   // exactly one plan on the new mandate, from the database.
   assert.match(spec, /expect\(page\.getByTestId\('authorization-notice'\)\)\.toHaveText\(notice/)
@@ -161,4 +166,15 @@ test('the Cognito stand-in answers only sign-in, page-load and sign-out calls', 
   for (const operation of ['SignUp', 'AdminCreateUser', 'ForgotPassword', 'ChangePassword', 'DeleteUser']) assert.equal(handle(operation, {}).status, 400, operation)
   assert.equal(handle('GlobalSignOut', { AccessToken }).status, 200)
   assert.equal(handle('GetUser', { AccessToken }).status, 400)
+})
+
+// 1 Dec: the runner's sudo ignores -E, which left the Cognito stand-in without its settings. They are passed
+// explicitly, and a stand-in that never started is reported with its log.
+test('the Cognito stand-in gets its four settings explicitly, never through sudo -E', () => {
+  assert.doesNotMatch(workflow, /sudo -E/)
+  const start = workflow.slice(workflow.indexOf('- name: Start the Cognito stand-in'), workflow.indexOf('- name: Apply every migration'))
+  for (const name of ['E2E_MEMBER_PASSWORD', 'E2E_MEMBER_EMAIL', 'E2E_MEMBER_SUB', 'AWS_COGNITO_CLIENT_ID']) {
+    assert.match(start, new RegExp(`sudo env [^\\n]*${name}=|\\\\\\n\\s+${name}=`), `${name} is passed to the stand-in`)
+  }
+  assert.match(start, /"https:\/\/cognito-idp\.\$\{AWS_COGNITO_REGION\}\.amazonaws\.com\/" \|\| true\)/)
 })
