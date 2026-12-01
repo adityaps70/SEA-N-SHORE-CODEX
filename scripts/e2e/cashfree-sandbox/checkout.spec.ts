@@ -1,5 +1,5 @@
 // Cashfree sandbox checkout E2E: one signed-in member buys a course, an organization Pro plan, an event ticket and
-// (owner 30 Nov) Creator Pro after its free trial, with Start again
+// (owner 30 Nov) Creator Pro after its free trial, with Start again, and (owner 1 Dec) an Organization Pro coupon
 // through Cashfree's SANDBOX, on the app copy built with the Content Security Policy ENFORCED. Each checkout must end
 // paid in the runner's database (the server's own confirmation with Cashfree), with no CSP violation on our pages.
 import { readFileSync } from 'node:fs'
@@ -7,7 +7,7 @@ import { expect, test, type Frame, type Page } from '@playwright/test'
 import pg from 'pg'
 
 const fixtures = JSON.parse(readFileSync(process.env.SANDBOX_FIXTURES_PATH ?? '/tmp/cashfree-sandbox-fixtures.json', 'utf8')) as {
-  memberId: string; courseSlug: string; courseId: string; eventId: string; companyId: string
+  memberId: string; courseSlug: string; courseId: string; eventId: string; companyId: string; couponCompanyId: string; couponCode: string
 }
 const db = new pg.Pool({
   host: process.env.AURORA_HOST, port: Number(process.env.AURORA_PORT ?? 5432), database: process.env.AURORA_DATABASE,
@@ -291,6 +291,47 @@ test('sandbox checkouts with the CSP enforced: course, organization Pro plan, ev
     console.log('SANDBOX_CHECKOUT_PAID item=creator_pro_trial_restart')
   })
 
+  // Owner (1 Dec): a coupon checkout (TEST mode). 24 free months on Organization Pro: the member enters the code before
+  // Cashfree, the price line and the ₹1 notice show the first charge two years ahead, and Cashfree must accept a first
+  // charge that far in the future. Ends with one active mandate whose first charge and access run to the coupon's date.
+  if (!runPro) console.log('SANDBOX_CHECKOUT_SKIPPED item=organization_pro_coupon reason=sandbox_subscriptions_not_enabled')
+  if (runPro) await test.step('Organization Pro with a 24-free-months coupon', async () => {
+    await page.goto(`/settings/billing/organizations/${fixtures.couponCompanyId}`)
+    await page.getByRole('button', { name: 'Have a coupon code?' }).filter({ visible: true }).first().click()
+    await page.getByLabel('Coupon code').fill(fixtures.couponCode)
+    await page.getByRole('button', { name: 'Apply' }).click()
+    await expect(page.getByText(/^24 extra months free: free until \d{1,2} [A-Z][a-z]{2} \d{4}, then ₹[\d,]+ per /)).toBeVisible({ timeout: 30_000 })
+    await page.getByRole('button', { name: 'Set up auto-pay · 24 extra months free' }).click()
+    const contactPhone = page.getByLabel('Mobile number')
+    if (await contactPhone.isVisible().catch(() => false)) {
+      await contactPhone.fill('9000000001')
+      await page.getByRole('button', { name: /continue|set up auto-pay/i }).first().click()
+    }
+    await expect(page.getByTestId('authorization-notice')).toHaveText(
+      /^You’ll see ₹1 in Cashfree\. It’s a refundable check to set up auto-pay\. ₹[\d,]+ is charged on \d{1,2} [A-Z][a-z]{2} \d{4}\.$/, { timeout: 30_000 },
+    )
+    // Cashfree accepted a first charge about two years ahead: the mandate was created with a session to open.
+    const created = await one(
+      `select c.id, c.starts_at, c.coupon_free_until, c.subscription_session_id is not null as has_session
+         from public.subscription_checkouts c join public.plan_coupon_redemptions r on r.checkout_id = c.id
+        where c.company_id = $1 and r.code = $2 and c.provider_environment = 'sandbox'`,
+      [fixtures.couponCompanyId, fixtures.couponCode],
+    )
+    expect(created).toMatchObject({ has_session: true })
+    const months = (Date.parse(created.coupon_free_until) - Date.now()) / (30.44 * 24 * 3600_000)
+    expect(months).toBeGreaterThan(23.5)
+    expect(new Date(created.starts_at).toISOString()).toBe(new Date(created.coupon_free_until).toISOString())
+    const popup = page.context().waitForEvent('page', { timeout: 60_000 }).catch(() => null)
+    await page.getByRole('button', { name: 'Continue to Cashfree' }).click()
+    await popup
+    await completeSandboxPayment(page, async () => Boolean(await one(
+      `select 1 from public.subscription_checkouts c join public.account_subscriptions s on s.provider_subscription_id = c.provider_subscription_id
+        where c.id = $1 and c.status = 'active' and s.status = 'active' and s.period_ends_at >= c.coupon_free_until`,
+      [created.id],
+    )), 'organization-pro-coupon')
+    console.log(`SANDBOX_CHECKOUT_PAID item=organization_pro_coupon first_charge_months_ahead=${Math.round(months)}`)
+  })
+
   expectNoViolations()
-  console.log(`SANDBOX_CHECKOUT_RESULT course=paid event_ticket=paid organization_pro=${runPro ? 'active' : 'skipped'} creator_pro_trial_restart=${runPro ? 'active' : 'skipped'} csp_violations=0`)
+  console.log(`SANDBOX_CHECKOUT_RESULT course=paid event_ticket=paid organization_pro=${runPro ? 'active' : 'skipped'} creator_pro_trial_restart=${runPro ? 'active' : 'skipped'} organization_pro_coupon=${runPro ? 'active' : 'skipped'} csp_violations=0`)
 })
