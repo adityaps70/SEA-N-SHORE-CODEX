@@ -73,9 +73,24 @@ async function seed() {
   )
   await query(`insert into public.company_members (company_id, user_id, role, approved_at) values ($1, $2, 'owner', now())`, [company!.id, member])
 
-  const fixtures = { memberId: member, courseSlug: course.slug, courseId: course.courseId, eventId: String(event!.id), companyId: String(company!.id) }
+  // Owner (1 Dec): a coupon checkout in TEST mode, and proof that Cashfree accepts a first charge far ahead. A second
+  // verified organization and a 24-free-months Organization Pro coupon, on this runner's throwaway database only.
+  const [couponCompany] = await query(
+    `insert into public.companies (slug, name, created_by, is_verified) values ('sandbox-coupon-org', 'Sandbox Coupon Org', $1, true) returning id`,
+    [member],
+  )
+  await query(`insert into public.company_members (company_id, user_id, role, approved_at) values ($1, $2, 'owner', now())`, [couponCompany!.id, member])
+  await query(
+    `insert into public.plan_coupons (code, note, plan_codes, intervals, discount_kind, free_months, periods, per_subject_limit)
+     values ('SANDBOX24', 'Sandbox E2E only', '{organization_pro}', '{month,half_year,year}', 'free_months', 24, 1, 1)`,
+  )
+
+  const fixtures = {
+    memberId: member, courseSlug: course.slug, courseId: course.courseId, eventId: String(event!.id), companyId: String(company!.id),
+    couponCompanyId: String(couponCompany!.id), couponCode: 'SANDBOX24',
+  }
   writeFileSync(process.env.SANDBOX_FIXTURES_PATH ?? '/tmp/cashfree-sandbox-fixtures.json', JSON.stringify(fixtures))
-  console.log('SANDBOX_FIXTURES_READY course=1 event=1 organization=1 member=1')
+  console.log('SANDBOX_FIXTURES_READY course=1 event=1 organization=2 coupon=1 member=1')
 }
 
 async function main() {
