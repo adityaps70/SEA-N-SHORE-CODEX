@@ -1,3 +1,4 @@
+import { chargeAttemptFromPaymentId } from './billing-config'
 import type { FirstChargeNotice } from './checkout-messages'
 import { chargeAmountForCycle, discountProgressLine, hasStoredDiscount } from './plan-coupons'
 import { BILLING_INTERVALS, INTERVAL_LABELS, PLAN_LABELS, TRIAL_MONTHS, trialDaysLeft, yearlySaving, type BillingInterval, type PaidPlanCode } from './plans'
@@ -140,6 +141,25 @@ function discountedPriceLabel(checkout: CheckoutRecord, paidCycles: number) {
   const left = Math.max(0, checkout.couponPayments - paidCycles)
   if (left <= 0) return priceLabel(checkout.amountMinor, checkout.interval)
   return `${priceLabel(checkout.couponAmountMinor, checkout.interval)} for ${left === 1 ? '1 more payment' : `${left} payments`}, then ${priceLabel(checkout.amountMinor, checkout.interval)}`
+}
+
+/**
+ * Owner (2 Dec): the past-due text of a 'merchant' mandate, whose failed payment Sea N Shore tries once more about a
+ * day later while the plan is in its grace period: "we'll try once more on <date>", or that the second try failed too.
+ */
+function merchantPastDueHelp(billing: SubjectBilling, checkout: CheckoutRecord, amountLabel: string, accessUntil: string | null) {
+  const retries = billing.payments.filter((payment) => payment.checkoutId === checkout.id && payment.paymentType === 'CHARGE'
+    && chargeAttemptFromPaymentId(checkout.id, payment.providerPaymentId)?.retry)
+  const latest = retries.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0] ?? null
+  const until = `Your plan stays active until ${accessUntil}`
+  if (latest?.status === 'pending') {
+    const on = formatBillingDate(latest.scheduledFor)
+    return `We couldn’t take your ${amountLabel} payment. We’ll try once more${on ? ` on ${on}` : ' in about a day'} — make sure your account has enough balance. ${until}.`
+  }
+  if (latest?.status === 'failed' || latest?.status === 'cancelled') {
+    return `We couldn’t take your ${amountLabel} payment, and the second try didn’t go through either. ${until} — set up a different payment method to keep it.`
+  }
+  return `We couldn’t take your ${amountLabel} payment. We’ll try once more in about a day while your plan is still active — make sure your account has enough balance, or set up a different payment method. ${until}.`
 }
 
 /** Part B: successful payments of a 'merchant' mandate (from the repository, else counted from the history shown). */
@@ -354,9 +374,9 @@ export function buildPlanBillingView(input: {
       ...base,
       state: 'past_due',
       statusLabel: 'Payment didn’t go through',
-      statusHelp: hasStoredDiscount(checkout)
-        // Part B: Sea N Shore raised this payment (once); a new mandate takes the overdue payment instead.
-        ? `We couldn’t take your ${formatMoney(nextAmountMinor, 'INR')} payment. Your plan stays active until ${accessUntil} — make sure your account has enough balance, or set up a different payment method.`
+      statusHelp: checkout.chargeMode === 'merchant'
+        // Part B: Sea N Shore raised this payment; owner (2 Dec): it tries once more about a day later, within the grace.
+        ? merchantPastDueHelp(billing, checkout, formatMoney(nextAmountMinor, 'INR'), accessUntil)
         : `We couldn’t take your ${details.priceLabel} renewal payment. Our payment partner retries automatically. Your plan stays active until ${accessUntil} — make sure your account has enough balance, or set up a different payment method.`,
       current: { ...details, renewsOn: null },
       endedOn: null,

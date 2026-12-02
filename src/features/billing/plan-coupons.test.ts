@@ -98,13 +98,18 @@ describe('plan coupons (owner 30 Nov)', () => {
 describe('plan coupons, Part B: a percentage off the first payments (owner 1 Dec)', () => {
   const twenty: PlanCoupon = { ...base, code: 'TWENTY', discountKind: 'percent', percentOff: 20, freeMonths: null, periods: 3 }
 
-  it('works out the discounted price once: round(full × (100 − %) / 100) in paise, never below ₹1', () => {
-    expect(discountedAmountMinor(99900, 20)).toBe(79920)
-    expect(discountedAmountMinor(9900, 1)).toBe(9801)
+  it('works out the discounted price once, rounded DOWN to whole rupees (owner 2 Dec), never below ₹1', () => {
+    expect(discountedAmountMinor(99900, 20)).toBe(79900) // ₹799 → ₹799
+    expect(discountedAmountMinor(1000, 50)).toBe(500) // ₹10, 50% off → ₹5
+    expect(discountedAmountMinor(9900, 1)).toBe(9800) // ₹98.01 → ₹98
     expect(discountedAmountMinor(9900, 99)).toBe(100) // 99 paise → the ₹1 floor
-    expect(discountedAmountMinor(1499900, 33)).toBe(1004933) // 1,004,933.0 exactly
-    expect(discountedAmountMinor(10050, 25)).toBe(7538) // 7,537.5 rounds half up
-    expect(discountedAmountMinor(150, 50)).toBe(100)
+    expect(discountedAmountMinor(1499900, 33)).toBe(1004900) // ₹10,049.33 → ₹10,049
+    expect(discountedAmountMinor(10050, 25)).toBe(7500) // ₹75.375 → ₹75
+    expect(discountedAmountMinor(100000, 20)).toBe(80000) // whole already
+    expect(discountedAmountMinor(150, 50)).toBe(100) // 75 paise → the ₹1 floor
+    for (const [full, percent] of [[99900, 20], [9900, 1], [1499900, 33], [10050, 25], [1999, 7]] as const) {
+      expect(discountedAmountMinor(full, percent) % 100).toBe(0)
+    }
     expect(MIN_CHARGE_MINOR).toBe(100)
     for (const percent of [0, 100, 12.5, -1]) expect(() => discountedAmountMinor(9900, percent)).toThrow('percent_invalid')
     expect(() => discountedAmountMinor(-1, 20)).toThrow('amount_invalid')
@@ -115,7 +120,7 @@ describe('plan coupons, Part B: a percentage off the first payments (owner 1 Dec
 
   it('gives the discount as terms with no free time, and refuses an empty discount', () => {
     const terms = couponTerms(twenty, { interval: 'year', base: NOW, amountMinor: 99900 })
-    expect(terms).toEqual({ code: 'TWENTY', label: '20% off the first 3 yearly payments', freeUntil: NOW, amountMinor: 99900, discount: { percentOff: 20, amountMinor: 79920, payments: 3 } })
+    expect(terms).toEqual({ code: 'TWENTY', label: '20% off the first 3 yearly payments', freeUntil: NOW, amountMinor: 99900, discount: { percentOff: 20, amountMinor: 79900, payments: 3 } })
     expect(couponDiscountIsEmpty(terms)).toBe(false)
     expect(couponDiscountIsEmpty(couponTerms({ ...twenty, percentOff: 99 }, { interval: 'month', base: NOW, amountMinor: 100 }))).toBe(true)
     // Free time (Part A) has no discount part.
@@ -123,14 +128,14 @@ describe('plan coupons, Part B: a percentage off the first payments (owner 1 Dec
   })
 
   it('prices each payment: 1..N discounted, N+1 on at the plan price; an auto checkout is always the plan price', () => {
-    const merchant = { amountMinor: 99900, chargeMode: 'merchant' as const, couponAmountMinor: 79920, couponPayments: 3 }
-    expect([1, 2, 3, 4, 5, 40].map((cycle) => chargeAmountForCycle(merchant, cycle))).toEqual([79920, 79920, 79920, 99900, 99900, 99900])
+    const merchant = { amountMinor: 99900, chargeMode: 'merchant' as const, couponAmountMinor: 79900, couponPayments: 3 }
+    expect([1, 2, 3, 4, 5, 40].map((cycle) => chargeAmountForCycle(merchant, cycle))).toEqual([79900, 79900, 79900, 99900, 99900, 99900])
     expect([0, 1, 2, 3, 4].map((paid) => discountedPaymentsLeft(merchant, paid))).toEqual([3, 2, 1, 0, 0])
     expect(discountProgressLine(merchant, 1)).toBe('2 of 3 discounted payments left')
     expect(discountProgressLine({ ...merchant, couponPayments: 1 }, 0)).toBe('1 of 1 discounted payment left')
     expect(discountProgressLine(merchant, 3)).toBeNull()
     // 'auto' (or no charge mode at all, as before Part B): always the plan price, even if discount figures were present.
-    for (const auto of [{ amountMinor: 99900 }, { amountMinor: 99900, chargeMode: 'auto' as const, couponAmountMinor: 79920, couponPayments: 3 }]) {
+    for (const auto of [{ amountMinor: 99900 }, { amountMinor: 99900, chargeMode: 'auto' as const, couponAmountMinor: 79900, couponPayments: 3 }]) {
       expect([1, 2, 3, 4].map((cycle) => chargeAmountForCycle(auto, cycle))).toEqual([99900, 99900, 99900, 99900])
       expect(discountedPaymentsLeft(auto, 0)).toBe(0)
       expect(hasStoredDiscount(auto)).toBe(false)
@@ -142,11 +147,11 @@ describe('plan coupons, Part B: a percentage off the first payments (owner 1 Dec
   it('shows the member the price line, singular and plural, and from when after a trial', () => {
     const format = () => '1 Mar 2027'
     const yearlyTerms = couponTerms({ ...twenty, percentOff: 20 }, { interval: 'year', base: NOW, amountMinor: 99900 })
-    expect(couponPriceLine(yearlyTerms, 'year', format)).toBe('20% off: ₹799.20 for your first 3 yearly payments, then ₹999 a year.')
+    expect(couponPriceLine(yearlyTerms, 'year', format)).toBe('20% off: ₹799 for your first 3 yearly payments, then ₹999 a year.')
     const whole = couponTerms(twenty, { interval: 'year', base: NOW, amountMinor: 100000 })
     expect(couponPriceLine(whole, 'year', format)).toBe('20% off: ₹800 for your first 3 yearly payments, then ₹1,000 a year.')
     const one = couponTerms({ ...twenty, periods: 1 }, { interval: 'month', base: NOW, amountMinor: 9900 })
-    expect(couponPriceLine(one, 'month', format)).toBe('20% off: ₹79.20 for your first monthly payment, then ₹99 a month.')
+    expect(couponPriceLine(one, 'month', format)).toBe('20% off: ₹79 for your first monthly payment, then ₹99 a month.')
     expect(couponPriceLine(whole, 'year', format, { startsOn: '1 Mar 2027' })).toBe('20% off: ₹800 for your first 3 yearly payments from 1 Mar 2027, then ₹1,000 a year.')
     const half = couponTerms({ ...twenty, periods: 2 }, { interval: 'half_year', base: NOW, amountMinor: 1000000 })
     expect(couponPriceLine(half, 'half_year', format)).toBe('20% off: ₹8,000 for your first 2 half-yearly payments, then ₹10,000 every 6 months.')
@@ -157,8 +162,8 @@ describe('plan coupons, Part B: a percentage off the first payments (owner 1 Dec
   it('tells the administrator what each use gives and how many discounted payments are left', () => {
     const format = (iso: string) => iso.slice(0, 10)
     expect(couponUseTermsLine({ freeUntil: '2027-03-01T06:00:00.000Z', discount: null }, format)).toBe('free until 2027-03-01')
-    expect(couponUseTermsLine({ freeUntil: '2026-12-01T06:00:00.000Z', discount: { percentOff: 20, amountMinor: 79920, payments: 3, paid: 1, left: 2 } }, format))
-      .toBe('20% off: ₹799.20 for 3 payments · 2 of 3 discounted payments left')
+    expect(couponUseTermsLine({ freeUntil: '2026-12-01T06:00:00.000Z', discount: { percentOff: 20, amountMinor: 79900, payments: 3, paid: 1, left: 2 } }, format))
+      .toBe('20% off: ₹799 for 3 payments · 2 of 3 discounted payments left')
     expect(couponUseTermsLine({ freeUntil: '2026-12-01T06:00:00.000Z', discount: { percentOff: 50, amountMinor: 4950, payments: 1, paid: 1, left: 0 } }, format))
       .toBe('50% off: ₹49.50 for 1 payment · all 1 discounted payment taken')
   })

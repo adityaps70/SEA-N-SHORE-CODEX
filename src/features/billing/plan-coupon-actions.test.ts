@@ -1,14 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ requireAdmin: vi.fn(), create: vi.fn(), setDisabled: vi.fn(), revalidatePath: vi.fn() }))
+const mocks = vi.hoisted(() => ({ requireAdmin: vi.fn(), create: vi.fn(), setDisabled: vi.fn(), revalidatePath: vi.fn(), setSetting: vi.fn() }))
 vi.mock('next/cache', () => ({ revalidatePath: mocks.revalidatePath }))
 vi.mock('@/features/admin/access', () => ({ requirePlatformAdministratorUser: mocks.requireAdmin }))
+vi.mock('@/features/site-settings/repository', () => ({ siteSettingsRepository: { set: mocks.setSetting } }))
 vi.mock('./plan-coupon-repository', async (importOriginal) => ({
   ...(await importOriginal() as object),
   planCouponRepository: { create: mocks.create, setDisabled: mocks.setDisabled },
 }))
 
-import { createPlanCouponAction, setPlanCouponDisabledAction } from './plan-coupon-actions'
+import { createPlanCouponAction, setPartialDiscountCouponsAction, setPlanCouponDisabledAction } from './plan-coupon-actions'
 import { PlanCouponExistsError } from './plan-coupon-repository'
 
 const form = {
@@ -55,5 +56,20 @@ describe('Admin › Billing › Coupons (owner 30 Nov)', () => {
     await expect(setPlanCouponDisabledAction({ id: '22222222-2222-4222-8222-222222222222', disabled: true }))
       .resolves.toEqual({ ok: true, message: 'WELCOME3 is off. Members can no longer use it.' })
     await expect(setPlanCouponDisabledAction({ id: 'nope', disabled: true })).resolves.toMatchObject({ ok: false })
+  })
+
+  it('switches partial-discount coupons for members on or off (owner 2 Dec): administrators only, saved with who changed it', async () => {
+    mocks.requireAdmin.mockRejectedValueOnce(new Error('forbidden'))
+    await expect(setPartialDiscountCouponsAction({ enabled: true })).resolves.toMatchObject({ ok: false })
+    expect(mocks.setSetting).not.toHaveBeenCalled()
+
+    mocks.setSetting.mockImplementation(async (_key: string, value: unknown) => value)
+    await expect(setPartialDiscountCouponsAction({ enabled: true })).resolves.toEqual({ ok: true, message: 'Partial-discount coupons are on for members.' })
+    expect(mocks.setSetting).toHaveBeenLastCalledWith('partial_discount_coupons', { enabledForMembers: true }, '11111111-1111-4111-8111-111111111111')
+    await expect(setPartialDiscountCouponsAction({ enabled: false })).resolves.toMatchObject({ ok: true, message: expect.stringContaining('off for members') })
+    expect(mocks.revalidatePath).toHaveBeenCalledWith('/admin/billing/coupons')
+    await expect(setPartialDiscountCouponsAction({ enabled: 'yes' } as never)).resolves.toMatchObject({ ok: false })
+    mocks.setSetting.mockRejectedValueOnce(new Error('db down'))
+    await expect(setPartialDiscountCouponsAction({ enabled: true })).resolves.toMatchObject({ ok: false, error: expect.stringContaining('Nothing was changed') })
   })
 })

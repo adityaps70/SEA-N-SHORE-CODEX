@@ -3,10 +3,12 @@ import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { AdminChip, AdminEmptyState, AdminPageHeader, AdminPanel, formatAdminDate, type AdminChipTone } from '@/features/admin/components/admin-ui'
 import { requireAdminAccess } from '@/features/admin/admin-access'
-import { PlanCouponForm, PlanCouponToggle } from '@/features/billing/components/admin-coupon-controls'
+import { PartialDiscountCouponsSwitch, PlanCouponForm, PlanCouponToggle } from '@/features/billing/components/admin-coupon-controls'
 import { planCouponRepository, type AdminCouponRow } from '@/features/billing/plan-coupon-repository'
 import { couponLabel, couponPlanLabels, couponUseTermsLine } from '@/features/billing/plan-coupons'
 import { INTERVAL_LABELS, PLAN_LABELS } from '@/features/billing/plans'
+import { siteSettingsRepository } from '@/features/site-settings/repository'
+import { SITE_SETTING_DEFAULTS } from '@/features/site-settings/schemas'
 
 export const metadata: Metadata = { title: 'Coupons · Billing · Admin' }
 export const dynamic = 'force-dynamic'
@@ -43,7 +45,12 @@ export default async function AdminCouponsPage() {
     if (error instanceof Error && error.message === 'admin_forbidden') notFound()
     throw error
   }
-  const [coupons, uses] = await Promise.all([planCouponRepository.list(), planCouponRepository.listUses(200)])
+  const [coupons, uses, partialDiscounts] = await Promise.all([
+    planCouponRepository.list(),
+    planCouponRepository.listUses(200),
+    // A failed read shows (and acts as) off.
+    siteSettingsRepository.get('partial_discount_coupons').catch(() => SITE_SETTING_DEFAULTS.partial_discount_coupons),
+  ])
   const now = new Date()
 
   return (
@@ -54,6 +61,19 @@ export default async function AdminCouponsPage() {
         meta={`${coupons.length} coupon${coupons.length === 1 ? '' : 's'}`}
       />
       <p className="text-sm"><Link href="/admin/billing" className="font-semibold text-ocean-700 hover:underline">← Billing</Link></p>
+
+      {/* Owner (2 Dec): partial-discount coupons stay off for members until the supervised live test has passed. */}
+      <AdminPanel>
+        <div className="border-b border-mist-100 px-4 py-3">
+          <h3 className="font-semibold text-navy-950">Partial-discount coupons for members</h3>
+          <p className="text-sm text-muted">
+            A 1–99% coupon is charged by Sea N Shore itself (the discounted price for the first payments, then the full price). While this is off, such a coupon works only on an admin-only test price (Admin › Billing › Test prices) and members are told the code can’t be used yet. Free-time coupons (free months, 100% off) are not affected. Every change is recorded.
+          </p>
+        </div>
+        <div className="px-4 py-3">
+          <PartialDiscountCouponsSwitch enabled={partialDiscounts.enabledForMembers} />
+        </div>
+      </AdminPanel>
 
       <AdminPanel>
         <div className="border-b border-mist-100 px-4 py-3">

@@ -355,7 +355,7 @@ test('sandbox checkouts with the CSP enforced: course, organization Pro plan, ev
     await expect(page.getByTestId('authorization-notice')).toHaveText(
       /^You’ll see ₹1 in Cashfree\. It’s a refundable check to set up auto-pay\. ₹[\d,.]+ is charged about a day after you approve auto-pay\. We email you before each discounted payment\.$/, { timeout: 30_000 },
     )
-    // The discounted figure is stored once on the checkout: 20% off the plan price, rounded to the paisa.
+    // The discounted figure is stored once on the checkout: 20% off the plan price, rounded down to whole rupees.
     const created = await one(
       `select c.id, c.charge_mode, c.amount_minor, c.coupon_amount_minor, c.coupon_payments, c.subscription_session_id is not null as has_session
          from public.subscription_checkouts c join public.plan_coupon_redemptions r on r.checkout_id = c.id
@@ -363,7 +363,7 @@ test('sandbox checkouts with the CSP enforced: course, organization Pro plan, ev
       [fixtures.discountCompanyId, fixtures.discountCouponCode],
     )
     expect(created).toMatchObject({ charge_mode: 'merchant', coupon_payments: 3, has_session: true })
-    expect(Number(created.coupon_amount_minor)).toBe(Math.round(Number(created.amount_minor) * 0.8))
+    expect(Number(created.coupon_amount_minor)).toBe(Math.floor((Number(created.amount_minor) * 80) / 10000) * 100)
     const popup = page.context().waitForEvent('page', { timeout: 60_000 }).catch(() => null)
     await page.getByRole('button', { name: 'Continue to Cashfree' }).click()
     await popup

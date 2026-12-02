@@ -104,10 +104,13 @@ test('success is the server confirming with Cashfree, read from the database, fo
 test('Part B gate: the first charge the job raises for a 20%-off coupon is the discounted amount, in TEST mode only', () => {
   assert.match(seed, /values \('SANDBOX20', 'Sandbox E2E only \(Part B gate\)', '\{organization_pro\}', '\{month,half_year,year\}', 'percent', 20, 3, 1\)/)
   assert.match(seed, /'sandbox-discount-org'/)
+  // Owner (2 Dec): the member switch is off by default; only this runner's throwaway database turns it on.
+  assert.match(seed, /insert into public\.site_settings \(key, value\) values \('partial_discount_coupons', '\{"enabledForMembers": true\}'::jsonb\)/)
   const step = spec.slice(spec.indexOf("if (runPro) await test.step('Organization Pro with a 20%-off coupon"), spec.indexOf('expectNoViolations()\n  console.log(`SANDBOX_CHECKOUT_RESULT'))
   assert.ok(step.length > 500, 'the Part B step is present')
   assert.match(step, /expect\(created\)\.toMatchObject\(\{ charge_mode: 'merchant', coupon_payments: 3, has_session: true \}\)/)
-  assert.match(step, /expect\(Number\(created\.coupon_amount_minor\)\)\.toBe\(Math\.round\(Number\(created\.amount_minor\) \* 0\.8\)\)/)
+  // Owner (2 Dec): rounded down to whole rupees.
+  assert.match(step, /expect\(Number\(created\.coupon_amount_minor\)\)\.toBe\(Math\.floor\(\(Number\(created\.amount_minor\) \* 80\) \/ 10000\) \* 100\)/)
   assert.match(step, /page\.request\.post\('\/api\/billing\/cashfree\/jobs', \{ headers: \{ Authorization: `Bearer \$\{process\.env\.BILLING_JOBS_SECRET\}` \} \}\)/)
   assert.match(step, /p\.provider_payment_id = 'sc' \|\| replace\(\$1::text, '-', ''\) \|\| '1'/)
   assert.match(step, /expect\(Number\(firstCharge\.amount_minor\), 'the first raised charge is the discounted amount'\)\.toBe\(Number\(created\.coupon_amount_minor\)\)/)

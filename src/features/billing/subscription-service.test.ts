@@ -46,7 +46,7 @@ function fakeClient(overrides: Partial<CashfreeSubscriptionsClient> = {}) {
   } as unknown as CashfreeSubscriptionsClient & Record<string, ReturnType<typeof vi.fn>>
 }
 
-function setup(options: { configured?: boolean; phone?: string | null; email?: string | null; client?: ReturnType<typeof fakeClient>; chargeMode?: 'auto' | 'merchant'; mailer?: null; clock?: () => Date } = {}) {
+function setup(options: { configured?: boolean; phone?: string | null; email?: string | null; client?: ReturnType<typeof fakeClient>; chargeMode?: 'auto' | 'merchant'; mailer?: null; clock?: () => Date; partialDiscountsForMembers?: boolean } = {}) {
   const memory = createMemoryBillingStore(() => NOW)
   const couponGate = createMemoryCouponGate(memory.checkouts, () => NOW)
   const deliveries = new Set<string>()
@@ -113,6 +113,8 @@ function setup(options: { configured?: boolean; phone?: string | null; email?: s
     trialSweep,
     coupons: couponGate.gate,
     chargeNotices: async () => (options.mailer === null ? null : mailer),
+    // Owner (2 Dec): the admin switch; the Part B member tests below run with it on, and its own tests set it.
+    partialDiscountsForMembers: async () => options.partialDiscountsForMembers ?? true,
     loadConfig: async () => (options.configured === false ? null : config),
     createClient: () => client,
     repository: repository as unknown as SubscriptionRepository,
@@ -974,6 +976,127 @@ describe('plan coupons, Part B: a percentage off the first payments, charged by 
       const paid = [...memory.payments.values()].filter((row) => row.status === 'success').map((row) => row.amountMinor)
       expect(paid).toEqual([500, 500, 1000])
       expect(memory.audits.some((entry) => entry.action === 'charge_amount_mismatch')).toBe(false)
+    })
+  })
+
+  describe('the "Partial-discount coupons for members" switch (owner 2 Dec)', () => {
+    it('while off, refuses a 1–99% coupon for members at preview and checkout, and accepts it on an admin-only test price', async () => {
+      const { service, client, couponGate } = setup({ partialDiscountsForMembers: false })
+      couponGate.add(twenty)
+      couponGate.add({ code: 'HALF2', discountKind: 'percent', percentOff: 50, freeMonths: null, periods: 2, intervals: ['day'] })
+      await expect(service.previewCoupon({ subject, interval: 'month', code: 'TWENTY' })).resolves.toEqual({ ok: false, refusal: 'not_available_yet' })
+      await expect(service.startCheckout({ subject, actor, interval: 'month', couponCode: 'TWENTY' })).rejects.toMatchObject({ refusal: 'not_available_yet' })
+      expect(client.createSubscription).not.toHaveBeenCalled()
+      // Free-time coupons are not affected.
+      couponGate.add({ code: 'WELCOME3', freeMonths: 3 })
+      await expect(service.previewCoupon({ subject, interval: 'month', code: 'WELCOME3' })).resolves.toMatchObject({ ok: true })
+      // The supervised live test: an administrator on the admin-only test price.
+      await expect(service.previewCoupon({ subject, interval: 'day', code: 'HALF2', allowAdminOnlyPrices: true })).resolves.toMatchObject({ ok: true, terms: { discount: { amountMinor: 500 } } })
+      const started = await service.startCheckout({ subject, actor, interval: 'day', couponCode: 'HALF2', allowAdminOnlyPrices: true })
+      expect(started).toMatchObject({ chargeMode: 'merchant', couponAmountMinor: 500 })
+    })
+
+    it('once on, members can use it; an unreadable setting counts as off', async () => {
+      const on = setup({ partialDiscountsForMembers: true })
+      on.couponGate.add(twenty)
+      await expect(on.service.startCheckout({ subject, actor, interval: 'month', couponCode: 'TWENTY' })).resolves.toMatchObject({ chargeMode: 'merchant', couponAmountMinor: 8000 })
+
+      const memory = createMemoryBillingStore(() => NOW)
+      const gate = createMemoryCouponGate(memory.checkouts, () => NOW)
+      gate.add(twenty)
+      const failing = createSubscriptionService({
+        coupons: gate.gate,
+        partialDiscountsForMembers: async () => { throw new Error('db down') },
+        repository: { getActivePrice: async () => ({ ...monthly }), getSubjectBilling: async () => ({ access: null, accessIsCurrent: false, checkout: null, pendingCheckout: null, payments: [] }) } as unknown as SubscriptionRepository,
+        transaction: async (fn) => fn({} as DatabaseQueryClient),
+        storeFor: () => memory.store,
+        now: () => NOW,
+      })
+      await expect(failing.previewCoupon({ subject, interval: 'month', code: 'TWENTY' })).resolves.toEqual({ ok: false, refusal: 'not_available_yet' })
+    })
+  })
+
+  describe('one automatic retry of a failed charge (owner 2 Dec)', () => {
+    function seedFailed(context: ReturnType<typeof setup>, checkout: CheckoutRecord, cycle: number, amountMinor = 8000) {
+      context.memory.payments.set(`failed-${cycle}`, {
+        id: `failed-${cycle}`, checkoutId: checkout.id, subject, providerPaymentId: `sc${hex(checkout.id)}${cycle}`, cfPaymentId: `cffailed${cycle}`, paymentType: 'CHARGE',
+        amountMinor, currency: 'INR', status: 'failed', rawStatus: 'FAILED', failureReason: 'Insufficient funds', periodStart: null, periodEnd: null,
+        scheduledFor: NOW.toISOString(), paidAt: null, createdAt: NOW.toISOString(), updatedAt: NOW.toISOString(),
+      })
+    }
+
+    it('raises the failed payment once more about a day later, at the same amount, with a "second attempt" notice, and never twice', async () => {
+      const context = setup()
+      chargesDueFromMemory(context)
+      distinctCharges(context)
+      const checkout = seedMerchant(context, { paidCycles: 1 })
+      seedFailed(context, checkout, 2)
+      const first = await context.service.runSweep()
+      expect(first).toMatchObject({ chargesRaised: 1, chargeNotices: 1 })
+      const retry = call(context.client.raiseCharge)
+      expect(retry).toMatchObject({ paymentId: `sc${hex(checkout.id)}2r`, amountMinor: 8000, remarks: 'Creator Pro payment 2 (coupon) retry' })
+      expect(retry.scheduleAt.getTime()).toBeGreaterThanOrEqual(NOW.getTime() + 26 * 3600_000)
+      expect(retry.scheduleAt.getTime()).toBeLessThan(Date.parse('2026-10-05T06:00:00.000Z'))
+      const notice = call(context.mailer)
+      expect(notice.subject).toMatch(/^Creator Pro: second attempt, ₹80 will be charged on /)
+      expect(notice.text).toContain('didn’t go through, so we’ll try once more')
+      expect(notice.text).toContain('This is discounted payment 2 of 3.')
+      expect(context.memory.audits.filter((entry) => entry.action === 'charge_retry_requested')).toHaveLength(1)
+
+      // Running again changes nothing; a failed retry is not retried again.
+      await context.service.runSweep()
+      const retryRow = [...context.memory.payments.values()].find((row) => row.providerPaymentId === retry.paymentId)!
+      context.memory.payments.set(retryRow.id, { ...retryRow, status: 'failed', rawStatus: 'FAILED' })
+      await context.service.runSweep()
+      expect(context.client.raiseCharge).toHaveBeenCalledTimes(1)
+      expect(context.mailer).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not retry once the grace period would be over, nor on a mandate Cashfree charges itself', async () => {
+      const late = setup()
+      chargesDueFromMemory(late)
+      const checkout = seedMerchant(late, { paidCycles: 1 })
+      const [row] = late.memory.currentRows(subject)
+      late.memory.access.set(row!.id, { ...row!, status: 'past_due', periodEndsAt: '2026-10-02T06:00:00.000Z' })
+      seedFailed(late, checkout, 2)
+      await late.service.runSweep()
+      expect(late.client.raiseCharge).not.toHaveBeenCalled()
+
+      // Global merchant mode on an ordinary mandate: each cycle is raised once, as before (no retry).
+      const global = setup({ chargeMode: 'merchant' })
+      const plain = global.memory.seedCheckout({ price: monthly, subject, status: 'active', nextChargeAt: '2026-10-02T06:00:00.000Z' })
+      global.memory.seedAccess({ subject, planCode: 'creator_pro', status: 'past_due', billingProvider: 'cashfree', providerSubscriptionId: plain.providerSubscriptionId, periodStartedAt: null, periodEndsAt: '2026-10-09T06:00:00.000Z', cancelAtPeriodEnd: false })
+      seedFailed(global, plain, 2, 10000)
+      await global.service.runSweep()
+      expect(global.client.raiseCharge).not.toHaveBeenCalled()
+    })
+
+    it('a success on the retry pays the period normally, counted as that payment number', async () => {
+      const context = setup()
+      chargesDueFromMemory(context)
+      distinctCharges(context)
+      const checkout = seedMerchant(context, { paidCycles: 1 })
+      seedFailed(context, checkout, 2)
+      await context.service.runSweep()
+      const retry = call(context.client.raiseCharge)
+      await context.service.handleWebhook(signed({
+        data: {
+          subscription_id: checkout.providerSubscriptionId, payment_id: retry.paymentId, cf_payment_id: `cf_${retry.paymentId}`, payment_type: 'CHARGE',
+          payment_amount: 80, payment_currency: 'INR', payment_status: 'SUCCESS', payment_initiated_date: retry.scheduleAt.toISOString(),
+        },
+        event_time: retry.scheduleAt.toISOString(),
+        type: 'SUBSCRIPTION_PAYMENT_SUCCESS',
+      }))
+      expect(context.memory.audits.some((entry) => entry.action === 'charge_amount_mismatch')).toBe(false)
+      const paid = context.memory.checkouts.get(checkout.id)!
+      expect(Date.parse(paid.paidThroughAt!)).toBeGreaterThan(Date.parse('2026-11-01T00:00:00.000Z'))
+      const [row] = context.memory.currentRows(subject)
+      expect(row?.status).toBe('active')
+      // The next sweep raises payment 3 (the last discounted one), not another try of payment 2.
+      ;(context.client.raiseCharge as unknown as ReturnType<typeof vi.fn>).mockClear()
+      context.memory.checkouts.set(checkout.id, { ...paid, nextChargeAt: '2026-10-02T06:00:00.000Z' })
+      await context.service.runSweep()
+      expect(call(context.client.raiseCharge)).toMatchObject({ paymentId: `sc${hex(checkout.id)}3`, amountMinor: 8000 })
     })
   })
 })

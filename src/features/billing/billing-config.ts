@@ -89,12 +89,27 @@ export function chargePaymentIdFor(checkoutId: string, cycle: number) {
   return `sc${compactUuid(checkoutId)}${cycle}`
 }
 
-/** The renewal number in one of our chargePaymentIdFor ids for this checkout, or null for any other id. */
-export function chargeCycleFromPaymentId(checkoutId: string, paymentId: string | null | undefined) {
-  if (!paymentId) return null
+/**
+ * Owner (2 Dec): the one automatic retry of a failed charge on a 'merchant' (Plan coupons Part B) mandate: the cycle's
+ * payment_id with an "r" suffix ("sc" + 32 hex + cycle + "r", at most 40 characters, so cycles up to 99,999). A
+ * distinct id per attempt keeps each attempt idempotent at Cashfree and in subscription_payments.
+ */
+export function chargeRetryPaymentIdFor(checkoutId: string, cycle: number) {
+  if (!Number.isInteger(cycle) || cycle < 1 || cycle > 99999) throw new RangeError('cycle_invalid')
+  return `sc${compactUuid(checkoutId)}${cycle}r`
+}
+
+/** The renewal number and attempt in one of our charge ids for this checkout (first attempt or its retry), else null. */
+export function chargeAttemptFromPaymentId(checkoutId: string, paymentId: string | null | undefined): { cycle: number; retry: boolean } | null {
+  if (!paymentId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(checkoutId)) return null
   const prefix = `sc${compactUuid(checkoutId)}`
   if (!paymentId.startsWith(prefix)) return null
-  const rest = paymentId.slice(prefix.length)
-  if (!/^[1-9]\d{0,5}$/.test(rest)) return null
-  return Number(rest)
+  const match = /^([1-9]\d{0,5})(r?)$/.exec(paymentId.slice(prefix.length))
+  if (!match || (match[2] && match[1]!.length > 5)) return null
+  return { cycle: Number(match[1]), retry: match[2] === 'r' }
+}
+
+/** The renewal number in one of our charge ids for this checkout (either attempt), or null for any other id. */
+export function chargeCycleFromPaymentId(checkoutId: string, paymentId: string | null | undefined) {
+  return chargeAttemptFromPaymentId(checkoutId, paymentId)?.cycle ?? null
 }

@@ -64,14 +64,16 @@ export function couponIsDiscount(coupon: Pick<PlanCoupon, 'discountKind' | 'perc
 export const MIN_CHARGE_MINOR = 100
 
 /**
- * Part B: THE price of one discounted payment, in paise: round(full × (100 − percent) / 100), never below ₹1. Computed
- * once at checkout and stored on it (subscription_checkouts.coupon_amount_minor); the price shown, the charge raised
- * and the ledger's amount check all read that stored figure.
+ * Part B: THE price of one discounted payment, in paise. Owner (2 Dec): rounded DOWN to whole rupees,
+ * floor(full × (100 − percent) / 100 / 100) × 100, never below ₹1 (20% off ₹999 = ₹799; 50% off ₹10 = ₹5). A result
+ * that is not below the plan price gives no discount and is refused (couponDiscountIsEmpty). Computed once at checkout
+ * and stored on it (subscription_checkouts.coupon_amount_minor); the price shown, the charge raised and the ledger's
+ * amount check all read that stored figure.
  */
 export function discountedAmountMinor(fullAmountMinor: number, percentOff: number) {
   if (!Number.isSafeInteger(fullAmountMinor) || fullAmountMinor < 0) throw new RangeError('amount_invalid')
   if (!Number.isInteger(percentOff) || percentOff < 1 || percentOff > 99) throw new RangeError('percent_invalid')
-  return Math.max(MIN_CHARGE_MINOR, Math.round((fullAmountMinor * (100 - percentOff)) / 100))
+  return Math.max(MIN_CHARGE_MINOR, Math.floor((fullAmountMinor * (100 - percentOff)) / 10000) * 100)
 }
 
 /** What a mandate's charges are priced from: the plan price, plus the stored discount of a Part B checkout. */

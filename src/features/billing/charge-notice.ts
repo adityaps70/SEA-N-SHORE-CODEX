@@ -9,7 +9,8 @@ import { addInterval, INTERVAL_LABELS, PLAN_LABELS, type BillingInterval, type P
  * Plan coupons, Part B (owner 1 Dec): before each charge the app raises on a 'merchant' mandate (a 1–99% coupon), the
  * member (or the organization's owner and administrators) gets our own advance-notice email, in addition to
  * Cashfree's / NPCI's pre-debit notice: the plan, the amount, the date, and how many discounted payments are left
- * (or that this is the last one, and the full price from the next payment on).
+ * (or that this is the last one, and the full price from the next payment on). The one automatic retry of a failed
+ * payment gets its own notice, saying it is the second attempt.
  *
  * Sent by the hourly billing job (subscription-service.ts runSweep) once per charge: the payment row's
  * notice_sent_at (migration 0115) is set after the send, and Resend's idempotency key per charge and recipient stops a
@@ -38,6 +39,8 @@ export type ChargeNoticeInput = {
   cycle: number
   /** When Cashfree takes it. */
   scheduledFor: Date
+  /** Owner (2 Dec): the one automatic retry of this payment after it failed (the second and last attempt). */
+  retry?: boolean
   siteUrl?: string
 }
 
@@ -60,7 +63,9 @@ export function chargeNoticeEmail(input: ChargeNoticeInput): ChargeNoticeEmail &
   const periodStart = paidThrough && paidThrough.getTime() > input.scheduledFor.getTime() ? paidThrough : input.scheduledFor
   const nextPaymentOn = formatDate(addInterval(periodStart, checkout.interval))
 
-  const lead = `We’ll take ${amount} for ${plan} (${which}) on ${on} through your auto-pay mandate.`
+  const lead = input.retry
+    ? `Your last payment for ${plan} didn’t go through, so we’ll try once more: we’ll take ${amount} for ${plan} (${which}) on ${on} through your auto-pay mandate. This is the second and last automatic attempt for this payment.`
+    : `We’ll take ${amount} for ${plan} (${which}) on ${on} through your auto-pay mandate.`
   const discountLine = !discounted
     ? null
     : leftAfter && leftAfter > 0
@@ -71,7 +76,7 @@ export function chargeNoticeEmail(input: ChargeNoticeInput): ChargeNoticeEmail &
   const paragraphs = [lead, ...(discountLine ? [discountLine] : []), manage]
 
   return {
-    subject: `${plan}: ${amount} will be charged on ${on}`,
+    subject: input.retry ? `${plan}: second attempt, ${amount} will be charged on ${on}` : `${plan}: ${amount} will be charged on ${on}`,
     text: [...paragraphs, billingUrl, why].join('\n\n'),
     html: `<!doctype html><html><body style="margin:0;background:#f7fafb;font-family:Arial,Helvetica,sans-serif;color:#102532">
 <div style="max-width:600px;margin:0 auto;padding:24px">

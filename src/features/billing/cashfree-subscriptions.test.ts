@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { CASHFREE_API_VERSION } from '@/features/payments/cashfree'
-import { cashfreeOnDemandPlanIdFor, cashfreePlanIdFor, chargeCycleFromPaymentId, chargePaymentIdFor } from './billing-config'
+import { cashfreeOnDemandPlanIdFor, cashfreePlanIdFor, chargeAttemptFromPaymentId, chargeCycleFromPaymentId, chargePaymentIdFor, chargeRetryPaymentIdFor } from './billing-config'
 import { PaymentProviderError } from '@/features/payments/types'
 import {
   CashfreeSubscriptionsError,
@@ -314,5 +314,19 @@ describe('charge payment ids (Plan coupons Part B reads the payment number back)
     for (const other of [null, '', 'cfpay_1', `sc${checkoutId.replace(/-/g, '')}`, `sc${checkoutId.replace(/-/g, '')}0`, `sc${checkoutId.replace(/-/g, '')}1x`]) {
       expect(chargeCycleFromPaymentId(checkoutId, other)).toBeNull()
     }
+  })
+
+  it('gives the one retry of a payment its own id within Cashfree’s 40 characters (owner 2 Dec)', () => {
+    const checkoutId = '0f7e5b1c-1111-4111-8111-111111111111'
+    const hex = checkoutId.replace(/-/g, '')
+    expect(chargeRetryPaymentIdFor(checkoutId, 2)).toBe(`sc${hex}2r`)
+    expect(chargeRetryPaymentIdFor(checkoutId, 99999)).toHaveLength(40)
+    expect(chargeRetryPaymentIdFor(checkoutId, 99999)).toMatch(/^[A-Za-z0-9_-]{3,40}$/)
+    expect(() => chargeRetryPaymentIdFor(checkoutId, 100000)).toThrow('cycle_invalid')
+    expect(chargeAttemptFromPaymentId(checkoutId, chargePaymentIdFor(checkoutId, 2))).toEqual({ cycle: 2, retry: false })
+    expect(chargeAttemptFromPaymentId(checkoutId, chargeRetryPaymentIdFor(checkoutId, 2))).toEqual({ cycle: 2, retry: true })
+    expect(chargeCycleFromPaymentId(checkoutId, chargeRetryPaymentIdFor(checkoutId, 7))).toBe(7)
+    for (const other of [`sc${hex}2rr`, `sc${hex}r`, `sc${hex}123456r`, 'cfpay_1']) expect(chargeAttemptFromPaymentId(checkoutId, other)).toBeNull()
+    expect(chargeAttemptFromPaymentId('not-a-uuid', `sc${hex}2r`)).toBeNull()
   })
 })

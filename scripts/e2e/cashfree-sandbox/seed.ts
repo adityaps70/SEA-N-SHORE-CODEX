@@ -97,6 +97,12 @@ async function seed() {
     `insert into public.plan_coupons (code, note, plan_codes, intervals, discount_kind, percent_off, periods, per_subject_limit)
      values ('SANDBOX20', 'Sandbox E2E only (Part B gate)', '{organization_pro}', '{month,half_year,year}', 'percent', 20, 3, 1)`,
   )
+  // Owner (2 Dec): partial-discount coupons are off for members by default (Admin › Billing › Coupons); this runner's
+  // throwaway database turns them on so the fixture member can use SANDBOX20.
+  await query(
+    `insert into public.site_settings (key, value) values ('partial_discount_coupons', '{"enabledForMembers": true}'::jsonb)
+     on conflict (key) do update set value = excluded.value`,
+  )
 
   const fixtures = {
     memberId: member, courseSlug: course.slug, courseId: course.courseId, eventId: String(event!.id), companyId: String(company!.id),

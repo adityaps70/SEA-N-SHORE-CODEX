@@ -210,6 +210,17 @@ describe('billing page view, Plan coupons Part B (owner 1 Dec)', () => {
     const pastDue = view({ access: access({ status: 'past_due' }), accessIsCurrent: true, checkout: discounted(), paidCycles: 1 })
     expect(pastDue.statusHelp).toContain('We couldn’t take your ₹80 payment.')
     expect(pastDue.statusHelp).not.toContain('retries automatically')
+    // Owner (2 Dec): one automatic retry about a day later, while the plan is in its grace period.
+    expect(pastDue.statusHelp).toContain('We’ll try once more in about a day')
+    const uuid = '0f7e5b1c-1111-4111-8111-111111111111'
+    const retry = (status: PaymentRecord['status']): PaymentRecord => ({
+      ...paid(9, 8000), id: `retry-${status}`, checkoutId: uuid, providerPaymentId: `sc${uuid.replace(/-/g, '')}2r`, status, paidAt: null,
+      scheduledFor: '2026-10-12T06:00:00.000Z', createdAt: '2026-10-11T06:00:00.000Z',
+    })
+    const withRetry = (status: PaymentRecord['status']) => view({ access: access({ status: 'past_due' }), accessIsCurrent: true, checkout: discounted({ id: uuid }), paidCycles: 1, payments: [retry(status)] })
+    expect(withRetry('pending').statusHelp).toContain(`We’ll try once more on ${formatBillingDate('2026-10-12T06:00:00.000Z')}`)
+    expect(withRetry('failed').statusHelp).toContain('and the second try didn’t go through either')
+    expect(withRetry('failed').statusHelp).toContain('set up a different payment method')
     const pending = view({ pendingCheckout: discounted({ status: 'created', activatedAt: null, paidThroughAt: null, nextChargeAt: null }) })
     expect(pending.pending).toMatchObject({ priceLabel: '₹80 per month for 3 payments, then ₹100 per month', firstCharge: { amountLabel: '₹80', on: null, discounted: true } })
   })

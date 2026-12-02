@@ -2,14 +2,14 @@ import { describe, expect, it, vi } from 'vitest'
 import { chargeNoticeEmail, createChargeNoticeMailer, CHARGE_NOTICE_FROM } from './charge-notice'
 
 /** Plan coupons, Part B (owner 1 Dec): our own advance notice before each charge Sea N Shore raises. */
-const yearly = { planCode: 'creator_pro' as const, interval: 'year' as const, amountMinor: 99900, chargeMode: 'merchant' as const, couponAmountMinor: 79920, couponPayments: 3, paidThroughAt: null }
+const yearly = { planCode: 'creator_pro' as const, interval: 'year' as const, amountMinor: 99900, chargeMode: 'merchant' as const, couponAmountMinor: 79900, couponPayments: 3, paidThroughAt: null }
 const on = new Date('2027-01-05T06:00:00.000Z')
 
 describe('the advance notice before a discounted charge', () => {
   it('names the plan, the amount, the date and how many discounted payments are left after this one', () => {
     const email = chargeNoticeEmail({ checkout: yearly, cycle: 1, scheduledFor: on, siteUrl: 'https://seanshore.example' })
-    expect(email.subject).toBe('Creator Pro: ₹799.20 will be charged on 5 Jan 2027')
-    expect(email.text).toContain('We’ll take ₹799.20 for Creator Pro (yearly) on 5 Jan 2027 through your auto-pay mandate.')
+    expect(email.subject).toBe('Creator Pro: ₹799 will be charged on 5 Jan 2027')
+    expect(email.text).toContain('We’ll take ₹799 for Creator Pro (yearly) on 5 Jan 2027 through your auto-pay mandate.')
     expect(email.text).toContain('This is discounted payment 1 of 3. 2 of 3 discounted payments left after this one.')
     expect(email.text).toContain('https://seanshore.example/settings/billing')
     expect(email.discountedPaymentsLeftAfter).toBe(2)
@@ -23,7 +23,7 @@ describe('the advance notice before a discounted charge', () => {
     // The next payment follows the paid-through date when that is later than the charge date.
     const later = chargeNoticeEmail({ checkout: { ...yearly, paidThroughAt: '2027-02-01T06:00:00.000Z' }, cycle: 3, scheduledFor: on })
     expect(later.text).toContain('from 1 Feb 2028 ₹999 a year.')
-    const single = chargeNoticeEmail({ checkout: { ...yearly, couponPayments: 1, interval: 'month', amountMinor: 9900, couponAmountMinor: 7920 }, cycle: 1, scheduledFor: on })
+    const single = chargeNoticeEmail({ checkout: { ...yearly, couponPayments: 1, interval: 'month', amountMinor: 9900, couponAmountMinor: 7900 }, cycle: 1, scheduledFor: on })
     expect(single.text).toContain('This is your last discounted payment; from 5 Feb 2027 ₹99 a month.')
   })
 
@@ -32,6 +32,15 @@ describe('the advance notice before a discounted charge', () => {
     expect(email.subject).toBe('Creator Pro: ₹999 will be charged on 5 Jan 2027')
     expect(email.text).not.toContain('discounted')
     expect(email.discountedPaymentsLeftAfter).toBeNull()
+  })
+
+  it('says when it is the second (and last automatic) attempt at a payment that failed (owner 2 Dec)', () => {
+    const email = chargeNoticeEmail({ checkout: yearly, cycle: 2, scheduledFor: on, retry: true })
+    expect(email.subject).toBe('Creator Pro: second attempt, ₹799 will be charged on 5 Jan 2027')
+    expect(email.text).toContain('Your last payment for Creator Pro didn’t go through, so we’ll try once more: we’ll take ₹799 for Creator Pro (yearly) on 5 Jan 2027')
+    expect(email.text).toContain('This is the second and last automatic attempt for this payment.')
+    expect(email.text).toContain('This is discounted payment 2 of 3. 1 of 3 discounted payments left after this one.')
+    expect(chargeNoticeEmail({ checkout: yearly, cycle: 2, scheduledFor: on }).text).not.toContain('second')
   })
 
   it('escapes the HTML and carries no name or address of the member', () => {
