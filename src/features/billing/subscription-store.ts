@@ -462,10 +462,24 @@ export function createSqlBillingStore(tx: DatabaseQueryClient): BillingStore {
       const row = await one(
         `select count(*)::int as paid from public.subscription_payments
          where checkout_id = $1::uuid and payment_type = 'CHARGE' and status = 'success'
+           and coalesce(raw_status, '') <> 'DUPLICATE_CYCLE'
            and ($2::uuid is null or id <> $2::uuid)`,
         [checkoutId, exceptPaymentId],
       )
       return Number(row?.paid ?? 0)
+    },
+
+    async hasSuccessfulChargeWithIds(checkoutId, providerPaymentIds, exceptPaymentId) {
+      if (!providerPaymentIds.length) return false
+      const row = await one(
+        `select 1 as found from public.subscription_payments
+         where checkout_id = $1::uuid and payment_type = 'CHARGE' and status = 'success'
+           and provider_payment_id = any($2::text[])
+           and ($3::uuid is null or id <> $3::uuid)
+         limit 1`,
+        [checkoutId, providerPaymentIds, exceptPaymentId],
+      )
+      return Boolean(row)
     },
 
     async audit(entry) {

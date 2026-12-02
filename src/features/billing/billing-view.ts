@@ -3,7 +3,7 @@ import type { FirstChargeNotice } from './checkout-messages'
 import { chargeAmountForCycle, discountProgressLine, hasStoredDiscount } from './plan-coupons'
 import { BILLING_INTERVALS, INTERVAL_LABELS, PLAN_LABELS, TRIAL_MONTHS, trialDaysLeft, yearlySaving, type BillingInterval, type PaidPlanCode } from './plans'
 import type { SubjectBilling } from './subscription-repository'
-import { TRIAL_BILLING_PROVIDER, type CheckoutRecord, type PaymentRecord, type PlanPrice } from './subscription-types'
+import { DUPLICATE_CYCLE_RAW_STATUS, TRIAL_BILLING_PROVIDER, type CheckoutRecord, type PaymentRecord, type PlanPrice } from './subscription-types'
 import { trialEligibility } from './trials'
 import { formatMoney } from '@/features/payments/currency'
 
@@ -114,6 +114,21 @@ const PAYMENT_METHOD_LABELS: Record<string, string> = {
   pnach: 'Bank account (paper NACH mandate)',
 }
 
+/**
+ * Admin › Billing › recent payments: the status chip of one payment. Owner (2 Dec): a second successful charge for a
+ * payment number that was already paid (DUPLICATE_CYCLE) shows as "Paid twice: refund", to be refunded in Cashfree.
+ */
+export function adminPaymentStatus(payment: { status: PaymentRecord['status']; rawStatus: string | null }): { label: string; tone: 'success' | 'info' | 'danger' | 'neutral' | 'warning' } {
+  if (payment.status === 'success' && payment.rawStatus === DUPLICATE_CYCLE_RAW_STATUS) return { label: 'Paid twice: refund', tone: 'warning' }
+  switch (payment.status) {
+    case 'success': return { label: 'Paid', tone: 'success' }
+    case 'pending': return { label: 'Scheduled', tone: 'info' }
+    case 'failed': return { label: 'Failed', tone: 'danger' }
+    case 'cancelled': return { label: 'Cancelled', tone: 'neutral' }
+    default: return { label: String(payment.status), tone: 'neutral' }
+  }
+}
+
 export function paymentMethodLabel(value: string | null) {
   if (!value) return null
   return PAYMENT_METHOD_LABELS[value] ?? 'Auto-pay mandate'
@@ -165,7 +180,8 @@ function merchantPastDueHelp(billing: SubjectBilling, checkout: CheckoutRecord, 
 /** Part B: successful payments of a 'merchant' mandate (from the repository, else counted from the history shown). */
 function paidCyclesOf(billing: SubjectBilling, checkout: CheckoutRecord) {
   if (typeof billing.paidCycles === 'number') return billing.paidCycles
-  return billing.payments.filter((payment) => payment.checkoutId === checkout.id && payment.paymentType === 'CHARGE' && payment.status === 'success').length
+  return billing.payments.filter((payment) => payment.checkoutId === checkout.id && payment.paymentType === 'CHARGE' && payment.status === 'success'
+    && payment.rawStatus !== DUPLICATE_CYCLE_RAW_STATUS).length
 }
 
 /** "₹1,000.00 per month or ₹10,000.00 per year" from the active prices; null when none. */

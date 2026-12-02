@@ -74,7 +74,7 @@ async function checkoutFor(profileId: string, discount: { amountMinor: number; p
   return id
 }
 
-async function paymentFor(checkoutId: string, input: { cycle: number; status: string; amountMinor: number; rawStatus?: string; scheduledFor?: string }) {
+async function paymentFor(checkoutId: string, input: { cycle: number | string; status: string; amountMinor: number; rawStatus?: string; scheduledFor?: string }) {
   const rows = await db.query(
     `insert into public.subscription_payments (checkout_id, profile_id, provider, provider_payment_id, payment_type, amount_minor, currency, status, raw_status, scheduled_for)
      select c.id, c.profile_id, 'cashfree', 'sc' || replace(c.id::text, '-', '') || $2::text, 'CHARGE', $3::bigint, 'INR', $4::text, $5::text, $6::timestamptz
@@ -173,6 +173,23 @@ describe('plan coupon discounts in the database (migration 0115)', () => {
     }))
     const [use] = await coupons.listUses()
     expect(use).toMatchObject({ code: 'TWENTY', discount: { percentOff: 20, amountMinor: 8000, payments: 3, paid: 2, left: 1 } })
+  })
+})
+
+describe('one success per payment number (owner 2 Dec)', () => {
+  it('finds a payment number already paid by either attempt, and never counts a second success as a paid payment', async () => {
+    const discounted = await checkoutFor(member, { amountMinor: 8000, payments: 3 })
+    await paymentFor(discounted, { cycle: 1, status: 'success', amountMinor: 8000, rawStatus: 'SUCCESS' })
+    await paymentFor(discounted, { cycle: '2r', status: 'success', amountMinor: 8000, rawStatus: 'SUCCESS' })
+    const duplicate = await paymentFor(discounted, { cycle: 2, status: 'success', amountMinor: 8000, rawStatus: 'DUPLICATE_CYCLE' })
+    const hex = discounted.replace(/-/g, '')
+    const store = (tx: Tx) => createSqlBillingStore(tx as never)
+    await expect(inTx((tx) => store(tx).hasSuccessfulChargeWithIds(discounted, [`sc${hex}2`, `sc${hex}2r`], duplicate))).resolves.toBe(true)
+    await expect(inTx((tx) => store(tx).hasSuccessfulChargeWithIds(discounted, [`sc${hex}3`, `sc${hex}3r`], null))).resolves.toBe(false)
+    await expect(inTx((tx) => store(tx).countSuccessfulCharges(discounted, null))).resolves.toBe(2)
+    await expect(repository().countPaidCycles(discounted)).resolves.toBe(2)
+    const due = await repository().listChargesDue(NOW, 48, 200, { merchantOnly: true })
+    expect(due.find((row) => row.checkout.id === discounted)?.paidCycles).toBe(2)
   })
 })
 

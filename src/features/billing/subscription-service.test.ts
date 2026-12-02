@@ -1017,12 +1017,26 @@ describe('plan coupons, Part B: a percentage off the first payments, charged by 
   })
 
   describe('one automatic retry of a failed charge (owner 2 Dec)', () => {
-    function seedFailed(context: ReturnType<typeof setup>, checkout: CheckoutRecord, cycle: number, amountMinor = 8000) {
+    /**
+     * A first attempt recorded as failed here, and what Cashfree's payments list says about it (owner 2 Dec: it is
+     * re-read before a retry). `cashfree`: its status there, 'absent' (not in the list), 'not_offered' (no list) or
+     * 'unreachable'.
+     */
+    function seedFailed(context: ReturnType<typeof setup>, checkout: CheckoutRecord, cycle: number, amountMinor = 8000, cashfree: string = 'FAILED') {
       context.memory.payments.set(`failed-${cycle}`, {
         id: `failed-${cycle}`, checkoutId: checkout.id, subject, providerPaymentId: `sc${hex(checkout.id)}${cycle}`, cfPaymentId: `cffailed${cycle}`, paymentType: 'CHARGE',
         amountMinor, currency: 'INR', status: 'failed', rawStatus: 'FAILED', failureReason: 'Insufficient funds', periodStart: null, periodEnd: null,
         scheduledFor: NOW.toISOString(), paidAt: null, createdAt: NOW.toISOString(), updatedAt: NOW.toISOString(),
       })
+      const list = context.client.listSubscriptionPayments as unknown as ReturnType<typeof vi.fn>
+      if (cashfree === 'unreachable') list.mockRejectedValue(new PaymentProviderError('provider_unreachable'))
+      else if (cashfree === 'not_offered') list.mockResolvedValue(null)
+      else {
+        list.mockResolvedValue(cashfree === 'absent' ? [] : [{
+          paymentId: `sc${hex(checkout.id)}${cycle}`, cfPaymentId: `cffailed${cycle}`, paymentType: 'CHARGE', status: cashfree, amountMinor,
+          currency: 'INR', scheduledFor: NOW.toISOString(), initiatedAt: NOW.toISOString(), failureReason: cashfree === 'FAILED' ? 'Insufficient funds' : null,
+        }])
+      }
     }
 
     it('raises the failed payment once more about a day later, at the same amount, with a "second attempt" notice, and never twice', async () => {
@@ -1050,6 +1064,54 @@ describe('plan coupons, Part B: a percentage off the first payments, charged by 
       await context.service.runSweep()
       expect(context.client.raiseCharge).toHaveBeenCalledTimes(1)
       expect(context.mailer).toHaveBeenCalledTimes(1)
+    })
+
+    it('raises the retry only when Cashfree confirms the first attempt failed, or does not list it at all', async () => {
+      for (const cashfree of ['FAILED', 'CANCELLED', 'absent']) {
+        const context = setup()
+        chargesDueFromMemory(context)
+        const checkout = seedMerchant(context, { paidCycles: 1 })
+        seedFailed(context, checkout, 2, 8000, cashfree)
+        await context.service.runSweep()
+        expect(call(context.client.raiseCharge)).toMatchObject({ paymentId: `sc${hex(checkout.id)}2r`, amountMinor: 8000 })
+      }
+    })
+
+    it('records a first attempt Cashfree still has pending or has taken, and never retries it', async () => {
+      for (const cashfree of ['PENDING', 'SUCCESS']) {
+        const context = setup()
+        chargesDueFromMemory(context)
+        const checkout = seedMerchant(context, { paidCycles: 1 })
+        seedFailed(context, checkout, 2, 8000, cashfree)
+        await context.service.runSweep()
+        await context.service.runSweep()
+        // No retry of payment 2 (once payment 2 is paid, the job moves on to payment 3 as usual).
+        const raised = (context.client.raiseCharge as unknown as ReturnType<typeof vi.fn>).mock.calls.map(([input]) => input.paymentId)
+        expect(raised).not.toContain(`sc${hex(checkout.id)}2r`)
+        expect(raised).toEqual(cashfree === 'SUCCESS' ? [`sc${hex(checkout.id)}3`] : [])
+        expect(context.memory.payments.get('failed-2')).toMatchObject({ status: cashfree === 'SUCCESS' ? 'success' : 'pending' })
+        if (cashfree === 'SUCCESS') expect(Date.parse(context.memory.checkouts.get(checkout.id)!.paidThroughAt!)).toBeGreaterThan(Date.parse('2026-10-02T06:00:00.000Z'))
+        expect(context.memory.audits.some((entry) => entry.action === 'charge_retry_requested')).toBe(false)
+      }
+    })
+
+    it('skips the retry for this run when Cashfree cannot be asked, and raises it on a later run once Cashfree confirms', async () => {
+      const context = setup()
+      chargesDueFromMemory(context)
+      distinctCharges(context)
+      const checkout = seedMerchant(context, { paidCycles: 1 })
+      seedFailed(context, checkout, 2, 8000, 'unreachable')
+      await context.service.runSweep()
+      expect(context.client.raiseCharge).not.toHaveBeenCalled()
+      expect(context.log).toHaveBeenCalledWith('billing_charge_retry_unconfirmed', expect.objectContaining({ checkoutId: checkout.id, cycle: 2, reason: 'cashfree_unreachable' }))
+      // A payments list Cashfree does not offer cannot confirm anything either.
+      seedFailed(context, checkout, 2, 8000, 'not_offered')
+      await context.service.runSweep()
+      expect(context.client.raiseCharge).not.toHaveBeenCalled()
+      seedFailed(context, checkout, 2, 8000, 'FAILED')
+      await context.service.runSweep()
+      expect(call(context.client.raiseCharge)).toMatchObject({ paymentId: `sc${hex(checkout.id)}2r` })
+      expect(JSON.stringify(context.log.mock.calls)).not.toMatch(/@|Meera/)
     })
 
     it('does not retry once the grace period would be over, nor on a mandate Cashfree charges itself', async () => {

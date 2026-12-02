@@ -301,7 +301,8 @@ export function createSubscriptionRepository(input: { query?: Query } = {}) {
     const rows = await queryRows(
       `select checkout.*,
          (select count(*) from public.subscription_payments p
-          where p.checkout_id = checkout.id and p.payment_type = 'CHARGE' and p.status = 'success')::int as paid_cycles
+          where p.checkout_id = checkout.id and p.payment_type = 'CHARGE' and p.status = 'success'
+            and coalesce(p.raw_status, '') <> 'DUPLICATE_CYCLE')::int as paid_cycles
        from public.subscription_checkouts checkout
        where checkout.status in ('active', 'on_hold')
          and checkout.next_charge_at is not null
@@ -374,7 +375,8 @@ export function createSubscriptionRepository(input: { query?: Query } = {}) {
   async function countPaidCycles(checkoutId: string) {
     const rows = await queryRows(
       `select count(*)::int as paid from public.subscription_payments
-       where checkout_id = $1::uuid and payment_type = 'CHARGE' and status = 'success'`,
+       where checkout_id = $1::uuid and payment_type = 'CHARGE' and status = 'success'
+         and coalesce(raw_status, '') <> 'DUPLICATE_CYCLE'`,
       [checkoutId],
     )
     return Number(rows[0]?.paid ?? 0)

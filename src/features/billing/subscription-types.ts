@@ -133,6 +133,12 @@ export type PaymentRecord = {
   updatedAt: string
 }
 
+/**
+ * Owner (2 Dec): raw_status of a successful charge for a payment number that had already been paid (the first attempt
+ * and its retry both went through). Kept on record for a refund, never counted as a paid period.
+ */
+export const DUPLICATE_CYCLE_RAW_STATUS = 'DUPLICATE_CYCLE'
+
 export type PaymentInsert = Omit<PaymentRecord, 'id' | 'createdAt' | 'updatedAt'>
 export type PaymentPatch = Partial<Pick<PaymentRecord,
   'providerPaymentId' | 'cfPaymentId' | 'status' | 'rawStatus' | 'failureReason' | 'periodStart' | 'periodEnd' | 'paidAt' | 'amountMinor'>>
@@ -209,6 +215,12 @@ export type BillingStore = {
   hasSuccessfulChargeAfter(checkoutId: string, after: Date): Promise<boolean>
   /** Successful CHARGE payments of a mandate, leaving out `exceptPaymentId` (Part B: which payment number this is). */
   countSuccessfulCharges(checkoutId: string, exceptPaymentId: string | null): Promise<number>
+  /**
+   * Owner (2 Dec): true when one of these payment ids (a payment number's first attempt and its retry) already has a
+   * successful charge on this mandate, leaving out `exceptPaymentId`. A second success for the same payment number is a
+   * double charge (DUPLICATE_CYCLE_RAW_STATUS).
+   */
+  hasSuccessfulChargeWithIds(checkoutId: string, providerPaymentIds: string[], exceptPaymentId: string | null): Promise<boolean>
   audit(entry: PaymentAuditEntry): Promise<void>
   /** The subject's free trial, whenever it ran (there is at most one, ever). */
   getTrial(subject: BillingSubject): Promise<TrialRecord | null>

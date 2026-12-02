@@ -1,4 +1,5 @@
 import type { CashfreeSubscriptionPayment } from './cashfree-subscriptions'
+import { chargeAttemptFromPaymentId, chargePaymentIdFor, chargeRetryPaymentIdFor } from './billing-config'
 import { chargeAmountForCycle } from './plan-coupons'
 import {
   addInterval,
@@ -10,6 +11,7 @@ import {
 import {
   CLOSED_CHECKOUT_STATUSES,
   CURRENT_ACCESS_STATUSES,
+  DUPLICATE_CYCLE_RAW_STATUS,
   type AccessRecord,
   type BillingStore,
   type CheckoutRecord,
@@ -490,7 +492,19 @@ export async function applyMandatePayment(store: BillingStore, checkoutId: strin
   if (merchant) {
     // Part B: payment number `cycle` must be at least what that payment costs: the stored discounted price for payments
     // 1..N, the plan price after. Anything less never extends the plan; the team reviews it from the audit trail.
-    const cycle = await store.countSuccessfulCharges(checkout.id, record.id) + 1
+    // Owner (2 Dec): the payment number comes from our own payment id when it is ours (first attempt "sc…<n>" or its
+    // retry "sc…<n>r"), otherwise from the successes before it.
+    const attempt = chargeAttemptFromPaymentId(checkout.id, record.providerPaymentId) ?? chargeAttemptFromPaymentId(checkout.id, payment.paymentId)
+    if (attempt) {
+      const ids = [chargePaymentIdFor(checkout.id, attempt.cycle), ...(attempt.cycle <= 99999 ? [chargeRetryPaymentIdFor(checkout.id, attempt.cycle)] : [])]
+      if (await store.hasSuccessfulChargeWithIds(checkout.id, ids, record.id)) {
+        // Both attempts at this payment number went through: kept on record for a refund, never a second period.
+        record = await store.updatePayment(record.id, { rawStatus: DUPLICATE_CYCLE_RAW_STATUS })
+        await auditCheckout(store, actor, checkout, 'duplicate_cycle_charge', checkout.status, checkout.status, { paymentId: record.id, amountMinor, cycle: attempt.cycle })
+        return { changed: true, checkout, access: null, followUps: [], payment: record, note: 'duplicate_cycle_charge' }
+      }
+    }
+    const cycle = attempt?.cycle ?? await store.countSuccessfulCharges(checkout.id, record.id) + 1
     const expectedMinor = chargeAmountForCycle(checkout, cycle)
     if (amountMinor < expectedMinor) {
       await auditCheckout(store, actor, checkout, 'charge_amount_mismatch', checkout.status, checkout.status, { paymentId: record.id, amountMinor, expectedAmountMinor: expectedMinor, cycle })

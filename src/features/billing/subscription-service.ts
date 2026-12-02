@@ -847,13 +847,16 @@ export function createSubscriptionService(deps: {
     const dueAt = parseTime(checkout.nextChargeAt) ?? now()
     const earliest = new Date(now().getTime() + SCHEDULED_START_MIN_MS)
     const firstScheduleAt = dueAt.getTime() > earliest.getTime() ? dueAt : earliest
+    // Owner (2 Dec): before a retry is reserved, Cashfree must confirm that the first attempt really failed.
+    if (checkout.chargeMode === 'merchant' && !await originalConfirmedFailed(client, checkout, cycle)) return false
     const reservation = await transaction(async (tx): Promise<{ payment: PaymentRecord; paymentId: string; scheduleAt: Date; retry: boolean } | null> => {
       const store = storeFor(tx)
       await store.lockSubject(checkout.subject)
       const existing = await store.findPayment({ cfPaymentId: null, providerPaymentId: firstId })
       if (existing) {
         if (existing.rawStatus === 'RAISE_ERROR') return { payment: existing, paymentId: firstId, scheduleAt: firstScheduleAt, retry: false }
-        if (checkout.chargeMode === 'merchant' && existing.status === 'failed') return retryFor(store, checkout, cycle, existing, amountMinor)
+        // A first attempt that was not taken (failed, or cancelled at Cashfree) gets its one retry.
+        if (checkout.chargeMode === 'merchant' && (existing.status === 'failed' || existing.status === 'cancelled')) return retryFor(store, checkout, cycle, existing, amountMinor)
         return null
       }
       const scheduleAt = firstScheduleAt
@@ -949,6 +952,45 @@ export function createSubscriptionService(deps: {
       details: { checkoutId: checkout.id, cycle, failedPaymentId: failed.id, scheduledFor: payment.scheduledFor },
     })
     return { payment, paymentId, scheduleAt, retry: true }
+  }
+
+  /**
+   * Owner (2 Dec): closes the double-charge risk of the one retry. When payment number `cycle` of a 'merchant' mandate
+   * is recorded as failed and has no retry yet, its first attempt is re-read from Cashfree before a retry is reserved:
+   * - FAILED / CANCELLED at Cashfree, or not in Cashfree's list at all: true (the retry may go ahead);
+   * - SUCCESS or still pending at Cashfree: that answer is recorded through the ledger, and no retry (false);
+   * - Cashfree unreachable, or its payments list not offered: false for this run (the job asks again next run, while
+   *   the plan is still in its grace period).
+   * Returns true when no confirmation is needed (nothing failed, or a retry is already reserved).
+   */
+  async function originalConfirmedFailed(client: CashfreeSubscriptionsClient, checkout: CheckoutRecord, cycle: number) {
+    const firstId = chargePaymentIdFor(checkout.id, cycle)
+    const state = await transaction(async (tx) => {
+      const store = storeFor(tx)
+      const first = await store.findPayment({ cfPaymentId: null, providerPaymentId: firstId })
+      const retry = cycle <= 99999 ? await store.findPayment({ cfPaymentId: null, providerPaymentId: chargeRetryPaymentIdFor(checkout.id, cycle) }) : null
+      return { first, retry }
+    })
+    if (!state.first || (state.first.status !== 'failed' && state.first.status !== 'cancelled') || state.retry) return true
+    let payments: Awaited<ReturnType<CashfreeSubscriptionsClient['listSubscriptionPayments']>>
+    try {
+      // Sandbox check: GET /subscriptions/{id}/payments lists a merchant-raised charge with our payment_id and its
+      // current payment_status (the same list the job already reads to catch up on payments).
+      payments = await client.listSubscriptionPayments(checkout.providerSubscriptionId)
+    } catch (error) {
+      log('billing_charge_retry_unconfirmed', { checkoutId: checkout.id, cycle, reason: 'cashfree_unreachable', message: error instanceof Error ? error.name : null })
+      return false
+    }
+    if (!payments) {
+      log('billing_charge_retry_unconfirmed', { checkoutId: checkout.id, cycle, reason: 'payments_list_not_offered' })
+      return false
+    }
+    const original = payments.find((entry) => entry.paymentId === firstId || (state.first!.cfPaymentId !== null && entry.cfPaymentId === state.first!.cfPaymentId))
+    if (!original || original.status === 'FAILED' || original.status === 'CANCELLED') return true
+    // Cashfree took (or is still taking) the first attempt: record its answer, and never raise the retry.
+    await transaction((tx) => applyMandatePayment(storeFor(tx), checkout.id, { payment: original, occurredAt: parseTime(original.initiatedAt) ?? now() }, now(), { type: 'provider' }))
+    log('billing_charge_retry_skipped', { checkoutId: checkout.id, cycle, reason: original.status === 'SUCCESS' ? 'original_succeeded' : 'original_pending' })
+    return false
   }
 
   async function isConfigured() {

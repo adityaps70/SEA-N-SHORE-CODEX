@@ -3,7 +3,7 @@ import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { AdminChip, AdminEmptyState, AdminFilterBar, AdminPageHeader, AdminPanel, formatAdminDate, type AdminChipTone } from '@/features/admin/components/admin-ui'
 import { subscriptionChargeMode } from '@/features/billing/billing-config'
-import { paymentMethodLabel } from '@/features/billing/billing-view'
+import { adminPaymentStatus, paymentMethodLabel } from '@/features/billing/billing-view'
 import { AdminCancelSubscription, AdminTrialControls, PlanPriceEditor } from '@/features/billing/components/admin-billing-controls'
 import { AdminTestPriceForm, AdminTestPriceSwitchOff } from '@/features/billing/components/admin-test-price-controls'
 import { INTERVAL_LABELS, PLAN_LABELS, PAID_PLAN_CODES, BILLING_INTERVALS, TRIAL_MONTHS, trialDaysLeft } from '@/features/billing/plans'
@@ -28,8 +28,6 @@ const STATUS_FILTERS = [
 
 const accessTone: Record<string, AdminChipTone> = { active: 'success', trialing: 'info', past_due: 'warning', cancelled: 'neutral', expired: 'neutral', pending: 'info' }
 const accessLabel: Record<string, string> = { active: 'Active', trialing: 'Trial', past_due: 'Payment failed', cancelled: 'Cancelled', expired: 'Ended', pending: 'Pending' }
-const paymentTone: Record<string, AdminChipTone> = { success: 'success', pending: 'info', failed: 'danger', cancelled: 'neutral' }
-const paymentLabel: Record<string, string> = { success: 'Paid', pending: 'Scheduled', failed: 'Failed', cancelled: 'Cancelled' }
 
 function first(value: string | string[] | undefined) {
   return Array.isArray(value) ? value[0] : value
@@ -284,7 +282,7 @@ export default async function AdminBillingPage({ searchParams }: { searchParams?
                   {payment.failureReason && payment.status === 'failed' ? <span className="block text-xs text-red-700">{payment.failureReason}</span> : null}
                 </span>
                 <span className="font-semibold text-navy-950 sm:text-right">{formatMoney(payment.amountMinor, 'INR')}</span>
-                <span className="sm:justify-self-end"><AdminChip tone={paymentTone[payment.status] ?? 'neutral'}>{paymentLabel[payment.status] ?? payment.status}</AdminChip></span>
+                <span className="sm:justify-self-end"><AdminChip tone={adminPaymentStatus(payment).tone}>{adminPaymentStatus(payment).label}</AdminChip></span>
               </li>
             ))}
           </ul>

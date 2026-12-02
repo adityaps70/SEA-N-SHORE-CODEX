@@ -188,7 +188,12 @@ export function createMemoryBillingStore(clock: () => Date = () => new Date()) {
         && Date.parse(row.paidAt ?? row.createdAt) > after.getTime())
     },
     async countSuccessfulCharges(checkoutId, exceptPaymentId) {
-      return [...payments.values()].filter((row) => row.checkoutId === checkoutId && row.paymentType === 'CHARGE' && row.status === 'success' && row.id !== exceptPaymentId).length
+      return [...payments.values()].filter((row) => row.checkoutId === checkoutId && row.paymentType === 'CHARGE' && row.status === 'success'
+        && row.rawStatus !== 'DUPLICATE_CYCLE' && row.id !== exceptPaymentId).length
+    },
+    async hasSuccessfulChargeWithIds(checkoutId, providerPaymentIds, exceptPaymentId) {
+      return [...payments.values()].some((row) => row.checkoutId === checkoutId && row.paymentType === 'CHARGE' && row.status === 'success'
+        && row.providerPaymentId !== null && providerPaymentIds.includes(row.providerPaymentId) && row.id !== exceptPaymentId)
     },
     async audit(entry) {
       audits.push(entry)

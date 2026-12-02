@@ -203,7 +203,8 @@ export function createPlanCouponRepository(query: Query = (text, values) => data
         `select r.id, r.code, r.free_until, r.created_at, r.profile_id, r.company_id, r.percent_off,
                 c.plan_code, c.billing_interval, c.status, c.activated_at, c.charge_mode, c.coupon_amount_minor, c.coupon_payments,
                 (select count(*) from public.subscription_payments sp
-                  where sp.checkout_id = c.id and sp.payment_type = 'CHARGE' and sp.status = 'success')::int as paid_cycles,
+                  where sp.checkout_id = c.id and sp.payment_type = 'CHARGE' and sp.status = 'success'
+                    and coalesce(sp.raw_status, '') <> 'DUPLICATE_CYCLE')::int as paid_cycles,
                 coalesce(nullif(btrim(p.full_name), ''), 'Member') as member_name, co.name as company_name
            from public.plan_coupon_redemptions r
            join public.subscription_checkouts c on c.id = r.checkout_id

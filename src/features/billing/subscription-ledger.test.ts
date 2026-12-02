@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest'
 import type { CashfreeSubscriptionPayment } from './cashfree-subscriptions'
 import { applyCancellation, applyMandatePayment, applyMandateUpdate, expireAllLapsedAccess } from './subscription-ledger'
 import { createMemoryBillingStore, testPrice } from './testing/memory-billing-store'
+import { chargePaymentIdFor, chargeRetryPaymentIdFor } from './billing-config'
+import { adminPaymentStatus } from './billing-view'
+import { DUPLICATE_CYCLE_RAW_STATUS } from './subscription-types'
 
 const profileId = '33333333-3333-4333-8333-333333333333'
 const subject = { kind: 'profile' as const, profileId }
@@ -388,5 +391,72 @@ describe('plan coupons, Part B: the amount rule for each charge (owner 1 Dec)', 
     const third = memory.seedCheckout({ price: monthly, subject: { kind: 'profile', profileId: '66666666-6666-4666-8666-666666666666' } })
     const approved = await applyMandateUpdate(memory.store, third.id, { providerStatus: 'ACTIVE', occurredAt: T0, nextScheduleDate: days(2) }, T0)
     expect(approved?.checkout.nextChargeAt).toBe(days(2).toISOString())
+  })
+})
+
+describe('plan coupons, Part B: one success per payment number (owner 2 Dec)', () => {
+  const checkoutId = '0f7e5b1c-1111-4111-8111-111111111111'
+  function merchantSetup() {
+    const memory = createMemoryBillingStore(() => T0)
+    const checkout = memory.seedCheckout({ id: checkoutId, price: monthly, subject, chargeMode: 'merchant', couponAmountMinor: 8000, couponPayments: 2 })
+    return { ...memory, checkout }
+  }
+  const at = (iso: string) => new Date(iso)
+  const ours = (cycle: number, retry: boolean, status: string, amountMinor: number | null, when: Date) => charge({
+    paymentId: retry ? chargeRetryPaymentIdFor(checkoutId, cycle) : chargePaymentIdFor(checkoutId, cycle),
+    cfPaymentId: `cf${cycle}${retry ? 'r' : ''}`, status, amountMinor, initiatedAt: when.toISOString(),
+  })
+
+  it('records a second success for the same payment number (first attempt and retry both taken) without a second period', async () => {
+    const { store, checkout, audits } = merchantSetup()
+    await applyMandatePayment(store, checkout.id, { payment: ours(1, false, 'SUCCESS', 8000, T0), occurredAt: T0 }, T0)
+    const nov = at('2026-11-01T06:00:00.000Z')
+    await applyMandatePayment(store, checkout.id, { payment: ours(2, true, 'SUCCESS', 8000, nov), occurredAt: nov }, nov)
+    const paidThrough = (await store.getCheckout(checkout.id))!.paidThroughAt
+    expect(paidThrough).toBe('2026-12-01T06:00:00.000Z')
+
+    // The first attempt at payment 2 is reported as taken as well.
+    const late = at('2026-11-02T06:00:00.000Z')
+    const duplicate = await applyMandatePayment(store, checkout.id, { payment: ours(2, false, 'SUCCESS', 8000, late), occurredAt: late }, late)
+    expect(duplicate?.note).toBe('duplicate_cycle_charge')
+    expect(duplicate?.payment).toMatchObject({ status: 'success', amountMinor: 8000, rawStatus: DUPLICATE_CYCLE_RAW_STATUS })
+    expect((await store.getCheckout(checkout.id))!.paidThroughAt).toBe(paidThrough)
+    const audit = audits.find((entry) => entry.action === 'duplicate_cycle_charge')
+    expect(audit?.details).toMatchObject({ paymentId: duplicate?.payment.id, amountMinor: 8000, cycle: 2 })
+    expect(JSON.stringify(audit)).not.toMatch(/@|full_name|Meera/)
+    expect(adminPaymentStatus(duplicate!.payment)).toEqual({ label: 'Paid twice: refund', tone: 'warning' })
+    expect(adminPaymentStatus({ status: 'success', rawStatus: 'SUCCESS' })).toEqual({ label: 'Paid', tone: 'success' })
+    // A replay changes nothing, and the duplicate never counts as a paid payment.
+    await expect(applyMandatePayment(store, checkout.id, { payment: ours(2, false, 'SUCCESS', 8000, late), occurredAt: late }, late)).resolves.toMatchObject({ changed: false })
+    await expect(store.countSuccessfulCharges(checkout.id, null)).resolves.toBe(2)
+  })
+
+  it('after a retry was taken, the next normal success is the next payment number (here the first at the full price)', async () => {
+    const { store, checkout, audits } = merchantSetup()
+    await applyMandatePayment(store, checkout.id, { payment: ours(1, false, 'SUCCESS', 8000, T0), occurredAt: T0 }, T0)
+    const nov = at('2026-11-01T06:00:00.000Z')
+    await applyMandatePayment(store, checkout.id, { payment: ours(2, false, 'FAILED', 8000, nov), occurredAt: nov }, nov)
+    const retryAt = at('2026-11-02T08:00:00.000Z')
+    const retried = await applyMandatePayment(store, checkout.id, { payment: ours(2, true, 'SUCCESS', 8000, retryAt), occurredAt: retryAt }, retryAt)
+    expect(retried?.note).toBeUndefined()
+    // Payment 3 is past the 2 discounted payments: the discounted amount is refused, the plan price accepted.
+    const dec = at('2026-12-02T08:00:00.000Z')
+    const short = await applyMandatePayment(store, checkout.id, { payment: ours(3, false, 'SUCCESS', 8000, dec), occurredAt: dec }, dec)
+    expect(short?.note).toBe('amount_mismatch')
+    expect(audits.filter((entry) => entry.action === 'charge_amount_mismatch').at(-1)?.details).toMatchObject({ cycle: 3, expectedAmountMinor: 10000 })
+    expect(audits.some((entry) => entry.action === 'duplicate_cycle_charge')).toBe(false)
+  })
+
+  it('accepts payment 3 at the plan price after a retried payment 2', async () => {
+    const { store, checkout } = merchantSetup()
+    await applyMandatePayment(store, checkout.id, { payment: ours(1, false, 'SUCCESS', 8000, T0), occurredAt: T0 }, T0)
+    const nov = at('2026-11-01T06:00:00.000Z')
+    await applyMandatePayment(store, checkout.id, { payment: ours(2, false, 'FAILED', 8000, nov), occurredAt: nov }, nov)
+    await applyMandatePayment(store, checkout.id, { payment: ours(2, true, 'SUCCESS', 8000, at('2026-11-02T08:00:00.000Z')), occurredAt: at('2026-11-02T08:00:00.000Z') }, at('2026-11-02T08:00:00.000Z'))
+    const dec = at('2026-12-02T08:00:00.000Z')
+    const third = await applyMandatePayment(store, checkout.id, { payment: ours(3, false, 'SUCCESS', 10000, dec), occurredAt: dec }, dec)
+    expect(third?.note).toBeUndefined()
+    expect(third?.checkout.paidThroughAt).toBe('2027-01-02T08:00:00.000Z')
+    await expect(store.countSuccessfulCharges(checkout.id, null)).resolves.toBe(3)
   })
 })
