@@ -11,6 +11,8 @@ describe('/privacy', () => {
     expect(screen.getByText(/0502, Hermes Hiranandani Fortune City, Bhokarpada, Panvel, Raigad, Maharashtra 410206, India/)).toBeVisible()
     expect(screen.getByText(/uses account and professional-profile information/)).toBeVisible()
     expect(screen.getByText(/processed by our payment gateway, Cashfree Payments/)).toBeVisible()
+    expect(screen.getByText(/our sign-up form uses Cloudflare Turnstile/)).toBeVisible()
+    expect(screen.getByRole('link', { name: 'Cloudflare Turnstile Privacy Addendum' })).toHaveAttribute('href', 'https://www.cloudflare.com/turnstile-privacy-policy/')
     expect(screen.getByRole('heading', { name: 'Your data requests and grievances' }).closest('section')).toHaveAttribute('aria-labelledby', 'your-rights')
     expect(screen.getByRole('link', { name: 'info@beaufortmarine.in' })).toHaveAttribute('href', 'mailto:info@beaufortmarine.in')
     expect(screen.getByRole('link', { name: /Your data & privacy/ })).toHaveAttribute('href', '/settings#your-data')
