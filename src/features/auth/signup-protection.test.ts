@@ -132,6 +132,29 @@ describe('rules 3–4 and 9: the sign-up gate (owner 1 Dec)', () => {
     await expect(instance.check(attempt({ email: 'bot@example.com', fullName: 'QA', testRunHeader: 'wrong' }))).resolves.toMatchObject({ ok: false })
   })
 
+  it('logs a refused test header as yes/no facts only, never the key or the header', async () => {
+    const { instance, log } = gate()
+    await instance.check(attempt({ email: 'e2e@example.com', fullName: 'E2E Admin', testRunHeader: 'wrong-header-value' }))
+    expect(log).toHaveBeenCalledWith('signup_test_header_refused', { key_set: true, example_email: true })
+    const unset = gate({ testRunKey: () => configuredSecret(SSM_PLACEHOLDER) })
+    await unset.instance.check(attempt({ email: 'e2e@example.com', fullName: 'E2E Admin', testRunHeader: TEST_KEY }))
+    expect(unset.log).toHaveBeenCalledWith('signup_test_header_refused', { key_set: false, example_email: true })
+    const shortKey = gate({ testRunKey: () => configuredSecret('short-key') })
+    await shortKey.instance.check(attempt({ email: 'e2e@example.com', fullName: 'E2E Admin', testRunHeader: 'short-key' }))
+    expect(shortKey.log).toHaveBeenCalledWith('signup_test_header_refused', { key_set: false, example_email: true })
+    const logged = JSON.stringify([...log.mock.calls, ...unset.log.mock.calls, ...shortKey.log.mock.calls])
+    expect(logged).not.toContain(TEST_KEY)
+    expect(logged).not.toContain('wrong-header-value')
+    expect(logged).not.toContain('short-key')
+  })
+
+  it('logs nothing about the header when there is none, or when it is accepted', async () => {
+    const { instance, log } = gate()
+    await instance.check(attempt())
+    await instance.check(attempt({ email: 'sea-n-shore-e2e-1-admin@example.com', fullName: 'E2E Hiring Admin 1', botToken: null, testRunHeader: TEST_KEY }))
+    expect(log).not.toHaveBeenCalledWith('signup_test_header_refused', expect.anything())
+  })
+
   it('has no test bypass at all while the key in SSM is still the placeholder', async () => {
     const { instance } = gate({ testRunKey: () => configuredSecret(SSM_PLACEHOLDER) })
     await expect(instance.check(attempt({ email: 'e2e@example.com', fullName: 'E2E Admin', testRunHeader: SSM_PLACEHOLDER }))).resolves.toMatchObject({ ok: false })
