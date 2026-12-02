@@ -17,7 +17,7 @@ export default function PrivacyPage() {
     <LegalPage
       eyebrow="Privacy"
       title="Privacy on Sea N Shore"
-      updated="28 September 2026"
+      updated="2 December 2026"
       sections={[
         { href: '#how-we-use', label: 'How we use it' },
         { href: '#payments', label: 'Payments' },
@@ -33,6 +33,10 @@ export default function PrivacyPage() {
         <p>Sea N Shore uses account and professional-profile information to provide member identity, discovery, jobs, learning, messaging and community features. Visibility controls should be respected wherever the product offers them.</p>
         <p>Private media and account-only data are not intended to be exposed through public storage addresses. Access should be delivered through authenticated or first-party application flows.</p>
         <p>Members should only publish information they are comfortable sharing with the audience selected for that feature and should keep sensitive personal or credential information out of public posts.</p>
+        <p>
+          To stop automated sign-ups, our sign-up form uses Cloudflare Turnstile, which checks your browser in the background. Cloudflare&apos;s handling of that information is described in the{' '}
+          <TextLink href="https://www.cloudflare.com/turnstile-privacy-policy/">Cloudflare Turnstile Privacy Addendum</TextLink>.
+        </p>
       </LegalSection>
 
       <LegalSection id="payments" title="Payments">
