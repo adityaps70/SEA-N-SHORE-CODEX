@@ -9,6 +9,9 @@
  *     merchant: the billing job raises each renewal charge (POST /subscriptions/pay) about
  *               two days before it is due. Use only if a sandbox test shows Cashfree does
  *               not charge PERIODIC plans automatically on this account.
+ *     Plan coupons, Part B: apart from this setting, a checkout that used a 1–99% coupon is
+ *               itself 'merchant' (subscription_checkouts.charge_mode, an ON_DEMAND mandate) and
+ *               its charges are always raised by the billing job. In auto mode it is the only kind.
  *   CASHFREE_SUBSCRIPTION_PAYMENT_METHODS = comma list of upi, card, enach, pnach
  *               (default "upi,card,enach")
  *   BILLING_JOBS_SECRET = long random string; enables POST /api/billing/cashfree/jobs for
@@ -56,6 +59,14 @@ export function cashfreePlanIdFor(priceId: string) {
   return `snsp_${compactUuid(priceId)}`
 }
 
+/**
+ * Plan coupons, Part B: the Cashfree ON_DEMAND plan for one plan_prices row, used only by 1–99% coupon checkouts (the
+ * app raises each charge): "snsd_" + 32 hex. Kept apart from the PERIODIC "snsp_" plan every other checkout uses.
+ */
+export function cashfreeOnDemandPlanIdFor(priceId: string) {
+  return `snsd_${compactUuid(priceId)}`
+}
+
 /** Cashfree subscription_id for one subscription_checkouts row: "snss_" + 32 hex. */
 export function cashfreeSubscriptionIdFor(checkoutId: string) {
   return `snss_${compactUuid(checkoutId)}`
@@ -76,4 +87,14 @@ export function checkoutIdFromSubscriptionId(value: string): string | null {
 export function chargePaymentIdFor(checkoutId: string, cycle: number) {
   if (!Number.isInteger(cycle) || cycle < 1 || cycle > 999999) throw new RangeError('cycle_invalid')
   return `sc${compactUuid(checkoutId)}${cycle}`
+}
+
+/** The renewal number in one of our chargePaymentIdFor ids for this checkout, or null for any other id. */
+export function chargeCycleFromPaymentId(checkoutId: string, paymentId: string | null | undefined) {
+  if (!paymentId) return null
+  const prefix = `sc${compactUuid(checkoutId)}`
+  if (!paymentId.startsWith(prefix)) return null
+  const rest = paymentId.slice(prefix.length)
+  if (!/^[1-9]\d{0,5}$/.test(rest)) return null
+  return Number(rest)
 }

@@ -29,7 +29,7 @@ import { trialService } from './trial-service'
 import { TrialNotAvailableError } from './trials'
 import { billingRepository } from './repository'
 import { subscriptionRepository } from './subscription-repository'
-import { couponPriceLine, couponRefusalMessage } from './plan-coupons'
+import { chargeAmountForCycle, couponPriceLine, couponRefusalMessage, hasStoredDiscount } from './plan-coupons'
 import {
   AlreadySubscribedError,
   BillingGatewayError,
@@ -90,9 +90,16 @@ function sameSubject(checkout: CheckoutRecord, subject: BillingSubject) {
     : subject.kind === 'company' && checkout.subject.companyId === subject.companyId
 }
 
-/** The scheduled first charge of a mandate (the ₹1 authorization case), or null when it is charged on approval. */
-function firstChargeOf(checkout: { amountMinor: number; startsAt: string | null }): FirstChargeNotice | null {
+/**
+ * The scheduled first charge of a mandate (the ₹1 authorization case), or null when it is charged on approval. Plan
+ * coupons, Part B: a coupon checkout charged by Sea N Shore always starts with the ₹1 authorization, and its first
+ * payment is the discounted price.
+ */
+function firstChargeOf(checkout: { amountMinor: number; startsAt: string | null; chargeMode?: 'auto' | 'merchant'; couponAmountMinor?: number | null; couponPayments?: number | null }): FirstChargeNotice | null {
   const on = formatBillingDate(checkout.startsAt)
+  if (checkout.chargeMode === 'merchant') {
+    return { amountLabel: formatMoney(chargeAmountForCycle(checkout, 1), 'INR'), on, discounted: hasStoredDiscount(checkout) }
+  }
   return on ? { amountLabel: formatMoney(checkout.amountMinor, 'INR'), on } : null
 }
 
@@ -183,12 +190,17 @@ export async function previewPlanCouponAction(input: { target: PlanCheckoutTarge
     const result = await subscriptionService.previewCoupon({ subject, interval: parsed.data.interval, code: parsed.data.code })
     if (!result.ok) return { ok: false, error: couponRefusalMessage(result.refusal, { planLabel, interval: parsed.data.interval }) }
     const on = formatBillingDate(result.firstChargeAt)
+    const discount = result.terms.discount
     return {
       ok: true,
       code: result.terms.code,
       label: result.terms.label,
-      line: couponPriceLine(result.terms, parsed.data.interval, (iso) => formatBillingDate(iso)),
-      firstCharge: on ? { amountLabel: formatMoney(result.terms.amountMinor, 'INR'), on } : null,
+      line: couponPriceLine(result.terms, parsed.data.interval, (iso) => formatBillingDate(iso), { startsOn: discount ? on : null }),
+      // Part B: the first payment is the discounted price, after approval or on the day a trial / current plan ends.
+      firstCharge: discount
+        ? { amountLabel: formatMoney(discount.amountMinor, 'INR'), on, discounted: true }
+        : on ? { amountLabel: formatMoney(result.terms.amountMinor, 'INR'), on } : null,
+      ...(discount ? { discount: true } : {}),
     }
   } catch (error) {
     if (error instanceof BillingForbiddenError) return { ok: false, error: error.userMessage }

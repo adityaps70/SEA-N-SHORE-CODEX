@@ -81,7 +81,7 @@ test('the seed only ever writes to the runner database', () => {
 test('success is the server confirming with Cashfree, read from the database, for all three items', () => {
   for (const table of ['course_payment_orders', 'event_payment_orders', 'subscription_checkouts']) assert.ok(spec.includes(`public.${table}`), table)
   assert.match(spec, /c\.provider_environment = 'sandbox'/)
-  assert.match(spec, /SANDBOX_CHECKOUT_RESULT course=paid event_ticket=paid organization_pro=\$\{runPro \? 'active' : 'skipped'\} creator_pro_trial_restart=\$\{runPro \? 'active' : 'skipped'\} organization_pro_coupon=\$\{runPro \? 'active' : 'skipped'\} csp_violations=0/)
+  assert.match(spec, /SANDBOX_CHECKOUT_RESULT course=paid event_ticket=paid organization_pro=\$\{runPro \? 'active' : 'skipped'\} creator_pro_trial_restart=\$\{runPro \? 'active' : 'skipped'\} organization_pro_coupon=\$\{runPro \? 'active' : 'skipped'\} organization_pro_discount=\$\{runPro \? 'charged' : 'skipped'\} csp_violations=0/)
   // Owner (1 Dec): the coupon step proves Cashfree accepted a first charge about two years ahead (a session was
   // created), and ends with the mandate active and access running to the coupon's date, from the database.
   assert.match(spec, /expect\(months\)\.toBeGreaterThan\(23\.5\)/)
@@ -96,6 +96,25 @@ test('success is the server confirming with Cashfree, read from the database, fo
   assert.match(workflow, /pro_plan:\n        description: [^\n]+\n        type: boolean\n        default: false\n/)
   assert.match(workflow, /RUN_PRO_PLAN: \$\{\{ github\.event_name == 'workflow_dispatch' && inputs\.pro_plan \}\}/)
   assert.match(spec, /const runPro = process\.env\.RUN_PRO_PLAN === 'true'/)
+})
+
+// Plan coupons, Part B (owner 1 Dec): the GATING check before Part B is merged or deployed. A 20%-off coupon checkout
+// is 'merchant' (ON_DEMAND, ₹1 authorization), and the first charge the billing job raises in TEST mode must be the
+// discounted amount stored on the checkout, accepted by Cashfree.
+test('Part B gate: the first charge the job raises for a 20%-off coupon is the discounted amount, in TEST mode only', () => {
+  assert.match(seed, /values \('SANDBOX20', 'Sandbox E2E only \(Part B gate\)', '\{organization_pro\}', '\{month,half_year,year\}', 'percent', 20, 3, 1\)/)
+  assert.match(seed, /'sandbox-discount-org'/)
+  const step = spec.slice(spec.indexOf("if (runPro) await test.step('Organization Pro with a 20%-off coupon"), spec.indexOf('expectNoViolations()\n  console.log(`SANDBOX_CHECKOUT_RESULT'))
+  assert.ok(step.length > 500, 'the Part B step is present')
+  assert.match(step, /expect\(created\)\.toMatchObject\(\{ charge_mode: 'merchant', coupon_payments: 3, has_session: true \}\)/)
+  assert.match(step, /expect\(Number\(created\.coupon_amount_minor\)\)\.toBe\(Math\.round\(Number\(created\.amount_minor\) \* 0\.8\)\)/)
+  assert.match(step, /page\.request\.post\('\/api\/billing\/cashfree\/jobs', \{ headers: \{ Authorization: `Bearer \$\{process\.env\.BILLING_JOBS_SECRET\}` \} \}\)/)
+  assert.match(step, /p\.provider_payment_id = 'sc' \|\| replace\(\$1::text, '-', ''\) \|\| '1'/)
+  assert.match(step, /expect\(Number\(firstCharge\.amount_minor\), 'the first raised charge is the discounted amount'\)\.toBe\(Number\(created\.coupon_amount_minor\)\)/)
+  assert.match(step, /expect\(firstCharge\.raw_status, 'Cashfree accepted the raised charge'\)\.not\.toMatch\(\/\^\(RAISING\|RAISE_ERROR\)\$\/\)/)
+  assert.match(spec, /if \(!runPro\) console\.log\('SANDBOX_CHECKOUT_SKIPPED item=organization_pro_discount reason=sandbox_subscriptions_not_enabled'\)/)
+  // The job's secret on the runner is a throwaway value, never a repository secret.
+  assert.match(workflow, /\n  BILLING_JOBS_SECRET: sandbox-e2e-billing-jobs-secret-not-used-elsewhere\n/)
 })
 
 test("Cashfree's submit button is matched by its whole name, never a wallet tile or a disabled button", () => {

@@ -1,6 +1,8 @@
+import type { FirstChargeNotice } from './checkout-messages'
+import { chargeAmountForCycle, discountProgressLine, hasStoredDiscount } from './plan-coupons'
 import { BILLING_INTERVALS, INTERVAL_LABELS, PLAN_LABELS, TRIAL_MONTHS, trialDaysLeft, yearlySaving, type BillingInterval, type PaidPlanCode } from './plans'
 import type { SubjectBilling } from './subscription-repository'
-import { TRIAL_BILLING_PROVIDER, type PaymentRecord, type PlanPrice } from './subscription-types'
+import { TRIAL_BILLING_PROVIDER, type CheckoutRecord, type PaymentRecord, type PlanPrice } from './subscription-types'
 import { trialEligibility } from './trials'
 import { formatMoney } from '@/features/payments/currency'
 
@@ -60,6 +62,11 @@ export type PlanBillingView = {
     paidThrough: string | null
     paymentMethod: string | null
     autoRenew: boolean
+    /**
+     * Plan coupons, Part B: while a coupon's discount runs, the next payment ("₹799 on 5 Jan 2027") and how many
+     * discounted payments are left ("2 of 3 discounted payments left, then ₹999 per year"). Null otherwise.
+     */
+    discount?: { nextPayment: string; progress: string } | null
   } | null
   /** A mandate waiting for the customer or their bank. */
   pending: {
@@ -69,7 +76,7 @@ export type PlanBillingView = {
     priceLabel: string
     startsAt: string | null
     /** Owner (30 Nov): a scheduled first charge (₹1 authorization now): its amount and date, for the notice. */
-    firstCharge: { amountLabel: string; on: string } | null
+    firstCharge: FirstChargeNotice | null
   } | null
   /** When the last paid plan ended (for Free after a paid plan). */
   endedOn: string | null
@@ -120,6 +127,20 @@ export function trialOfferLabel(plan: PaidPlanCode) {
 
 function priceLabel(amountMinor: number, interval: BillingInterval) {
   return `${formatMoney(amountMinor, 'INR')} ${INTERVAL_LABELS[interval].per}`
+}
+
+/** Plan coupons, Part B: "₹799 per year for 3 payments, then ₹999 per year" for a coupon checkout charged by Sea N Shore. */
+function discountedPriceLabel(checkout: CheckoutRecord, paidCycles: number) {
+  if (!hasStoredDiscount(checkout)) return priceLabel(checkout.amountMinor, checkout.interval)
+  const left = Math.max(0, checkout.couponPayments - paidCycles)
+  if (left <= 0) return priceLabel(checkout.amountMinor, checkout.interval)
+  return `${priceLabel(checkout.couponAmountMinor, checkout.interval)} for ${left === 1 ? '1 more payment' : `${left} payments`}, then ${priceLabel(checkout.amountMinor, checkout.interval)}`
+}
+
+/** Part B: successful payments of a 'merchant' mandate (from the repository, else counted from the history shown). */
+function paidCyclesOf(billing: SubjectBilling, checkout: CheckoutRecord) {
+  if (typeof billing.paidCycles === 'number') return billing.paidCycles
+  return billing.payments.filter((payment) => payment.checkoutId === checkout.id && payment.paymentType === 'CHARGE' && payment.status === 'success').length
 }
 
 /** "₹1,000.00 per month or ₹10,000.00 per year" from the active prices; null when none. */
@@ -184,11 +205,14 @@ export function buildPlanBillingView(input: {
         checkoutId: pendingSource.id,
         status: pendingSource.status,
         interval: pendingSource.interval,
-        priceLabel: priceLabel(pendingSource.amountMinor, pendingSource.interval),
+        priceLabel: discountedPriceLabel(pendingSource, 0),
         startsAt: formatBillingDate(pendingSource.startsAt),
-        firstCharge: pendingSource.startsAt && formatBillingDate(pendingSource.startsAt)
-          ? { amountLabel: formatMoney(pendingSource.amountMinor, 'INR'), on: formatBillingDate(pendingSource.startsAt)! }
-          : null,
+        // Part B: a coupon checkout charged by Sea N Shore always starts with the ₹1 check; its first payment is discounted.
+        firstCharge: hasStoredDiscount(pendingSource)
+          ? { amountLabel: formatMoney(pendingSource.couponAmountMinor, 'INR'), on: formatBillingDate(pendingSource.startsAt), discounted: true }
+          : pendingSource.startsAt && formatBillingDate(pendingSource.startsAt)
+            ? { amountLabel: formatMoney(pendingSource.amountMinor, 'INR'), on: formatBillingDate(pendingSource.startsAt)! }
+            : null,
       }
     : null
 
@@ -274,14 +298,29 @@ export function buildPlanBillingView(input: {
 
   const paidThrough = formatBillingDate(checkout.paidThroughAt)
   const renewsOn = formatBillingDate(checkout.nextChargeAt ?? checkout.paidThroughAt)
+  // Plan coupons, Part B: a coupon checkout charged by Sea N Shore shows its next payment's own amount (discounted for
+  // payments 1..N) and how many discounted payments are left; every other plan is shown exactly as before.
+  const paidCycles = hasStoredDiscount(checkout) ? paidCyclesOf(billing, checkout) : 0
+  const nextAmountMinor = hasStoredDiscount(checkout) ? chargeAmountForCycle(checkout, paidCycles + 1) : checkout.amountMinor
+  const progress = discountProgressLine(checkout, paidCycles)
   const details = {
     interval: checkout.interval,
-    priceLabel: priceLabel(checkout.amountMinor, checkout.interval),
+    priceLabel: hasStoredDiscount(checkout) ? discountedPriceLabel(checkout, paidCycles) : priceLabel(checkout.amountMinor, checkout.interval),
     renewsOn: null as string | null,
     accessUntil,
     paidThrough: checkout.paidThroughAt && Date.parse(checkout.paidThroughAt) > now.getTime() ? paidThrough : null,
     paymentMethod: paymentMethodLabel(checkout.paymentMethod),
     autoRenew: !current.cancelAtPeriodEnd,
+    ...(hasStoredDiscount(checkout)
+      ? {
+          discount: progress
+            ? {
+                nextPayment: `${formatMoney(nextAmountMinor, 'INR')}${renewsOn ? ` on ${renewsOn}` : ''}`,
+                progress: `${progress}, then ${priceLabel(checkout.amountMinor, checkout.interval)}`,
+              }
+            : null,
+        }
+      : {}),
   }
   const monthlyNow = checkout.interval === 'month'
 
@@ -303,7 +342,10 @@ export function buildPlanBillingView(input: {
       ...base,
       state: 'past_due',
       statusLabel: 'Payment didn’t go through',
-      statusHelp: `We couldn’t take your ${details.priceLabel} renewal payment. Our payment partner retries automatically. Your plan stays active until ${accessUntil} — make sure your account has enough balance, or set up a different payment method.`,
+      statusHelp: hasStoredDiscount(checkout)
+        // Part B: Sea N Shore raised this payment (once); a new mandate takes the overdue payment instead.
+        ? `We couldn’t take your ${formatMoney(nextAmountMinor, 'INR')} payment. Your plan stays active until ${accessUntil} — make sure your account has enough balance, or set up a different payment method.`
+        : `We couldn’t take your ${details.priceLabel} renewal payment. Our payment partner retries automatically. Your plan stays active until ${accessUntil} — make sure your account has enough balance, or set up a different payment method.`,
       current: { ...details, renewsOn: null },
       endedOn: null,
       actions: { choosePlan: false, chooseStartsOn: null, cancelAutoRenew: true, switchToYearly: false, resumeAutoRenew: false, updatePaymentMethod: true },
@@ -315,9 +357,10 @@ export function buildPlanBillingView(input: {
     ...base,
     state: 'active',
     statusLabel: 'Active — renews automatically',
-    statusHelp: firstChargePending
-      ? `Auto-pay is approved. The first payment of ${formatMoney(checkout.amountMinor, 'INR')} is taken${renewsOn ? ` on ${renewsOn}` : ' within a few days'}; you can use ${planLabel} now.`
-      : `Paid until ${paidThrough}. The next payment of ${formatMoney(checkout.amountMinor, 'INR')} is taken automatically on ${renewsOn}.`,
+    statusHelp: (firstChargePending
+      ? `Auto-pay is approved. The first payment of ${formatMoney(nextAmountMinor, 'INR')} is taken${renewsOn ? ` on ${renewsOn}` : ' within a few days'}; you can use ${planLabel} now.`
+      : `Paid until ${paidThrough}. The next payment of ${formatMoney(nextAmountMinor, 'INR')} is taken automatically on ${renewsOn}.`)
+      + (progress ? ` ${progress}, then ${priceLabel(checkout.amountMinor, checkout.interval)}. We email you before each discounted payment.` : ''),
     current: { ...details, renewsOn },
     endedOn: null,
     actions: {

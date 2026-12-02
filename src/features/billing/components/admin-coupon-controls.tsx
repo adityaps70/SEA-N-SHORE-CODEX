@@ -37,6 +37,7 @@ export function PlanCouponForm() {
   const [intervals, setIntervals] = useState<BillingInterval[]>([...BILLING_INTERVALS])
   const [kind, setKind] = useState<'free_months' | 'percent'>('free_months')
   const [freeMonths, setFreeMonths] = useState('1')
+  const [percentOff, setPercentOff] = useState('100')
   const [periods, setPeriods] = useState('1')
   const [newOnly, setNewOnly] = useState(false)
   const [usageLimit, setUsageLimit] = useState('')
@@ -60,8 +61,8 @@ export function PlanCouponForm() {
         planCodes: plans,
         intervals,
         discountKind: kind,
-        // Part A: a percentage coupon is 100% off (free) for a number of payments.
-        percentOff: kind === 'percent' ? 100 : null,
+        // 100% off is free time (Part A); 1–99% off is a discounted price for that many payments (Part B).
+        percentOff: kind === 'percent' ? intOrNull(percentOff) : null,
         freeMonths: kind === 'free_months' ? intOrNull(freeMonths) : null,
         periods: kind === 'percent' ? intOrNull(periods) ?? 1 : 1,
         newSubscribersOnly: newOnly,
@@ -133,17 +134,25 @@ export function PlanCouponForm() {
           </div>
         ) : null}
         <label className="flex items-center gap-2 text-sm text-navy-900">
-          <input type="radio" name={`${id}-kind`} checked={kind === 'percent'} onChange={() => setKind('percent')} /> 100% off (free) for a number of payments
+          <input type="radio" name={`${id}-kind`} checked={kind === 'percent'} onChange={() => setKind('percent')} /> A percentage off for a number of payments
         </label>
         {kind === 'percent' ? (
-          <div className="ml-6 max-w-48 space-y-1">
-            <label htmlFor={`${id}-periods`} className="text-xs font-semibold text-navy-800">Payments free (1–{MAX_COUPON_PERIODS})</label>
-            <input id={`${id}-periods`} inputMode="numeric" value={periods} onChange={(e) => setPeriods(e.target.value)} className={inputClass} aria-invalid={errors.periods ? true : undefined} />
-            {fieldError('periods')}
-            {fieldError('percentOff')}
+          <div className="ml-6 grid max-w-md gap-3 sm:grid-cols-2">
+            <div className="space-y-1">
+              <label htmlFor={`${id}-percent`} className="text-xs font-semibold text-navy-800">Percentage off (1–100; 100 = free)</label>
+              <input id={`${id}-percent`} inputMode="numeric" value={percentOff} onChange={(e) => setPercentOff(e.target.value)} className={inputClass} aria-invalid={errors.percentOff ? true : undefined} />
+              {fieldError('percentOff')}
+            </div>
+            <div className="space-y-1">
+              <label htmlFor={`${id}-periods`} className="text-xs font-semibold text-navy-800">Number of payments (1–{MAX_COUPON_PERIODS})</label>
+              <input id={`${id}-periods`} inputMode="numeric" value={periods} onChange={(e) => setPeriods(e.target.value)} className={inputClass} aria-invalid={errors.periods ? true : undefined} />
+              {fieldError('periods')}
+            </div>
           </div>
         ) : null}
-        <p className="text-xs leading-5 text-muted">A smaller percentage off (1–99%) comes in the next update. After a free trial the coupon covers the first paid periods after the trial.</p>
+        <p className="text-xs leading-5 text-muted">
+          100% off gives free time before the first payment. 1–99% off charges the discounted price (never below ₹1) for that many payments, then the full price; Sea N Shore raises those payments itself and emails the member before each one. After a free trial the coupon covers the first paid periods after the trial.
+        </p>
       </fieldset>
 
       <div className="space-y-1">

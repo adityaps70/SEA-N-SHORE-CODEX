@@ -33,6 +33,7 @@ vi.mock('./subscription-service', async (importOriginal) => {
 
 import { cancelAutoRenewAction, checkPlanCheckoutAction, previewPlanCouponAction, reopenPlanCheckoutAction, restartPlanCheckoutAction, startPlanCheckoutAction } from './actions'
 import { AlreadySubscribedError, BillingGatewayError, BillingNotConfiguredError, ContactDetailsRequiredError, CouponRefusedError, NothingToCancelError } from './subscription-service'
+import { authorizationNotice } from './checkout-messages'
 
 const companyId = '55555555-5555-4555-8555-555555555555'
 const checkoutId = '0f7e5b1c-1111-4111-8111-111111111111'
@@ -239,5 +240,34 @@ describe('plan coupons (owner 30 Nov)', () => {
     mocks.startCheckout.mockRejectedValue(new CouponRefusedError('wrong_interval'))
     await expect(startPlanCheckoutAction({ target: { kind: 'personal' }, interval: 'year', couponCode: 'MONTHLY' }))
       .resolves.toEqual({ ok: false, error: 'This code isn’t for yearly billing. Choose another payment interval.', couponRefused: true })
+  })
+
+  it('Part B: previews a percentage off with the discounted price, singular or plural, and from when after a trial', async () => {
+    const terms = { code: 'TWENTY', label: '20% off the first 3 yearly payments', freeUntil: new Date('2026-10-01T06:00:00.000Z'), amountMinor: 99900, discount: { percentOff: 20, amountMinor: 79920, payments: 3 } }
+    mocks.previewCoupon.mockResolvedValue({ ok: true, firstChargeAt: null, terms })
+    await expect(previewPlanCouponAction({ target: { kind: 'personal' }, interval: 'year', code: 'twenty' })).resolves.toEqual({
+      ok: true, code: 'TWENTY', label: '20% off the first 3 yearly payments', discount: true,
+      line: '20% off: ₹799.20 for your first 3 yearly payments, then ₹999 a year.',
+      firstCharge: { amountLabel: '₹799.20', on: null, discounted: true },
+    })
+    mocks.previewCoupon.mockResolvedValue({ ok: true, firstChargeAt: '2027-02-28T18:30:00.000Z', terms: { ...terms, discount: { ...terms.discount, payments: 1 } } })
+    await expect(previewPlanCouponAction({ target: { kind: 'personal' }, interval: 'year', code: 'twenty' })).resolves.toMatchObject({
+      line: '20% off: ₹799.20 for your first yearly payment from 1 Mar 2027, then ₹999 a year.',
+      firstCharge: { amountLabel: '₹799.20', on: '1 Mar 2027', discounted: true },
+    })
+  })
+
+  it('Part B: tells the member before Cashfree opens that ₹1 is a check and the first payment is the discounted price', async () => {
+    mocks.startCheckout.mockResolvedValue({
+      checkoutId, subscriptionSessionId: 's', mode: 'sandbox', amountMinor: 99900, interval: 'year', startsAt: null,
+      coupon: { code: 'TWENTY', label: '20% off the first 3 yearly payments', freeUntil: '2026-10-01T06:00:00.000Z' },
+      chargeMode: 'merchant', couponAmountMinor: 79920, couponPayments: 3,
+    })
+    const started = await startPlanCheckoutAction({ target: { kind: 'personal' }, interval: 'year', couponCode: 'TWENTY' })
+    expect(started).toMatchObject({ ok: true, firstCharge: { amountLabel: '₹799.20', on: null, discounted: true } })
+    expect(started.ok && started.firstCharge && authorizationNotice(started.firstCharge))
+      .toBe('You’ll see ₹1 in Cashfree. It’s a refundable check to set up auto-pay. ₹799.20 is charged about a day after you approve auto-pay. We email you before each discounted payment.')
+    // A plain checkout (no scheduled first charge) still opens Cashfree straight away, as before.
+    expect(authorizationNotice({ amountLabel: '₹99', on: '1 Mar 2027' })).toBe('You’ll see ₹1 in Cashfree. It’s a refundable check to set up auto-pay. ₹99 is charged on 1 Mar 2027.')
   })
 })

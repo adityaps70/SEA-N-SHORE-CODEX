@@ -160,3 +160,57 @@ describe('billing page view', () => {
     expect(rows[1]).toMatchObject({ status: 'Failed — not charged', tone: 'failed' })
   })
 })
+
+describe('billing page view, Plan coupons Part B (owner 1 Dec)', () => {
+  // 20% off ₹100 a month for the first 3 payments, charged by Sea N Shore.
+  const discounted = (overrides: Partial<CheckoutRecord> = {}) => checkout({ chargeMode: 'merchant', couponAmountMinor: 8000, couponPayments: 3, ...overrides })
+  const paid = (n: number, amountMinor: number): PaymentRecord => ({
+    id: `p${n}`, checkoutId: 'c1', subject: { kind: 'profile', profileId }, providerPaymentId: `x${n}`, cfPaymentId: `${n}`, paymentType: 'CHARGE',
+    amountMinor, currency: 'INR', status: 'success', rawStatus: 'SUCCESS', failureReason: null,
+    periodStart: '2026-10-01T06:00:00.000Z', periodEnd: '2026-11-01T06:00:00.000Z', scheduledFor: null, paidAt: '2026-10-01T06:00:00.000Z',
+    createdAt: '2026-10-01T06:00:00.000Z', updatedAt: '2026-10-01T06:00:00.000Z',
+  })
+  const on = formatBillingDate('2026-11-01T06:00:00.000Z')
+
+  it('shows the next payment’s discounted amount and date, and how many discounted payments are left', () => {
+    const active = view({ access: access(), accessIsCurrent: true, checkout: discounted(), paidCycles: 1, payments: [paid(1, 8000)] })
+    expect(active.state).toBe('active')
+    expect(active.current).toMatchObject({
+      priceLabel: '₹80 per month for 2 payments, then ₹100 per month',
+      renewsOn: on,
+      discount: { nextPayment: `₹80 on ${on}`, progress: '2 of 3 discounted payments left, then ₹100 per month' },
+    })
+    expect(active.statusHelp).toBe(`Paid until ${on}. The next payment of ₹80 is taken automatically on ${on}. 2 of 3 discounted payments left, then ₹100 per month. We email you before each discounted payment.`)
+    // The history shows the amount actually charged.
+    expect(active.history[0]).toMatchObject({ amount: '₹80', status: 'Paid' })
+
+    const last = view({ access: access(), accessIsCurrent: true, checkout: discounted(), paidCycles: 2 })
+    expect(last.current).toMatchObject({ priceLabel: '₹80 per month for 1 more payment, then ₹100 per month', discount: { progress: '1 of 3 discounted payments left, then ₹100 per month' } })
+  })
+
+  it('counts the payments from the history when the repository did not, and before the first payment says the first is discounted', () => {
+    const counted = view({ access: access(), accessIsCurrent: true, checkout: discounted(), payments: [paid(1, 8000), paid(2, 8000), { ...paid(3, 8000), status: 'failed' }] })
+    expect(counted.current?.discount?.progress).toBe('1 of 3 discounted payments left, then ₹100 per month')
+    const first = view({ access: access(), accessIsCurrent: true, checkout: discounted({ paidThroughAt: null }), paidCycles: 0 })
+    expect(first.statusHelp).toContain('The first payment of ₹80 is taken on')
+    expect(first.statusHelp).toContain('3 of 3 discounted payments left')
+  })
+
+  it('goes back to the normal display once the discount is over', () => {
+    const over = view({ access: access(), accessIsCurrent: true, checkout: discounted(), paidCycles: 3 })
+    const plain = view({ access: access(), accessIsCurrent: true, checkout: checkout() })
+    expect(over.current?.discount).toBeNull()
+    expect(over.current?.priceLabel).toBe(plain.current?.priceLabel)
+    expect(over.statusHelp).toBe(plain.statusHelp)
+    // An auto checkout never shows any of it.
+    expect(plain.current).not.toHaveProperty('discount')
+  })
+
+  it('says the discounted amount on a failed payment, and while a discounted setup is pending', () => {
+    const pastDue = view({ access: access({ status: 'past_due' }), accessIsCurrent: true, checkout: discounted(), paidCycles: 1 })
+    expect(pastDue.statusHelp).toContain('We couldn’t take your ₹80 payment.')
+    expect(pastDue.statusHelp).not.toContain('retries automatically')
+    const pending = view({ pendingCheckout: discounted({ status: 'created', activatedAt: null, paidThroughAt: null, nextChargeAt: null }) })
+    expect(pending.pending).toMatchObject({ priceLabel: '₹80 per month for 3 payments, then ₹100 per month', firstCharge: { amountLabel: '₹80', on: null, discounted: true } })
+  })
+})

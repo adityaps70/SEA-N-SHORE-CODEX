@@ -2,12 +2,15 @@
 // (owner 30 Nov) Creator Pro after its free trial, with Start again, and (owner 1 Dec) an Organization Pro coupon
 // through Cashfree's SANDBOX, on the app copy built with the Content Security Policy ENFORCED. Each checkout must end
 // paid in the runner's database (the server's own confirmation with Cashfree), with no CSP violation on our pages.
+// Plan coupons Part B (owner 1 Dec): a 20%-off coupon whose first charge, raised by the billing job, must be the
+// discounted amount. That step is the gating check: Part B is not merged or deployed until it passes.
 import { readFileSync } from 'node:fs'
 import { expect, test, type Frame, type Page } from '@playwright/test'
 import pg from 'pg'
 
 const fixtures = JSON.parse(readFileSync(process.env.SANDBOX_FIXTURES_PATH ?? '/tmp/cashfree-sandbox-fixtures.json', 'utf8')) as {
   memberId: string; courseSlug: string; courseId: string; eventId: string; companyId: string; couponCompanyId: string; couponCode: string
+  discountCompanyId: string; discountCouponCode: string
 }
 const db = new pg.Pool({
   host: process.env.AURORA_HOST, port: Number(process.env.AURORA_PORT ?? 5432), database: process.env.AURORA_DATABASE,
@@ -332,6 +335,59 @@ test('sandbox checkouts with the CSP enforced: course, organization Pro plan, ev
     console.log(`SANDBOX_CHECKOUT_PAID item=organization_pro_coupon first_charge_months_ahead=${Math.round(months)}`)
   })
 
+  // Plan coupons, Part B (owner 1 Dec): THE GATING CHECK. Part B is not merged or deployed until this step passes in
+  // Cashfree's sandbox. A 20%-off-for-3-payments coupon: the checkout is 'merchant' on an ON_DEMAND plan with the ₹1
+  // authorization, and after approval the billing job raises the first charge itself, at the discounted amount stored
+  // on the checkout. Proves Cashfree accepts the ON_DEMAND plan, the ₹1 authorization and a merchant-raised charge.
+  if (!runPro) console.log('SANDBOX_CHECKOUT_SKIPPED item=organization_pro_discount reason=sandbox_subscriptions_not_enabled')
+  if (runPro) await test.step('Organization Pro with a 20%-off coupon: the first raised charge is the discounted amount (Part B gate)', async () => {
+    await page.goto(`/settings/billing/organizations/${fixtures.discountCompanyId}`)
+    await page.getByRole('button', { name: 'Have a coupon code?' }).filter({ visible: true }).first().click()
+    await page.getByLabel('Coupon code').fill(fixtures.discountCouponCode)
+    await page.getByRole('button', { name: 'Apply' }).click()
+    await expect(page.getByText(/^20% off: ₹[\d,.]+ for your first 3 yearly payments, then ₹[\d,.]+ a year\.$/)).toBeVisible({ timeout: 30_000 })
+    await page.getByRole('button', { name: 'Set up auto-pay · 20% off the first 3 yearly payments' }).click()
+    const contactPhone = page.getByLabel('Mobile number')
+    if (await contactPhone.isVisible().catch(() => false)) {
+      await contactPhone.fill('9000000001')
+      await page.getByRole('button', { name: /continue|set up auto-pay/i }).first().click()
+    }
+    await expect(page.getByTestId('authorization-notice')).toHaveText(
+      /^You’ll see ₹1 in Cashfree\. It’s a refundable check to set up auto-pay\. ₹[\d,.]+ is charged about a day after you approve auto-pay\. We email you before each discounted payment\.$/, { timeout: 30_000 },
+    )
+    // The discounted figure is stored once on the checkout: 20% off the plan price, rounded to the paisa.
+    const created = await one(
+      `select c.id, c.charge_mode, c.amount_minor, c.coupon_amount_minor, c.coupon_payments, c.subscription_session_id is not null as has_session
+         from public.subscription_checkouts c join public.plan_coupon_redemptions r on r.checkout_id = c.id
+        where c.company_id = $1 and r.code = $2 and c.provider_environment = 'sandbox'`,
+      [fixtures.discountCompanyId, fixtures.discountCouponCode],
+    )
+    expect(created).toMatchObject({ charge_mode: 'merchant', coupon_payments: 3, has_session: true })
+    expect(Number(created.coupon_amount_minor)).toBe(Math.round(Number(created.amount_minor) * 0.8))
+    const popup = page.context().waitForEvent('page', { timeout: 60_000 }).catch(() => null)
+    await page.getByRole('button', { name: 'Continue to Cashfree' }).click()
+    await popup
+    await completeSandboxPayment(page, async () => Boolean(await one(
+      `select 1 from public.subscription_checkouts c join public.account_subscriptions s on s.provider_subscription_id = c.provider_subscription_id
+        where c.id = $1 and c.status = 'active' and s.status = 'active' and c.next_charge_at is not null`,
+      [created.id],
+    )), 'organization-pro-discount')
+
+    // The billing job (the same entry point the scheduler uses) raises the first charge at Cashfree.
+    const job = await page.request.post('/api/billing/cashfree/jobs', { headers: { Authorization: `Bearer ${process.env.BILLING_JOBS_SECRET}` } })
+    expect(job.status()).toBe(200)
+    const firstCharge = await one(
+      `select p.amount_minor, p.raw_status, p.cf_payment_id, p.status from public.subscription_payments p
+        where p.checkout_id = $1 and p.payment_type = 'CHARGE' and p.provider_payment_id = 'sc' || replace($1::text, '-', '') || '1'`,
+      [created.id],
+    )
+    expect(firstCharge, 'the job raised the first charge').not.toBeNull()
+    expect(Number(firstCharge.amount_minor), 'the first raised charge is the discounted amount').toBe(Number(created.coupon_amount_minor))
+    expect(firstCharge.raw_status, 'Cashfree accepted the raised charge').not.toMatch(/^(RAISING|RAISE_ERROR)$/)
+    expect(firstCharge.cf_payment_id).toBeTruthy()
+    console.log(`SANDBOX_CHECKOUT_PAID item=organization_pro_discount first_charge_minor=${firstCharge.amount_minor} plan_minor=${created.amount_minor}`)
+  })
+
   expectNoViolations()
-  console.log(`SANDBOX_CHECKOUT_RESULT course=paid event_ticket=paid organization_pro=${runPro ? 'active' : 'skipped'} creator_pro_trial_restart=${runPro ? 'active' : 'skipped'} organization_pro_coupon=${runPro ? 'active' : 'skipped'} csp_violations=0`)
+  console.log(`SANDBOX_CHECKOUT_RESULT course=paid event_ticket=paid organization_pro=${runPro ? 'active' : 'skipped'} creator_pro_trial_restart=${runPro ? 'active' : 'skipped'} organization_pro_coupon=${runPro ? 'active' : 'skipped'} organization_pro_discount=${runPro ? 'charged' : 'skipped'} csp_violations=0`)
 })

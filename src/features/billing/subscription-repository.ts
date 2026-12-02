@@ -33,6 +33,8 @@ export type SubjectBilling = {
   payments: PaymentRecord[]
   /** The subject's free trial, whenever it ran (null: never had one, so one can be started). */
   trial: TrialRecord | null
+  /** Plan coupons, Part B: successful charges of `checkout` when it is a 'merchant' mandate (else left out). */
+  paidCycles?: number
 }
 
 export type AdminTrialRow = {
@@ -138,7 +140,12 @@ export function createSubscriptionRepository(input: { query?: Query } = {}) {
     let pendingCheckout = pendingRows[0] ? mapCheckout(pendingRows[0]) : null
     // A failed attempt only matters until something newer succeeds.
     if (pendingCheckout && checkout && Date.parse(checkout.createdAt) > Date.parse(pendingCheckout.createdAt)) pendingCheckout = null
-    return { access, accessIsCurrent, checkout, pendingCheckout, payments: paymentRows.map(mapPayment), trial: trialRows[0] ? mapTrial(trialRows[0]) : null }
+    // Plan coupons, Part B: how many payments of a 'merchant' mandate are behind it (discounted payments left).
+    const paidCycles = checkout?.chargeMode === 'merchant' ? await countPaidCycles(checkout.id) : undefined
+    return {
+      access, accessIsCurrent, checkout, pendingCheckout, payments: paymentRows.map(mapPayment), trial: trialRows[0] ? mapTrial(trialRows[0]) : null,
+      ...(paidCycles === undefined ? {} : { paidCycles }),
+    }
   }
 
   /** Every free trial, running first, with the access row it granted. */
@@ -263,8 +270,13 @@ export function createSubscriptionRepository(input: { query?: Query } = {}) {
     return rows.map(mapCheckout)
   }
 
-  /** Merchant charge mode: active mandates whose next renewal is due within `horizonHours`. */
-  async function listChargesDue(now: Date, horizonHours: number, limit = 50) {
+  /**
+   * Charges the billing job raises: active mandates whose next renewal is due within `horizonHours`. With
+   * `merchantOnly` (Plan coupons Part B, the normal case) only 'merchant' checkouts (1–99% coupons) are listed, so a
+   * mandate Cashfree charges by itself is never charged by the app. Without it (global charge mode = merchant) every
+   * mandate is listed, as before.
+   */
+  async function listChargesDue(now: Date, horizonHours: number, limit = 50, options: { merchantOnly?: boolean } = {}) {
     const rows = await queryRows(
       `select checkout.*,
          (select count(*) from public.subscription_payments p
@@ -274,11 +286,77 @@ export function createSubscriptionRepository(input: { query?: Query } = {}) {
          and checkout.next_charge_at is not null
          and checkout.next_charge_at <= $1::timestamptz + ($2::int * interval '1 hour')
          and checkout.next_charge_at > $1::timestamptz - interval '3 days'
+         and (not $4::boolean or checkout.charge_mode = 'merchant')
        order by checkout.next_charge_at asc
        limit $3::int`,
-      [now.toISOString(), horizonHours, limit],
+      [now.toISOString(), horizonHours, limit, Boolean(options.merchantOnly)],
     )
     return rows.map((row) => ({ checkout: mapCheckout(row), paidCycles: Number(row.paid_cycles ?? 0) }))
+  }
+
+  /**
+   * Part B: charges the app raised on 'merchant' mandates whose advance-notice email has not gone out yet, while the
+   * charge is still ahead (a raise that failed, or is still being raised, waits).
+   */
+  async function listChargeNoticesDue(now: Date, limit = 50): Promise<Array<{ checkout: CheckoutRecord; payment: PaymentRecord }>> {
+    const rows = await queryRows(
+      `select checkout.*, to_jsonb(payment.*) as payment_row
+       from public.subscription_payments payment
+       join public.subscription_checkouts checkout on checkout.id = payment.checkout_id
+       where checkout.charge_mode = 'merchant'
+         and checkout.status in ('active', 'on_hold')
+         and payment.payment_type = 'CHARGE'
+         and payment.status = 'pending'
+         and payment.notice_sent_at is null
+         and coalesce(payment.raw_status, '') not in ('RAISING', 'RAISE_ERROR')
+         and payment.scheduled_for > $1::timestamptz
+       order by payment.scheduled_for asc
+       limit $2::int`,
+      [now.toISOString(), Math.min(Math.max(limit, 1), 200)],
+    )
+    return rows.map((row) => ({ checkout: mapCheckout(row), payment: mapPayment(row.payment_row as Row) }))
+  }
+
+  /** Part B: the advance notice for this charge went out (once: a second call changes nothing). */
+  async function markChargeNoticeSent(paymentId: string, at: Date) {
+    const rows = await queryRows(
+      `update public.subscription_payments set notice_sent_at = $2::timestamptz, updated_at = now()
+       where id = $1::uuid and notice_sent_at is null
+       returning id`,
+      [paymentId, at.toISOString()],
+    )
+    return rows.length > 0
+  }
+
+  /**
+   * Part B: who gets a charge's advance notice: the member, or the organization's approved owner and administrators,
+   * each at their first verified sign-in email. Never logged.
+   */
+  async function listChargeNoticeRecipients(subject: BillingSubject): Promise<Array<{ profileId: string; email: string | null }>> {
+    const emailOf = `(select lower(account.email) from public.identity_accounts account
+        where account.profile_id = recipient.profile_id and account.email_verified = true and account.email is not null
+        order by account.created_at asc, account.id asc limit 1)`
+    const rows = subject.kind === 'profile'
+      ? await queryRows(`select recipient.profile_id, ${emailOf} as email from (select id as profile_id from public.profiles where id = $1::uuid) recipient`, [subject.profileId])
+      : await queryRows(
+        `select recipient.profile_id, ${emailOf} as email
+         from (
+           select cm.user_id as profile_id from public.company_members cm
+           where cm.company_id = $1::uuid and cm.role::text in ('owner', 'administrator') and cm.approved_at is not null
+         ) recipient`,
+        [subject.companyId],
+      )
+    return rows.map((row) => ({ profileId: String(row.profile_id), email: typeof row.email === 'string' ? row.email : null }))
+  }
+
+  /** Successful charges of one mandate (Part B: how many discounted payments are behind it). */
+  async function countPaidCycles(checkoutId: string) {
+    const rows = await queryRows(
+      `select count(*)::int as paid from public.subscription_payments
+       where checkout_id = $1::uuid and payment_type = 'CHARGE' and status = 'success'`,
+      [checkoutId],
+    )
+    return Number(rows[0]?.paid ?? 0)
   }
 
   async function listSubscriptionsForAdmin(options: { status?: string | null; limit?: number } = {}): Promise<AdminSubscriptionRow[]> {
@@ -353,6 +431,10 @@ export function createSubscriptionRepository(input: { query?: Query } = {}) {
     findReusableCheckout,
     listCheckoutsToReconcile,
     listChargesDue,
+    listChargeNoticesDue,
+    markChargeNoticeSent,
+    listChargeNoticeRecipients,
+    countPaidCycles,
     listSubscriptionsForAdmin,
     listRecentPaymentsForAdmin,
     listTrialsForAdmin,

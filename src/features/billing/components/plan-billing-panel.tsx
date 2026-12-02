@@ -115,7 +115,9 @@ export function PlanBillingPanel({ view, target, eyebrow, description, highlight
       {current ? (
         <dl className="mt-4 grid grid-cols-2 gap-4 rounded-xl bg-mist-50/70 p-4 lg:grid-cols-4">
           <Detail label="Price" value={current.priceLabel} />
-          <Detail label="Next payment" value={trialing ? 'Nothing during the trial' : view.state === 'past_due' ? 'Retrying automatically' : current.autoRenew ? current.renewsOn ?? 'Within a few days' : 'None — auto-renew is off'} />
+          {/* Plan coupons, Part B: the next payment's amount and date while a coupon discount runs. */}
+          <Detail label="Next payment" value={trialing ? 'Nothing during the trial' : view.state === 'past_due' ? (current.discount ? 'Overdue' : 'Retrying automatically') : current.autoRenew ? (view.state === 'active' && current.discount ? current.discount.nextPayment : current.renewsOn ?? 'Within a few days') : 'None — auto-renew is off'} />
+          {view.state === 'active' && current.discount ? <Detail label="Coupon" value={current.discount.progress} /> : null}
           {view.state === 'active'
             ? <Detail label="Paid until" value={current.paidThrough ?? 'First payment pending'} />
             : <Detail label={trialing ? 'Trial ends' : 'Active until'} value={current.accessUntil} />}
@@ -165,7 +167,7 @@ export function PlanBillingPanel({ view, target, eyebrow, description, highlight
             <PlanChangeButton
               {...common}
               label="Switch to yearly"
-              intro={`Your monthly plan runs until ${actions.chooseStartsOn ?? 'the end of this month'}. Approve a yearly mandate now and the yearly plan${view.yearlySavingLabel ? ` (${view.yearlySavingLabel.toLowerCase()})` : ''} starts on that date. Monthly auto-renew stops as soon as the yearly mandate is approved.`}
+              intro={`Your monthly plan runs until ${actions.chooseStartsOn ?? 'the end of this month'}. Approve a yearly mandate now and the yearly plan${view.yearlySavingLabel ? ` (${view.yearlySavingLabel.toLowerCase()})` : ''} starts on that date. Monthly auto-renew stops as soon as the yearly mandate is approved.${current?.discount ? ' Your coupon’s discount ends with the switch: the yearly plan is charged at its full price.' : ''}`}
               onlyInterval="year"
               startsOn={actions.chooseStartsOn}
               submitLabel={prices.year !== null ? `Switch to yearly · ${formatMoney(prices.year, 'INR')} per year` : 'Switch to yearly'}

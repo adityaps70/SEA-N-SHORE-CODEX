@@ -46,6 +46,16 @@ export type CheckoutRecord = {
   startsAt: string | null
   /** Plan coupons (owner 30 Nov): the coupon's free time ends here and the first payment is taken. */
   couponFreeUntil: string | null
+  /**
+   * Plan coupons, Part B (owner 1 Dec): who raises each charge. 'auto' (also when absent): Cashfree charges the PERIODIC
+   * mandate itself, today's rule. 'merchant': a 1–99% coupon checkout on an ON_DEMAND mandate; the billing job raises
+   * each charge (chargeAmountForCycle in plan-coupons.ts).
+   */
+  chargeMode?: CheckoutChargeMode
+  /** Part B: the discounted price of one payment, stored once at checkout (null without a 1–99% coupon). */
+  couponAmountMinor?: number | null
+  /** Part B: how many payments the discounted price lasts (null without a 1–99% coupon). */
+  couponPayments?: number | null
   nextChargeAt: string | null
   paidThroughAt: string | null
   replacesCheckoutId: string | null
@@ -57,6 +67,9 @@ export type CheckoutRecord = {
   createdAt: string
   updatedAt: string
 }
+
+/** Who raises a mandate's charges (subscription_checkouts.charge_mode, migration 0115). */
+export type CheckoutChargeMode = 'auto' | 'merchant'
 
 export type CheckoutPatch = Partial<Pick<CheckoutRecord,
   | 'cfSubscriptionId'
@@ -156,6 +169,10 @@ export type CheckoutInsert = {
   replacesCheckoutId: string | null
   /** Set with a coupon: the first payment is taken on this date (it equals startsAt). */
   couponFreeUntil?: Date | null
+  /** Part B: a 1–99% coupon checkout is 'merchant', with its discounted price and number of payments. */
+  chargeMode?: CheckoutChargeMode
+  couponAmountMinor?: number | null
+  couponPayments?: number | null
 }
 
 /**
@@ -183,6 +200,8 @@ export type BillingStore = {
   insertPayment(input: PaymentInsert): Promise<PaymentRecord>
   updatePayment(id: string, patch: PaymentPatch): Promise<PaymentRecord>
   hasSuccessfulChargeAfter(checkoutId: string, after: Date): Promise<boolean>
+  /** Successful CHARGE payments of a mandate, leaving out `exceptPaymentId` (Part B: which payment number this is). */
+  countSuccessfulCharges(checkoutId: string, exceptPaymentId: string | null): Promise<number>
   audit(entry: PaymentAuditEntry): Promise<void>
   /** The subject's free trial, whenever it ran (there is at most one, ever). */
   getTrial(subject: BillingSubject): Promise<TrialRecord | null>

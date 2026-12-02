@@ -43,7 +43,7 @@ function fakeClient(overrides: Partial<CashfreeSubscriptionsClient> = {}) {
   } as unknown as CashfreeSubscriptionsClient & Record<string, ReturnType<typeof vi.fn>>
 }
 
-function setup(options: { configured?: boolean; phone?: string | null; email?: string | null; client?: ReturnType<typeof fakeClient>; chargeMode?: 'auto' | 'merchant' } = {}) {
+function setup(options: { configured?: boolean; phone?: string | null; email?: string | null; client?: ReturnType<typeof fakeClient>; chargeMode?: 'auto' | 'merchant'; mailer?: null } = {}) {
   const memory = createMemoryBillingStore(() => NOW)
   const couponGate = createMemoryCouponGate(memory.checkouts, () => NOW)
   const deliveries = new Set<string>()
@@ -61,6 +61,8 @@ function setup(options: { configured?: boolean; phone?: string | null; email?: s
     },
   }
   const checkoutsOf = () => [...memory.checkouts.values()]
+  const noticesSent = new Set<string>()
+  const mailer = vi.fn(async (input: { to: string; subject: string; text: string; html: string; idempotencyKey: string }) => Boolean(input.to))
   const repository = {
     getActivePrice: vi.fn(async (plan: string, interval: string) => prices.find((price) => price.planCode === plan && price.interval === interval && price.active) ?? null),
     markPlanCreated: vi.fn(async (priceId: string, planId: string, environment: 'sandbox' | 'production') => {
@@ -81,6 +83,21 @@ function setup(options: { configured?: boolean; phone?: string | null; email?: s
     getCheckoutByProviderSubscriptionId: vi.fn(async (id: string) => checkoutsOf().find((row) => row.providerSubscriptionId === id) ?? null),
     listCheckoutsToReconcile: vi.fn(async () => checkoutsOf().filter((row) => ['created', 'pending_approval', 'active', 'on_hold', 'replaced'].includes(row.status))),
     listChargesDue: vi.fn(async () => checkoutsOf().filter((row) => row.status === 'active' && row.nextChargeAt).map((checkout) => ({ checkout, paidCycles: 1 }))),
+    // Plan coupons, Part B: the advance notices (the SQL versions are in subscription-repository.ts).
+    listChargeNoticesDue: vi.fn(async (at: Date) => [...memory.payments.values()]
+      .filter((payment) => {
+        const checkout = memory.checkouts.get(payment.checkoutId)
+        return checkout?.chargeMode === 'merchant' && ['active', 'on_hold'].includes(checkout.status) && payment.paymentType === 'CHARGE'
+          && payment.status === 'pending' && !noticesSent.has(payment.id) && !['RAISING', 'RAISE_ERROR'].includes(payment.rawStatus ?? '')
+          && Date.parse(payment.scheduledFor ?? '') > at.getTime()
+      })
+      .map((payment) => ({ checkout: memory.checkouts.get(payment.checkoutId)!, payment }))),
+    markChargeNoticeSent: vi.fn(async (paymentId: string) => {
+      if (noticesSent.has(paymentId)) return false
+      noticesSent.add(paymentId)
+      return true
+    }),
+    listChargeNoticeRecipients: vi.fn(async () => [{ profileId, email: 'meera@example.com' }]),
   }
   let ids = 0
   const log = vi.fn()
@@ -90,6 +107,7 @@ function setup(options: { configured?: boolean; phone?: string | null; email?: s
     syncVisibility,
     trialSweep,
     coupons: couponGate.gate,
+    chargeNotices: async () => (options.mailer === null ? null : mailer),
     loadConfig: async () => (options.configured === false ? null : config),
     createClient: () => client,
     repository: repository as unknown as SubscriptionRepository,
@@ -106,7 +124,7 @@ function setup(options: { configured?: boolean; phone?: string | null; email?: s
     newId: () => `0f7e5b1c-1111-4111-8111-${String(++ids).padStart(12, '0')}`,
     log,
   })
-  return { service, memory, client, repository, prices, log, syncVisibility, trialSweep, couponGate }
+  return { service, memory, client, repository, prices, log, syncVisibility, trialSweep, couponGate, mailer, noticesSent }
 }
 
 function signed(body: unknown, secret = config.clientSecret) {
@@ -423,14 +441,15 @@ describe('plan coupons, Part A (owner 30 Nov)', () => {
     expect(memory.checkouts.get(started.checkoutId)).toMatchObject({ paidThroughAt: '2027-02-01T06:00:00.000Z' })
   })
 
-  it('refuses a code before anything is set up at Cashfree: unknown, off, dates, plan, interval, smaller percentage', async () => {
+  it('refuses a code before anything is set up at Cashfree: unknown, off, dates, plan, interval, a percentage it cannot charge', async () => {
     const cases: Array<[Parameters<ReturnType<typeof setup>['couponGate']['add']>[0], string]> = [
       [{ code: 'OFFCODE', disabledAt: '2026-09-01T00:00:00.000Z' }, 'disabled'],
       [{ code: 'LATER', validFrom: '2026-12-01T00:00:00.000Z' }, 'not_started'],
       [{ code: 'OLDCODE', validUntil: '2026-09-30T00:00:00.000Z' }, 'expired'],
       [{ code: 'ORGONLY', planCodes: ['organization_pro'] }, 'wrong_plan'],
       [{ code: 'YEARONLY', intervals: ['year'] }, 'wrong_interval'],
-      [{ code: 'TWENTY', discountKind: 'percent', percentOff: 20, freeMonths: null, periods: 3 }, 'not_available_yet'],
+      // Part B (owner 1 Dec) charges 1–99% (its own tests below); a percentage outside 1–100 is never used.
+      [{ code: 'ZERO', discountKind: 'percent', percentOff: 0, freeMonths: null, periods: 3 }, 'not_available_yet'],
     ]
     for (const [coupon, refusal] of cases) {
       const { service, client, couponGate } = setup()
@@ -628,5 +647,249 @@ describe('billing job', () => {
     await expect(service.runSweep()).resolves.toMatchObject({ trialsClosed: 2, trialReminders: 1, failures: 0 })
     trialSweep.mockRejectedValueOnce(new Error('db down'))
     await expect(service.runSweep()).resolves.toMatchObject({ trialsClosed: 0, trialReminders: 0, failures: 1 })
+  })
+})
+
+describe('plan coupons, Part B: a percentage off the first payments, charged by Sea N Shore (owner 1 Dec)', () => {
+  const actor = { id: profileId, email: 'meera@example.com' }
+  const hex = (id: string) => id.replace(/-/g, '')
+  const call = (fn: unknown, index = 0) => (fn as ReturnType<typeof vi.fn>).mock.calls[index]![0]
+  const twenty = { code: 'TWENTY', discountKind: 'percent' as const, percentOff: 20, freeMonths: null, periods: 3 }
+
+  /** The real query's rule: successful charges per mandate, and only 'merchant' mandates unless asked for every one. */
+  function chargesDueFromMemory(context: ReturnType<typeof setup>) {
+    context.repository.listChargesDue.mockImplementation((async (_at: Date, _hours: number, _limit: number, options: { merchantOnly?: boolean } = {}) =>
+      [...context.memory.checkouts.values()]
+        .filter((row) => ['active', 'on_hold'].includes(row.status) && row.nextChargeAt && (!options.merchantOnly || row.chargeMode === 'merchant'))
+        .map((checkout) => ({
+          checkout,
+          paidCycles: [...context.memory.payments.values()].filter((p) => p.checkoutId === checkout.id && p.paymentType === 'CHARGE' && p.status === 'success').length,
+        }))) as never)
+  }
+
+  function distinctCharges(context: ReturnType<typeof setup>) {
+    ;(context.client.raiseCharge as unknown as ReturnType<typeof vi.fn>).mockImplementation(async (input: { paymentId: string }) => ({ cfPaymentId: `cf_${input.paymentId}`, status: 'PENDING' }))
+  }
+
+  function seedMerchant(context: ReturnType<typeof setup>, overrides: { couponPayments?: number; paidCycles?: number; nextChargeAt?: string } = {}) {
+    const checkout = context.memory.seedCheckout({
+      price: monthly, subject, status: 'active', chargeMode: 'merchant', couponAmountMinor: 8000, couponPayments: overrides.couponPayments ?? 3,
+      paidThroughAt: '2026-10-02T06:00:00.000Z', nextChargeAt: overrides.nextChargeAt ?? '2026-10-02T06:00:00.000Z',
+    })
+    context.memory.seedAccess({ subject, planCode: 'creator_pro', status: 'active', billingProvider: 'cashfree', providerSubscriptionId: checkout.providerSubscriptionId, periodStartedAt: null, periodEndsAt: '2026-10-05T06:00:00.000Z', cancelAtPeriodEnd: false })
+    for (let cycle = 1; cycle <= (overrides.paidCycles ?? 0); cycle += 1) {
+      context.memory.payments.set(`paid-${cycle}`, {
+        id: `paid-${cycle}`, checkoutId: checkout.id, subject, providerPaymentId: `sc${hex(checkout.id)}${cycle}`, cfPaymentId: `cfpaid${cycle}`, paymentType: 'CHARGE',
+        amountMinor: cycle <= 3 ? 8000 : 10000, currency: 'INR', status: 'success', rawStatus: 'SUCCESS', failureReason: null, periodStart: null, periodEnd: null,
+        scheduledFor: null, paidAt: '2026-09-01T06:00:00.000Z', createdAt: '2026-09-01T06:00:00.000Z', updatedAt: '2026-09-01T06:00:00.000Z',
+      })
+    }
+    return checkout
+  }
+
+  it('creates the checkout as merchant on a separate ON_DEMAND plan with the ₹1 authorization, storing the discounted price once', async () => {
+    const context = setup()
+    const { service, client, couponGate, memory, repository } = context
+    couponGate.add(twenty)
+    const preview = await service.previewCoupon({ subject, interval: 'year', code: 'twenty' })
+    // 20% off ₹1,000 a year: ₹800 for each of the first 3 yearly payments; charged after approval (no date yet).
+    expect(preview).toEqual({ ok: true, firstChargeAt: null, terms: expect.objectContaining({ amountMinor: 100000, discount: { percentOff: 20, amountMinor: 80000, payments: 3 } }) })
+
+    const started = await service.startCheckout({ subject, actor, interval: 'year', couponCode: 'TWENTY' })
+    expect(started).toMatchObject({ chargeMode: 'merchant', couponAmountMinor: 80000, couponPayments: 3, amountMinor: 100000, startsAt: null })
+    expect(call(client.createPlan)).toEqual({
+      planId: `snsd_${hex(yearly.id)}`, name: 'Creator Pro yearly offer', amountMinor: 100000, interval: 'year', note: 'Sea N Shore Creator Pro with a coupon', planType: 'ON_DEMAND',
+    })
+    // The PERIODIC plan id on plan_prices is left alone.
+    expect(repository.markPlanCreated).not.toHaveBeenCalled()
+    expect(call(client.createSubscription)).toMatchObject({ planId: `snsd_${hex(yearly.id)}`, firstChargeAt: null, authorizationOnly: true })
+    expect(memory.checkouts.get(started.checkoutId)).toMatchObject({
+      chargeMode: 'merchant', couponAmountMinor: 80000, couponPayments: 3, couponFreeUntil: null, amountMinor: 100000, startsAt: null,
+    })
+    // The stored figure is the one the preview showed.
+    expect(preview.ok && preview.terms.discount?.amountMinor).toBe(memory.checkouts.get(started.checkoutId)?.couponAmountMinor)
+    expect(couponGate.redemptions).toEqual([expect.objectContaining({ code: 'TWENTY', checkoutId: started.checkoutId, baseAmountMinor: 100000 })])
+
+    // A double click reopens the same setup: one use, one Cashfree subscription.
+    const again = await service.startCheckout({ subject, actor, interval: 'year', couponCode: 'TWENTY' })
+    expect(again).toMatchObject({ checkoutId: started.checkoutId, chargeMode: 'merchant', couponAmountMinor: 80000 })
+    expect(client.createSubscription).toHaveBeenCalledTimes(1)
+    expect(couponGate.redemptions).toHaveLength(1)
+  })
+
+  it('keeps every other checkout on PERIODIC plans and Cashfree’s own charging, exactly as before', async () => {
+    const { service, client, couponGate, memory } = setup()
+    const plain = await startMonthly(service)
+    expect(call(client.createPlan)).toEqual({ planId: `snsp_${hex(monthly.id)}`, name: 'Creator Pro monthly', amountMinor: 10000, interval: 'month', note: 'Sea N Shore Creator Pro' })
+    expect(call(client.createSubscription)).not.toHaveProperty('authorizationOnly')
+    expect(memory.checkouts.get(plain.checkoutId)).toMatchObject({ chargeMode: 'auto', couponAmountMinor: null, couponPayments: null })
+    expect(plain).not.toHaveProperty('chargeMode')
+
+    const other = { kind: 'profile' as const, profileId: '77777777-7777-4777-8777-777777777777' }
+    couponGate.add({ code: 'WELCOME3', freeMonths: 3 })
+    const partA = await service.startCheckout({ subject: other, actor: { id: other.profileId, email: 'ravi@example.com' }, interval: 'month', couponCode: 'WELCOME3' })
+    expect(call(client.createSubscription, 1)).toMatchObject({ planId: `snsp_${hex(monthly.id)}`, firstChargeAt: new Date('2027-01-01T06:00:00.000Z') })
+    expect(call(client.createSubscription, 1)).not.toHaveProperty('authorizationOnly')
+    expect(memory.checkouts.get(partA.checkoutId)).toMatchObject({ chargeMode: 'auto', couponAmountMinor: null, couponFreeUntil: '2027-01-01T06:00:00.000Z' })
+  })
+
+  it('after approval gives the plan as an equivalent checkout would, then the job raises the first payment at the discounted price, once, with one notice', async () => {
+    const context = setup()
+    const { service, client, couponGate, memory, mailer } = context
+    chargesDueFromMemory(context)
+    distinctCharges(context)
+    couponGate.add(twenty)
+    const started = await service.startCheckout({ subject, actor, interval: 'month', couponCode: 'TWENTY' })
+    // Cashfree's next_schedule_date (3 Oct) means nothing on an ON_DEMAND mandate: the first charge is due now.
+    await service.handleWebhook(signed(statusWebhook(`snss_${hex(started.checkoutId)}`, 'ACTIVE')))
+    expect(memory.checkouts.get(started.checkoutId)).toMatchObject({ status: 'active', nextChargeAt: NOW.toISOString(), paidThroughAt: null })
+    // Access until the first charge + grace, like any new mandate approved without a scheduled first charge (4 days).
+    const [row] = memory.currentRows(subject)
+    expect(row?.periodEndsAt).toBe(new Date(NOW.getTime() + 4 * 86_400_000).toISOString())
+
+    const first = await service.runSweep()
+    expect(first).toMatchObject({ chargesRaised: 1, chargeNotices: 1, failures: 0 })
+    await service.runSweep()
+    expect(client.raiseCharge).toHaveBeenCalledTimes(1)
+    const raised = call(client.raiseCharge)
+    expect(raised).toMatchObject({ subscriptionId: `snss_${hex(started.checkoutId)}`, paymentId: `sc${hex(started.checkoutId)}1`, amountMinor: 8000, remarks: 'Creator Pro payment 1 (coupon)' })
+    expect(raised.scheduleAt.getTime()).toBeGreaterThanOrEqual(NOW.getTime() + 26 * 3600_000)
+    expect(context.repository.listChargesDue).toHaveBeenCalledWith(NOW, 48, 50, { merchantOnly: true })
+
+    // The advance notice, once, with the right numbers.
+    expect(mailer).toHaveBeenCalledTimes(1)
+    const notice = call(mailer)
+    expect(notice.to).toBe('meera@example.com')
+    expect(notice.subject).toBe('Creator Pro: ₹80 will be charged on 2 Oct 2026')
+    expect(notice.text).toContain('This is discounted payment 1 of 3. 2 of 3 discounted payments left after this one.')
+    expect(notice.idempotencyKey).toMatch(/^billing-charge-notice\/[0-9a-f-]+\/0$/)
+    expect(context.noticesSent.size).toBe(1)
+
+    // Cashfree reports the charge: the discounted amount pays the first month.
+    await service.handleWebhook(signed({
+      data: { subscription_id: `snss_${hex(started.checkoutId)}`, payment_id: raised.paymentId, cf_payment_id: `cf_${raised.paymentId}`, payment_type: 'CHARGE', payment_amount: 80, payment_currency: 'INR', payment_status: 'SUCCESS', payment_initiated_date: '2026-10-02T12:00:00+05:30' },
+      event_time: '2026-10-02T12:01:00+05:30',
+      type: 'SUBSCRIPTION_PAYMENT_SUCCESS',
+    }))
+    expect(memory.checkouts.get(started.checkoutId)).toMatchObject({ paidThroughAt: '2026-11-02T06:30:00.000Z', nextChargeAt: '2026-11-02T06:30:00.000Z' })
+    expect([...memory.payments.values()]).toEqual([expect.objectContaining({ amountMinor: 8000, status: 'success' })])
+  })
+
+  it('charges payments 1..N at the discounted price and the full price from N+1, and says which one is the last', async () => {
+    for (const [paidCycles, amount, text] of [
+      [0, 8000, 'This is discounted payment 1 of 3. 2 of 3 discounted payments left after this one.'],
+      [1, 8000, 'This is discounted payment 2 of 3. 1 of 3 discounted payments left after this one.'],
+      [2, 8000, 'This is your last discounted payment; from 2 Nov 2026 ₹100 a month.'],
+      [3, 10000, null],
+      [7, 10000, null],
+    ] as const) {
+      const context = setup()
+      chargesDueFromMemory(context)
+      const checkout = seedMerchant(context, { paidCycles })
+      await context.service.runSweep()
+      expect(call(context.client.raiseCharge)).toMatchObject({ paymentId: `sc${hex(checkout.id)}${paidCycles + 1}`, amountMinor: amount })
+      const notice = call(context.mailer)
+      expect(notice.subject).toContain(amount === 8000 ? '₹80 ' : '₹100 ')
+      if (text) expect(notice.text).toContain(text)
+      else expect(notice.text).not.toContain('discounted')
+    }
+  })
+
+  it('never raises a charge for an auto checkout in auto mode, even if one is listed, and global merchant mode is unchanged', async () => {
+    const auto = setup()
+    auto.memory.seedCheckout({ price: monthly, subject, status: 'active', nextChargeAt: '2026-10-02T06:00:00.000Z' })
+    const summary = await auto.service.runSweep()
+    expect(auto.client.raiseCharge).not.toHaveBeenCalled()
+    expect(summary.chargesRaised).toBe(0)
+    expect(auto.repository.listChargesDue).toHaveBeenCalledWith(NOW, 48, 50, { merchantOnly: true })
+    expect(auto.mailer).not.toHaveBeenCalled()
+
+    // CASHFREE_SUBSCRIPTION_CHARGE_MODE=merchant: every mandate, at its plan price, as before (and no coupon notice).
+    const global = setup({ chargeMode: 'merchant' })
+    const checkout = global.memory.seedCheckout({ price: monthly, subject, status: 'active', nextChargeAt: '2026-10-02T06:00:00.000Z' })
+    await global.service.runSweep()
+    expect(global.repository.listChargesDue).toHaveBeenCalledWith(NOW, 48, 50, { merchantOnly: false })
+    expect(call(global.client.raiseCharge)).toMatchObject({ paymentId: `sc${hex(checkout.id)}2`, amountMinor: 10000, remarks: 'Creator Pro renewal' })
+    expect(global.mailer).not.toHaveBeenCalled()
+  })
+
+  it('keeps an unsent notice for the next run when email is unavailable or fails, and never logs an address', async () => {
+    const noMail = setup({ mailer: null })
+    chargesDueFromMemory(noMail)
+    seedMerchant(noMail)
+    await expect(noMail.service.runSweep()).resolves.toMatchObject({ chargesRaised: 1, chargeNotices: 0 })
+    expect(noMail.log).toHaveBeenCalledWith('billing_charge_notice_mailer_unavailable', { pending: 1 })
+    expect(noMail.noticesSent.size).toBe(0)
+
+    const failing = setup()
+    chargesDueFromMemory(failing)
+    seedMerchant(failing)
+    failing.mailer.mockRejectedValueOnce(new Error('could not deliver to meera@example.com'))
+    await expect(failing.service.runSweep()).resolves.toMatchObject({ chargesRaised: 1, chargeNotices: 0, failures: 1 })
+    expect(failing.noticesSent.size).toBe(0)
+    // Retried on the next run, then sent once.
+    await expect(failing.service.runSweep()).resolves.toMatchObject({ chargesRaised: 0, chargeNotices: 1 })
+    await failing.service.runSweep()
+    expect(failing.mailer).toHaveBeenCalledTimes(2)
+    expect(JSON.stringify(failing.log.mock.calls)).not.toMatch(/@|Meera/)
+
+    // A do-not-email address is skipped (the mailer says so) and the notice counts as done.
+    const suppressed = setup()
+    chargesDueFromMemory(suppressed)
+    seedMerchant(suppressed)
+    suppressed.mailer.mockResolvedValue(false)
+    await expect(suppressed.service.runSweep()).resolves.toMatchObject({ chargeNotices: 1 })
+    expect(suppressed.log).toHaveBeenCalledWith('billing_charge_notice_sent', expect.objectContaining({ recipients: 1, skipped: 1 }))
+  })
+
+  it('after a free trial, the discounted payments start when the trial ends, with no gap in access', async () => {
+    const { service, client, couponGate, memory } = setup()
+    memory.seedAccess({ subject, planCode: 'creator_pro', status: 'trialing', billingProvider: 'trial', providerSubscriptionId: 'trial_t1', periodStartedAt: NOW.toISOString(), periodEndsAt: '2027-01-01T06:00:00.000Z', cancelAtPeriodEnd: false })
+    couponGate.add(twenty)
+    const preview = await service.previewCoupon({ subject, interval: 'year', code: 'TWENTY' })
+    expect(preview).toMatchObject({ ok: true, firstChargeAt: '2027-01-01T06:00:00.000Z' })
+    const started = await service.startCheckout({ subject, actor, interval: 'year', couponCode: 'TWENTY' })
+    expect(started).toMatchObject({ startsAt: '2027-01-01T06:00:00.000Z', chargeMode: 'merchant' })
+    // Nothing is scheduled at Cashfree; the job raises the first payment when the trial ends.
+    expect(call(client.createSubscription)).toMatchObject({ firstChargeAt: null, authorizationOnly: true })
+    await service.handleWebhook(signed(statusWebhook(`snss_${hex(started.checkoutId)}`, 'ACTIVE')))
+    expect(memory.checkouts.get(started.checkoutId)).toMatchObject({ nextChargeAt: '2027-01-01T06:00:00.000Z', paidThroughAt: '2027-01-01T06:00:00.000Z' })
+    const [row] = memory.currentRows(subject)
+    expect(row).toMatchObject({ billingProvider: 'cashfree', periodEndsAt: '2027-01-04T06:00:00.000Z' })
+  })
+
+  it('cancel, Start again and a plan change behave as today; a plan change ends the coupon and its charges', async () => {
+    const context = setup()
+    chargesDueFromMemory(context)
+    const { service, client, memory, couponGate } = context
+    const checkout = seedMerchant(context, { nextChargeAt: '2026-10-20T00:00:00.000Z' })
+    couponGate.add(twenty)
+    // Switch to yearly: no coupon while a paid plan renews; the new mandate is a full-price PERIODIC one.
+    await expect(service.startCheckout({ subject, actor, interval: 'year', couponCode: 'TWENTY' })).rejects.toMatchObject({ refusal: 'not_with_plan_change' })
+    const yearlyPlan = await service.startCheckout({ subject, actor, interval: 'year' })
+    expect(memory.checkouts.get(yearlyPlan.checkoutId)).toMatchObject({ chargeMode: 'auto', couponAmountMinor: null })
+    expect(call(client.createSubscription)).toMatchObject({ planId: `snsp_${hex(yearly.id)}` })
+    await service.refreshCheckout(yearlyPlan.checkoutId, { force: true })
+    expect(memory.checkouts.get(checkout.id)).toMatchObject({ status: 'replaced' })
+    await service.runSweep()
+    expect(client.raiseCharge).not.toHaveBeenCalled()
+
+    // Cancel auto-renew on a discounted plan: cancelled at Cashfree, access to the paid-through date, no more charges.
+    const other = setup()
+    chargesDueFromMemory(other)
+    const discounted = seedMerchant(other)
+    await other.service.cancelAutoRenew({ subject, actorProfileId: profileId })
+    expect(other.client.cancelSubscription).toHaveBeenCalledWith(discounted.providerSubscriptionId)
+    await other.service.runSweep()
+    expect(other.client.raiseCharge).not.toHaveBeenCalled()
+  })
+
+  it('does not use a discount that is no discount at the plan price (the ₹1 floor)', async () => {
+    const { service, couponGate, prices, client } = setup()
+    prices[0]!.amountMinor = 100
+    couponGate.add({ code: 'NINETYNINE', discountKind: 'percent', percentOff: 99, freeMonths: null, periods: 2 })
+    await expect(service.previewCoupon({ subject, interval: 'month', code: 'NINETYNINE' })).resolves.toEqual({ ok: false, refusal: 'not_available_yet' })
+    await expect(service.startCheckout({ subject, actor, interval: 'month', couponCode: 'NINETYNINE' })).rejects.toMatchObject({ refusal: 'not_available_yet' })
+    expect(client.createSubscription).not.toHaveBeenCalled()
   })
 })
