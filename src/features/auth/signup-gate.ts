@@ -99,7 +99,12 @@ export function createSignupGate(deps: {
 
   return {
     async check(input: { email: string; fullName: string; botToken: string | null; testRunHeader: string | null; ip: string | null }): Promise<SignupGateDecision> {
-      const testRun = isExampleEmail(input.email) && isTestRunRequest(input.testRunHeader, deps.testRunKey())
+      const testRunKey = deps.testRunKey()
+      const testRun = isExampleEmail(input.email) && isTestRunRequest(input.testRunHeader, testRunKey)
+      // A request that sent the test header but was not accepted (owner, 2 Dec): yes/no facts only, never the key or header.
+      if (!testRun && input.testRunHeader?.trim()) {
+        log('signup_test_header_refused', { key_set: testRunKey !== null, example_email: isExampleEmail(input.email) })
+      }
       const settings = await deps.loadSettings()
       if (!testRun) {
         if (isBlockedEmail(input.email, settings.blockedEmailDomains)) return { ok: false, error: BLOCKED_EMAIL_MESSAGE, reason: 'blocked_email' }
