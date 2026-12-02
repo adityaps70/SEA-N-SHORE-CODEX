@@ -212,6 +212,19 @@ export function PlanBillingPanel({ view, target, eyebrow, description, highlight
           </div>
         </div>
       ) : null}
+
+      {/* Owner (2 Dec): an admin-only test price, charged every day. Only ever in the view for a platform administrator. */}
+      {showChooser && view.adminTestPrice && !blockedMessage ? (
+        <div className="mt-5 rounded-2xl border border-amber-300 bg-amber-50/70 p-4" data-testid="admin-test-price">
+          <h3 className="text-base font-bold text-navy-950">Test price (admins only)</h3>
+          <p className="mt-1 text-sm leading-6 text-navy-800">
+            {view.adminTestPrice.label}. A real auto-pay mandate, charged every day. Only Sea N Shore administrators see this; members never do. Turn auto-renew off when the test is done.
+          </p>
+          <div className="mt-3">
+            <PlanCheckout {...common} prices={{ ...prices, day: view.adminTestPrice.amountMinor }} onlyInterval="day" allowCoupon />
+          </div>
+        </div>
+      ) : null}
     </section>
   )
 }

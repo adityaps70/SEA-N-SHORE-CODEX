@@ -22,6 +22,11 @@ const statementsOf = (sql) => sql.split('-- statement-breakpoint')
 // The only statements that may relax a rule or rewrite rows, word for word, each approved by the owner. The runner's
 // ALLOWED list holds the same statements.
 const APPROVED = [
+  // Owner, 2 Dec: admin-only daily test prices. Each interval check keeps every value it allowed before and adds 'day'
+  // only for an admin-only price / admin test checkout; a coupon may name 'day'.
+  "alter table public.plan_prices drop constraint if exists plan_prices_interval_check, add constraint plan_prices_interval_check check (billing_interval in ('month', 'half_year', 'year') or (billing_interval = 'day' and admin_only));",
+  "alter table public.subscription_checkouts drop constraint if exists subscription_checkouts_interval_check, add constraint subscription_checkouts_interval_check check (billing_interval in ('month', 'half_year', 'year') or (billing_interval = 'day' and admin_test));",
+  "alter table public.plan_coupons drop constraint if exists plan_coupons_intervals_check, add constraint plan_coupons_intervals_check check (cardinality(intervals) between 1 and 4 and intervals <@ array['month', 'half_year', 'year', 'day']::text[]);",
 ]
 
 assert.ok(['plan', 'migrate-once'].includes(guard))
@@ -93,8 +98,23 @@ assert.match(sql, /check \(charge_mode in \('auto', 'merchant'\)\)/)
 assert.match(norm(sql), /\(charge_mode = 'auto' and coupon_amount_minor is null and coupon_payments is null\)/)
 assert.match(norm(sql), /charge_mode = 'merchant' and coupon_amount_minor is not null and coupon_payments is not null and coupon_amount_minor >= 100 and coupon_amount_minor < amount_minor and coupon_payments between 1 and 36/)
 assert.match(sql, /add column if not exists notice_sent_at timestamptz;/)
-assert.doesNotMatch(statementsOf(sql).join('\n'), /\bupdate\b|\bdelete\b|\bdrop\b/i, '0115 rewrites and drops nothing')
+// Nothing is rewritten or dropped, apart from the three owner-approved interval checks replaced word for word.
+assert.doesNotMatch(statementsOf(sql).filter((statement) => !APPROVED.includes(norm(statement))).join('\n'), /\bupdate\b|\bdelete\b|\bdrop\b/i, '0115 rewrites and drops nothing else')
+assert.equal(statementsOf(sql).filter((statement) => APPROVED.includes(norm(statement))).length, 3, 'exactly the three approved interval checks are replaced')
 assert.doesNotMatch(sql, /[^\x00-\x7f]/, '0115 is plain ASCII for the Data API')
+
+// Owner (2 Dec): admin-only test prices. Every existing price and checkout stays a member one (defaults false); each
+// replaced interval check still allows month, half_year and year for everyone, and 'day' only for admin-only rows.
+assert.match(sql, /add column if not exists admin_only boolean not null default false;/)
+assert.match(sql, /add column if not exists admin_test boolean not null default false;/)
+assert.match(sql, /check \(not admin_only or amount_minor >= 1000\)/, 'an admin-only test price is at least Rs 10')
+for (const statement of APPROVED) {
+  assert.match(statement, /(in \(|array\[)'month', 'half_year', 'year'/, 'every value allowed before stays allowed')
+}
+assert.match(APPROVED[0], /or \(billing_interval = 'day' and admin_only\)\);$/)
+assert.match(APPROVED[1], /or \(billing_interval = 'day' and admin_test\)\);$/)
+assert.match(APPROVED[2], /between 1 and 4 and intervals <@ array\['month', 'half_year', 'year', 'day'\]::text\[\]\);$/)
+assert.match(script, /\[\[ "\$ADMIN_COLUMNS" == "2" \]\]/, 'the two admin test columns are checked after apply')
 
 assert.match(script, /bash scripts\/aws\/branch-head\.sh refs\/heads\/feat\/aws-native-phase-0-1/)
 

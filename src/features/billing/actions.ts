@@ -3,6 +3,7 @@
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { getAccessContext } from '@/features/access/server'
+import { canUsePlatformAdminAuthority } from '@/features/admin/mfa-gate'
 import { requireAwsUser } from '@/features/auth/aws-queries'
 import { PHONE_INVALID_MESSAGE, PHONE_REJECTED_MESSAGE } from '@/features/payments/checkout-types'
 import { formatMoney } from '@/features/payments/currency'
@@ -24,7 +25,7 @@ import {
   type PlanCheckoutTarget,
   type StartPlanCheckoutResult,
 } from './checkout-messages'
-import { BILLING_INTERVALS, PLAN_LABELS, TRIAL_MONTHS, type BillingInterval, type BillingSubject } from './plans'
+import { ALL_BILLING_INTERVALS, PLAN_LABELS, TEST_BILLING_INTERVAL, TRIAL_MONTHS, type BillingInterval, type BillingSubject } from './plans'
 import { trialService } from './trial-service'
 import { TrialNotAvailableError } from './trials'
 import { billingRepository } from './repository'
@@ -50,7 +51,7 @@ const targetSchema = z.union([
 
 const startSchema = z.object({
   target: targetSchema,
-  interval: z.enum(BILLING_INTERVALS),
+  interval: z.enum(ALL_BILLING_INTERVALS),
   phone: z.string().trim().max(30).optional(),
   email: z.string().trim().max(120).optional(),
   couponCode: z.string().trim().max(40).optional(),
@@ -103,6 +104,15 @@ function firstChargeOf(checkout: { amountMinor: number; startsAt: string | null;
   return on ? { amountLabel: formatMoney(checkout.amountMinor, 'INR'), on } : null
 }
 
+/**
+ * Owner (2 Dec): an admin-only test price (the daily interval) is for signed-in platform administrators only (with the
+ * admin MFA rule, Round 15), checked here on the server for every checkout and preview, whatever the browser sent.
+ * Members get the normal prices only.
+ */
+async function mayUseAdminTestPrice(userId: string, interval: BillingInterval) {
+  return interval === TEST_BILLING_INTERVAL ? canUsePlatformAdminAuthority(userId) : false
+}
+
 function refresh(subject: BillingSubject) {
   for (const path of billingPaths(subject)) revalidatePath(path)
 }
@@ -136,6 +146,7 @@ export async function startPlanCheckoutAction(input: {
       typedEmail: parsed.data.email || null,
       label,
       couponCode: parsed.data.couponCode || null,
+      allowAdminOnlyPrices: await mayUseAdminTestPrice(user.id, parsed.data.interval),
     })
     refresh(subject)
     return {
@@ -182,12 +193,15 @@ export async function startPlanCheckoutAction(input: {
  * so the price shown is the price charged. Changes nothing.
  */
 export async function previewPlanCouponAction(input: { target: PlanCheckoutTarget; interval: BillingInterval; code: string }): Promise<PreviewPlanCouponResult> {
-  const parsed = z.object({ target: targetSchema, interval: z.enum(BILLING_INTERVALS), code: z.string().trim().min(1).max(40) }).safeParse(input)
+  const parsed = z.object({ target: targetSchema, interval: z.enum(ALL_BILLING_INTERVALS), code: z.string().trim().min(1).max(40) }).safeParse(input)
   if (!parsed.success) return { ok: false, error: 'Enter a code, then select Apply.' }
   const planLabel = PLAN_LABELS[parsed.data.target.kind === 'personal' ? 'creator_pro' : 'organization_pro']
   try {
-    const { subject } = await authorize(parsed.data.target, 'buy')
-    const result = await subscriptionService.previewCoupon({ subject, interval: parsed.data.interval, code: parsed.data.code })
+    const { user, subject } = await authorize(parsed.data.target, 'buy')
+    const result = await subscriptionService.previewCoupon({
+      subject, interval: parsed.data.interval, code: parsed.data.code,
+      ...(parsed.data.interval === TEST_BILLING_INTERVAL ? { allowAdminOnlyPrices: await mayUseAdminTestPrice(user.id, parsed.data.interval) } : {}),
+    })
     if (!result.ok) return { ok: false, error: couponRefusalMessage(result.refusal, { planLabel, interval: parsed.data.interval }) }
     const on = formatBillingDate(result.firstChargeAt)
     const discount = result.terms.discount

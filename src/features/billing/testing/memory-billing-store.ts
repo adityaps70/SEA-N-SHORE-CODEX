@@ -98,6 +98,7 @@ export function createMemoryBillingStore(clock: () => Date = () => new Date()) {
         chargeMode: input.chargeMode === 'merchant' ? 'merchant' : 'auto',
         couponAmountMinor: input.chargeMode === 'merchant' ? input.couponAmountMinor ?? null : null,
         couponPayments: input.chargeMode === 'merchant' ? input.couponPayments ?? null : null,
+        adminTest: input.price.adminOnly === true,
         nextChargeAt: null,
         paidThroughAt: null,
         replacesCheckoutId: input.replacesCheckoutId,

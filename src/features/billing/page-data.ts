@@ -1,7 +1,8 @@
 import { z } from 'zod'
+import { canUsePlatformAdminAuthority } from '@/features/admin/mfa-gate'
 import { buildPlanBillingView, formatBillingDate } from './billing-view'
 import { checkoutStateCopy, type CheckPlanCheckoutResult } from './checkout-messages'
-import { PLAN_LABELS, planForSubject, type BillingSubject } from './plans'
+import { PLAN_LABELS, planForSubject, TEST_BILLING_INTERVAL, type BillingSubject } from './plans'
 import { subscriptionRepository, type SubscriptionRepository } from './subscription-repository'
 import { subscriptionService, type SubscriptionService } from './subscription-service'
 import type { CheckoutRecord } from './subscription-types'
@@ -17,16 +18,27 @@ export async function loadPlanBillingView(subject: BillingSubject, deps: {
   repository?: SubscriptionRepository
   service?: Pick<SubscriptionService, 'isConfigured'>
   now?: Date
+  /**
+   * Owner (2 Dec): the signed-in viewer. When they are a platform administrator, the plan's admin-only test price (if
+   * one is on) is offered on this page as well; for anyone else it is never read. The checkout checks again.
+   */
+  viewerId?: string
+  isPlatformAdmin?: (userId: string) => Promise<boolean>
 } = {}) {
   const repository = deps.repository ?? subscriptionRepository
   const service = deps.service ?? subscriptionService
   const now = deps.now ?? new Date()
-  const [billing, prices, configuration] = await Promise.all([
+  const plan = planForSubject(subject)
+  const includeAdminTestPrice = deps.viewerId ? await (deps.isPlatformAdmin ?? canUsePlatformAdminAuthority)(deps.viewerId).catch(() => false) : false
+  const [billing, prices, configuration, adminTestPrice] = await Promise.all([
     repository.getSubjectBilling(subject, now),
     repository.listActivePrices(),
     service.isConfigured().catch(() => ({ configured: false as const, environment: null })),
+    includeAdminTestPrice
+      ? repository.getActivePrice(plan, TEST_BILLING_INTERVAL, { includeAdminOnly: true }).catch(() => null)
+      : Promise.resolve(null),
   ])
-  return buildPlanBillingView({ plan: planForSubject(subject), billing, prices, configured: configuration.configured, now })
+  return buildPlanBillingView({ plan, billing, prices, configured: configuration.configured, now, adminTestPrice: adminTestPrice?.adminOnly ? adminTestPrice : null })
 }
 
 /**

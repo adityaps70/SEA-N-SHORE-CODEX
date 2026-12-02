@@ -262,11 +262,15 @@ export function createSubscriptionService(deps: {
     label?: string | null
     /** Plan coupons (owner 30 Nov): one code per subscription. */
     couponCode?: string | null
+    /**
+     * Owner (2 Dec): the actor is a signed-in platform administrator (checked by the server action), so an admin-only
+     * test price may be used. Anyone else never gets one, whatever the browser sends.
+     */
+    allowAdminOnlyPrices?: boolean
   }): Promise<StartedSubscriptionCheckout> {
     const { config, client } = await requireClient()
     const plan = planForSubject(input.subject)
-    const price = await repository.getActivePrice(plan, input.interval)
-    if (!price) throw new PlanPriceUnavailableError()
+    const price = await adminAwarePrice(plan, input.interval, Boolean(input.allowAdminOnlyPrices))
 
     const { customer, invalidPhone } = await loadCustomer(input.actor, input.typedPhone)
     const typedEmail = input.typedEmail?.trim() || null
@@ -439,6 +443,17 @@ export function createSubscriptionService(deps: {
   }
 
   /**
+   * The price a checkout uses. Owner (2 Dec): an admin-only test price (and so the daily interval) only for a platform
+   * administrator; for anyone else it does not exist (refused here as well as left out by the query).
+   */
+  async function adminAwarePrice(plan: PaidPlanCode, interval: BillingInterval, allowAdminOnly: boolean) {
+    const price = await repository.getActivePrice(plan, interval, { includeAdminOnly: allowAdminOnly })
+    if (!price || (price.adminOnly && !allowAdminOnly)) throw new PlanPriceUnavailableError()
+    if (price.interval === 'day' && !price.adminOnly) throw new PlanPriceUnavailableError()
+    return price
+  }
+
+  /**
    * When a new mandate's first payment is due: at once, or the end of a free trial or of the current period. Shared by
    * the checkout and the coupon preview, so the date shown is the date charged.
    */
@@ -480,13 +495,12 @@ export function createSubscriptionService(deps: {
    * Plan coupons (owner 30 Nov): what a code gives before checkout, computed exactly as the checkout will (same start,
    * same free time, same plan price), so the price shown is the price charged. Changes nothing.
    */
-  async function previewCoupon(input: { subject: BillingSubject; interval: BillingInterval; code: string }): Promise<
+  async function previewCoupon(input: { subject: BillingSubject; interval: BillingInterval; code: string; allowAdminOnlyPrices?: boolean }): Promise<
     /** firstChargeAt: the first payment's date; null for a Part B discount charged straight after approval. */
     { ok: true; terms: CouponTerms; firstChargeAt: string | null } | { ok: false; refusal: CouponRefusal }
   > {
     const plan = planForSubject(input.subject)
-    const price = await repository.getActivePrice(plan, input.interval)
-    if (!price) throw new PlanPriceUnavailableError()
+    const price = await adminAwarePrice(plan, input.interval, Boolean(input.allowAdminOnlyPrices))
     const at = now()
     const code = normalisePlanCouponCode(input.code)
     const coupon = code ? await coupons.findByCode(code) : null

@@ -82,6 +82,11 @@ if kind == 'concurrent':
 # The only statements allowed to relax a rule or rewrite rows, word for word. Each needs the owner's approval and
 # the same entry in the contract test's APPROVED list.
 ALLOWED = {norm(s) for s in [
+    # Owner, 2 Dec (admin-only daily test prices for the supervised live test of Plan coupons Part B): each interval
+    # check keeps every value it allowed before and adds 'day' only for an admin-only price / admin test checkout.
+    "alter table public.plan_prices drop constraint if exists plan_prices_interval_check, add constraint plan_prices_interval_check check (billing_interval in ('month', 'half_year', 'year') or (billing_interval = 'day' and admin_only));",
+    "alter table public.subscription_checkouts drop constraint if exists subscription_checkouts_interval_check, add constraint subscription_checkouts_interval_check check (billing_interval in ('month', 'half_year', 'year') or (billing_interval = 'day' and admin_test));",
+    "alter table public.plan_coupons drop constraint if exists plan_coupons_intervals_check, add constraint plan_coupons_intervals_check check (cardinality(intervals) between 1 and 4 and intervals <@ array['month', 'half_year', 'year', 'day']::text[]);",
 ]}
 for index, statement in enumerate(parts):
     code = '\n'.join(line for line in statement.splitlines() if not line.lstrip().startswith('--')).strip()
@@ -304,6 +309,8 @@ PAYMENT_COLUMN="$(read_count "SELECT count(*)::bigint FROM information_schema.co
 CHECKS="$(read_count "SELECT count(*)::bigint FROM pg_constraint WHERE conrelid = 'public.subscription_checkouts'::regclass AND conname IN ('subscription_checkouts_charge_mode_check', 'subscription_checkouts_coupon_discount_check')")"
 [[ "$CHECKS" == "2" ]] || { echo "Expected 2 checkout checks after apply, found $CHECKS." >&2; exit 1; }
 [[ "$(index_state subscription_checkouts_merchant_due_idx)" == "valid" ]] || { echo "The merchant charges index is not valid after apply." >&2; exit 1; }
+ADMIN_COLUMNS="$(read_count "SELECT count(*)::bigint FROM information_schema.columns WHERE table_schema = 'public' AND ((table_name = 'plan_prices' AND column_name = 'admin_only') OR (table_name = 'subscription_checkouts' AND column_name = 'admin_test'))")"
+[[ "$ADMIN_COLUMNS" == "2" ]] || { echo "Expected the admin_only and admin_test columns after apply, found $ADMIN_COLUMNS." >&2; exit 1; }
 echo "PLAN_COUPON_DISCOUNTS_MIGRATION_SCHEMA checkout_columns=$CHECKOUT_COLUMNS payment_column=$PAYMENT_COLUMN checks=$CHECKS index=valid"
 
 echo "PLAN_COUPON_DISCOUNTS_MIGRATION_APPLY_VERIFIED=true"

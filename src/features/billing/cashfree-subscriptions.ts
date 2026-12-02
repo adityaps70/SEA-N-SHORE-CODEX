@@ -75,10 +75,13 @@ export function cashfreeTime(date: Date) {
 }
 
 /** Cashfree PERIODIC plans: `plan_intervals` of `plan_interval_type` (six months = 6 × MONTH). */
-const CASHFREE_INTERVALS: Record<BillingInterval, { intervals: number; type: 'MONTH' | 'YEAR' }> = {
+const CASHFREE_INTERVALS: Record<BillingInterval, { intervals: number; type: 'DAY' | 'MONTH' | 'YEAR' }> = {
   month: { intervals: 1, type: 'MONTH' },
   half_year: { intervals: 6, type: 'MONTH' },
   year: { intervals: 1, type: 'YEAR' },
+  // Owner (2 Dec): admin-only daily test prices. Sandbox check: Cashfree's PERIODIC plans accept plan_interval_type
+  // DAY (a test price used WITH a 1–99% coupon is ON_DEMAND instead and never reaches this mapping).
+  day: { intervals: 1, type: 'DAY' },
 }
 
 /**

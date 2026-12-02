@@ -19,7 +19,9 @@ vi.mock('@/lib/db/client', () => ({
 
 const { createSqlCouponGate, createPlanCouponRepository } = await import('./plan-coupon-repository')
 const { createSqlBillingStore, insertCheckout, mapPlanPrice } = await import('./subscription-store')
-const { createSubscriptionRepository } = await import('./subscription-repository')
+const { createAdminTestPrice, createSubscriptionRepository, deactivateAdminTestPrice, PlanPriceError, replacePlanPrice } = await import('./subscription-repository')
+const { createCachedActivePrices } = await import('./plan-price-cache')
+const { loadPublicPlanPrices } = await import('./public-prices')
 const { planCouponInputSchema } = await import('./plan-coupons')
 
 type Tx = { query: <T extends QueryResultRow = QueryResultRow>(text: string, values?: readonly unknown[]) => Promise<{ rows: T[] }> }
@@ -171,5 +173,77 @@ describe('plan coupon discounts in the database (migration 0115)', () => {
     }))
     const [use] = await coupons.listUses()
     expect(use).toMatchObject({ code: 'TWENTY', discount: { percentOff: 20, amountMinor: 8000, payments: 3, paid: 2, left: 1 } })
+  })
+})
+
+describe('admin-only daily test prices (owner 2 Dec, migration 0115)', () => {
+  it('creates a ₹10 daily test price that only an administrator’s lookup returns, never the public lists or cache', async () => {
+    const before = await repository().listActivePrices()
+    const price = await inTx((tx) => createAdminTestPrice(tx as never, { plan: 'creator_pro', amountMinor: 1000, adminId: owner }))
+    expect(price).toMatchObject({ planCode: 'creator_pro', interval: 'day', amountMinor: 1000, adminOnly: true, active: true })
+
+    // Members and the public pages: never there.
+    const active = await repository().listActivePrices()
+    expect(active).toEqual(before)
+    expect(active.some((row) => row.adminOnly || row.interval === 'day')).toBe(false)
+    await expect(repository().getActivePrice('creator_pro', 'day')).resolves.toBeNull()
+    const cached = createCachedActivePrices(((fn: () => unknown) => fn) as never, () => repository().listActivePrices())
+    expect((await cached()).some((row) => row.adminOnly)).toBe(false)
+    const publicPrices = await loadPublicPlanPrices({ listActivePrices: () => repository().listActivePrices() })
+    expect(publicPrices.prices.some((row) => row.adminOnly || row.interval === 'day')).toBe(false)
+
+    // An administrator's checkout (the server sets includeAdminOnly) and Admin › Billing.
+    await expect(repository().getActivePrice('creator_pro', 'day', { includeAdminOnly: true })).resolves.toMatchObject({ id: price.id, adminOnly: true })
+    // A member price for the same interval would always win over a test one, but a test price never takes a public interval.
+    await expect(repository().getActivePrice('creator_pro', 'month', { includeAdminOnly: true })).resolves.toMatchObject({ adminOnly: false })
+    await expect(repository().listAdminTestPrices({ activeOnly: true })).resolves.toEqual([expect.objectContaining({ id: price.id })])
+
+    // A new test price replaces it; switching off leaves nothing on offer.
+    const next = await inTx((tx) => createAdminTestPrice(tx as never, { plan: 'creator_pro', amountMinor: 2000, adminId: owner }))
+    await expect(repository().listAdminTestPrices({ activeOnly: true })).resolves.toEqual([expect.objectContaining({ id: next.id, amountMinor: 2000 })])
+    await expect(inTx((tx) => deactivateAdminTestPrice(tx as never, { priceId: next.id, adminId: owner }))).resolves.toMatchObject({ active: false })
+    await expect(inTx((tx) => deactivateAdminTestPrice(tx as never, { priceId: next.id, adminId: owner }))).resolves.toBeNull()
+    await expect(repository().getActivePrice('creator_pro', 'day', { includeAdminOnly: true })).resolves.toBeNull()
+  })
+
+  it('refuses the daily interval for member prices and checkouts, and a test price under ₹10, in the app and the database', async () => {
+    await expect(inTx((tx) => createAdminTestPrice(tx as never, { plan: 'creator_pro', amountMinor: 999, adminId: owner }))).rejects.toBeInstanceOf(PlanPriceError)
+    await expect(inTx((tx) => replacePlanPrice(tx as never, { plan: 'creator_pro', interval: 'day', amountMinor: 1000, adminId: owner }))).rejects.toBeInstanceOf(PlanPriceError)
+    await expect(db.query(
+      `insert into public.plan_prices (plan_code, billing_interval, amount_minor, currency, active, provider) values ('creator_pro', 'day', 1000, 'INR', false, 'cashfree')`,
+    )).rejects.toThrow(/plan_prices_interval_check/)
+    await expect(db.query(
+      `insert into public.plan_prices (plan_code, billing_interval, amount_minor, currency, active, provider, admin_only) values ('creator_pro', 'day', 999, 'INR', false, 'cashfree', true)`,
+    )).rejects.toThrow(/plan_prices_admin_only_amount_check/)
+    await expect(db.query(
+      `insert into public.plan_prices (plan_code, billing_interval, amount_minor, currency, active, provider) values ('creator_pro', 'week', 1000, 'INR', false, 'cashfree')`,
+    )).rejects.toThrow(/plan_prices_interval_check/)
+    // Member prices keep month, half_year and year exactly as before, from ₹1.
+    const [{ count }] = await db.query(`select count(*)::int as count from public.plan_prices where not admin_only and billing_interval in ('month', 'half_year', 'year')`) as Array<{ count: number }>
+    expect(count).toBeGreaterThan(0)
+
+    // A checkout may be daily only when it was made with a test price.
+    const plain = await checkoutFor(member, null)
+    await expect(db.query(`update public.subscription_checkouts set billing_interval = 'day' where id = $1::uuid`, [plain])).rejects.toThrow(/subscription_checkouts_interval_check/)
+    const testPrice = await inTx((tx) => createAdminTestPrice(tx as never, { plan: 'creator_pro', amountMinor: 1000, adminId: owner }))
+    const id = crypto.randomUUID()
+    const created = await inTx((tx) => insertCheckout(tx as never, {
+      id, subject: { kind: 'profile', profileId: owner }, createdBy: owner, price: testPrice, environment: 'sandbox',
+      providerSubscriptionId: `snss_${id.replace(/-/g, '')}`, startsAt: null, replacesCheckoutId: null,
+      chargeMode: 'merchant', couponAmountMinor: 500, couponPayments: 2,
+    }))
+    expect(created).toMatchObject({ interval: 'day', adminTest: true, chargeMode: 'merchant', couponAmountMinor: 500, amountMinor: 1000 })
+    await inTx((tx) => deactivateAdminTestPrice(tx as never, { priceId: testPrice.id, adminId: owner }))
+
+    // A coupon may name the daily interval (only test prices have it).
+    const coupons = createPlanCouponRepository((text, values) => db.query(text, values))
+    const coupon = await coupons.create(planCouponInputSchema.parse({
+      code: 'half2', note: 'Live test', planCodes: ['creator_pro'], intervals: ['day'], discountKind: 'percent', percentOff: 50, freeMonths: null,
+      periods: 2, newSubscribersOnly: false, usageLimit: 1, perSubjectLimit: 1, validFrom: null, validUntil: null,
+    }), owner)
+    expect(coupon).toMatchObject({ code: 'HALF2', intervals: ['day'] })
+    await expect(db.query(
+      `insert into public.plan_coupons (code, plan_codes, intervals, discount_kind, percent_off, periods) values ('WEEKLY', '{creator_pro}', '{week}', 'percent', 50, 2)`,
+    )).rejects.toThrow(/plan_coupons_intervals_check/)
   })
 })

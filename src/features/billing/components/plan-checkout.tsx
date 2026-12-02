@@ -267,7 +267,7 @@ export function PlanCheckout(props: PlanCheckoutProps) {
     void begin({ ...(needs.phone ? { phone: phone.trim() } : {}), ...(needs.email ? { email: email.trim() } : {}) })
   }
 
-  const amount = props.prices[interval]
+  const amount = props.prices[interval] ?? null
   const priceText = amount !== null ? `${formatMoney(amount, 'INR')} ${INTERVAL_LABELS[interval].per}` : null
 
   if (phase === 'done' && status) {
@@ -536,7 +536,7 @@ export function PlanCheckout(props: PlanCheckoutProps) {
 
 /** "Save ₹1,994 every 6 months" for a longer interval, compared with paying monthly; null when it saves nothing. */
 export function savingLabel(prices: PlanPriceSummary, interval: BillingInterval) {
-  const amount = prices[interval]
+  const amount = prices[interval] ?? null
   if (prices.month === null || amount === null) return null
   const saving = intervalSaving(prices.month, amount, interval)
   return saving ? `Save ${formatMoney(saving.savingMinor, 'INR')} every ${INTERVAL_LABELS[interval].noun}` : null

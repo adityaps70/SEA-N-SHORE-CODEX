@@ -68,6 +68,7 @@ export function mapPlanPrice(row: Row): PlanPrice {
     providerEnvironment: environment === 'sandbox' || environment === 'production' ? environment : null,
     createdBy: str(row.created_by),
     createdAt: iso(row.created_at) ?? '',
+    adminOnly: row.admin_only === true,
   }
 }
 
@@ -99,6 +100,7 @@ export function mapCheckout(row: Row): CheckoutRecord {
     chargeMode: row.charge_mode === 'merchant' ? 'merchant' : 'auto',
     couponAmountMinor: row.coupon_amount_minor === null || row.coupon_amount_minor === undefined ? null : num(row.coupon_amount_minor),
     couponPayments: row.coupon_payments === null || row.coupon_payments === undefined ? null : num(row.coupon_payments),
+    adminTest: row.admin_test === true,
     nextChargeAt: iso(row.next_charge_at),
     paidThroughAt: iso(row.paid_through_at),
     replacesCheckoutId: str(row.replaces_checkout_id),
@@ -241,11 +243,11 @@ export async function insertCheckout(tx: DatabaseQueryClient, input: CheckoutIns
     `insert into public.subscription_checkouts (
        id, ${column}, created_by, plan_code, plan_price_id, billing_interval, amount_minor, currency,
        provider, provider_environment, provider_subscription_id, status, starts_at, replaces_checkout_id, coupon_free_until,
-       charge_mode, coupon_amount_minor, coupon_payments
+       charge_mode, coupon_amount_minor, coupon_payments, admin_test
      )
      values ($1::uuid, $2::uuid, $3::uuid, $4::text, $5::uuid, $6::text, $7::bigint, 'INR',
        'cashfree', $8::text, $9::text, 'created', $10::timestamptz, $11::uuid, $12::timestamptz,
-       $13::text, $14::bigint, $15::int)
+       $13::text, $14::bigint, $15::int, $16::boolean)
      returning *`,
     [
       input.id, id, input.createdBy, input.price.planCode, input.price.id, input.price.interval, input.price.amountMinor,
@@ -255,6 +257,8 @@ export async function insertCheckout(tx: DatabaseQueryClient, input: CheckoutIns
       input.chargeMode === 'merchant' ? 'merchant' : 'auto',
       input.chargeMode === 'merchant' ? input.couponAmountMinor ?? null : null,
       input.chargeMode === 'merchant' ? input.couponPayments ?? null : null,
+      // Owner (2 Dec): a checkout with an admin-only test price is marked (only it may be charged every day).
+      input.price.adminOnly === true,
     ],
   )
   const checkout = mapCheckout(result.rows[0]!)
@@ -278,6 +282,7 @@ export async function insertCheckout(tx: DatabaseQueryClient, input: CheckoutIns
       ...(checkout.chargeMode === 'merchant'
         ? { chargeMode: 'merchant', couponAmountMinor: checkout.couponAmountMinor, couponPayments: checkout.couponPayments }
         : {}),
+      ...(checkout.adminTest ? { adminTest: true } : {}),
     },
   })
   return checkout

@@ -28,7 +28,8 @@ export async function loadPublicPlanPrices({
 
   try {
     const rows = await Promise.race([read, timeout])
-    const prices = rows.filter((price) => price.active !== false && price.currency === 'INR' && Number.isInteger(price.amountMinor) && price.amountMinor > 0)
+    // Owner (2 Dec): an admin-only test price is never public (listActivePrices already leaves it out).
+    const prices = rows.filter((price) => price.active !== false && !price.adminOnly && price.currency === 'INR' && Number.isInteger(price.amountMinor) && price.amountMinor > 0)
     return { prices, available: prices.length > 0 }
   } catch (error) {
     console.error('pricing_prices_unavailable', { message: error instanceof Error ? error.message : null })

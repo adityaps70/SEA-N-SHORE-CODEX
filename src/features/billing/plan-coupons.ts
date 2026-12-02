@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { formatMoney } from '@/features/payments/currency'
-import { BILLING_INTERVALS, INTERVAL_LABELS, PAID_PLAN_CODES, PLAN_LABELS, addInterval, type BillingInterval, type PaidPlanCode } from './plans'
+import { ALL_BILLING_INTERVALS, INTERVAL_LABELS, PAID_PLAN_CODES, PLAN_LABELS, addInterval, type BillingInterval, type PaidPlanCode } from './plans'
 
 /**
  * Plan coupons (owner, 30 Nov). Created in Admin › Billing › Coupons; a member enters one before the auto-pay
@@ -106,7 +106,7 @@ export function discountedPaymentsLeft(checkout: ChargePricing, paidCycles: numb
 }
 
 /** "a month", "every 6 months", "a year": how often the plan price is paid, for the price lines. */
-export const INTERVAL_EVERY: Record<BillingInterval, string> = { month: 'a month', half_year: 'every 6 months', year: 'a year' }
+export const INTERVAL_EVERY: Record<BillingInterval, string> = { month: 'a month', half_year: 'every 6 months', year: 'a year', day: 'a day' }
 
 /** "2 of 3 discounted payments left" while a Part B discount runs; null once it is over (or without one). */
 export function discountProgressLine(checkout: ChargePricing, paidCycles: number) {
@@ -119,6 +119,8 @@ export function discountProgressLine(checkout: ChargePricing, paidCycles: number
 /** How long a coupon's free time lasts for a plan billed every `interval`, as calendar months. */
 export function couponFreeMonths(coupon: Pick<PlanCoupon, 'discountKind' | 'freeMonths' | 'percentOff' | 'periods'>, interval: BillingInterval) {
   if (coupon.discountKind === 'free_months') return coupon.freeMonths ?? 0
+  // The admin-only daily test interval: 100% off is counted in days (couponTerms), not months.
+  if (interval === 'day') return 0
   if (coupon.percentOff === 100) return coupon.periods * (interval === 'month' ? 1 : interval === 'half_year' ? 6 : 12)
   return 0
 }
@@ -154,10 +156,14 @@ export type CouponTerms = {
  */
 export function couponTerms(coupon: PlanCoupon, input: { interval: BillingInterval; base: Date; amountMinor: number }): CouponTerms {
   const months = couponFreeMonths(coupon, input.interval)
+  // 100% off N payments of the admin-only daily test price: N free days.
+  const freeUntil = input.interval === 'day' && coupon.discountKind === 'percent' && coupon.percentOff === 100
+    ? addInterval(input.base, 'day', coupon.periods)
+    : addInterval(input.base, 'month', months)
   return {
     code: coupon.code,
     label: couponLabel(coupon, input.interval),
-    freeUntil: addInterval(input.base, 'month', months),
+    freeUntil,
     amountMinor: input.amountMinor,
     ...(couponIsDiscount(coupon)
       ? { discount: { percentOff: coupon.percentOff!, amountMinor: discountedAmountMinor(input.amountMinor, coupon.percentOff!), payments: coupon.periods } }
@@ -209,7 +215,7 @@ export const planCouponInputSchema = z.object({
     .pipe(z.string().regex(PLAN_COUPON_CODE_PATTERN, 'Use 3–32 letters, numbers, hyphens or underscores for the code, for example WELCOME3.')),
   note: z.string().trim().max(200, 'Keep the note under 200 characters.').transform((value) => value || null).nullable(),
   planCodes: z.array(z.enum(PAID_PLAN_CODES)).min(1, 'Choose at least one plan.').transform((values) => [...new Set(values)]),
-  intervals: z.array(z.enum(BILLING_INTERVALS)).min(1, 'Choose at least one payment interval.').transform((values) => [...new Set(values)]),
+  intervals: z.array(z.enum(ALL_BILLING_INTERVALS)).min(1, 'Choose at least one payment interval.').transform((values) => [...new Set(values)]),
   discountKind: z.enum(['percent', 'free_months'], 'Choose a percentage off or free extra months.'),
   percentOff: z.number().int('Enter a whole percentage.').min(1, 'The percentage is at least 1.').max(100, 'The percentage is at most 100.').nullable(),
   freeMonths: z.number().int('Enter a whole number of months.').min(1, 'Give at least 1 free month.').max(MAX_FREE_MONTHS, `Give at most ${MAX_FREE_MONTHS} free months.`).nullable(),

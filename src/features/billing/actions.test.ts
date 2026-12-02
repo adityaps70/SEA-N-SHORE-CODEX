@@ -10,10 +10,12 @@ const mocks = vi.hoisted(() => ({
   previewCoupon: vi.fn(),
   getCheckout: vi.fn(),
   revalidatePath: vi.fn(),
+  isPlatformAdmin: vi.fn(async () => false),
 }))
 
 vi.mock('next/cache', () => ({ revalidatePath: mocks.revalidatePath }))
 vi.mock('@/features/auth/aws-queries', () => ({ requireAwsUser: async () => mocks.user }))
+vi.mock('@/features/admin/mfa-gate', () => ({ canUsePlatformAdminAuthority: mocks.isPlatformAdmin }))
 vi.mock('@/features/access/server', () => ({ getAccessContext: async () => mocks.access }))
 vi.mock('./repository', () => ({ billingRepository: { getOrganizationBillingOverview: async () => ({ company: { name: 'Sea Academy' } }) } }))
 vi.mock('./subscription-repository', () => ({ subscriptionRepository: { getCheckout: mocks.getCheckout } }))
@@ -32,7 +34,7 @@ vi.mock('./subscription-service', async (importOriginal) => {
 })
 
 import { cancelAutoRenewAction, checkPlanCheckoutAction, previewPlanCouponAction, reopenPlanCheckoutAction, restartPlanCheckoutAction, startPlanCheckoutAction } from './actions'
-import { AlreadySubscribedError, BillingGatewayError, BillingNotConfiguredError, ContactDetailsRequiredError, CouponRefusedError, NothingToCancelError } from './subscription-service'
+import { AlreadySubscribedError, BillingGatewayError, BillingNotConfiguredError, ContactDetailsRequiredError, CouponRefusedError, NothingToCancelError, PlanPriceUnavailableError } from './subscription-service'
 import { authorizationNotice } from './checkout-messages'
 
 const companyId = '55555555-5555-4555-8555-555555555555'
@@ -269,5 +271,39 @@ describe('plan coupons (owner 30 Nov)', () => {
       .toBe('You’ll see ₹1 in Cashfree. It’s a refundable check to set up auto-pay. ₹799.20 is charged about a day after you approve auto-pay. We email you before each discounted payment.')
     // A plain checkout (no scheduled first charge) still opens Cashfree straight away, as before.
     expect(authorizationNotice({ amountLabel: '₹99', on: '1 Mar 2027' })).toBe('You’ll see ₹1 in Cashfree. It’s a refundable check to set up auto-pay. ₹99 is charged on 1 Mar 2027.')
+  })
+})
+
+describe('admin-only daily test prices (owner 2 Dec)', () => {
+  const started = { checkoutId, subscriptionSessionId: 's', mode: 'sandbox', amountMinor: 1000, interval: 'day', startsAt: null, coupon: null }
+
+  it('lets only a platform administrator use the daily test price, checked on the server for every checkout and preview', async () => {
+    mocks.startCheckout.mockResolvedValue(started)
+    mocks.isPlatformAdmin.mockResolvedValue(false)
+    await startPlanCheckoutAction({ target: { kind: 'personal' }, interval: 'day' })
+    expect(mocks.startCheckout).toHaveBeenLastCalledWith(expect.objectContaining({ interval: 'day', allowAdminOnlyPrices: false }))
+    expect(mocks.isPlatformAdmin).toHaveBeenCalledWith(mocks.user.id)
+
+    mocks.isPlatformAdmin.mockResolvedValue(true)
+    await startPlanCheckoutAction({ target: { kind: 'personal' }, interval: 'day' })
+    expect(mocks.startCheckout).toHaveBeenLastCalledWith(expect.objectContaining({ interval: 'day', allowAdminOnlyPrices: true }))
+
+    mocks.previewCoupon.mockResolvedValue({ ok: false, refusal: 'not_found' })
+    await previewPlanCouponAction({ target: { kind: 'personal' }, interval: 'day', code: 'HALF2' })
+    expect(mocks.previewCoupon).toHaveBeenLastCalledWith(expect.objectContaining({ interval: 'day', allowAdminOnlyPrices: true }))
+    mocks.isPlatformAdmin.mockResolvedValue(false)
+    await previewPlanCouponAction({ target: { kind: 'personal' }, interval: 'day', code: 'HALF2' })
+    expect(mocks.previewCoupon).toHaveBeenLastCalledWith(expect.objectContaining({ allowAdminOnlyPrices: false }))
+  })
+
+  it('never asks about administrators for member intervals, and never allows a test price there', async () => {
+    mocks.isPlatformAdmin.mockClear()
+    mocks.startCheckout.mockResolvedValue({ ...started, interval: 'month', amountMinor: 9900 })
+    await startPlanCheckoutAction({ target: { kind: 'personal' }, interval: 'month' })
+    expect(mocks.startCheckout).toHaveBeenLastCalledWith(expect.objectContaining({ interval: 'month', allowAdminOnlyPrices: false }))
+    expect(mocks.isPlatformAdmin).not.toHaveBeenCalled()
+    // A refused test price reads as an unavailable plan.
+    mocks.startCheckout.mockRejectedValue(new PlanPriceUnavailableError())
+    await expect(startPlanCheckoutAction({ target: { kind: 'personal' }, interval: 'day' })).resolves.toMatchObject({ ok: false, error: expect.stringContaining('isn’t available') })
   })
 })

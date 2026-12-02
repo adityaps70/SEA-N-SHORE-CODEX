@@ -3,7 +3,7 @@
 import { useRouter } from 'next/navigation'
 import { useId, useState, useTransition } from 'react'
 import { createPlanCouponAction, setPlanCouponDisabledAction } from '../plan-coupon-actions'
-import { BILLING_INTERVALS, INTERVAL_LABELS, PAID_PLAN_CODES, PLAN_LABELS, type BillingInterval, type PaidPlanCode } from '../plans'
+import { ALL_BILLING_INTERVALS, BILLING_INTERVALS, INTERVAL_LABELS, TEST_BILLING_INTERVAL, PAID_PLAN_CODES, PLAN_LABELS, type BillingInterval, type PaidPlanCode } from '../plans'
 import { MAX_COUPON_PERIODS, MAX_FREE_MONTHS } from '../plan-coupons'
 import { buttonClass } from '@/components/ui/interactive-styles'
 
@@ -113,9 +113,10 @@ export function PlanCouponForm() {
       </fieldset>
       <fieldset className="space-y-1">
         <legend className={labelClass}>Payment intervals</legend>
-        {BILLING_INTERVALS.map((interval) => (
+        {ALL_BILLING_INTERVALS.map((interval) => (
           <label key={interval} className="flex items-center gap-2 text-sm text-navy-900">
-            <input type="checkbox" checked={intervals.includes(interval)} onChange={() => setIntervals(toggle(intervals, interval))} /> {INTERVAL_LABELS[interval].adjective}
+            <input type="checkbox" checked={intervals.includes(interval)} onChange={() => setIntervals(toggle(intervals, interval))} />{' '}
+            {interval === TEST_BILLING_INTERVAL ? 'Daily (test prices, admins only)' : INTERVAL_LABELS[interval].adjective}
           </label>
         ))}
         {fieldError('intervals')}

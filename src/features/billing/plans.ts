@@ -17,11 +17,24 @@ import { addCalendarMonths } from '@/lib/calendar-months'
 export const PAID_PLAN_CODES = ['creator_pro', 'organization_pro'] as const
 export type PaidPlanCode = typeof PAID_PLAN_CODES[number]
 
+/** The intervals members can buy: every public price, price page, plan card and normal checkout. */
 export const BILLING_INTERVALS = ['month', 'half_year', 'year'] as const
-export type BillingInterval = typeof BILLING_INTERVALS[number]
+export type PublicBillingInterval = typeof BILLING_INTERVALS[number]
 
-/** How many monthly payments one payment of each interval replaces. */
-export const INTERVAL_MONTHS: Record<BillingInterval, number> = { month: 1, half_year: 6, year: 12 }
+/**
+ * Owner (2 Dec), for a supervised live test of Plan coupons Part B: a daily interval that only an ADMIN-ONLY test price
+ * may use (plan_prices.admin_only, migration 0115 refuses 'day' for any other price). Never offered publicly.
+ */
+export const TEST_BILLING_INTERVAL = 'day' as const
+export const ALL_BILLING_INTERVALS = [...BILLING_INTERVALS, TEST_BILLING_INTERVAL] as const
+export type BillingInterval = typeof ALL_BILLING_INTERVALS[number]
+
+export function isPublicBillingInterval(value: unknown): value is PublicBillingInterval {
+  return typeof value === 'string' && (BILLING_INTERVALS as readonly string[]).includes(value)
+}
+
+/** How many monthly payments one payment of each interval replaces (the daily test interval replaces none). */
+export const INTERVAL_MONTHS: Record<PublicBillingInterval, number> = { month: 1, half_year: 6, year: 12 }
 
 /**
  * The prices Sea N Shore charges new subscribers, in paise: the ONE source of truth. The
@@ -58,6 +71,8 @@ export const INTERVAL_LABELS: Record<BillingInterval, { adjective: string; per: 
   month: { adjective: 'Monthly', per: 'per month', noun: 'month' },
   half_year: { adjective: 'Half-yearly', per: 'per 6 months', noun: '6 months' },
   year: { adjective: 'Yearly', per: 'per year', noun: 'year' },
+  // Admin-only test prices only.
+  day: { adjective: 'Daily', per: 'per day', noun: 'day' },
 }
 
 /** Subject of a subscription: a member (Creator Pro) or an organization (Organization Pro). */
@@ -77,15 +92,18 @@ export function isPaidPlanCode(value: unknown): value is PaidPlanCode {
   return typeof value === 'string' && (PAID_PLAN_CODES as readonly string[]).includes(value)
 }
 
+/** Any interval a stored row may hold, the admin-only daily test interval included. */
 export function isBillingInterval(value: unknown): value is BillingInterval {
-  return typeof value === 'string' && (BILLING_INTERVALS as readonly string[]).includes(value)
+  return typeof value === 'string' && (ALL_BILLING_INTERVALS as readonly string[]).includes(value)
 }
 
 /**
  * Adds one billing interval in UTC calendar terms. Month-end dates clamp to the last day
- * of the next month (31 Jan + 1 month = 28/29 Feb), like card and UPI mandates do.
+ * of the next month (31 Jan + 1 month = 28/29 Feb), like card and UPI mandates do. The
+ * admin-only daily test interval adds whole days.
  */
 export function addInterval(date: Date, interval: BillingInterval, count = 1): Date {
+  if (interval === TEST_BILLING_INTERVAL) return addDays(date, count)
   return addCalendarMonths(date, count * INTERVAL_MONTHS[interval])
 }
 
@@ -106,6 +124,7 @@ export function formatRupeesShort(amountMinor: number) {
  * null when it saves nothing (or for the monthly price itself).
  */
 export function intervalSaving(monthlyMinor: number, amountMinor: number, interval: BillingInterval) {
+  if (!isPublicBillingInterval(interval)) return null
   const months = INTERVAL_MONTHS[interval]
   if (months <= 1 || monthlyMinor <= 0) return null
   const monthlyTotalMinor = monthlyMinor * months

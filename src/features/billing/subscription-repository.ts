@@ -2,7 +2,7 @@ import type { QueryResultRow } from 'pg'
 import { query as databaseQuery, type DatabaseQueryClient } from '@/lib/db/client'
 import { recordPaymentAudit } from '@/features/payments/audit'
 import type { CashfreeMode } from '@/features/payments/types'
-import { isBillingInterval, type BillingInterval, type BillingSubject, type PaidPlanCode } from './plans'
+import { isBillingInterval, isPublicBillingInterval, type BillingInterval, type BillingSubject, type PaidPlanCode } from './plans'
 import { mapAccess, mapCheckout, mapPayment, mapPlanPrice, mapTrial } from './subscription-store'
 import type { AccessRecord, CheckoutRecord, PaymentRecord, PlanPrice, TrialRecord } from './subscription-types'
 
@@ -59,9 +59,22 @@ export type AdminPaymentRow = PaymentRecord & { subjectName: string; planCode: P
 export function createSubscriptionRepository(input: { query?: Query } = {}) {
   const queryRows: Query = input.query ?? ((text, values) => databaseQuery<Row>(text, values))
 
+  /**
+   * The active prices members can buy. Never an admin-only test price (owner 2 Dec): this list feeds the public pages,
+   * their shared cache, plan cards and the billing pages.
+   */
   async function listActivePrices(): Promise<PlanPrice[]> {
     const rows = await queryRows(
-      `select * from public.plan_prices where active order by plan_code asc, billing_interval asc`,
+      `select * from public.plan_prices where active and not admin_only order by plan_code asc, billing_interval asc`,
+    )
+    return rows.map(mapPlanPrice).filter((price) => !price.adminOnly)
+  }
+
+  /** Owner (2 Dec): the admin-only test prices (Admin › Billing), newest first; `activeOnly` for the ones on offer. */
+  async function listAdminTestPrices(options: { activeOnly?: boolean } = {}): Promise<PlanPrice[]> {
+    const rows = await queryRows(
+      `select * from public.plan_prices where admin_only and ($1::boolean is false or active) order by active desc, created_at desc limit 40`,
+      [Boolean(options.activeOnly)],
     )
     return rows.map(mapPlanPrice)
   }
@@ -74,12 +87,20 @@ export function createSubscriptionRepository(input: { query?: Query } = {}) {
     return rows.map(mapPlanPrice)
   }
 
-  async function getActivePrice(plan: PaidPlanCode, interval: BillingInterval): Promise<PlanPrice | null> {
+  /**
+   * The active price for a plan and interval. An admin-only test price is returned only with `includeAdminOnly`, which
+   * the server sets for a signed-in platform administrator (owner 2 Dec); anyone else never gets one.
+   */
+  async function getActivePrice(plan: PaidPlanCode, interval: BillingInterval, options: { includeAdminOnly?: boolean } = {}): Promise<PlanPrice | null> {
     const rows = await queryRows(
-      `select * from public.plan_prices where plan_code = $1::text and billing_interval = $2::text and active limit 1`,
-      [plan, interval],
+      `select * from public.plan_prices
+       where plan_code = $1::text and billing_interval = $2::text and active and ($3::boolean or not admin_only)
+       order by admin_only asc
+       limit 1`,
+      [plan, interval, Boolean(options.includeAdminOnly)],
     )
-    return rows[0] ? mapPlanPrice(rows[0]) : null
+    const price = rows[0] ? mapPlanPrice(rows[0]) : null
+    return price && (!price.adminOnly || options.includeAdminOnly) ? price : null
   }
 
   async function markPlanCreated(priceId: string, planId: string, environment: CashfreeMode) {
@@ -421,6 +442,7 @@ export function createSubscriptionRepository(input: { query?: Query } = {}) {
 
   return {
     listActivePrices,
+    listAdminTestPrices,
     listPriceHistory,
     getActivePrice,
     markPlanCreated,
@@ -459,9 +481,11 @@ export async function replacePlanPrice(tx: DatabaseQueryClient, input: {
   adminId: string
 }): Promise<PlanPrice> {
   if (!Number.isSafeInteger(input.amountMinor) || input.amountMinor < 100 || input.amountMinor > 100000000) throw new PlanPriceError('price_invalid')
+  // The daily interval is for admin-only test prices only (createAdminTestPrice); a member price never uses it.
+  if (!isPublicBillingInterval(input.interval)) throw new PlanPriceError('price_invalid')
   await tx.query(`select pg_advisory_xact_lock(hashtextextended($1::text, 0))`, [`plan_price:${input.plan}:${input.interval}`])
   const current = await tx.query<Row>(
-    `select * from public.plan_prices where plan_code = $1::text and billing_interval = $2::text and active for update`,
+    `select * from public.plan_prices where plan_code = $1::text and billing_interval = $2::text and active and not admin_only for update`,
     [input.plan, input.interval],
   )
   const previous = current.rows[0] ? mapPlanPrice(current.rows[0]) : null
@@ -485,6 +509,67 @@ export async function replacePlanPrice(tx: DatabaseQueryClient, input: {
     amountMinor: price.amountMinor,
     currency: 'INR',
     details: { plan: input.plan, interval: input.interval, previousPriceId: previous?.id ?? null, previousAmountMinor: previous?.amountMinor ?? null },
+  })
+  return price
+}
+
+/** Owner (2 Dec): an admin-only test price is at least ₹10 (and at most the normal ceiling). */
+export const ADMIN_TEST_PRICE_MIN_MINOR = 1000
+
+/**
+ * Owner (2 Dec), for a supervised live test of Plan coupons Part B: a new admin-only TEST price, charged every day
+ * (the only interval it may use, and the only kind of price that may use it). It replaces the plan's current test
+ * price, if any. Members never see or get it: listActivePrices leaves it out, and only a platform administrator's
+ * checkout can use it (subscription-service.ts).
+ */
+export async function createAdminTestPrice(tx: DatabaseQueryClient, input: { plan: PaidPlanCode; amountMinor: number; adminId: string }): Promise<PlanPrice> {
+  if (!Number.isSafeInteger(input.amountMinor) || input.amountMinor < ADMIN_TEST_PRICE_MIN_MINOR || input.amountMinor > 100000000) throw new PlanPriceError('price_invalid')
+  await tx.query(`select pg_advisory_xact_lock(hashtextextended($1::text, 0))`, [`plan_price:${input.plan}:day`])
+  const previous = await tx.query<Row>(
+    `update public.plan_prices set active = false, updated_at = now()
+     where plan_code = $1::text and billing_interval = 'day' and admin_only and active
+     returning id`,
+    [input.plan],
+  )
+  const inserted = await tx.query<Row>(
+    `insert into public.plan_prices (plan_code, billing_interval, amount_minor, currency, active, provider, created_by, admin_only)
+     values ($1::text, 'day', $2::bigint, 'INR', true, 'cashfree', $3::uuid, true)
+     returning *`,
+    [input.plan, input.amountMinor, input.adminId],
+  )
+  const price = mapPlanPrice(inserted.rows[0]!)
+  await recordPaymentAudit(tx, {
+    actorType: 'admin',
+    actorProfileId: input.adminId,
+    subjectType: 'plan_price',
+    subjectId: price.id,
+    action: 'test_price_created',
+    amountMinor: price.amountMinor,
+    currency: 'INR',
+    details: { plan: input.plan, interval: 'day', adminOnly: true, replacedPriceId: previous.rows[0]?.id ?? null },
+  })
+  return price
+}
+
+/** Owner (2 Dec): switch an admin-only test price off (existing test mandates keep their row). Never touches a member price. */
+export async function deactivateAdminTestPrice(tx: DatabaseQueryClient, input: { priceId: string; adminId: string }): Promise<PlanPrice | null> {
+  const rows = await tx.query<Row>(
+    `update public.plan_prices set active = false, updated_at = now()
+     where id = $1::uuid and admin_only and active
+     returning *`,
+    [input.priceId],
+  )
+  if (!rows.rows[0]) return null
+  const price = mapPlanPrice(rows.rows[0])
+  await recordPaymentAudit(tx, {
+    actorType: 'admin',
+    actorProfileId: input.adminId,
+    subjectType: 'plan_price',
+    subjectId: price.id,
+    action: 'test_price_switched_off',
+    amountMinor: price.amountMinor,
+    currency: 'INR',
+    details: { plan: price.planCode, interval: price.interval, adminOnly: true },
   })
   return price
 }

@@ -25,6 +25,11 @@ export type PlanPrice = {
   providerEnvironment: CashfreeMode | null
   createdBy: string | null
   createdAt: string
+  /**
+   * Owner (2 Dec): an admin-only TEST price (plan_prices.admin_only, migration 0115). Offered only to signed-in Sea N
+   * Shore administrators, never on public pages or caches; the only kind of price that may use the daily interval.
+   */
+  adminOnly?: boolean
 }
 
 export type CheckoutRecord = {
@@ -56,6 +61,8 @@ export type CheckoutRecord = {
   couponAmountMinor?: number | null
   /** Part B: how many payments the discounted price lasts (null without a 1–99% coupon). */
   couponPayments?: number | null
+  /** Owner (2 Dec): made with an admin-only test price (the only kind of checkout that may be charged every day). */
+  adminTest?: boolean
   nextChargeAt: string | null
   paidThroughAt: string | null
   replacesCheckoutId: string | null

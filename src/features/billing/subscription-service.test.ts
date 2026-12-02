@@ -13,6 +13,7 @@ import {
   CouponRefusedError,
   createSubscriptionService,
   NothingToCancelError,
+  PlanPriceUnavailableError,
 } from './subscription-service'
 import { createMemoryBillingStore, testPrice } from './testing/memory-billing-store'
 import { createMemoryCouponGate } from './testing/memory-coupon-gate'
@@ -22,6 +23,8 @@ const profileId = '33333333-3333-4333-8333-333333333333'
 const subject = { kind: 'profile' as const, profileId }
 const monthly = testPrice()
 const yearly = testPrice({ id: '44444444-4444-4444-8444-444444444444', interval: 'year', amountMinor: 100000 })
+// Owner (2 Dec): an admin-only test price, ₹10 charged every day.
+const dailyTest = testPrice({ id: '45454545-4545-4545-8545-454545454545', interval: 'day', amountMinor: 1000, adminOnly: true })
 const NOW = new Date('2026-10-01T06:00:00.000Z')
 
 function fakeClient(overrides: Partial<CashfreeSubscriptionsClient> = {}) {
@@ -43,11 +46,11 @@ function fakeClient(overrides: Partial<CashfreeSubscriptionsClient> = {}) {
   } as unknown as CashfreeSubscriptionsClient & Record<string, ReturnType<typeof vi.fn>>
 }
 
-function setup(options: { configured?: boolean; phone?: string | null; email?: string | null; client?: ReturnType<typeof fakeClient>; chargeMode?: 'auto' | 'merchant'; mailer?: null } = {}) {
+function setup(options: { configured?: boolean; phone?: string | null; email?: string | null; client?: ReturnType<typeof fakeClient>; chargeMode?: 'auto' | 'merchant'; mailer?: null; clock?: () => Date } = {}) {
   const memory = createMemoryBillingStore(() => NOW)
   const couponGate = createMemoryCouponGate(memory.checkouts, () => NOW)
   const deliveries = new Set<string>()
-  const prices = [monthly, yearly].map((price) => ({ ...price }))
+  const prices = [monthly, yearly, dailyTest].map((price) => ({ ...price }))
   const client = options.client ?? fakeClient()
   const tx = {
     async query(text: string, values?: readonly unknown[]) {
@@ -64,7 +67,9 @@ function setup(options: { configured?: boolean; phone?: string | null; email?: s
   const noticesSent = new Set<string>()
   const mailer = vi.fn(async (input: { to: string; subject: string; text: string; html: string; idempotencyKey: string }) => Boolean(input.to))
   const repository = {
-    getActivePrice: vi.fn(async (plan: string, interval: string) => prices.find((price) => price.planCode === plan && price.interval === interval && price.active) ?? null),
+    // The real query's rule: an admin-only test price only with includeAdminOnly.
+    getActivePrice: vi.fn(async (plan: string, interval: string, options: { includeAdminOnly?: boolean } = {}) =>
+      prices.find((price) => price.planCode === plan && price.interval === interval && price.active && (!price.adminOnly || options.includeAdminOnly)) ?? null),
     markPlanCreated: vi.fn(async (priceId: string, planId: string, environment: 'sandbox' | 'production') => {
       const price = prices.find((entry) => entry.id === priceId)!
       price.providerPlanId = planId
@@ -118,7 +123,7 @@ function setup(options: { configured?: boolean; phone?: string | null; email?: s
       invalidPhone: typed === 'bad',
     }),
     siteUrl: () => 'https://seanshore.example',
-    now: () => NOW,
+    now: options.clock ?? (() => NOW),
     chargeMode: () => options.chargeMode ?? 'auto',
     paymentMethods: () => ['upi', 'card', 'enach'],
     newId: () => `0f7e5b1c-1111-4111-8111-${String(++ids).padStart(12, '0')}`,
@@ -891,5 +896,84 @@ describe('plan coupons, Part B: a percentage off the first payments, charged by 
     await expect(service.previewCoupon({ subject, interval: 'month', code: 'NINETYNINE' })).resolves.toEqual({ ok: false, refusal: 'not_available_yet' })
     await expect(service.startCheckout({ subject, actor, interval: 'month', couponCode: 'NINETYNINE' })).rejects.toMatchObject({ refusal: 'not_available_yet' })
     expect(client.createSubscription).not.toHaveBeenCalled()
+  })
+
+  describe('admin-only daily test prices for the supervised live test (owner 2 Dec)', () => {
+    it('never offers or accepts an admin-only test price to anyone but an administrator, checked on the server', async () => {
+      const { service, client, repository, memory, couponGate } = setup()
+      couponGate.add({ code: 'HALF2', discountKind: 'percent', percentOff: 50, freeMonths: null, periods: 2, intervals: ['day'] })
+      await expect(service.startCheckout({ subject, actor, interval: 'day' })).rejects.toBeInstanceOf(PlanPriceUnavailableError)
+      await expect(service.startCheckout({ subject, actor, interval: 'day', couponCode: 'HALF2', allowAdminOnlyPrices: false })).rejects.toBeInstanceOf(PlanPriceUnavailableError)
+      await expect(service.previewCoupon({ subject, interval: 'day', code: 'HALF2' })).rejects.toBeInstanceOf(PlanPriceUnavailableError)
+      // Even if a lookup handed one back, a member is refused.
+      repository.getActivePrice.mockResolvedValueOnce({ ...dailyTest })
+      await expect(service.startCheckout({ subject, actor, interval: 'day' })).rejects.toBeInstanceOf(PlanPriceUnavailableError)
+      // A daily price that is not admin-only is refused for everyone.
+      repository.getActivePrice.mockResolvedValueOnce({ ...dailyTest, adminOnly: false })
+      await expect(service.startCheckout({ subject, actor, interval: 'day', allowAdminOnlyPrices: true })).rejects.toBeInstanceOf(PlanPriceUnavailableError)
+      expect(client.createSubscription).not.toHaveBeenCalled()
+
+      // An administrator gets it: a PERIODIC daily plan without a coupon, marked as a test checkout.
+      const started = await service.startCheckout({ subject, actor, interval: 'day', allowAdminOnlyPrices: true })
+      expect(call(client.createPlan)).toMatchObject({ planId: `snsp_${hex(dailyTest.id)}`, interval: 'day', amountMinor: 1000 })
+      expect(memory.checkouts.get(started.checkoutId)).toMatchObject({ interval: 'day', amountMinor: 1000, adminTest: true, chargeMode: 'auto' })
+      await expect(service.previewCoupon({ subject: { kind: 'profile', profileId: '77777777-7777-4777-8777-777777777777' }, interval: 'day', code: 'HALF2', allowAdminOnlyPrices: true }))
+        .resolves.toMatchObject({ ok: true, terms: { amountMinor: 1000, discount: { percentOff: 50, amountMinor: 500, payments: 2 } } })
+    })
+
+    it('a ₹10 test price with 50% off for 2 payments charges ₹5, ₹5, then ₹10, a day apart, with a notice before each', async () => {
+      let clock = NOW
+      const context = setup({ clock: () => clock })
+      const { service, client, couponGate, memory, mailer } = context
+      chargesDueFromMemory(context)
+      distinctCharges(context)
+      couponGate.add({ code: 'HALF2', discountKind: 'percent', percentOff: 50, freeMonths: null, periods: 2, intervals: ['day'] })
+      const started = await service.startCheckout({ subject, actor, interval: 'day', couponCode: 'HALF2', allowAdminOnlyPrices: true })
+      expect(memory.checkouts.get(started.checkoutId)).toMatchObject({ interval: 'day', chargeMode: 'merchant', couponAmountMinor: 500, couponPayments: 2, adminTest: true })
+      expect(call(client.createPlan)).toMatchObject({ planId: `snsd_${hex(dailyTest.id)}`, planType: 'ON_DEMAND', amountMinor: 1000 })
+      await service.handleWebhook(signed(statusWebhook(`snss_${hex(started.checkoutId)}`, 'ACTIVE')))
+
+      const raised: Array<{ paymentId: string; amountMinor: number; scheduleAt: Date }> = []
+      for (let payment = 1; payment <= 3; payment += 1) {
+        await service.runSweep()
+        expect(client.raiseCharge).toHaveBeenCalledTimes(payment)
+        const charge = call(client.raiseCharge, payment - 1) as { paymentId: string; amountMinor: number; scheduleAt: Date }
+        raised.push(charge)
+        // The advance notice went out in the same run, before the payment date.
+        expect(mailer).toHaveBeenCalledTimes(payment)
+        expect(charge.scheduleAt.getTime()).toBeGreaterThan(clock.getTime())
+        // Cashfree takes it on its date.
+        clock = charge.scheduleAt
+        await service.handleWebhook(signed({
+          data: {
+            subscription_id: `snss_${hex(started.checkoutId)}`, payment_id: charge.paymentId, cf_payment_id: `cf_${charge.paymentId}`, payment_type: 'CHARGE',
+            payment_amount: charge.amountMinor / 100, payment_currency: 'INR', payment_status: 'SUCCESS', payment_initiated_date: charge.scheduleAt.toISOString(),
+          },
+          event_time: charge.scheduleAt.toISOString(),
+          type: 'SUBSCRIPTION_PAYMENT_SUCCESS',
+        }))
+        clock = new Date(clock.getTime() + 60_000)
+      }
+
+      expect(raised.map((charge) => charge.amountMinor)).toEqual([500, 500, 1000])
+      expect(raised.map((charge) => charge.paymentId)).toEqual([1, 2, 3].map((cycle) => `sc${hex(started.checkoutId)}${cycle}`))
+      // The next charge is due one day after the last; the ~1-day UPI pre-debit floor (26 h) keeps it at least that far.
+      for (const [index, charge] of raised.slice(1).entries()) {
+        const gap = charge.scheduleAt.getTime() - raised[index]!.scheduleAt.getTime()
+        expect(gap).toBeGreaterThanOrEqual(24 * 3600_000)
+        expect(gap).toBeLessThanOrEqual(27 * 3600_000)
+      }
+      const notices = mailer.mock.calls.map(([input]) => input.text)
+      expect(notices[0]).toContain('This is discounted payment 1 of 2. 1 of 2 discounted payments left after this one.')
+      expect(notices[1]).toMatch(/This is your last discounted payment; from \d{1,2} [A-Z][a-z]{2} \d{4} ₹10 a day\./)
+      expect(notices[2]).not.toContain('discounted')
+      expect(mailer.mock.calls.map(([input]) => input.subject)).toEqual([
+        expect.stringMatching(/^Creator Pro: ₹5 will be charged on /), expect.stringMatching(/^Creator Pro: ₹5 will be charged on /), expect.stringMatching(/^Creator Pro: ₹10 will be charged on /),
+      ])
+      // Every payment was accepted at its own amount and paid one more day.
+      const paid = [...memory.payments.values()].filter((row) => row.status === 'success').map((row) => row.amountMinor)
+      expect(paid).toEqual([500, 500, 1000])
+      expect(memory.audits.some((entry) => entry.action === 'charge_amount_mismatch')).toBe(false)
+    })
   })
 })
