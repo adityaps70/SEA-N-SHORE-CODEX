@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""Owner (2 Dec): the read-only check after the supervised LIVE Cashfree test, from the database and counts only.
+
+Runs on the bootstrap host through SSM (scripts/aws/billing-test-report.sh, report-once only). For every auto-pay setup
+(public.subscription_checkouts) created inside the committed window (scripts/aws/billing-test-report-window.txt,
+"billing <start> <end>") it shows that the setup is closed here and at Cashfree, that no future charge is scheduled for
+it, and every payment of those setups by type, status and amount (the refund list). One more line counts the setups of
+all members that still have a future charge scheduled.
+
+All statements run through the RDS Data API in ONE transaction: SET TRANSACTION READ ONLY, SET LOCAL statement_timeout,
+the statements, then a rollback. Nothing is written anywhere. The repository and its Actions logs are public, so every
+line printed carries labels and counts only: never an id, a name, an email, a phone number or a Cashfree id. Every
+label is checked against a fixed pattern before it is printed, and anything else prints as "other".
+"""
+import datetime as dt
+import decimal
+import json
+import re
+import subprocess
+import sys
+
+REGION = "ap-south-1"
+CLUSTER_ID = "sea-n-shore-staging-aurora"
+DATABASE = "sea_n_shore"
+WINDOW_PATH = "scripts/aws/billing-test-report-window.txt"
+REQUIRED_MIGRATION = "0114_plan_coupons"
+MAX_WINDOW = dt.timedelta(days=7)
+MINUTE = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:00Z"
+# Statuses that mean the setup is closed at Cashfree.
+CLOSED_AT_CASHFREE = ["CANCELLED", "CUSTOMER_CANCELLED", "COMPLETED", "EXPIRED", "LINK_EXPIRED", "CARD_EXPIRED"]
+# Statuses that mean the setup is still open here (the app's own open list, subscription_checkouts_open_idx).
+OPEN_HERE = ["created", "pending_approval", "active", "on_hold", "paused"]
+STATEMENT_NAMES = ["setups", "state", "payments", "all_scheduled"]
+
+LOWER_LABEL = re.compile(r"^[a-z][a-z_]{0,39}$")
+UPPER_LABEL = re.compile(r"^[A-Za-z][A-Za-z_]{0,39}$")
+ENVIRONMENTS = {"sandbox", "production"}
+
+
+def parse_window(text):
+    """(start, end) from "billing <start> <end>" in whole UTC minutes, end after start, at most 7 days; else None."""
+    match = re.fullmatch(rf"billing ({MINUTE}) ({MINUTE})\n?", text)
+    if not match:
+        return None
+    try:
+        start, end = (dt.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ") for value in match.groups())
+    except ValueError:
+        return None
+    if not start < end <= start + MAX_WINDOW:
+        return None
+    return match.group(1), match.group(2)
+
+
+def read_window():
+    with open(WINDOW_PATH, encoding="utf-8") as handle:
+        return parse_window(handle.read())
+
+
+def statements(start, end):
+    """The four read-only statements. start and end are already proven to be whole UTC minutes (parse_window)."""
+    assert re.fullmatch(MINUTE, start) and re.fullmatch(MINUTE, end)
+    window = f"c.created_at >= timestamptz '{start}' and c.created_at < timestamptz '{end}'"
+    closed = ", ".join(f"'{status}'" for status in CLOSED_AT_CASHFREE)
+    open_here = ", ".join(f"'{status}'" for status in OPEN_HERE)
+    return {
+        "setups": (
+            "select c.provider_environment as env, c.plan_code as plan, c.billing_interval as every, "
+            "(c.coupon_free_until is not null) as coupon, c.status, coalesce(c.provider_status, 'none') as cashfree, "
+            "count(*)::int as n from public.subscription_checkouts c "
+            f"where {window} group by 1, 2, 3, 4, 5, 6 order by 1, 2, 3, 4, 5, 6"
+        ),
+        "state": (
+            f"select count(*) filter (where coalesce(c.provider_status, 'none') not in ({closed}))::int "
+            "as not_closed_at_cashfree, "
+            f"count(*) filter (where c.status in ({open_here}))::int as open_here, "
+            "count(*) filter (where c.status in ('active', 'on_hold') and c.next_charge_at > now())::int "
+            "as future_charge "
+            f"from public.subscription_checkouts c where {window}"
+        ),
+        "payments": (
+            "select p.payment_type as kind, p.status, p.amount_minor as paise, count(*)::int as n "
+            "from public.subscription_payments p join public.subscription_checkouts c on c.id = p.checkout_id "
+            f"where {window} group by 1, 2, 3 order by 1, 2, 3"
+        ),
+        "all_scheduled": (
+            "select c.provider_environment as env, count(*)::int as n from public.subscription_checkouts c "
+            "where c.status in ('active', 'on_hold') and c.next_charge_at > now() group by 1 order by 1"
+        ),
+    }
+
+
+def aws(service, action, *args):
+    """One AWS CLI call; None when it fails. Nothing from the call is ever printed."""
+    command = ["aws", service, action, *[str(a) for a in args], "--region", REGION, "--output", "json"]
+    try:
+        done = subprocess.run(command, text=True, capture_output=True, timeout=300)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if done.returncode != 0:
+        return None
+    return json.loads(done.stdout) if done.stdout.strip() else {}
+
+
+def sql_rows(statement_list):
+    """Runs the statements in ONE READ ONLY transaction (30 s per statement), then rolls back. Rows per statement."""
+    cluster = ((aws("rds", "describe-db-clusters", "--db-cluster-identifier", CLUSTER_ID) or {}).get("DBClusters")
+               or [{}])[0]
+    arn, secret = cluster.get("DBClusterArn"), (cluster.get("MasterUserSecret") or {}).get("SecretArn")
+    if not arn or not secret:
+        return None
+    base = ["--resource-arn", arn, "--secret-arn", secret, "--database", DATABASE]
+    tx = aws("rds-data", "begin-transaction", *base)
+    if not tx:
+        return None
+    txid = tx["transactionId"]
+    results = []
+    try:
+        if aws("rds-data", "execute-statement", *base, "--transaction-id", txid, "--sql",
+               "SET TRANSACTION READ ONLY") is None:
+            return None
+        if aws("rds-data", "execute-statement", *base, "--transaction-id", txid, "--sql",
+               "SET LOCAL statement_timeout = '30s'") is None:
+            return None
+        for statement in statement_list:
+            assert re.match(r"^\s*(select|with)\b", statement, re.I), "read-only statements only"
+            assert not re.search(r";\s*\S", statement), "one statement at a time"
+            result = aws("rds-data", "execute-statement", *base, "--transaction-id", txid, "--sql", statement,
+                         "--format-records-as", "JSON")
+            if result is None:
+                return None
+            results.append(json.loads(result.get("formattedRecords") or "[]"))
+    finally:
+        # rollback-transaction takes no --database.
+        aws("rds-data", "rollback-transaction", "--resource-arn", arn, "--secret-arn", secret, "--transaction-id", txid)
+    return results
+
+
+def label(value, pattern):
+    return value if isinstance(value, str) and pattern.match(value) else "other"
+
+
+def count(value):
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError("not a count")
+    return value
+
+
+def rupees(paise):
+    if isinstance(paise, bool) or not isinstance(paise, int):
+        raise ValueError("not an amount")
+    return f"{decimal.Decimal(paise) / 100:.2f}"
+
+
+def setup_line(row):
+    coupon = row.get("coupon")
+    if not isinstance(coupon, bool):
+        raise ValueError("not a flag")
+    env = row.get("env") if row.get("env") in ENVIRONMENTS else "other"
+    return (f"BILL_SETUP {env} {label(row.get('plan'), LOWER_LABEL)} {label(row.get('every'), LOWER_LABEL)} "
+            f"coupon={'true' if coupon else 'false'} {label(row.get('status'), LOWER_LABEL)} "
+            f"cashfree={label(row.get('cashfree'), UPPER_LABEL)} n={count(row.get('n'))}")
+
+
+def state_line(row):
+    return (f"BILL_STATE not_closed_at_cashfree={count(row.get('not_closed_at_cashfree'))} "
+            f"open_here={count(row.get('open_here'))} future_charge={count(row.get('future_charge'))}")
+
+
+def payment_line(row):
+    return (f"BILL_PAYMENT {label(row.get('kind'), UPPER_LABEL)} {label(row.get('status'), LOWER_LABEL)} "
+            f"rupees={rupees(row.get('paise'))} n={count(row.get('n'))}")
+
+
+def scheduled_line(row):
+    env = row.get("env") if row.get("env") in ENVIRONMENTS else "other"
+    return f"BILL_ALL_SCHEDULED {env} n={count(row.get('n'))}"
+
+
+def report_lines(start, end, answers):
+    """Every line of the report, from the rows of each statement; raises ValueError on anything but counts."""
+    setups, state, payments, scheduled = (answers[name] for name in STATEMENT_NAMES)
+    if len(state) != 1:
+        raise ValueError("state is one row")
+    lines = ["BILLING_TEST_REPORT read-only, counts only (no ids, names, emails, phones or Cashfree ids)",
+             f"BILL_WINDOW {start} {end}"]
+    lines += [setup_line(row) for row in setups] or ["BILL_SETUP none"]
+    lines.append(state_line(state[0]))
+    lines += [payment_line(row) for row in payments] or ["BILL_PAYMENT none"]
+    lines += [scheduled_line(row) for row in scheduled] or ["BILL_ALL_SCHEDULED none"]
+    lines.append("BILLING_TEST_REPORT_COMPLETE=true")
+    return lines
+
+
+def main(argv):
+    try:
+        window = read_window()
+    except OSError:
+        window = None
+    if not window:
+        print("BILLING_TEST_REPORT=FAIL stage=window")
+        return 1
+    if argv[1:] == ["--check-window"]:
+        return 0
+    start, end = window
+    sql = statements(start, end)
+    rows = sql_rows([f"select count(*)::int as n from public.sea_n_shore_applied_migrations "
+                     f"where name = '{REQUIRED_MIGRATION}'", *(sql[name] for name in STATEMENT_NAMES)])
+    if rows is None:
+        print("BILLING_TEST_REPORT=FAIL stage=query")
+        return 1
+    if rows[0] != [{"n": 1}]:
+        print("BILLING_TEST_REPORT=FAIL stage=migration")
+        return 1
+    try:
+        lines = report_lines(start, end, dict(zip(STATEMENT_NAMES, rows[1:])))
+    except (ValueError, TypeError, AttributeError):
+        print("BILLING_TEST_REPORT=FAIL stage=content")
+        return 1
+    print("\n".join(lines))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv))
+    except Exception:  # noqa: BLE001 - the public log gets the stage only
+        print("BILLING_TEST_REPORT=FAIL stage=unexpected")
+        sys.exit(1)
