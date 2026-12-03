@@ -7,6 +7,7 @@ import {
   trialBadge,
   type BillingInterval,
   type PaidPlanCode,
+  type PublicBillingInterval,
 } from '@/features/billing/plans'
 import type { PlanPrice } from '@/features/billing/subscription-types'
 import { formatMoney } from '@/features/payments/currency'
@@ -72,12 +73,13 @@ function FeatureList({ items, compact = false }: { items: string[]; compact?: bo
   )
 }
 
-export type PlanPriceSummary = Record<BillingInterval, number | null>
+/** Public intervals always; `day` only for an admin-only test price shown to an administrator. */
+export type PlanPriceSummary = Record<PublicBillingInterval, number | null> & { day?: number | null }
 
 /** The active price of each billing interval for `plan` (null where none is active). */
 export function summarizePlanPrices(prices: PlanPrice[], plan: PaidPlanCode): PlanPriceSummary {
   const find = (interval: BillingInterval) =>
-    prices.find((price) => price.planCode === plan && price.interval === interval && price.active !== false)?.amountMinor ?? null
+    prices.find((price) => price.planCode === plan && price.interval === interval && price.active !== false && !price.adminOnly)?.amountMinor ?? null
   return Object.fromEntries(BILLING_INTERVALS.map((interval) => [interval, find(interval)])) as PlanPriceSummary
 }
 

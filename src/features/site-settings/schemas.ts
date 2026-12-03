@@ -8,7 +8,7 @@ import { DEFAULT_BLOCKED_EMAIL_DOMAINS, DEFAULT_RESERVED_WORDS, nameWords, norma
  * content). Pure, safe to import from client and server code.
  */
 
-export const SITE_SETTING_KEYS = ['grievance_officer', 'about_page', 'social_handles', 'signup_protection'] as const
+export const SITE_SETTING_KEYS = ['grievance_officer', 'about_page', 'social_handles', 'signup_protection', 'partial_discount_coupons'] as const
 export type SiteSettingKey = (typeof SITE_SETTING_KEYS)[number]
 
 const optionalText = (max: number, message: string) => z.string().trim().max(max, { error: message })
@@ -159,11 +159,20 @@ export const signupProtectionSchema = z.object({
 
 export type SignupProtection = z.infer<typeof signupProtectionSchema>
 
+/**
+ * Owner (2 Dec): "Partial-discount coupons for members" (Admin › Billing › Coupons), off by default. While off, a
+ * 1–99% coupon (Plan coupons Part B, charged by Sea N Shore) works only on an admin-only test price; members are told
+ * the code can't be used yet. Free-time coupons (free months, 100% off) are not affected.
+ */
+export const partialDiscountCouponsSchema = z.object({ enabledForMembers: z.boolean() })
+export type PartialDiscountCoupons = z.infer<typeof partialDiscountCouponsSchema>
+
 export const SITE_SETTING_SCHEMAS = {
   grievance_officer: grievanceOfficerSchema,
   about_page: aboutPageSchema,
   social_handles: socialHandlesSchema,
   signup_protection: signupProtectionSchema,
+  partial_discount_coupons: partialDiscountCouponsSchema,
 } as const satisfies Record<SiteSettingKey, z.ZodType>
 
 export type SiteSettingValue<K extends SiteSettingKey> = z.infer<(typeof SITE_SETTING_SCHEMAS)[K]>
@@ -179,6 +188,8 @@ export const SITE_SETTING_DEFAULTS: { [K in SiteSettingKey]: SiteSettingValue<K>
     spikeThresholdPerHour: 50,
     linkedWindowHours: 6,
   },
+  // Off until the owner switches it on after the supervised live test.
+  partial_discount_coupons: { enabledForMembers: false },
 }
 
 /** A stored value read through its schema; anything that no longer validates reads as the default. */

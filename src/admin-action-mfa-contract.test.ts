@@ -24,9 +24,12 @@ const ADMIN_ACTION_MODULES: Array<[path: string, exports: string[]]> = [
   ['src/features/learning/admin-actions.ts', ['reviewMentorApplication', 'reviewCourse']],
   ['src/features/verifications/actions.ts', ['reviewCreatorVerificationApplication']],
   ['src/features/organizations/access-request-actions.ts', ['decideOrganizationAccessRequest']],
-  ['src/features/billing/admin-actions.ts', ['updatePlanPriceAction', 'adminCancelSubscriptionAction', 'adminExtendTrialAction', 'adminEndTrialAction']],
+  ['src/features/billing/admin-actions.ts', ['updatePlanPriceAction', 'adminCancelSubscriptionAction', 'adminExtendTrialAction', 'adminEndTrialAction', 'createAdminTestPriceAction', 'switchOffAdminTestPriceAction']],
+  // Owner (2 Dec): an admin-only daily test price may be bought or previewed only with admin authority (one branch).
+  ['src/features/billing/actions.ts', ['startPlanCheckoutAction', 'previewPlanCouponAction']],
   // Plan coupons (owner, 30 Nov): Admin › Billing › Coupons.
-  ['src/features/billing/plan-coupon-actions.ts', ['createPlanCouponAction', 'setPlanCouponDisabledAction']],
+  // Owner (2 Dec): the "Partial-discount coupons for members" switch.
+  ['src/features/billing/plan-coupon-actions.ts', ['createPlanCouponAction', 'setPlanCouponDisabledAction', 'setPartialDiscountCouponsAction']],
   ['src/features/community/admin-actions.ts', ['createGroupAsAdmin', 'updateGroupAsAdmin', 'setGroupOwnerAsAdmin', 'archiveGroupAsAdmin', 'unarchiveGroupAsAdmin']],
   // Round I (I2): Admin › Communities › Categories.
   ['src/features/community/category-admin-actions.ts', ['createCommunityCategory', 'updateCommunityCategory', 'moveCommunityCategory', 'setCommunityCategoryHidden', 'moveCommunityCategoryCommunities', 'deleteCommunityCategory']],

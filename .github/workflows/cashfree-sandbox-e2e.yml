@@ -53,6 +53,9 @@ env:
   NODE_EXTRA_CA_CERTS: /tmp/fake-cognito/cert.pem
   # A throwaway value so the realtime ticket route answers on the runner (no realtime server runs here).
   REALTIME_TICKET_SECRET: sandbox-e2e-realtime-ticket-secret-not-used-elsewhere
+  # A throwaway value so the Plan coupons Part B step can run the billing job (POST /api/billing/cashfree/jobs) on this
+  # runner's app copy; it raises the 20%-off coupon's first charge in Cashfree's sandbox. Not a secret anywhere else.
+  BILLING_JOBS_SECRET: sandbox-e2e-billing-jobs-secret-not-used-elsewhere
 
 jobs:
   sandbox-e2e:

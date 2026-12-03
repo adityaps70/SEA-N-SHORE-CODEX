@@ -245,6 +245,22 @@ describe('a coupon code before checkout (owner 30 Nov)', () => {
     render(<PlanCheckout {...base} onlyInterval="year" startsOn="1 Nov 2026" />)
     expect(screen.queryByTestId('coupon-field')).not.toBeInTheDocument()
   })
+
+  it('Part B: shows a percentage off with its discounted price and the ₹1 check before Cashfree opens', async () => {
+    mocks.preview.mockResolvedValue({ ok: true, code: 'TWENTY', label: '20% off the first 3 monthly payments', line: '20% off: ₹79 for your first 3 monthly payments, then ₹99 a month.', firstCharge: { amountLabel: '₹79', on: null, discounted: true }, discount: true })
+    mocks.start.mockResolvedValue({ ok: true, checkoutId: 'c1', subscriptionSessionId: 's', mode: 'sandbox', firstCharge: { amountLabel: '₹79', on: null, discounted: true }, coupon: { code: 'TWENTY', label: '20% off the first 3 monthly payments' } })
+    render(<PlanCheckout {...base} defaultInterval="month" allowCoupon />)
+    fireEvent.click(screen.getByRole('button', { name: 'Have a coupon code?' }))
+    fireEvent.change(screen.getByLabelText('Coupon code'), { target: { value: 'twenty' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    expect(await screen.findByText(/20% off: ₹79 for your first 3 monthly payments, then ₹99 a month\./)).toBeInTheDocument()
+    expect(screen.getByText(/we email you before each discounted payment/)).toBeInTheDocument()
+    expect(screen.queryByText(/before your free time ends/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Set up auto-pay · 20% off the first 3 monthly payments' }))
+    await waitFor(() => expect(mocks.start).toHaveBeenCalledWith({ target: { kind: 'personal' }, interval: 'month', couponCode: 'TWENTY' }))
+    expect(await screen.findByTestId('authorization-notice')).toHaveTextContent('₹79 is charged about a day after you approve auto-pay. We email you before each discounted payment.')
+    expect(mocks.open).not.toHaveBeenCalled()
+  })
 })
 
 describe('UnfinishedCheckoutActions (owner 30 Nov)', () => {

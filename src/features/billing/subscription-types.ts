@@ -25,6 +25,11 @@ export type PlanPrice = {
   providerEnvironment: CashfreeMode | null
   createdBy: string | null
   createdAt: string
+  /**
+   * Owner (2 Dec): an admin-only TEST price (plan_prices.admin_only, migration 0115). Offered only to signed-in Sea N
+   * Shore administrators, never on public pages or caches; the only kind of price that may use the daily interval.
+   */
+  adminOnly?: boolean
 }
 
 export type CheckoutRecord = {
@@ -46,6 +51,18 @@ export type CheckoutRecord = {
   startsAt: string | null
   /** Plan coupons (owner 30 Nov): the coupon's free time ends here and the first payment is taken. */
   couponFreeUntil: string | null
+  /**
+   * Plan coupons, Part B (owner 1 Dec): who raises each charge. 'auto' (also when absent): Cashfree charges the PERIODIC
+   * mandate itself, today's rule. 'merchant': a 1–99% coupon checkout on an ON_DEMAND mandate; the billing job raises
+   * each charge (chargeAmountForCycle in plan-coupons.ts).
+   */
+  chargeMode?: CheckoutChargeMode
+  /** Part B: the discounted price of one payment, stored once at checkout (null without a 1–99% coupon). */
+  couponAmountMinor?: number | null
+  /** Part B: how many payments the discounted price lasts (null without a 1–99% coupon). */
+  couponPayments?: number | null
+  /** Owner (2 Dec): made with an admin-only test price (the only kind of checkout that may be charged every day). */
+  adminTest?: boolean
   nextChargeAt: string | null
   paidThroughAt: string | null
   replacesCheckoutId: string | null
@@ -57,6 +74,9 @@ export type CheckoutRecord = {
   createdAt: string
   updatedAt: string
 }
+
+/** Who raises a mandate's charges (subscription_checkouts.charge_mode, migration 0115). */
+export type CheckoutChargeMode = 'auto' | 'merchant'
 
 export type CheckoutPatch = Partial<Pick<CheckoutRecord,
   | 'cfSubscriptionId'
@@ -113,6 +133,12 @@ export type PaymentRecord = {
   updatedAt: string
 }
 
+/**
+ * Owner (2 Dec): raw_status of a successful charge for a payment number that had already been paid (the first attempt
+ * and its retry both went through). Kept on record for a refund, never counted as a paid period.
+ */
+export const DUPLICATE_CYCLE_RAW_STATUS = 'DUPLICATE_CYCLE'
+
 export type PaymentInsert = Omit<PaymentRecord, 'id' | 'createdAt' | 'updatedAt'>
 export type PaymentPatch = Partial<Pick<PaymentRecord,
   'providerPaymentId' | 'cfPaymentId' | 'status' | 'rawStatus' | 'failureReason' | 'periodStart' | 'periodEnd' | 'paidAt' | 'amountMinor'>>
@@ -156,6 +182,10 @@ export type CheckoutInsert = {
   replacesCheckoutId: string | null
   /** Set with a coupon: the first payment is taken on this date (it equals startsAt). */
   couponFreeUntil?: Date | null
+  /** Part B: a 1–99% coupon checkout is 'merchant', with its discounted price and number of payments. */
+  chargeMode?: CheckoutChargeMode
+  couponAmountMinor?: number | null
+  couponPayments?: number | null
 }
 
 /**
@@ -183,6 +213,14 @@ export type BillingStore = {
   insertPayment(input: PaymentInsert): Promise<PaymentRecord>
   updatePayment(id: string, patch: PaymentPatch): Promise<PaymentRecord>
   hasSuccessfulChargeAfter(checkoutId: string, after: Date): Promise<boolean>
+  /** Successful CHARGE payments of a mandate, leaving out `exceptPaymentId` (Part B: which payment number this is). */
+  countSuccessfulCharges(checkoutId: string, exceptPaymentId: string | null): Promise<number>
+  /**
+   * Owner (2 Dec): true when one of these payment ids (a payment number's first attempt and its retry) already has a
+   * successful charge on this mandate, leaving out `exceptPaymentId`. A second success for the same payment number is a
+   * double charge (DUPLICATE_CYCLE_RAW_STATUS).
+   */
+  hasSuccessfulChargeWithIds(checkoutId: string, providerPaymentIds: string[], exceptPaymentId: string | null): Promise<boolean>
   audit(entry: PaymentAuditEntry): Promise<void>
   /** The subject's free trial, whenever it ran (there is at most one, ever). */
   getTrial(subject: BillingSubject): Promise<TrialRecord | null>

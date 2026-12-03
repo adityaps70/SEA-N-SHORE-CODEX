@@ -1,4 +1,6 @@
 import type { CashfreeSubscriptionPayment } from './cashfree-subscriptions'
+import { chargeAttemptFromPaymentId, chargePaymentIdFor, chargeRetryPaymentIdFor } from './billing-config'
+import { chargeAmountForCycle } from './plan-coupons'
 import {
   addInterval,
   autoRenewAccessUntil,
@@ -9,6 +11,7 @@ import {
 import {
   CLOSED_CHECKOUT_STATUSES,
   CURRENT_ACCESS_STATUSES,
+  DUPLICATE_CYCLE_RAW_STATUS,
   type AccessRecord,
   type BillingStore,
   type CheckoutRecord,
@@ -40,6 +43,9 @@ import {
  *   PAUSED / CUSTOMER_PAUSED    auto-renew off; access until paid through.
  *   CANCELLED / COMPLETED / …   auto-renew off; access until paid through, then expired.
  *   AUTH payments               recorded, never extend access.
+ *
+ * A charge extends the plan only when it is at least the plan price; on a Plan coupons Part B 'merchant' mandate, at
+ * least the price of that payment number (the stored discounted price for payments 1..N, chargeAmountForCycle).
  */
 
 type Now = Date
@@ -218,10 +224,15 @@ function unchanged(checkout: CheckoutRecord, access: AccessRecord | null, note: 
 
 async function activate(store: BillingStore, checkout: CheckoutRecord, update: MandateUpdate, now: Now, actor: LedgerActor): Promise<LedgerResult> {
   const wasStatus = checkout.status
+  // Plan coupons, Part B: on a 'merchant' (ON_DEMAND) mandate Cashfree schedules nothing; the billing job raises each
+  // charge from nextChargeAt, so Cashfree's next_schedule_date is not used for it.
+  // Sandbox check: an approved ON_DEMAND mandate reports subscription_status ACTIVE (after the ₹1 authorization), by
+  // webhook and by GET /subscriptions/{id}, exactly like a PERIODIC one.
+  const merchant = checkout.chargeMode === 'merchant'
   let current = await setCheckoutStatus(store, actor, checkout, 'active', {
     activatedAt: checkout.activatedAt ?? iso(now),
     failureReason: null,
-    ...(update.nextScheduleDate ? { nextChargeAt: iso(update.nextScheduleDate) } : {}),
+    ...(update.nextScheduleDate && !merchant ? { nextChargeAt: iso(update.nextScheduleDate) } : {}),
   })
 
   const own = await currentAccessForMandate(store, current, now)
@@ -268,7 +279,13 @@ async function activate(store: BillingStore, checkout: CheckoutRecord, update: M
     })
   }
 
-  const firstCharge = update.nextScheduleDate ?? time(current.startsAt)
+  // Part B: the first charge of a 'merchant' mandate is due when an equivalent checkout's would be: the end of the free
+  // trial or current plan (paid-through above), its scheduled start, or straight after approval. The job raises it.
+  if (merchant && !current.nextChargeAt) {
+    current = await store.updateCheckout(current.id, { nextChargeAt: iso(time(current.startsAt) ?? now) })
+  }
+
+  const firstCharge = merchant ? time(current.startsAt) : update.nextScheduleDate ?? time(current.startsAt)
   const accessUntil = paidThrough && paidThrough.getTime() > now.getTime()
     ? autoRenewAccessUntil(paidThrough)
     : firstChargeAccessUntil(now, firstCharge)
@@ -407,9 +424,12 @@ export async function applyMandatePayment(store: BillingStore, checkoutId: strin
   let checkout = (await store.getCheckout(checkoutId))!
   const { payment } = input
   const status = paymentStatus(payment.status)
-  const amountMinor = payment.amountMinor ?? (payment.paymentType === 'AUTH' ? 0 : checkout.amountMinor)
+  // Plan coupons, Part B: a 'merchant' checkout's charges are the ones the app raised; their amount (discounted for
+  // payments 1..N) is on the reserved row. Every 'auto' checkout keeps today's rule exactly.
+  const merchant = checkout.chargeMode === 'merchant'
 
   const existing = await store.findPayment({ cfPaymentId: payment.cfPaymentId, providerPaymentId: payment.paymentId })
+  const amountMinor = payment.amountMinor ?? (payment.paymentType === 'AUTH' ? 0 : merchant ? existing?.amountMinor ?? checkout.amountMinor : checkout.amountMinor)
   if (existing && (existing.status === 'success' || existing.status === status)) {
     return { changed: false, checkout, access: null, followUps: [], payment: existing, note: 'payment_already_recorded' }
   }
@@ -423,6 +443,8 @@ export async function applyMandatePayment(store: BillingStore, checkoutId: strin
       failureReason: status === 'failed' ? (payment.failureReason ?? 'payment_failed').slice(0, 500) : null,
       ...(payment.cfPaymentId && !existing.cfPaymentId ? { cfPaymentId: payment.cfPaymentId } : {}),
       ...(payment.paymentId && !existing.providerPaymentId ? { providerPaymentId: payment.paymentId } : {}),
+      // Part B: receipts and history show the amount actually charged, as Cashfree reports it.
+      ...(merchant && payment.amountMinor !== null && payment.amountMinor !== existing.amountMinor ? { amountMinor: payment.amountMinor } : {}),
     })
   } else {
     record = await store.insertPayment({
@@ -467,7 +489,28 @@ export async function applyMandatePayment(store: BillingStore, checkoutId: strin
   }
   if (status !== 'success') return { changed: true, checkout, access: null, followUps: [], payment: record }
 
-  if (amountMinor < checkout.amountMinor) {
+  if (merchant) {
+    // Part B: payment number `cycle` must be at least what that payment costs: the stored discounted price for payments
+    // 1..N, the plan price after. Anything less never extends the plan; the team reviews it from the audit trail.
+    // Owner (2 Dec): the payment number comes from our own payment id when it is ours (first attempt "sc…<n>" or its
+    // retry "sc…<n>r"), otherwise from the successes before it.
+    const attempt = chargeAttemptFromPaymentId(checkout.id, record.providerPaymentId) ?? chargeAttemptFromPaymentId(checkout.id, payment.paymentId)
+    if (attempt) {
+      const ids = [chargePaymentIdFor(checkout.id, attempt.cycle), ...(attempt.cycle <= 99999 ? [chargeRetryPaymentIdFor(checkout.id, attempt.cycle)] : [])]
+      if (await store.hasSuccessfulChargeWithIds(checkout.id, ids, record.id)) {
+        // Both attempts at this payment number went through: kept on record for a refund, never a second period.
+        record = await store.updatePayment(record.id, { rawStatus: DUPLICATE_CYCLE_RAW_STATUS })
+        await auditCheckout(store, actor, checkout, 'duplicate_cycle_charge', checkout.status, checkout.status, { paymentId: record.id, amountMinor, cycle: attempt.cycle })
+        return { changed: true, checkout, access: null, followUps: [], payment: record, note: 'duplicate_cycle_charge' }
+      }
+    }
+    const cycle = attempt?.cycle ?? await store.countSuccessfulCharges(checkout.id, record.id) + 1
+    const expectedMinor = chargeAmountForCycle(checkout, cycle)
+    if (amountMinor < expectedMinor) {
+      await auditCheckout(store, actor, checkout, 'charge_amount_mismatch', checkout.status, checkout.status, { paymentId: record.id, amountMinor, expectedAmountMinor: expectedMinor, cycle })
+      return { changed: true, checkout, access: null, followUps: [], payment: record, note: 'amount_mismatch' }
+    }
+  } else if (amountMinor < checkout.amountMinor) {
     // Never extend a plan for less than its price; the team reviews it from the audit trail.
     await auditCheckout(store, actor, checkout, 'charge_amount_mismatch', checkout.status, checkout.status, { paymentId: record.id, amountMinor })
     return { changed: true, checkout, access: null, followUps: [], payment: record, note: 'amount_mismatch' }

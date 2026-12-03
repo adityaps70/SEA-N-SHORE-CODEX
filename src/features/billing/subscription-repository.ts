@@ -2,7 +2,7 @@ import type { QueryResultRow } from 'pg'
 import { query as databaseQuery, type DatabaseQueryClient } from '@/lib/db/client'
 import { recordPaymentAudit } from '@/features/payments/audit'
 import type { CashfreeMode } from '@/features/payments/types'
-import { isBillingInterval, type BillingInterval, type BillingSubject, type PaidPlanCode } from './plans'
+import { isBillingInterval, isPublicBillingInterval, type BillingInterval, type BillingSubject, type PaidPlanCode } from './plans'
 import { mapAccess, mapCheckout, mapPayment, mapPlanPrice, mapTrial } from './subscription-store'
 import type { AccessRecord, CheckoutRecord, PaymentRecord, PlanPrice, TrialRecord } from './subscription-types'
 
@@ -33,6 +33,8 @@ export type SubjectBilling = {
   payments: PaymentRecord[]
   /** The subject's free trial, whenever it ran (null: never had one, so one can be started). */
   trial: TrialRecord | null
+  /** Plan coupons, Part B: successful charges of `checkout` when it is a 'merchant' mandate (else left out). */
+  paidCycles?: number
 }
 
 export type AdminTrialRow = {
@@ -57,9 +59,22 @@ export type AdminPaymentRow = PaymentRecord & { subjectName: string; planCode: P
 export function createSubscriptionRepository(input: { query?: Query } = {}) {
   const queryRows: Query = input.query ?? ((text, values) => databaseQuery<Row>(text, values))
 
+  /**
+   * The active prices members can buy. Never an admin-only test price (owner 2 Dec): this list feeds the public pages,
+   * their shared cache, plan cards and the billing pages.
+   */
   async function listActivePrices(): Promise<PlanPrice[]> {
     const rows = await queryRows(
-      `select * from public.plan_prices where active order by plan_code asc, billing_interval asc`,
+      `select * from public.plan_prices where active and not admin_only order by plan_code asc, billing_interval asc`,
+    )
+    return rows.map(mapPlanPrice).filter((price) => !price.adminOnly)
+  }
+
+  /** Owner (2 Dec): the admin-only test prices (Admin › Billing), newest first; `activeOnly` for the ones on offer. */
+  async function listAdminTestPrices(options: { activeOnly?: boolean } = {}): Promise<PlanPrice[]> {
+    const rows = await queryRows(
+      `select * from public.plan_prices where admin_only and ($1::boolean is false or active) order by active desc, created_at desc limit 40`,
+      [Boolean(options.activeOnly)],
     )
     return rows.map(mapPlanPrice)
   }
@@ -72,12 +87,20 @@ export function createSubscriptionRepository(input: { query?: Query } = {}) {
     return rows.map(mapPlanPrice)
   }
 
-  async function getActivePrice(plan: PaidPlanCode, interval: BillingInterval): Promise<PlanPrice | null> {
+  /**
+   * The active price for a plan and interval. An admin-only test price is returned only with `includeAdminOnly`, which
+   * the server sets for a signed-in platform administrator (owner 2 Dec); anyone else never gets one.
+   */
+  async function getActivePrice(plan: PaidPlanCode, interval: BillingInterval, options: { includeAdminOnly?: boolean } = {}): Promise<PlanPrice | null> {
     const rows = await queryRows(
-      `select * from public.plan_prices where plan_code = $1::text and billing_interval = $2::text and active limit 1`,
-      [plan, interval],
+      `select * from public.plan_prices
+       where plan_code = $1::text and billing_interval = $2::text and active and ($3::boolean or not admin_only)
+       order by admin_only asc
+       limit 1`,
+      [plan, interval, Boolean(options.includeAdminOnly)],
     )
-    return rows[0] ? mapPlanPrice(rows[0]) : null
+    const price = rows[0] ? mapPlanPrice(rows[0]) : null
+    return price && (!price.adminOnly || options.includeAdminOnly) ? price : null
   }
 
   async function markPlanCreated(priceId: string, planId: string, environment: CashfreeMode) {
@@ -138,7 +161,12 @@ export function createSubscriptionRepository(input: { query?: Query } = {}) {
     let pendingCheckout = pendingRows[0] ? mapCheckout(pendingRows[0]) : null
     // A failed attempt only matters until something newer succeeds.
     if (pendingCheckout && checkout && Date.parse(checkout.createdAt) > Date.parse(pendingCheckout.createdAt)) pendingCheckout = null
-    return { access, accessIsCurrent, checkout, pendingCheckout, payments: paymentRows.map(mapPayment), trial: trialRows[0] ? mapTrial(trialRows[0]) : null }
+    // Plan coupons, Part B: how many payments of a 'merchant' mandate are behind it (discounted payments left).
+    const paidCycles = checkout?.chargeMode === 'merchant' ? await countPaidCycles(checkout.id) : undefined
+    return {
+      access, accessIsCurrent, checkout, pendingCheckout, payments: paymentRows.map(mapPayment), trial: trialRows[0] ? mapTrial(trialRows[0]) : null,
+      ...(paidCycles === undefined ? {} : { paidCycles }),
+    }
   }
 
   /** Every free trial, running first, with the access row it granted. */
@@ -263,22 +291,95 @@ export function createSubscriptionRepository(input: { query?: Query } = {}) {
     return rows.map(mapCheckout)
   }
 
-  /** Merchant charge mode: active mandates whose next renewal is due within `horizonHours`. */
-  async function listChargesDue(now: Date, horizonHours: number, limit = 50) {
+  /**
+   * Charges the billing job raises: active mandates whose next renewal is due within `horizonHours`. With
+   * `merchantOnly` (Plan coupons Part B, the normal case) only 'merchant' checkouts (1–99% coupons) are listed, so a
+   * mandate Cashfree charges by itself is never charged by the app. Without it (global charge mode = merchant) every
+   * mandate is listed, as before.
+   */
+  async function listChargesDue(now: Date, horizonHours: number, limit = 50, options: { merchantOnly?: boolean } = {}) {
     const rows = await queryRows(
       `select checkout.*,
          (select count(*) from public.subscription_payments p
-          where p.checkout_id = checkout.id and p.payment_type = 'CHARGE' and p.status = 'success')::int as paid_cycles
+          where p.checkout_id = checkout.id and p.payment_type = 'CHARGE' and p.status = 'success'
+            and coalesce(p.raw_status, '') <> 'DUPLICATE_CYCLE')::int as paid_cycles
        from public.subscription_checkouts checkout
        where checkout.status in ('active', 'on_hold')
          and checkout.next_charge_at is not null
          and checkout.next_charge_at <= $1::timestamptz + ($2::int * interval '1 hour')
          and checkout.next_charge_at > $1::timestamptz - interval '3 days'
+         and (not $4::boolean or checkout.charge_mode = 'merchant')
        order by checkout.next_charge_at asc
        limit $3::int`,
-      [now.toISOString(), horizonHours, limit],
+      [now.toISOString(), horizonHours, limit, Boolean(options.merchantOnly)],
     )
     return rows.map((row) => ({ checkout: mapCheckout(row), paidCycles: Number(row.paid_cycles ?? 0) }))
+  }
+
+  /**
+   * Part B: charges the app raised on 'merchant' mandates whose advance-notice email has not gone out yet, while the
+   * charge is still ahead (a raise that failed, or is still being raised, waits).
+   */
+  async function listChargeNoticesDue(now: Date, limit = 50): Promise<Array<{ checkout: CheckoutRecord; payment: PaymentRecord }>> {
+    const rows = await queryRows(
+      `select checkout.*, to_jsonb(payment.*) as payment_row
+       from public.subscription_payments payment
+       join public.subscription_checkouts checkout on checkout.id = payment.checkout_id
+       where checkout.charge_mode = 'merchant'
+         and checkout.status in ('active', 'on_hold')
+         and payment.payment_type = 'CHARGE'
+         and payment.status = 'pending'
+         and payment.notice_sent_at is null
+         and coalesce(payment.raw_status, '') not in ('RAISING', 'RAISE_ERROR')
+         and payment.scheduled_for > $1::timestamptz
+       order by payment.scheduled_for asc
+       limit $2::int`,
+      [now.toISOString(), Math.min(Math.max(limit, 1), 200)],
+    )
+    return rows.map((row) => ({ checkout: mapCheckout(row), payment: mapPayment(row.payment_row as Row) }))
+  }
+
+  /** Part B: the advance notice for this charge went out (once: a second call changes nothing). */
+  async function markChargeNoticeSent(paymentId: string, at: Date) {
+    const rows = await queryRows(
+      `update public.subscription_payments set notice_sent_at = $2::timestamptz, updated_at = now()
+       where id = $1::uuid and notice_sent_at is null
+       returning id`,
+      [paymentId, at.toISOString()],
+    )
+    return rows.length > 0
+  }
+
+  /**
+   * Part B: who gets a charge's advance notice: the member, or the organization's approved owner and administrators,
+   * each at their first verified sign-in email. Never logged.
+   */
+  async function listChargeNoticeRecipients(subject: BillingSubject): Promise<Array<{ profileId: string; email: string | null }>> {
+    const emailOf = `(select lower(account.email) from public.identity_accounts account
+        where account.profile_id = recipient.profile_id and account.email_verified = true and account.email is not null
+        order by account.created_at asc, account.id asc limit 1)`
+    const rows = subject.kind === 'profile'
+      ? await queryRows(`select recipient.profile_id, ${emailOf} as email from (select id as profile_id from public.profiles where id = $1::uuid) recipient`, [subject.profileId])
+      : await queryRows(
+        `select recipient.profile_id, ${emailOf} as email
+         from (
+           select cm.user_id as profile_id from public.company_members cm
+           where cm.company_id = $1::uuid and cm.role::text in ('owner', 'administrator') and cm.approved_at is not null
+         ) recipient`,
+        [subject.companyId],
+      )
+    return rows.map((row) => ({ profileId: String(row.profile_id), email: typeof row.email === 'string' ? row.email : null }))
+  }
+
+  /** Successful charges of one mandate (Part B: how many discounted payments are behind it). */
+  async function countPaidCycles(checkoutId: string) {
+    const rows = await queryRows(
+      `select count(*)::int as paid from public.subscription_payments
+       where checkout_id = $1::uuid and payment_type = 'CHARGE' and status = 'success'
+         and coalesce(raw_status, '') <> 'DUPLICATE_CYCLE'`,
+      [checkoutId],
+    )
+    return Number(rows[0]?.paid ?? 0)
   }
 
   async function listSubscriptionsForAdmin(options: { status?: string | null; limit?: number } = {}): Promise<AdminSubscriptionRow[]> {
@@ -343,6 +444,7 @@ export function createSubscriptionRepository(input: { query?: Query } = {}) {
 
   return {
     listActivePrices,
+    listAdminTestPrices,
     listPriceHistory,
     getActivePrice,
     markPlanCreated,
@@ -353,6 +455,10 @@ export function createSubscriptionRepository(input: { query?: Query } = {}) {
     findReusableCheckout,
     listCheckoutsToReconcile,
     listChargesDue,
+    listChargeNoticesDue,
+    markChargeNoticeSent,
+    listChargeNoticeRecipients,
+    countPaidCycles,
     listSubscriptionsForAdmin,
     listRecentPaymentsForAdmin,
     listTrialsForAdmin,
@@ -377,9 +483,11 @@ export async function replacePlanPrice(tx: DatabaseQueryClient, input: {
   adminId: string
 }): Promise<PlanPrice> {
   if (!Number.isSafeInteger(input.amountMinor) || input.amountMinor < 100 || input.amountMinor > 100000000) throw new PlanPriceError('price_invalid')
+  // The daily interval is for admin-only test prices only (createAdminTestPrice); a member price never uses it.
+  if (!isPublicBillingInterval(input.interval)) throw new PlanPriceError('price_invalid')
   await tx.query(`select pg_advisory_xact_lock(hashtextextended($1::text, 0))`, [`plan_price:${input.plan}:${input.interval}`])
   const current = await tx.query<Row>(
-    `select * from public.plan_prices where plan_code = $1::text and billing_interval = $2::text and active for update`,
+    `select * from public.plan_prices where plan_code = $1::text and billing_interval = $2::text and active and not admin_only for update`,
     [input.plan, input.interval],
   )
   const previous = current.rows[0] ? mapPlanPrice(current.rows[0]) : null
@@ -403,6 +511,67 @@ export async function replacePlanPrice(tx: DatabaseQueryClient, input: {
     amountMinor: price.amountMinor,
     currency: 'INR',
     details: { plan: input.plan, interval: input.interval, previousPriceId: previous?.id ?? null, previousAmountMinor: previous?.amountMinor ?? null },
+  })
+  return price
+}
+
+/** Owner (2 Dec): an admin-only test price is at least ₹10 (and at most the normal ceiling). */
+export const ADMIN_TEST_PRICE_MIN_MINOR = 1000
+
+/**
+ * Owner (2 Dec), for a supervised live test of Plan coupons Part B: a new admin-only TEST price, charged every day
+ * (the only interval it may use, and the only kind of price that may use it). It replaces the plan's current test
+ * price, if any. Members never see or get it: listActivePrices leaves it out, and only a platform administrator's
+ * checkout can use it (subscription-service.ts).
+ */
+export async function createAdminTestPrice(tx: DatabaseQueryClient, input: { plan: PaidPlanCode; amountMinor: number; adminId: string }): Promise<PlanPrice> {
+  if (!Number.isSafeInteger(input.amountMinor) || input.amountMinor < ADMIN_TEST_PRICE_MIN_MINOR || input.amountMinor > 100000000) throw new PlanPriceError('price_invalid')
+  await tx.query(`select pg_advisory_xact_lock(hashtextextended($1::text, 0))`, [`plan_price:${input.plan}:day`])
+  const previous = await tx.query<Row>(
+    `update public.plan_prices set active = false, updated_at = now()
+     where plan_code = $1::text and billing_interval = 'day' and admin_only and active
+     returning id`,
+    [input.plan],
+  )
+  const inserted = await tx.query<Row>(
+    `insert into public.plan_prices (plan_code, billing_interval, amount_minor, currency, active, provider, created_by, admin_only)
+     values ($1::text, 'day', $2::bigint, 'INR', true, 'cashfree', $3::uuid, true)
+     returning *`,
+    [input.plan, input.amountMinor, input.adminId],
+  )
+  const price = mapPlanPrice(inserted.rows[0]!)
+  await recordPaymentAudit(tx, {
+    actorType: 'admin',
+    actorProfileId: input.adminId,
+    subjectType: 'plan_price',
+    subjectId: price.id,
+    action: 'test_price_created',
+    amountMinor: price.amountMinor,
+    currency: 'INR',
+    details: { plan: input.plan, interval: 'day', adminOnly: true, replacedPriceId: previous.rows[0]?.id ?? null },
+  })
+  return price
+}
+
+/** Owner (2 Dec): switch an admin-only test price off (existing test mandates keep their row). Never touches a member price. */
+export async function deactivateAdminTestPrice(tx: DatabaseQueryClient, input: { priceId: string; adminId: string }): Promise<PlanPrice | null> {
+  const rows = await tx.query<Row>(
+    `update public.plan_prices set active = false, updated_at = now()
+     where id = $1::uuid and admin_only and active
+     returning *`,
+    [input.priceId],
+  )
+  if (!rows.rows[0]) return null
+  const price = mapPlanPrice(rows.rows[0])
+  await recordPaymentAudit(tx, {
+    actorType: 'admin',
+    actorProfileId: input.adminId,
+    subjectType: 'plan_price',
+    subjectId: price.id,
+    action: 'test_price_switched_off',
+    amountMinor: price.amountMinor,
+    currency: 'INR',
+    details: { plan: price.planCode, interval: price.interval, adminOnly: true },
   })
   return price
 }

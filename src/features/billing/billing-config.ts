@@ -9,6 +9,9 @@
  *     merchant: the billing job raises each renewal charge (POST /subscriptions/pay) about
  *               two days before it is due. Use only if a sandbox test shows Cashfree does
  *               not charge PERIODIC plans automatically on this account.
+ *     Plan coupons, Part B: apart from this setting, a checkout that used a 1–99% coupon is
+ *               itself 'merchant' (subscription_checkouts.charge_mode, an ON_DEMAND mandate) and
+ *               its charges are always raised by the billing job. In auto mode it is the only kind.
  *   CASHFREE_SUBSCRIPTION_PAYMENT_METHODS = comma list of upi, card, enach, pnach
  *               (default "upi,card,enach")
  *   BILLING_JOBS_SECRET = long random string; enables POST /api/billing/cashfree/jobs for
@@ -56,6 +59,14 @@ export function cashfreePlanIdFor(priceId: string) {
   return `snsp_${compactUuid(priceId)}`
 }
 
+/**
+ * Plan coupons, Part B: the Cashfree ON_DEMAND plan for one plan_prices row, used only by 1–99% coupon checkouts (the
+ * app raises each charge): "snsd_" + 32 hex. Kept apart from the PERIODIC "snsp_" plan every other checkout uses.
+ */
+export function cashfreeOnDemandPlanIdFor(priceId: string) {
+  return `snsd_${compactUuid(priceId)}`
+}
+
 /** Cashfree subscription_id for one subscription_checkouts row: "snss_" + 32 hex. */
 export function cashfreeSubscriptionIdFor(checkoutId: string) {
   return `snss_${compactUuid(checkoutId)}`
@@ -76,4 +87,29 @@ export function checkoutIdFromSubscriptionId(value: string): string | null {
 export function chargePaymentIdFor(checkoutId: string, cycle: number) {
   if (!Number.isInteger(cycle) || cycle < 1 || cycle > 999999) throw new RangeError('cycle_invalid')
   return `sc${compactUuid(checkoutId)}${cycle}`
+}
+
+/**
+ * Owner (2 Dec): the one automatic retry of a failed charge on a 'merchant' (Plan coupons Part B) mandate: the cycle's
+ * payment_id with an "r" suffix ("sc" + 32 hex + cycle + "r", at most 40 characters, so cycles up to 99,999). A
+ * distinct id per attempt keeps each attempt idempotent at Cashfree and in subscription_payments.
+ */
+export function chargeRetryPaymentIdFor(checkoutId: string, cycle: number) {
+  if (!Number.isInteger(cycle) || cycle < 1 || cycle > 99999) throw new RangeError('cycle_invalid')
+  return `sc${compactUuid(checkoutId)}${cycle}r`
+}
+
+/** The renewal number and attempt in one of our charge ids for this checkout (first attempt or its retry), else null. */
+export function chargeAttemptFromPaymentId(checkoutId: string, paymentId: string | null | undefined): { cycle: number; retry: boolean } | null {
+  if (!paymentId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(checkoutId)) return null
+  const prefix = `sc${compactUuid(checkoutId)}`
+  if (!paymentId.startsWith(prefix)) return null
+  const match = /^([1-9]\d{0,5})(r?)$/.exec(paymentId.slice(prefix.length))
+  if (!match || (match[2] && match[1]!.length > 5)) return null
+  return { cycle: Number(match[1]), retry: match[2] === 'r' }
+}
+
+/** The renewal number in one of our charge ids for this checkout (either attempt), or null for any other id. */
+export function chargeCycleFromPaymentId(checkoutId: string, paymentId: string | null | undefined) {
+  return chargeAttemptFromPaymentId(checkoutId, paymentId)?.cycle ?? null
 }
