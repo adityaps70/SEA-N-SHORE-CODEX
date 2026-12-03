@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import fs, { readdirSync, readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { guardAction } from './guard-value.mjs'
 
 const migrations = [
@@ -182,5 +183,16 @@ assert.match(workflow, /ORGANIZATION_CLOSURE_MIGRATION_ACTION/)
 assert.match(workflow, /I_APPROVE_ORGANIZATION_CLOSURE_STAGING_MIGRATION/)
 assert.match(workflow, /bash scripts\/aws\/organization-closure-migration\.sh/)
 assert.match(workflow, /trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM/)
+
+// Regression (plan run 47072597840): closure_counts must print one full line. Without the newline `read` returns
+// non-zero and set -euo pipefail ends the run silently right after the pending list. Run the real function in bash.
+{
+  const closureCounts = script.match(/^closure_counts\(\) \{\n[\s\S]*?\n\}\n/m)
+  assert.ok(closureCounts, 'closure_counts() is defined as a block')
+  const probe = `set -euo pipefail\ntx_count() { echo 7; }\n${closureCounts[0]}read -r closed audit < <(closure_counts tx)\necho "closed=$closed audit=$audit"\n`
+  const run = spawnSync('bash', ['-c', probe], { encoding: 'utf8' })
+  assert.equal(run.status, 0, `closure_counts + read must survive set -e: ${run.stderr}`)
+  assert.equal(run.stdout, 'closed=7 audit=7\n')
+}
 
 console.log('ORGANIZATION_CLOSURE_MIGRATION_CONTRACT_VERIFIED=true')

@@ -190,7 +190,8 @@ done
 # The organization closure data fix, inside transaction $1 (counts only; never names, ids or row contents).
 tx_count() { data_api --transaction-id "$1" --sql "$2" --output json | jq -r '.records[0][0].longValue'; }
 closure_counts() {
-  printf '%s %s' \
+  # One line, newline included: `read` returns non-zero without it and set -e then stops the run silently.
+  printf '%s %s\n' \
     "$(tx_count "$1" "SELECT count(*)::bigint FROM public.companies WHERE closed_at IS NOT NULL")" \
     "$(tx_count "$1" "SELECT count(*)::bigint FROM public.audit_events WHERE action = 'organization.closed' AND metadata ->> 'source' = 'data_fix'")"
 }
