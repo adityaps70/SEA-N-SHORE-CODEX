@@ -14,6 +14,8 @@ export function accessRequestErrorMessage(code: string): string {
     case 'company_access_request_forbidden':
     case 'organization_access_forbidden':
       return 'Only the owner or an administrator of this organization can decide its access requests.'
+    case 'company_access_request_organization_closed':
+      return 'This organization has been closed, so its access requests can no longer be decided.'
     case 'company_access_request_role_invalid':
       return 'Choose a valid role to grant.'
     // Round GP Part E: country admins.

@@ -9,6 +9,7 @@ import { listableOrganizationSql } from '@/features/profiles/organization-link-r
 import type { SUGGESTION_WEIGHTS } from '@/features/ranking/suggestion-weights'
 import { departmentRoleKeys } from '@/features/roles/taxonomy'
 import { parseOrganizationDetails } from './schemas'
+import { organizationClosureFromRow, organizationOpenSql, type OrganizationClosure } from './organization-closure'
 import type { OrganizationDetails } from './types'
 
 type WorkspaceQuery = (text: string, values?: readonly unknown[]) => Promise<QueryResultRow[]>
@@ -32,6 +33,8 @@ type WorkspaceRow = QueryResultRow & {
   company_size?: string | null
   specialties?: string[] | null
   claim_status?: string | null
+  closed_at?: string | Date | null
+  closed_reason?: string | null
 }
 
 type OrganizationCardRow = QueryResultRow & {
@@ -103,6 +106,8 @@ export type OrganizationWorkspace = {
   specialties: string[]
   /** Added by a member who works there; nobody manages the page until it is claimed and verified. */
   unclaimed?: boolean
+  /** Organization closure (0116): set once a platform administrator closed it. Never shown publicly. */
+  closure?: OrganizationClosure | null
 }
 
 /** Compact organization summary for cards (hub, discovery, "Pages people also viewed"). */
@@ -215,6 +220,7 @@ function mapWorkspace(row: WorkspaceRow): OrganizationWorkspace {
     companySize: isCompanySize(row.company_size) ? row.company_size : null,
     specialties: Array.isArray(row.specialties) ? row.specialties : [],
     unclaimed: row.claim_status === 'unclaimed',
+    closure: organizationClosureFromRow(row),
   }
 }
 
@@ -254,13 +260,15 @@ const WORKSPACE_COLUMNS = `id, slug, name, logo_path, cover_path, tagline, compa
               company_type, organization_type, organization_details,
               website, description, fleet_summary,
               vessel_types, office_locations, coalesce(is_verified, false) as is_verified,
-              ${organizationClaimStatusSql('companies')} as claim_status`
+              ${organizationClaimStatusSql('companies')} as claim_status,
+              closed_at, closed_reason`
 
 /**
  * Round ARCH (Phase 2): an organization page visitors may see signed out (and that search engines may list):
  * claimed, and listed to members by the same rule as everywhere else (verified, or a page that never went
  * through an application; never one whose application is pending, awaiting changes, rejected or suspended).
- * Unclaimed (imported) pages stay signed-in only; a deleted organization has no row.
+ * Unclaimed (imported) pages stay signed-in only; a deleted organization has no row; a closed one (0116) is never
+ * shown (listableOrganizationSql).
  */
 export function organizationPubliclyVisibleSql(alias: string) {
   return `(${organizationClaimStatusSql(alias)} = 'claimed' and ${listableOrganizationSql(alias)})`
@@ -532,6 +540,7 @@ export function createOrganizationWorkspaceRepository(input: {
            specialties = case when $8::boolean then $11::text[] else specialties end,
            updated_at = now()
        where id = $1
+         and closed_at is null
        returning id`,
       [
         companyId,
@@ -553,7 +562,7 @@ export function createOrganizationWorkspaceRepository(input: {
 
   async function updateLogoPath(companyId: string, logoPath: string | null) {
     const rows = await queryRows(
-      `update public.companies set logo_path = $2, updated_at = now() where id = $1 returning id`,
+      `update public.companies set logo_path = $2, updated_at = now() where id = $1 and closed_at is null returning id`,
       [companyId, logoPath],
     )
     if (!rows[0]) throw new Error('organization_not_found')
@@ -562,7 +571,7 @@ export function createOrganizationWorkspaceRepository(input: {
 
   async function updateCoverPath(companyId: string, coverPath: string | null) {
     const rows = await queryRows(
-      `update public.companies set cover_path = $2, updated_at = now() where id = $1 returning id`,
+      `update public.companies set cover_path = $2, updated_at = now() where id = $1 and closed_at is null returning id`,
       [companyId, coverPath],
     )
     if (!rows[0]) throw new Error('organization_not_found')
@@ -576,7 +585,8 @@ export function createOrganizationWorkspaceRepository(input: {
     const rows = await queryRows(
       `select ${CARD_COLUMNS}
        from public.companies company
-       where company.id = any($2::uuid[])`,
+       where company.id = any($2::uuid[])
+         and ${organizationOpenSql('company')}`,
       [viewerId, ids],
     ) as OrganizationCardRow[]
     const byId = new Map(rows.map((row) => [row.id, mapCard(row)]))
@@ -601,6 +611,7 @@ export function createOrganizationWorkspaceRepository(input: {
            or (company.organization_type is null and $4::text is not null and lower(company.company_type) = lower($4::text))
          )
          and not ${organizationSuspendedSql('company.id')}
+         and ${organizationOpenSql('company')}
        order by coalesce(company.is_verified, false) desc, follower_count desc, company.name asc, company.id asc
        limit $5`,
       [viewerId, workspace.id, workspace.organizationType, workspace.companyType, Math.min(Math.max(Math.trunc(limit), 1), 12)],
@@ -615,6 +626,7 @@ export function createOrganizationWorkspaceRepository(input: {
        from public.companies company
        where coalesce(company.is_verified, false) = true
          and not ${organizationSuspendedSql('company.id')}
+         and ${organizationOpenSql('company')}
          and not exists (
            select 1 from public.company_members discover_member
            where discover_member.company_id = company.id and discover_member.user_id = $1
@@ -868,6 +880,7 @@ export function createOrganizationWorkspaceRepository(input: {
        join public.organization_follows follow
          on follow.company_id = company.id
        where follow.follower_id = $1
+         and ${organizationOpenSql('company')}
        order by follow.created_at desc, company.name asc, company.id asc`,
       [followerId],
     ) as WorkspaceRow[]
@@ -894,8 +907,10 @@ export function createOrganizationWorkspaceRepository(input: {
 
   async function followOrganization(followerId: string, companyId: string) {
     await queryRows(
+      // Organization closure (0116): nobody can start following a closed organization.
       `insert into public.organization_follows (company_id, follower_id)
-       values ($1, $2)
+       select $1, $2
+       where exists (select 1 from public.companies company where company.id = $1 and ${organizationOpenSql('company')})
        on conflict do nothing`,
       [companyId, followerId],
     )

@@ -20,11 +20,12 @@ import { OrganizationRequestsPanel } from '@/features/organizations/components/o
 import { organizationManageHref, organizationPlanBillingHref, parseManageSection } from '@/features/organizations/organization-page-profile'
 import { organizationRepository } from '@/features/organizations/repository'
 import { organizationWorkspaceRepository } from '@/features/organizations/workspace-repository'
+import { ClosedOrganizationWorkspace } from '@/features/organizations/components/organization-closed-state'
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
   const { slug } = await params
   const workspace = await organizationWorkspaceRepository.getBySlug(slug).catch(() => null)
-  return { title: workspace ? `Manage ${workspace.name}` : 'Manage organization' }
+  return { title: workspace && !workspace.closure ? `Manage ${workspace.name}` : 'Manage organization' }
 }
 
 type Tool = {
@@ -48,6 +49,8 @@ export default async function OrganizationManagePage({
   const user = await requireAwsUser()
   const workspace = await organizationWorkspaceRepository.getBySlug(slug)
   if (!workspace) notFound()
+  // Organization closure (0116): its members see the closed state; everyone else gets not found.
+  if (workspace.closure) return await ClosedOrganizationWorkspace({ userId: user.id, workspace })
 
   const [access, viewer, applicationState] = await Promise.all([
     getAccessContext(user.id),

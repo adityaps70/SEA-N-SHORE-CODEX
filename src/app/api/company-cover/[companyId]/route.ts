@@ -23,8 +23,9 @@ export async function GET(
   const parsed = companyIdSchema.safeParse(companyId)
   if (!parsed.success) return new Response(null, { status: 404 })
 
+  // Organization closure (0116): a closed organization's page (and so its cover) is not shown.
   const rows = await query<{ cover_path: string | null }>(
-    'select cover_path from public.companies where id = $1 limit 1',
+    'select cover_path from public.companies where id = $1 and closed_at is null limit 1',
     [parsed.data],
   )
   const storagePath = rows[0]?.cover_path?.trim()

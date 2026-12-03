@@ -1,6 +1,6 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
-import { Building2, ClipboardCheck, ExternalLink, Globe2, Search, Settings2, UserRound } from 'lucide-react'
+import { Archive, Building2, ClipboardCheck, ExternalLink, Globe2, Search, Settings2, UserRound } from 'lucide-react'
 import {
   AdminChip,
   AdminEmptyState,
@@ -278,7 +278,12 @@ async function organizationDirectory({
                   href={`/organizations/${organization.slug}`}
                   leading={<OrganizationLogo logoUrl={organizationLogoUrl({ id: organization.id, logoPath: organization.logoPath })} size="sm" />}
                   subtitle={[organization.type ?? 'Type not set', organization.location].filter(Boolean).join(' · ')}
-                  badges={organization.claimStatus === 'unclaimed' ? <AdminChip>Unclaimed</AdminChip> : null}
+                  badges={organization.closure || organization.claimStatus === 'unclaimed' ? (
+                    <>
+                      {organization.closure ? <AdminChip tone="danger">Closed</AdminChip> : null}
+                      {organization.claimStatus === 'unclaimed' ? <AdminChip>Unclaimed</AdminChip> : null}
+                    </>
+                  ) : null}
                   fields={[
                     { label: 'Status', value: <AdminChip tone={badge.tone}>{badge.label}</AdminChip> },
                     { label: 'Plan', value: organization.plan === 'organization_pro' ? 'Org Pro' : 'Free' },
@@ -291,6 +296,7 @@ async function organizationDirectory({
                     ...(platform ? [
                       { kind: 'link' as const, href: `/organizations/${organization.slug}/manage`, label: 'Manage', icon: <Settings2 aria-hidden="true" /> },
                       { kind: 'link' as const, href: `/admin/organizations/country/${organization.id}`, label: organization.country ? 'Change country' : 'Set country', icon: <Globe2 aria-hidden="true" /> },
+                      { kind: 'link' as const, href: `/admin/organizations/close/${organization.id}`, label: organization.closure ? 'Closed: details' : 'Close organization', icon: <Archive aria-hidden="true" /> },
                     ] : []),
                     ...(organization.applicationId ? [{ kind: 'link' as const, href: `/admin/organizations/${organization.applicationId}`, label: 'Review application', icon: <ClipboardCheck aria-hidden="true" /> }] : []),
                     ...(platform && organization.owner ? [{ kind: 'link' as const, href: `/admin/users/${organization.owner.id}`, label: `Owner: ${organization.owner.fullName}`, icon: <UserRound aria-hidden="true" /> }] : []),
@@ -362,6 +368,7 @@ async function organizationDirectory({
                       <td className="px-4 py-2.5">
                         <div className="flex flex-wrap gap-1">
                           <AdminChip tone={badge.tone}>{badge.label}</AdminChip>
+                          {organization.closure ? <AdminChip tone="danger">Closed</AdminChip> : null}
                           {organization.claimStatus === 'unclaimed' ? <AdminChip>Unclaimed</AdminChip> : null}
                         </div>
                       </td>
@@ -373,6 +380,11 @@ async function organizationDirectory({
                           {platform ? (
                             <Link href={`/organizations/${organization.slug}/manage`} className={actionClass}>
                               Manage<span className="sr-only">: {organization.name}</span>
+                            </Link>
+                          ) : null}
+                          {platform ? (
+                            <Link href={`/admin/organizations/close/${organization.id}`} className={actionClass}>
+                              {organization.closure ? 'Closed' : 'Close'}<span className="sr-only">: {organization.name}</span>
                             </Link>
                           ) : null}
                           {organization.applicationId ? (

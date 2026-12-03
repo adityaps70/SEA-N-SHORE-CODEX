@@ -103,6 +103,7 @@ export function seatRefundableUntil(paidAt: Date) {
 export type SeatRefusal =
   | 'company_not_found'
   | 'company_not_verified'
+  | 'company_closed'
   | 'company_training_not_allowed'
   | 'seat_quantity_invalid'
   | 'seat_pack_currency_unsupported'
@@ -136,6 +137,8 @@ export function seatRefusalMessage(code: SeatRefusal) {
       return 'We could not find this organization.'
     case 'company_not_verified':
       return 'Company training opens once Sea N Shore has verified this organization.'
+    case 'company_closed':
+      return 'This organization has been closed, so its training can no longer be changed.'
     case 'company_training_not_allowed':
       return 'Only the owner, administrators and learning managers of this organization can manage its training.'
     case 'seat_quantity_invalid':

@@ -39,6 +39,7 @@ type OrganizationRow = QueryResultRow & {
   company_id: string
   company_verified: boolean | null
   company_claim_status?: string | null
+  company_closed?: boolean | null
   role: string
   plan_code: string | null
   entitlements: string[] | null
@@ -127,6 +128,7 @@ export function createAccessRepository(input: { query?: AccessQuery } = {}) {
            c.id as company_id,
            coalesce(c.is_verified, false) as company_verified,
            coalesce(to_jsonb(c) ->> 'claim_status', 'claimed') as company_claim_status,
+           (c.closed_at is not null) as company_closed,
            cm.role::text as role,
            subscription.plan_code,
            coalesce(grants.entitlements, '{}'::text[]) as entitlements
@@ -182,7 +184,13 @@ export function createAccessRepository(input: { query?: AccessQuery } = {}) {
       ...personalGrantEntitlements,
     ])
 
-    const organizationMemberships: OrganizationAccessMembership[] = organizations.map((row) => {
+    // Organization closure (0116): a closed organization grants nothing. Its memberships are kept apart, only so its
+    // members can be shown the closed workspace and the organization's billing records.
+    const closedOrganizationMemberships = organizations
+      .filter((row) => row.company_closed === true)
+      .map((row) => ({ companyId: row.company_id, role: organizationRole(row.role) }))
+
+    const organizationMemberships: OrganizationAccessMembership[] = organizations.filter((row) => row.company_closed !== true).map((row) => {
       const plan = planCode(row.plan_code)
       const grantEntitlements = (row.entitlements ?? [])
         .map((entry) => capability(entry))
@@ -206,6 +214,7 @@ export function createAccessRepository(input: { query?: AccessQuery } = {}) {
       personalEntitlements,
       verifications: approvedVerifications,
       organizationMemberships,
+      closedOrganizationMemberships,
       accountActive: profile?.account_status === 'active',
     }
   }

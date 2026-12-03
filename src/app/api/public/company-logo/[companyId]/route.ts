@@ -32,11 +32,12 @@ export async function GET(
   const parsed = companyIdSchema.safeParse(companyId)
   if (!parsed.success) return notFound()
 
-  const rows = await query<{ logo_path: string | null; is_verified: boolean | null }>(
-    'select logo_path, is_verified from public.companies where id = $1 limit 1',
+  const rows = await query<{ logo_path: string | null; is_verified: boolean | null; closed?: boolean | null }>(
+    // Organization closure (0116): a closed organization's logo is not found here either.
+    'select logo_path, is_verified, (closed_at is not null) as closed from public.companies where id = $1 limit 1',
     [parsed.data],
   )
-  if (rows[0]?.is_verified !== true) return notFound()
+  if (rows[0]?.is_verified !== true || rows[0]?.closed === true) return notFound()
   const storagePath = rows[0].logo_path?.trim()
   if (!storagePath) return notFound()
 

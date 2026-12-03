@@ -43,7 +43,7 @@ export default async function BillingSettingsPage({ searchParams }: { searchPara
   const params = (await searchParams) ?? {}
   const requestedPlan = first(params.plan)
   const subject = { kind: 'profile' as const, profileId: user.id }
-  const [access, organizationData, view, checkoutNotice, prices, payments] = await Promise.all([
+  const [access, organizationData, view, checkoutNotice, prices, payments, closedOrganizations] = await Promise.all([
     getAccessContext(user.id),
     Promise.all([
       organizationRepository.listUserOrganizations(user.id),
@@ -60,6 +60,8 @@ export default async function BillingSettingsPage({ searchParams }: { searchPara
       console.error('payment_history_unavailable', { message: error instanceof Error ? error.message : null })
       return null as PaymentHistoryEntry[] | null
     }),
+    // Organization closure (0116): closed organizations the member managed keep their billing records (read only).
+    Promise.resolve().then(() => organizationRepository.listUserClosedOrganizations(user.id)).catch(() => [] as Array<{ id: string; name: string; closedAt: string }>),
   ])
   const [organizations, application] = organizationData ?? [[], { kind: 'none' as const }]
   const organizationPath = organizationData ? resolveOrganizationProPath({ access, organizations, application }) : null
@@ -147,6 +149,22 @@ export default async function BillingSettingsPage({ searchParams }: { searchPara
           {organizationSection}
         </>
       )}
+
+      {closedOrganizations.length ? (
+        <section aria-labelledby="closed-organizations-heading" className="rounded-2xl border border-mist-100 bg-white p-5">
+          <h2 id="closed-organizations-heading" className="font-bold text-navy-950">Closed organizations</h2>
+          <p className="mt-1 text-sm leading-6 text-muted">Their plans can’t be changed. Their payment records stay available.</p>
+          <ul className="mt-3 space-y-2">
+            {closedOrganizations.map((organization) => (
+              <li key={organization.id} className="text-sm">
+                <Link href={`/settings/billing/organizations/${organization.id}`} className="font-semibold text-ocean-700 underline-offset-2 hover:underline">
+                  {organization.name} · billing records
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
 
       <section className="rounded-2xl border border-amber-200 bg-amber-50 p-5">
         <div className="flex gap-3">

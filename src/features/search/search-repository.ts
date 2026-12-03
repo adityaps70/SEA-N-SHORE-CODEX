@@ -5,6 +5,7 @@ import { listableOrganizationSql } from '@/features/profiles/organization-link-r
 import { matchRank, matchVesselType } from '@/features/taxonomy/maritime-taxonomy'
 import { SEARCH_KINDS, SEARCH_WEIGHTS, SEARCH_WEIGHTS_VERSION, normaliseSearchQuery, type SearchKind } from './search-weights'
 import { displayName } from '@/features/profiles/display-name'
+import { organizationIdOpenSql } from '@/features/organizations/organization-closure'
 
 /**
  * Round G (G4): one SQL statement per keystroke over public.search_documents.
@@ -90,6 +91,7 @@ const EVENT_OPEN = `e.status = 'published' and e.removed_at is null and e.end_at
 
 /** The feed's post rules (deleted, author active, blocks both ways, private communities, hides, mutes). */
 const POST_VISIBLE = `p.deleted_at is null
+  and ${organizationIdOpenSql('p.company_id')}
   and (p.author_id = $1 or (author.account_status = 'active' and author.onboarding_completed_at is not null))
   and (p.group_id is null or exists (
     select 1 from public.community_groups visible_group

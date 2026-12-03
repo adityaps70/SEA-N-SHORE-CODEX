@@ -62,6 +62,7 @@ export function createOrganizationMentionSearchRepository(input: { query?: Menti
               coalesce(c.is_verified, false) as is_verified
        from public.companies c
        where c.name ilike $1 escape '\\'
+         and c.closed_at is null
          and (coalesce(c.is_verified, false) or ${organizationClaimStatusSql('c')} = 'claimed')
          and not exists (
            select 1 from public.organization_applications oa

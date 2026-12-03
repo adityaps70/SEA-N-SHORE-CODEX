@@ -7,6 +7,8 @@ import { eventCountrySql, reportTargetCountrySql } from '@/features/country-admi
 import { resolveSectionScope, scopeCoversCountry, SectionForbiddenError, type SectionScope } from '@/features/country-admins/scope'
 import { actorRoleFor, recordAdminAudit } from './admin-audit'
 import { query as databaseQuery, withTransaction as databaseTransaction, type DatabaseQueryClient } from '@/lib/db/client'
+import { liveCashfreeCheckoutSql } from '@/features/billing/live-checkout-sql'
+import { organizationClosureFromRow, type OrganizationClosure } from '@/features/organizations/organization-closure'
 import type { ModerationAction, ModerationReportStatus, ModerationTargetType } from '@/features/moderation/types'
 import {
   activeAuthorityCountSql,
@@ -224,12 +226,24 @@ export type AdminOrganizationDirectoryEntry = {
   applicationId: string | null
   claimStatus: 'claimed' | 'unclaimed'
   createdAt: string
+  /** Organization closure (0116): when and why a platform administrator closed it; null while it is open. */
+  closure?: OrganizationClosure | null
 }
 
 export type AdminOrganizationDirectoryPage = {
   organizations: AdminOrganizationDirectoryEntry[]
   /** Organizations matching the search and filter, across all pages. */
   total: number
+}
+
+/** Organization closure (0116): the organization a platform administrator is closing (or has closed). */
+export type AdminOrganizationClosureTarget = {
+  id: string
+  slug: string
+  name: string
+  closure: OrganizationClosure | null
+  /** True while one of its Organization Pro checkouts may still take money at Cashfree (live-checkout-sql.ts). */
+  hasLiveSubscription: boolean
 }
 
 /** Round GP: an organization whose country an administrator is setting. */
@@ -393,6 +407,8 @@ type OrganizationDirectoryRow = QueryResultRow & {
   organization_pro: boolean | null
   claim_status: string | null
   total_count: number | string | null
+  closed_at?: string | Date | null
+  closed_reason?: string | null
 }
 type DeletedPostRow = QueryResultRow & {
   post_id: string
@@ -717,6 +733,8 @@ function mapOrganizationDirectoryRow(row: OrganizationDirectoryRow): AdminOrgani
     applicationId: row.application_id ?? null,
     claimStatus: row.claim_status === 'unclaimed' ? 'unclaimed' : 'claimed',
     createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
+    // Only closed organizations carry it, so open rows read exactly as before 0116.
+    ...(organizationClosureFromRow(row) ? { closure: organizationClosureFromRow(row) } : {}),
   }
 }
 
@@ -1903,6 +1921,8 @@ export function createAdminRepository(input: {
          ${withCountries ? 'c.country' : 'null::text as country'},
          coalesce(c.is_verified, false) as verified,
          c.created_at,
+         c.closed_at,
+         c.closed_reason,
          oa.id as application_id,
          oa.status as application_status,
          org_owner.owner_id,
@@ -2255,6 +2275,95 @@ export function createAdminRepository(input: {
     })
   }
 
+  /** Organization closure (0116): the organization, its closure and whether a Cashfree subscription is still live. */
+  async function getOrganizationClosureTarget(adminId: string, companyId: string): Promise<AdminOrganizationClosureTarget | null> {
+    await requirePlatformAdministrator(queryRows, adminId)
+    const rows = await queryRows(
+      `select c.id, c.slug, c.name, c.closed_at, c.closed_reason,
+              exists (
+                select 1 from public.subscription_checkouts checkout
+                where checkout.company_id = c.id and ${liveCashfreeCheckoutSql('checkout')}
+              ) as has_live_subscription
+       from public.companies c
+       where c.id = $1
+       limit 1`,
+      [companyId],
+    )
+    const row = rows[0]
+    if (!row) return null
+    return {
+      id: String(row.id),
+      slug: String(row.slug),
+      name: String(row.name),
+      closure: organizationClosureFromRow(row),
+      hasLiveSubscription: row.has_live_subscription === true,
+    }
+  }
+
+  /**
+   * Organization closure (0116): a platform administrator closes an organization. It is hidden from every public
+   * page, listing and search, and its workspace is closed; nothing is deleted. Refused while one of its Cashfree
+   * subscriptions is still live (organization_live_subscription): auto-renew must be turned off first. Written to the
+   * audit log with the reason. Returns the slug so the caller can refresh its public pages.
+   */
+  async function closeOrganization(adminId: string, companyId: string, reason: string): Promise<{ slug: string }> {
+    return transaction(async (txQuery) => {
+      await requirePlatformAdministrator(txQuery, adminId, true)
+      const rows = await txQuery(`select id, slug, closed_at from public.companies where id = $1 for update`, [companyId])
+      const company = rows[0]
+      if (!company) throw new Error('organization_not_found')
+      if (company.closed_at) throw new Error('organization_already_closed')
+      const live = await txQuery(
+        `select 1 from public.subscription_checkouts checkout
+         where checkout.company_id = $1 and ${liveCashfreeCheckoutSql('checkout')}
+         limit 1`,
+        [companyId],
+      )
+      if (live.length) throw new Error('organization_live_subscription')
+      await txQuery(
+        `update public.companies
+         set closed_at = now(), closed_by = $2, closed_reason = $3
+         where id = $1 and closed_at is null`,
+        [companyId, adminId, reason],
+      )
+      await txQuery(
+        `insert into public.audit_events (actor_id, action, target_type, target_id, metadata)
+         values ($1, 'organization.closed', 'company', $2, $3::jsonb)`,
+        [adminId, companyId, JSON.stringify({ reason, source: 'admin' })],
+      )
+      await txQuery(
+        `update public.search_documents set visibility = 'hidden', updated_at = now() where kind = 'org' and entity_id = $1`,
+        [companyId],
+      )
+      return { slug: String(company.slug) }
+    })
+  }
+
+  /**
+   * Organization closure (0116): undoes a closure. The page, listings and workspace come back as they were; the
+   * search entry is rebuilt by the same function the search trigger uses. Written to the audit log with the reason.
+   */
+  async function reopenOrganization(adminId: string, companyId: string, reason: string): Promise<{ slug: string }> {
+    return transaction(async (txQuery) => {
+      await requirePlatformAdministrator(txQuery, adminId, true)
+      const rows = await txQuery(`select id, slug, closed_at from public.companies where id = $1 for update`, [companyId])
+      const company = rows[0]
+      if (!company) throw new Error('organization_not_found')
+      if (!company.closed_at) throw new Error('organization_not_closed')
+      await txQuery(
+        `update public.companies set closed_at = null, closed_by = null, closed_reason = null where id = $1`,
+        [companyId],
+      )
+      await txQuery(
+        `insert into public.audit_events (actor_id, action, target_type, target_id, metadata)
+         values ($1, 'organization.reopened', 'company', $2, $3::jsonb)`,
+        [adminId, companyId, JSON.stringify({ reason, source: 'admin' })],
+      )
+      await txQuery(`select public.search_refresh_orgs(array[$1]::uuid[])`, [companyId])
+      return { slug: String(company.slug) }
+    })
+  }
+
   return {
     isPlatformAdministrator,
     getAdminDashboardMetrics,
@@ -2280,6 +2389,9 @@ export function createAdminRepository(input: {
     reviewCompanyAccessRequest,
     getOrganizationCountryTarget,
     setOrganizationCountry,
+    getOrganizationClosureTarget,
+    closeOrganization,
+    reopenOrganization,
     resolveAdminScope: (userId: string) => resolveAdminScope(queryRows, userId),
     listCountryEvents,
   }

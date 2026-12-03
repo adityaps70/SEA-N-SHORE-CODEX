@@ -53,6 +53,7 @@ import { isWellbeingType, organizationTypeHasField, wellbeingServiceLabel } from
 import { organizationRepository } from '@/features/organizations/repository'
 import { getRelatedOrganizations } from '@/features/ranking/suggestions'
 import { organizationWorkspaceRepository, type OrganizationWorkspace } from '@/features/organizations/workspace-repository'
+import { ClosedOrganizationWorkspace } from '@/features/organizations/components/organization-closed-state'
 import { siteOrigin } from '@/features/learning/course-seo'
 import { createMediaImageSrc } from '@/lib/images/media-image-src'
 import { jsonLd } from '@/lib/seo/meta'
@@ -140,6 +141,8 @@ export async function SignedInOrganizationPage({
   const user = await requireAwsUser()
   const workspace = await organizationWorkspaceRepository.getBySlug(slug)
   if (!workspace) notFound()
+  // Organization closure (0116): its members see the closed state; everyone else gets not found.
+  if (workspace.closure) return await ClosedOrganizationWorkspace({ userId: user.id, workspace })
 
   const [access, followState, viewer, myRequests, applicationState] = await Promise.all([
     getAccessContext(user.id),

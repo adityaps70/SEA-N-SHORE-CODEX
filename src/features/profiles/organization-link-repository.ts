@@ -1,6 +1,7 @@
 import type { OrganizationAccessRole } from '@/features/access/policy'
 import { displayOrganizationType } from '@/features/organizations/organization-types'
 import { organizationClaimStatusSql } from '@/features/organizations/unclaimed-organization-policy'
+import { organizationOpenSql } from '@/features/organizations/organization-closure'
 import { query as databaseQuery } from '@/lib/db/client'
 import {
   normalizeOrganizationSearchTerm,
@@ -46,9 +47,12 @@ export type ProfileOrganization = OrganizationSearchResult & {
  * application is pending, awaiting changes, rejected or suspended are never
  * listed or linked, except that an unclaimed page stays listed while someone's
  * claim of it is reviewed (colleagues keep their link); a suspended one does not.
+ * A closed organization (migration 0116) is never listed or linked.
  */
 export function listableOrganizationSql(alias: string) {
   return `(
+    ${organizationOpenSql(alias)}
+    and (
     (
       ${organizationClaimStatusSql(alias)} = 'unclaimed'
       and not exists (
@@ -68,6 +72,7 @@ export function listableOrganizationSql(alias: string) {
         where blocked_application.company_id = ${alias}.id
           and blocked_application.status <> 'approved'
       )
+    )
     )
   )`
 }
@@ -176,6 +181,7 @@ export function createOrganizationLinkRepository(input: { query?: LinkQuery } = 
        where c.id = $1
          and application.submitted_by = $2
          and application.status in ('pending', 'changes_requested')
+         and ${organizationOpenSql('c')}
        limit 1`,
       [companyId, userId],
     ) as unknown as OrganizationRow[]
@@ -190,6 +196,7 @@ export function createOrganizationLinkRepository(input: { query?: LinkQuery } = 
        join public.companies c on c.id = cm.company_id
        where cm.user_id = $1
          and cm.approved_at is not null
+         and ${organizationOpenSql('c')}
        order by
          case cm.role::text when 'owner' then 0 when 'administrator' then 1 else 2 end,
          c.name asc,

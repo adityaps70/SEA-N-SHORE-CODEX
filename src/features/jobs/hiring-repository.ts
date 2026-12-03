@@ -474,7 +474,7 @@ function managedJobSelect(userParam: string, rolesParam: string) {
          (select count(*) from public.job_applications a where a.job_id = j.id) as applicant_count,
          (select count(*) from public.job_applications a where a.job_id = j.id and a.status = 'applied') as new_applicant_count,
          ${MODERATION_REMOVED_SQL} as moderation_removed,
-         not ${planVisibleSql('job', 'j')} as hidden_for_plan,
+         not ${planVisibleSql('job', 'j', { organizationClosure: false })} as hidden_for_plan,
          ${deleteAccessSql(userParam, rolesParam)} as can_delete
        from public.jobs j
        left join public.companies c on c.id = j.company_id

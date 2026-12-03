@@ -14,6 +14,7 @@ import { COMPANY_SIZE_VALUES, MAX_SPECIALTIES, TAGLINE_MAX_LENGTH, type CompanyS
 import { plainFieldErrors } from '@/lib/validation/plain-messages'
 import { verifyStoredUploadSignature } from '@/lib/uploads/verify-stored-upload'
 import { clearOrganizationPublicPage } from './public-page-refresh'
+import { ORGANIZATION_CLOSED_MESSAGE } from './organization-closure'
 
 const uuidSchema = z.string().uuid()
 const assignableRoles = [
@@ -117,6 +118,15 @@ export type OrganizationBrandingActionState = {
   fieldErrors?: Record<string, string[]>
 }
 
+/**
+ * Organization closure (0116): the access gate (getAccessContext) grants nothing for a closed organization, so every
+ * action below is refused with capability_required. This tells the member why.
+ */
+async function closedOrganizationMessage(companyId: string) {
+  const workspace = await organizationWorkspaceRepository.getById(companyId).catch(() => null)
+  return workspace?.closure ? ORGANIZATION_CLOSED_MESSAGE : null
+}
+
 function workspacePath(slug: string) {
   return `/organizations/${slug}`
 }
@@ -148,6 +158,7 @@ export async function updateOrganizationMemberRole(input: {
     await requireCapability(user.id, 'organization.team', { companyId: parsed.data.companyId })
     const workspace = await organizationWorkspaceRepository.getById(parsed.data.companyId)
     if (!workspace) return { ok: false, error: 'This organization workspace could not be found.' }
+    if (workspace.closure) return { ok: false, error: ORGANIZATION_CLOSED_MESSAGE }
 
     await organizationWorkspaceRepository.updateMemberRole(
       user.id,
@@ -160,6 +171,8 @@ export async function updateOrganizationMemberRole(input: {
   } catch (error) {
     const code = error instanceof Error ? error.message : ''
     if (code === 'capability_required') {
+      const closed = await closedOrganizationMessage(parsed.data.companyId)
+      if (closed) return { ok: false, error: closed }
       return { ok: false, error: 'Organization Pro team-management access is required to change member roles.' }
     }
     if (code === 'organization_owner_role_locked') {
@@ -190,6 +203,7 @@ export async function removeOrganizationMember(input: {
     await requireCapability(user.id, 'organization.team', { companyId: parsed.data.companyId })
     const workspace = await organizationWorkspaceRepository.getById(parsed.data.companyId)
     if (!workspace) return { ok: false, error: 'This organization workspace could not be found.' }
+    if (workspace.closure) return { ok: false, error: ORGANIZATION_CLOSED_MESSAGE }
 
     await organizationWorkspaceRepository.removeMember(user.id, parsed.data.companyId, parsed.data.memberId)
     refreshOrganizationWorkspace(workspace.slug)
@@ -197,6 +211,8 @@ export async function removeOrganizationMember(input: {
   } catch (error) {
     const code = error instanceof Error ? error.message : ''
     if (code === 'capability_required') {
+      const closed = await closedOrganizationMessage(parsed.data.companyId)
+      if (closed) return { ok: false, error: closed }
       return { ok: false, error: 'Organization Pro team-management access is required to remove team members.' }
     }
     if (code === 'organization_member_remove_forbidden') {
@@ -229,6 +245,7 @@ export async function updateOrganizationBranding(
     await requireCapability(user.id, 'organization.branding', { companyId: parsed.data.companyId })
     const workspace = await organizationWorkspaceRepository.getById(parsed.data.companyId)
     if (!workspace) return { error: 'This organization workspace could not be found.' }
+    if (workspace.closure) return { error: ORGANIZATION_CLOSED_MESSAGE }
 
     let supportDetails: { servicesOffered: string[]; languages: string[]; helpline24x7: boolean | null } | undefined
     if (isWellbeingType(workspace.organizationType)) {
@@ -288,6 +305,8 @@ export async function updateOrganizationBranding(
   } catch (error) {
     const code = error instanceof Error ? error.message : ''
     if (code === 'capability_required') {
+      const closed = await closedOrganizationMessage(parsed.data.companyId)
+      if (closed) return { error: closed }
       return { error: 'Organization Pro branding access is required to edit this workspace.' }
     }
     return { error: 'We could not update the organization workspace. Your entered information is still here.' }
@@ -313,10 +332,15 @@ export async function requestOrganizationMediaUploadAction(input: {
     await requireCapability(user.id, 'organization.branding', { companyId: parsed.data })
     const workspace = await organizationWorkspaceRepository.getById(parsed.data)
     if (!workspace) return { error: 'This organization workspace could not be found.' }
+    if (workspace.closure) return { error: ORGANIZATION_CLOSED_MESSAGE }
     const key = `organizations/${parsed.data}/${input.kind}-${randomUUID()}.${logoTypes[input.contentType]}`
     const uploadUrl = await createMediaUploadUrl({ key, contentType: input.contentType, contentLength: input.size })
     return { success: true, key, uploadUrl }
-  } catch {
+  } catch (error) {
+    if (error instanceof Error && error.message === 'capability_required') {
+      const closed = await closedOrganizationMessage(parsed.data)
+      if (closed) return { error: closed }
+    }
     return { error: 'Upload failed, try again.' }
   }
 }
@@ -335,6 +359,7 @@ export async function completeOrganizationMediaUploadAction(input: {
     await requireCapability(user.id, 'organization.branding', { companyId: parsed.data })
     const workspace = await organizationWorkspaceRepository.getById(parsed.data)
     if (!workspace) return { error: 'This organization workspace could not be found.' }
+    if (workspace.closure) return { error: ORGANIZATION_CLOSED_MESSAGE }
     const object = await headMediaObject(input.key)
     if (!object.contentType || !logoTypes[object.contentType] || !object.contentLength ||
         object.contentLength > MAX_LOGO_BYTES || !input.key.endsWith('.' + logoTypes[object.contentType])) {

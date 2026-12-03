@@ -25,6 +25,7 @@ import {
 } from './schemas'
 import { decidedVia, isoTimestamp } from './access-request-repository'
 import { organizationClaimStatusSql } from './unclaimed-organization-policy'
+import { organizationOpenSql } from './organization-closure'
 
 export type { OrganizationApplicationInput } from './types'
 
@@ -212,6 +213,7 @@ export function createOrganizationRepository(input: {
        left join public.company_members cm
          on cm.company_id = c.id and cm.user_id = $1
        where oa.submitted_by = $1
+         and ${organizationOpenSql('c')}
        order by oa.updated_at desc, oa.id desc
        limit 1`,
       [userId],
@@ -439,6 +441,7 @@ export function createOrganizationRepository(input: {
         `select id, ${organizationClaimStatusSql('companies')} as claim_status
          from public.companies
          where id = $1
+           and ${organizationOpenSql('companies')}
          limit 1`,
         [companyId],
       ) as Array<ReturningIdRow & { claim_status?: string | null }>
@@ -500,6 +503,7 @@ export function createOrganizationRepository(input: {
        from public.company_access_requests car
        join public.companies c on c.id = car.company_id
        where car.user_id = $1
+         and ${organizationOpenSql('c')}
        order by car.requested_at desc, car.id desc
        limit 100`,
       [userId],
@@ -539,6 +543,7 @@ export function createOrganizationRepository(input: {
        join public.companies c on c.id = cm.company_id
        where cm.user_id = $1
          and cm.approved_at is not null
+         and ${organizationOpenSql('c')}
        order by c.name asc, c.id asc`,
       [userId],
     ) as UserOrganizationMembershipRow[]
@@ -552,6 +557,30 @@ export function createOrganizationRepository(input: {
     }))
   }
 
+  /**
+   * Organization closure (0116): closed organizations the member owns or administers. Their billing records stay
+   * available from Membership & billing (read only).
+   */
+  async function listUserClosedOrganizations(userId: string): Promise<Array<{ id: string; name: string; closedAt: string }>> {
+    const rows = await query(
+      `select c.id as company_id, c.name as company_name, c.closed_at
+       from public.company_members cm
+       join public.companies c on c.id = cm.company_id
+       where cm.user_id = $1
+         and cm.approved_at is not null
+         and cm.role::text in ('owner', 'administrator')
+         and c.closed_at is not null
+       order by c.closed_at desc, c.id asc
+       limit 20`,
+      [userId],
+    ) as Array<QueryResultRow & { company_id: string; company_name: string; closed_at: string | Date }>
+    return rows.map((row) => ({
+      id: row.company_id,
+      name: row.company_name,
+      closedAt: row.closed_at instanceof Date ? row.closed_at.toISOString() : String(row.closed_at),
+    }))
+  }
+
   async function searchCompanies(term: string): Promise<CompanySearchResult[]> {
     const normalized = term.trim()
     if (normalized.length < 2) return []
@@ -559,7 +588,8 @@ export function createOrganizationRepository(input: {
       `select id, slug, name, company_type, organization_type, coalesce(is_verified, false) as is_verified, website,
               ${organizationClaimStatusSql('companies')} as claim_status
        from public.companies
-       where name ilike $1 or coalesce(website, '') ilike $1
+       where (name ilike $1 or coalesce(website, '') ilike $1)
+         and ${organizationOpenSql('companies')}
        order by is_verified desc, name asc, id asc
        limit 20`,
       [`%${normalized}%`],
@@ -584,6 +614,7 @@ export function createOrganizationRepository(input: {
     requestCompanyAccess,
     listUserAccessRequests,
     listUserOrganizations,
+    listUserClosedOrganizations,
     searchCompanies,
   }
 }

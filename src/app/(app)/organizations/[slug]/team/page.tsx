@@ -10,6 +10,7 @@ import { OrganizationUpgradeAction } from '@/features/organizations/components/o
 import { OrganizationTeamPanel } from '@/features/organizations/components/organization-team-panel'
 import { loadManageShellContext } from '@/features/organizations/manage-context'
 import { organizationWorkspaceRepository } from '@/features/organizations/workspace-repository'
+import { ClosedOrganizationWorkspace } from '@/features/organizations/components/organization-closed-state'
 
 export const metadata: Metadata = { title: 'Organization team' }
 
@@ -18,6 +19,8 @@ export default async function OrganizationTeamPage({ params }: { params: Promise
   const user = await requireAwsUser()
   const workspace = await organizationWorkspaceRepository.getBySlug(slug)
   if (!workspace) notFound()
+  // Organization closure (0116): its members see the closed state; everyone else gets not found.
+  if (workspace.closure) return await ClosedOrganizationWorkspace({ userId: user.id, workspace })
 
   const access = await getAccessContext(user.id)
   const membership = access.organizationMemberships.find((entry) => entry.companyId === workspace.id)
