@@ -22,6 +22,7 @@ import { accessPeriodLabel, planPriceLabel } from '@/features/learning/course-pl
 import { OrganizationManageShell } from '@/features/organizations/components/organization-manage-shell'
 import { canRunCompanyTraining, loadManageShellContext } from '@/features/organizations/manage-context'
 import { organizationWorkspaceRepository } from '@/features/organizations/workspace-repository'
+import { ClosedOrganizationWorkspace } from '@/features/organizations/components/organization-closed-state'
 import { formatMoney } from '@/features/payments/currency'
 import { getPaymentCapabilities } from '@/features/payments/provider'
 
@@ -116,6 +117,8 @@ export default async function CompanyTrainingPage({ params, searchParams }: { pa
   const user = await requireAwsUser()
   const workspace = await organizationWorkspaceRepository.getBySlug(slug)
   if (!workspace) notFound()
+  // Organization closure (0116): its members see the closed state; everyone else gets not found.
+  if (workspace.closure) return await ClosedOrganizationWorkspace({ userId: user.id, workspace })
   const access = await getAccessContext(user.id)
   const canManage = canRunCompanyTraining(access, workspace.id)
   const platformAdmin = canManage ? false : await canUsePlatformAdminAuthority(user.id)

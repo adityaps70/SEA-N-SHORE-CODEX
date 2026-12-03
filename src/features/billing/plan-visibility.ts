@@ -2,6 +2,7 @@ import type { QueryResultRow } from 'pg'
 import { query as databaseQuery } from '@/lib/db/client'
 export { PLAN_HIDDEN_MESSAGE, planRenewHref } from './plan-visibility-copy'
 import type { BillingSubject } from './plans'
+import { organizationIdOpenSql } from '@/features/organizations/organization-closure'
 
 /**
  * Plan-lapse visibility: when a Creator Pro or Organization Pro plan ends, the owner's
@@ -60,15 +61,21 @@ function ownerSql(subjectColumn: 'profile_id' | 'company_id', ownerExpression: s
 /**
  * SQL boolean: may people other than the owner see this item? `alias` is the table
  * alias used in the query (e.g. "j", "e", "course"). Contains no bind parameters.
+ *
+ * Organization closure (0116): an item published as an organization that was closed is never shown to others
+ * either (the item itself is kept unchanged). `organizationClosure: false` leaves that out, for the plan rule alone:
+ * the plan sync below (which must never stamp hidden_for_plan_at because of a closure) and the owner's own
+ * "hidden because the plan ended" labels.
  */
-export function planVisibleSql(kind: PlanContentKind, alias: string) {
+export function planVisibleSql(kind: PlanContentKind, alias: string, options: { organizationClosure?: boolean } = {}) {
   if (!/^[a-z_][a-z0-9_]*$/i.test(alias)) throw new Error('plan_visibility_alias_invalid')
   const { personColumn, capability } = CONTENT[kind]
   const company = ownerSql('company_id', `${alias}.company_id`, capability, `${alias}_c`)
   const person = ownerSql('profile_id', `${alias}.${personColumn}`, capability, `${alias}_p`)
+  const organizationOpen = options.organizationClosure === false ? '' : `${organizationIdOpenSql(`${alias}.company_id`)} and `
   return `(
     case
-      when ${alias}.company_id is not null then (
+      when ${alias}.company_id is not null then ${organizationOpen}(
         ${company.current}
         or ${company.granted}
         or (${alias}.hidden_for_plan_at is null and not ${company.everPaid})
@@ -109,7 +116,7 @@ export async function syncPlanContentVisibility(
   for (const kind of Object.keys(CONTENT) as PlanContentKind[]) {
     const { table } = CONTENT[kind]
     const filter = subjectFilter(subject, kind, 'item')
-    const visible = planVisibleSql(kind, 'item')
+    const visible = planVisibleSql(kind, 'item', { organizationClosure: false })
     const hiddenRows = await run(
       `update ${table} item
        set hidden_for_plan_at = now()

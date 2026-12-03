@@ -169,7 +169,7 @@ const EVENT_SELECT = `
       where paid_ea.event_id = e.id and paid_ea.user_id = $1::uuid and paid_ea.payment_order_id is not null
     ) as viewer_has_paid,
     ${EVENT_MANAGER_ACCESS_SQL} as viewer_is_host,
-    not ${EVENT_PLAN_VISIBLE_SQL} as hidden_for_plan,
+    not ${planVisibleSql('event', 'e', { organizationClosure: false })} as hidden_for_plan,
     (
       e.status = 'published'
       and ${EVENT_OPEN_SQL}

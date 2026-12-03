@@ -3,6 +3,7 @@ import type { QueryResultRow } from 'pg'
 import { query as databaseQuery, type DatabaseQueryClient } from '@/lib/db/client'
 import { hashtagBodySearchPattern } from '@/features/hashtags/parse'
 import { loadTestAuthorVisibleSql } from '@/features/load-test/load-test-sql'
+import { organizationIdOpenSql } from '@/features/organizations/organization-closure'
 import type { FeedCommentRow, FeedPostRow, FeedViewerState, HiddenPostSourceRow } from './mappers'
 import type { FeedCursor, FeedPostType, PostAudience, PostCategory, PostReactionType, ReactionTargetType, RecentlyDeletedPost } from './types'
 
@@ -221,6 +222,7 @@ function feedRowSelect(cursorAtSql = 'p.created_at') {
       from public.content_organization_mentions org_mention
       join public.companies mentioned_company on mentioned_company.id = org_mention.company_id
       where org_mention.post_id = p.id
+        and mentioned_company.closed_at is null
     ), '[]'::json) as post_organization_mentions,
     coalesce((
       select json_agg(hashtag.tag order by post_hashtag.position asc, hashtag.tag asc)
@@ -300,6 +302,7 @@ function repostSourceVisibilitySql() {
           and source.deleted_at is null
           and source.post_type <> 'repost'
           and ${groupVisibilitySql('source')}
+          and ${organizationIdOpenSql('source.company_id')}
           and (
             source.author_id = $1
             or (
@@ -339,6 +342,7 @@ function visibilitySql() {
       )
     )
     and ${groupVisibilitySql()}
+    and ${organizationIdOpenSql('p.company_id')}
     ${repostSourceVisibilitySql()}
   `
 }
@@ -373,6 +377,7 @@ export function publicPostSql(postRef = 'p', authorRef = 'author') {
     and ${authorRef}.account_status = 'active'
     and ${authorRef}.onboarding_completed_at is not null
     and not ${authorRef}.is_load_test
+    and ${organizationIdOpenSql(`${postRef}.company_id`)}
     and (
       ${postRef}.post_type <> 'repost'
       or exists (
@@ -384,6 +389,7 @@ export function publicPostSql(postRef = 'p', authorRef = 'author') {
           and public_source.post_type <> 'repost'
           and public_source.audience = 'anyone'
           and public_source.group_id is null
+          and ${organizationIdOpenSql('public_source.company_id')}
           and public_source_author.account_status = 'active'
           and public_source_author.onboarding_completed_at is not null
       )
@@ -974,6 +980,7 @@ export function createFeedRepository(input: { query?: FeedQuery } = {}) {
            from public.content_organization_mentions org_mention
            join public.companies mentioned_company on mentioned_company.id = org_mention.company_id
            where org_mention.comment_id = c.id
+             and mentioned_company.closed_at is null
          ), '[]'::json) else '[]'::json end as organization_mentions
        from public.post_comments c
        join public.profiles author on author.id = c.author_id
@@ -1335,11 +1342,11 @@ export function createFeedRepository(input: { query?: FeedQuery } = {}) {
       const rows = await queryRows(
         'postId' in target
           ? `insert into public.content_organization_mentions (actor_id, company_id, post_id)
-             select $1, c.id, $3 from public.companies c where c.id = $2
+             select $1, c.id, $3 from public.companies c where c.id = $2 and c.closed_at is null
              on conflict (post_id, company_id) where post_id is not null do nothing
              returning company_id as id`
           : `insert into public.content_organization_mentions (actor_id, company_id, comment_id)
-             select $1, c.id, $3 from public.companies c where c.id = $2
+             select $1, c.id, $3 from public.companies c where c.id = $2 and c.closed_at is null
              on conflict (comment_id, company_id) where comment_id is not null do nothing
              returning company_id as id`,
         [actorId, companyId, 'postId' in target ? target.postId : target.commentId],

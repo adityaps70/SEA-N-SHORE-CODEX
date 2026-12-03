@@ -4,7 +4,7 @@ import { MobilePageBar } from '@/components/navigation/mobile-page-bar'
 import { notFound } from 'next/navigation'
 import { z } from 'zod'
 import { ShieldCheck } from 'lucide-react'
-import { canUseCapability } from '@/features/access/policy'
+import { canUseCapability, closedOrganizationMembership } from '@/features/access/policy'
 import { getAccessContext } from '@/features/access/server'
 import { requireAwsUser } from '@/features/auth/aws-queries'
 import { canManageOrganizationBilling } from '@/features/billing/billing-access'
@@ -26,6 +26,38 @@ function first(value: string | string[] | undefined) {
  * Organization Pro for one workspace. Only its approved owner or administrators can see
  * this page and buy, cancel or change the plan (checked again in every server action).
  */
+async function ClosedOrganizationBilling({ companyId }: { companyId: string }) {
+  const [billing, payments] = await Promise.all([
+    billingRepository.getOrganizationBillingOverview(companyId),
+    paymentHistoryRepository.listForCompany(companyId).catch((error: unknown) => {
+      console.error('payment_history_unavailable', { message: error instanceof Error ? error.message : null })
+      return null as PaymentHistoryEntry[] | null
+    }),
+  ])
+  if (!billing) notFound()
+  const paymentRows = payments ? paymentHistoryRows(payments) : []
+  return (
+    <div className="mx-auto w-full max-w-page-narrow space-y-6 py-2 max-md:space-y-4 max-md:pt-0 sm:py-5">
+      <MobilePageBar backHref="/settings/billing" title={billing.company.name} />
+      <header>
+        <Link href="/settings/billing" className="text-sm font-bold text-ocean-700 underline-offset-2 transition-colors hover:text-navy-950 hover:underline max-md:hidden">
+          ← Membership & billing
+        </Link>
+        <p className="mt-4 text-xs font-bold uppercase tracking-[0.16em] text-ocean-700 max-md:mt-0">Organization billing</p>
+        <h1 className="mt-1 break-words text-3xl font-semibold tracking-tight text-navy-950 max-md:text-xl">{billing.company.name}</h1>
+        <p className="mt-2 max-w-2xl text-sm leading-6 text-muted">
+          This organization has been closed. Its plan can’t be bought or changed; its payment records stay here.
+        </p>
+      </header>
+      <PaymentHistory
+        rows={paymentRows}
+        unavailable={!payments}
+        description="Organization Pro payments and seat packs bought for this organization. Seat packs have a GST tax invoice; subscription payments have a payment receipt."
+      />
+    </div>
+  )
+}
+
 export default async function OrganizationBillingPage({
   params,
   searchParams,
@@ -38,6 +70,13 @@ export default async function OrganizationBillingPage({
 
   const user = await requireAwsUser()
   const access = await getAccessContext(user.id)
+  // Organization closure (0116): the owner and administrators of a closed organization keep its billing records,
+  // read only. Nothing can be bought or changed (refused again in every billing action).
+  const closedMembership = closedOrganizationMembership(access, companyId)
+  if (closedMembership) {
+    if (closedMembership.role !== 'owner' && closedMembership.role !== 'administrator') notFound()
+    return await ClosedOrganizationBilling({ companyId })
+  }
   // billing.manage comes with Organization Pro; owners and administrators of a free
   // organization must also be able to reach this page to buy it.
   if (!canManageOrganizationBilling(access, companyId) && !canUseCapability(access, 'billing.manage', { companyId })) notFound()

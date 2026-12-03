@@ -157,6 +157,7 @@ export function createProfileDocumentRepository(input: { query?: DocumentQuery }
                  and cm.role::text = any($3::text[])
                  and cm.approved_at is not null
                  and c.is_verified = true
+                 and c.closed_at is null
                )
              )
          ) as is_employer`,

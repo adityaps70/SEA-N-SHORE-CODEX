@@ -25,11 +25,13 @@ export async function GET(
   const parsed = companyIdSchema.safeParse(companyId)
   if (!parsed.success) return new Response(null, { status: viewer ? 404 : 401 })
 
-  const rows = await query<{ logo_path: string | null; is_verified: boolean | null }>(
-    'select logo_path, is_verified from public.companies where id = $1 limit 1',
+  const rows = await query<{ logo_path: string | null; is_verified: boolean | null; closed?: boolean | null }>(
+    'select logo_path, is_verified, (closed_at is not null) as closed from public.companies where id = $1 limit 1',
     [parsed.data],
   )
-  const publicLogo = rows[0]?.is_verified === true
+  // Organization closure (0116): a closed organization's logo is never public (members still see it on their own
+  // records, e.g. billing, and administrators in admin views).
+  const publicLogo = rows[0]?.is_verified === true && rows[0]?.closed !== true
   if (!viewer && !publicLogo) return new Response(null, { status: 401 })
   const storagePath = rows[0]?.logo_path?.trim()
   if (!storagePath) return new Response(null, { status: 404 })

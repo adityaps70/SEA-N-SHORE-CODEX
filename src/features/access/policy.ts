@@ -49,8 +49,24 @@ export type AccessContext = {
   personalPlan: PlanCode
   personalEntitlements: Capability[]
   verifications: VerificationType[]
+  /** Approved memberships of open organizations. Every organization capability and role check reads only these. */
   organizationMemberships: OrganizationAccessMembership[]
+  /**
+   * Organization closure (0116): approved memberships of closed organizations. They grant nothing; they only let the
+   * member see the closed workspace and the organization's billing records.
+   */
+  closedOrganizationMemberships?: ClosedOrganizationMembership[]
   accountActive: boolean
+}
+
+export type ClosedOrganizationMembership = {
+  companyId: string
+  role: OrganizationAccessRole
+}
+
+/** The member's membership of a closed organization, or null (not a member, or the organization is open). */
+export function closedOrganizationMembership(access: Pick<AccessContext, 'closedOrganizationMemberships'>, companyId: string) {
+  return access.closedOrganizationMemberships?.find((entry) => entry.companyId === companyId) ?? null
 }
 
 const PERSONAL_VERIFICATION_REQUIREMENTS: Partial<Record<Capability, VerificationType>> = {

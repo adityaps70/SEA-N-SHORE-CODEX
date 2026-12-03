@@ -138,6 +138,7 @@ export function createLegacyOrganizationConversionRepository(input: {
        where cm.user_id = $1
          and cm.approved_at is not null
          and cm.role::text in ('owner', 'administrator')
+         and c.closed_at is null
        order by c.name asc, c.id asc`,
       [profileId],
     ) as EligibleCompanyRow[]
@@ -176,10 +177,11 @@ export function createLegacyOrganizationConversionRepository(input: {
       if (data.strategy === 'existing') {
         if (!data.companyId) throw new Error('legacy_company_required')
         const membershipRows = await txQuery(
-          `select role::text as role, approved_at
-           from public.company_members
-           where company_id = $1 and user_id = $2
-           for update`,
+          `select cm.role::text as role, cm.approved_at
+           from public.company_members cm
+           join public.companies c on c.id = cm.company_id and c.closed_at is null
+           where cm.company_id = $1 and cm.user_id = $2
+           for update of cm`,
           [data.companyId, profileId],
         ) as MembershipRow[]
         const membership = membershipRows[0]

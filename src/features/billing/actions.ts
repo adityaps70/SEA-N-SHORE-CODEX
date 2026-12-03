@@ -7,6 +7,7 @@ import { requireAwsUser } from '@/features/auth/aws-queries'
 import { PHONE_INVALID_MESSAGE, PHONE_REJECTED_MESSAGE } from '@/features/payments/checkout-types'
 import { formatMoney } from '@/features/payments/currency'
 import { canBuyCreatorPro, canManageOrganizationBilling, organizationIsVerified } from './billing-access'
+import { closedOrganizationMembership } from '@/features/access/policy'
 import { formatBillingDate } from './billing-view'
 import {
   AUTOPAY_UNAVAILABLE_MESSAGE,
@@ -72,6 +73,10 @@ async function authorize(target: PlanCheckoutTarget, purpose: 'buy' | 'manage'):
   if (target.kind === 'personal') {
     if (!canBuyCreatorPro(access)) throw new BillingForbiddenError('Your account can’t change plans right now. Contact the Sea N Shore team for help.')
     return { user, subject: { kind: 'profile', profileId: user.id }, label: null }
+  }
+  // Organization closure (0116): a closed organization's plan can't be bought or changed (its records stay readable).
+  if (closedOrganizationMembership(access, target.companyId)) {
+    throw new BillingForbiddenError('This organization has been closed, so its plan can’t be bought or changed.')
   }
   if (!canManageOrganizationBilling(access, target.companyId)) {
     throw new BillingForbiddenError('Only the organization’s owner or an administrator can manage its plan.')

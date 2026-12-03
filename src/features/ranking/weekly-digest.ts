@@ -182,7 +182,8 @@ async function publicFirstLines(postIds: readonly string[]) {
      from public.posts p
      join public.profiles author on author.id = p.author_id and author.account_status = 'active'
      left join public.companies c on c.id = p.company_id
-     where p.id = any($1::uuid[]) and p.deleted_at is null and p.audience = 'anyone' and p.group_id is null and p.post_type <> 'repost'`,
+     where p.id = any($1::uuid[]) and p.deleted_at is null and p.audience = 'anyone' and p.group_id is null and p.post_type <> 'repost'
+       and (c.id is null or c.closed_at is null)`,
     [[...postIds]],
   )
   const byId = new Map(rows.map((row) => [String(row.id), row]))

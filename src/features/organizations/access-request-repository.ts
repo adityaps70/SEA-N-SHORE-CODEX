@@ -1,5 +1,6 @@
 import type { QueryResultRow } from 'pg'
 import { companyCountrySql } from '@/features/country-admins/item-country-sql'
+import { organizationIdOpenSql } from './organization-closure'
 import { query as databaseQuery, withTransaction as databaseTransaction, type DatabaseQueryClient } from '@/lib/db/client'
 import {
   ACCESS_REQUEST_ESCALATION_DAYS,
@@ -61,6 +62,7 @@ export function needsPlatformSql(alias = 'car') {
 
 type LockedFactsRow = QueryResultRow & {
   company_country?: string | null
+  organization_closed?: boolean | null
   id: string
   company_id: string
   user_id: string
@@ -179,6 +181,7 @@ async function lockRequestFacts(txQuery: AccessRequestQuery, requestId: string, 
        ) as actor_is_platform_admin,
        ${activeAuthorityCountSql('car.company_id', 'car.user_id')} as active_authority_count,
        ${organizationSuspendedSql('car.company_id')} as organization_suspended,
+       not ${organizationIdOpenSql('car.company_id')} as organization_closed,
        ${companyCountrySql('car.company_id')} as company_country
      from public.company_access_requests car
      where car.id = $1
@@ -211,6 +214,8 @@ export async function decideAccessRequestWithQuery(
 ) {
   const request = await lockRequestFacts(txQuery, input.requestId, actorId)
   if (!request) throw new Error('company_access_request_not_found')
+  // Organization closure (0116): nobody decides requests for a closed organization.
+  if (request.organization_closed === true) throw new Error('company_access_request_organization_closed')
   const companyCountry = request.company_country ?? null
   if (input.countryAdmin && !(companyCountry && input.countryAdmin.countries.includes(companyCountry))) {
     throw new Error('company_access_request_out_of_scope')

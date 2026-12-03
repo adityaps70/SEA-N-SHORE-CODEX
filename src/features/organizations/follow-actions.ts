@@ -28,6 +28,8 @@ async function mutateOrganizationFollow(
 
     const workspace = await organizationWorkspaceRepository.getById(parsed.data)
     if (!workspace) return { ok: false, error: 'This organization could not be found.' }
+    // Organization closure (0116): a closed organization is not found (unfollowing it still works).
+    if (operation === 'follow' && workspace.closure) return { ok: false, error: 'This organization could not be found.' }
 
     if (operation === 'follow') {
       await organizationWorkspaceRepository.followOrganization(user.id, parsed.data)

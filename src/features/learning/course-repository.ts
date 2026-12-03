@@ -773,7 +773,7 @@ export function createCourseRepository(input: {
          course.company_id,
          case when course.company_id is null then creator.full_name else company.name end as publisher_name,
          case when course.company_id is null then creator.slug else company.slug end as publisher_slug,
-         not ${planVisibleSql('course', 'course')} as hidden_for_plan,
+         not ${planVisibleSql('course', 'course', { organizationClosure: false })} as hidden_for_plan,
          open_revision.id as open_revision_id,
          open_revision.status as open_revision_status,
          course.certificate_template,

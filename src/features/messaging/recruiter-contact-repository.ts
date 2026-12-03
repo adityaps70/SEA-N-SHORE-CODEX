@@ -28,7 +28,7 @@ const VERIFIED_RECRUITER_SQL = `(
   or exists (
     select 1 from public.company_members cm
     join public.companies c on c.id = cm.company_id
-    where cm.user_id = $1 and cm.approved_at is not null and cm.role::text = any($2::text[]) and c.is_verified = true
+    where cm.user_id = $1 and cm.approved_at is not null and cm.role::text = any($2::text[]) and c.is_verified = true and c.closed_at is null
   )
 )`
 
@@ -62,7 +62,7 @@ export function createRecruiterContactRepository(input: { query?: Query } = {}) 
                select 1 from public.feature_verifications fv
                where fv.profile_id = $1 and fv.verification_type = 'recruiter' and fv.status = 'approved'
              ))
-             or (j.company_id is not null and cm.approved_at is not null and cm.role::text = any($2::text[]) and c.is_verified = true)
+             or (j.company_id is not null and cm.approved_at is not null and cm.role::text = any($2::text[]) and c.is_verified = true and c.closed_at is null)
            )
          limit 1`,
         [recruiterId, [...RECRUITER_ROLES], applicationId, memberId],

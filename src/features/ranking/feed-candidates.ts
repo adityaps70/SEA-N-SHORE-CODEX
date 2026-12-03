@@ -1,6 +1,7 @@
 import { query as databaseQuery } from '@/lib/db/client'
 import { FEED_WEIGHTS } from './feed-weights'
 import { loadTestAuthorVisibleSql } from '@/features/load-test/load-test-sql'
+import { organizationIdOpenSql } from '@/features/organizations/organization-closure'
 
 /**
  * Round G (G1): the candidate posts for "Top for you", with every feature the scorer reads, in one
@@ -158,6 +159,7 @@ export function candidateVisibilitySql() {
         where source.id = p.repost_of_post_id
           and source.deleted_at is null
           and source.post_type <> 'repost'
+          and ${organizationIdOpenSql('source.company_id')}
           and (
             source.group_id is null
             or exists (
@@ -182,7 +184,8 @@ export function candidateVisibilitySql() {
       where hidden.user_id = $1 and (hidden.post_id = p.id or hidden.post_id = p.repost_of_post_id)
     )
     and p.author_id not in (select id from viewer_muted_people)
-    and (p.company_id is null or p.company_id not in (select id from viewer_muted_orgs))`
+    and (p.company_id is null or p.company_id not in (select id from viewer_muted_orgs))
+    and ${organizationIdOpenSql('p.company_id')}`
 }
 
 function poolSql(mode: 'network' | 'explore') {

@@ -226,7 +226,7 @@ const GROUP_SELECT = `
          vm.role as viewer_role,
          vm.status as viewer_status
   from public.community_groups g
-  left join public.companies owner_company on owner_company.id = g.owner_company_id
+  left join public.companies owner_company on owner_company.id = g.owner_company_id and owner_company.closed_at is null
   ${CATEGORY_JOIN}
   left join public.community_group_memberships vm on vm.group_id = g.id and vm.profile_id = $1
 `
@@ -729,7 +729,7 @@ export function createCommunityRepository(input: { query?: CommunityQuery } = {}
               ${memberCountSql('g.id', 'pending')} as pending_count,
               owner.id as owner_id, owner.full_name as owner_name, owner.slug as owner_slug
        from public.community_groups g
-       left join public.companies owner_company on owner_company.id = g.owner_company_id
+       left join public.companies owner_company on owner_company.id = g.owner_company_id and owner_company.closed_at is null
        ${CATEGORY_JOIN}
        left join lateral (
          select p.id, p.full_name, p.slug

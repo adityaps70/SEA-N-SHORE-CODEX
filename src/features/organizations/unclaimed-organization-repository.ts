@@ -2,6 +2,7 @@ import type { QueryResultRow } from 'pg'
 import { countrySchemaReady } from '@/features/countries/country-schema'
 import { query as databaseQuery, withTransaction as databaseTransaction, type DatabaseQueryClient } from '@/lib/db/client'
 import { listableOrganizationSql } from '@/features/profiles/organization-link-repository'
+import { organizationOpenSql } from './organization-closure'
 import { organizationLogoUrl, type LinkedOrganization } from '@/features/profiles/organization-link'
 import { resolveOrganizationType } from './organization-types'
 import {
@@ -58,6 +59,7 @@ type DuplicateRow = QueryResultRow & {
 }
 
 type ClaimTargetRow = QueryResultRow & {
+  is_open?: boolean | null
   id: string
   slug: string
   name: string
@@ -301,14 +303,15 @@ export function createUnclaimedOrganizationRepository(input: {
     const withCountries = await countryColumnsReady()
     return transaction(async (txQuery) => {
       const companyRows = await txQuery(
-        `select c.id, c.slug, c.name, ${organizationClaimStatusSql('c')} as claim_status
+        `select c.id, c.slug, c.name, ${organizationClaimStatusSql('c')} as claim_status, (${organizationOpenSql('c')}) as is_open
          from public.companies c
          where c.id = $1
          for update`,
         [companyId],
       ) as ClaimTargetRow[]
       const company = companyRows[0]
-      if (!company) throw new UnclaimedOrganizationError('organization_not_found')
+      // Organization closure (0116): a closed page cannot be claimed.
+      if (!company || company.is_open === false) throw new UnclaimedOrganizationError('organization_not_found')
       if (company.claim_status !== 'unclaimed') throw new UnclaimedOrganizationError('organization_already_claimed')
 
       // One organization review at a time per member, as for registration.

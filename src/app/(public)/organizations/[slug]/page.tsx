@@ -23,7 +23,8 @@ export async function generateMetadata({ params }: Pick<PageProps, 'params'>): P
   const workspace = await (viewer
     ? organizationWorkspaceRepository.getBySlug(slug)
     : organizationWorkspaceRepository.getPublicBySlug(slug)).catch(() => null)
-  if (!workspace) return { title: 'Organization' }
+  // Organization closure (0116): a closed organization's name is never put in a title or search data.
+  if (!workspace || workspace.closure) return { title: 'Organization' }
   // Round H (H5): canonical address (no ?tab=) and a plain-text description.
   return organizationMetadata(workspace)
 }

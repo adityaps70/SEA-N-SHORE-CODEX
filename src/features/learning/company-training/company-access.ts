@@ -27,6 +27,8 @@ export type TrainingCompany = {
   slug: string
   verified: boolean
   canManage: boolean
+  /** Organization closure (0116): a closed organization's training is read only. */
+  closed?: boolean
 }
 
 export type TrainingActor = { actorId: string; platformAdmin?: boolean }
@@ -35,6 +37,7 @@ export type TrainingActor = { actorId: string; platformAdmin?: boolean }
 export async function loadTrainingCompany(query: Query, actor: TrainingActor, companyId: string, options: { lock?: boolean; manage?: boolean } = {}): Promise<TrainingCompany> {
   const rows = await query(
     `select company.id, company.name, company.slug, company.is_verified,
+            (company.closed_at is not null) as closed,
             ${companyTrainingAdminSql('company', '$2::uuid')} as can_manage
      from public.companies company
      where company.id = $1::uuid
@@ -49,11 +52,13 @@ export async function loadTrainingCompany(query: Query, actor: TrainingActor, co
     slug: String(row.slug),
     verified: Boolean(row.is_verified),
     canManage: Boolean(row.can_manage),
+    closed: row.closed === true,
   }
   if (!company.canManage && !actor.platformAdmin) throw new SeatError('company_training_not_allowed')
   if (options.manage) {
     if (!company.canManage) throw new SeatError('company_training_not_allowed')
     if (!company.verified) throw new SeatError('company_not_verified')
+    if (company.closed) throw new SeatError('company_closed')
   }
   return company
 }
