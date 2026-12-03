@@ -7,9 +7,12 @@ import { loadCheckoutCustomer } from '@/features/payments/customer-contact'
 import { PaymentProviderError, PaymentVerificationError, type CheckoutCustomer, type HeaderLookup } from '@/features/payments/types'
 import { recordWebhookDelivery } from '@/features/payments/webhook-deliveries'
 import {
+  cashfreeOnDemandPlanIdFor,
   cashfreePlanIdFor,
   cashfreeSubscriptionIdFor,
+  chargeAttemptFromPaymentId,
   chargePaymentIdFor,
+  chargeRetryPaymentIdFor,
   siteUrlFromEnvironment,
   subscriptionChargeMode,
   subscriptionPaymentMethods,
@@ -23,14 +26,26 @@ import {
   type CashfreeSubscription,
   type CashfreeSubscriptionsClient,
 } from './cashfree-subscriptions'
+import { chargeNoticeEmail, createChargeNoticeMailer, type ChargeNoticeMailer } from './charge-notice'
 import { sqlCouponGate, type CouponGate } from './plan-coupon-repository'
-import { couponRefusalAt, couponTerms, normalisePlanCouponCode, type CouponRefusal, type CouponTerms, type PlanCoupon } from './plan-coupons'
+import {
+  chargeAmountForCycle,
+  couponDiscountIsEmpty,
+  couponRefusalAt,
+  couponTerms,
+  hasStoredDiscount,
+  normalisePlanCouponCode,
+  type CouponRefusal,
+  type CouponTerms,
+  type PlanCoupon,
+} from './plan-coupons'
+import { siteSettingsRepository } from '@/features/site-settings/repository'
 import { syncPlanContentVisibility } from './plan-visibility'
 import { INTERVAL_LABELS, PLAN_LABELS, planForSubject, type BillingInterval, type BillingSubject, type PaidPlanCode } from './plans'
 import { applyCancellation, applyMandatePayment, applyMandateUpdate, expireAllLapsedAccess } from './subscription-ledger'
 import { subscriptionRepository, type SubscriptionRepository } from './subscription-repository'
 import { createSqlBillingStore } from './subscription-store'
-import { CLOSED_CHECKOUT_STATUSES, TRIAL_BILLING_PROVIDER, type BillingStore, type CheckoutRecord, type LedgerFollowUp, type LedgerResult } from './subscription-types'
+import { CLOSED_CHECKOUT_STATUSES, TRIAL_BILLING_PROVIDER, type BillingStore, type CheckoutRecord, type LedgerFollowUp, type LedgerResult, type PaymentRecord } from './subscription-types'
 import { parseSubscriptionWebhook } from './subscription-webhook'
 import { runTrialSweep } from './trial-service'
 import { currentSiteOrigin } from '@/lib/site-url-request'
@@ -87,6 +102,11 @@ export type StartedSubscriptionCheckout = {
   startsAt: string | null
   /** The coupon used, if any: its label and the date its free time ends (the first payment). */
   coupon: { code: string; label: string; freeUntil: string } | null
+  /** Plan coupons, Part B: 'merchant' for a 1–99% coupon checkout (the app raises each charge). */
+  chargeMode?: 'auto' | 'merchant'
+  /** Part B: the discounted price of each of the first `couponPayments` payments. */
+  couponAmountMinor?: number | null
+  couponPayments?: number | null
 }
 
 type RunInTransaction = <T>(fn: (client: DatabaseQueryClient) => Promise<T>) => Promise<T>
@@ -99,6 +119,8 @@ const REUSE_WINDOW_MS = 20 * 60_000
 const REFRESH_MIN_INTERVAL_MS = 8_000
 /** Scheduled starts are only used when the current plan has more than a day left (UPI pre-debit rules). */
 const SCHEDULED_START_MIN_MS = 26 * 60 * 60_000
+/** Owner (2 Dec): a failed charge on a 'merchant' mandate is retried once, about a day after it failed. */
+const RETRY_AFTER_MS = 24 * 60 * 60_000
 const CLOSED_PROVIDER_STATUSES = new Set(['CANCELLED', 'CUSTOMER_CANCELLED', 'COMPLETED', 'EXPIRED', 'CARD_EXPIRED'])
 
 function parseTime(value: string | null | undefined) {
@@ -132,6 +154,13 @@ export function createSubscriptionService(deps: {
   trialSweep?: (now: Date) => Promise<{ closed: number; reminders: number; failures: number }>
   /** Plan coupons (owner 30 Nov). */
   coupons?: CouponGate
+  /** Plan coupons, Part B: the advance-notice email before each charge the app raises (null = no email path yet). */
+  chargeNotices?: () => Promise<ChargeNoticeMailer | null>
+  /**
+   * Owner (2 Dec): Admin › Billing › Coupons › "Partial-discount coupons for members" (site setting, off by default).
+   * While off, a 1–99% coupon works only on an admin-only test price. A failed read counts as off.
+   */
+  partialDiscountsForMembers?: () => Promise<boolean>
 } = {}) {
   const loadConfig = deps.loadConfig ?? (() => loadCashfreeConfig())
   const createClient = deps.createClient ?? ((config: CashfreeConfig) => createCashfreeSubscriptionsClient(config, cashfreeReportingFetch('pg')))
@@ -149,6 +178,15 @@ export function createSubscriptionService(deps: {
   const syncVisibility = deps.syncVisibility ?? ((subject: BillingSubject | null) => syncPlanContentVisibility(subject))
   const trialSweep = deps.trialSweep ?? ((at: Date) => runTrialSweep(at))
   const coupons = deps.coupons ?? sqlCouponGate
+  const chargeNotices = deps.chargeNotices ?? createChargeNoticeMailer()
+  const partialDiscountsForMembers = deps.partialDiscountsForMembers
+    ?? (async () => (await siteSettingsRepository.get('partial_discount_coupons')).enabledForMembers)
+
+  /** Owner (2 Dec): a 1–99% coupon is used on a member price only once the admin switch is on (fails closed). */
+  async function partialDiscountAllowed(price: { adminOnly?: boolean }) {
+    if (price.adminOnly) return true
+    return partialDiscountsForMembers().catch(() => false)
+  }
 
   /**
    * Plan-gated items follow the plan: hidden when it ends, back when it is renewed. The
@@ -197,6 +235,24 @@ export function createSubscriptionService(deps: {
     return planId
   }
 
+  /**
+   * Plan coupons, Part B: the ON_DEMAND plan a 1–99% coupon checkout uses (the app raises its charges), with the full
+   * plan price as its ceiling. Not recorded on plan_prices (that column holds the PERIODIC plan every other checkout
+   * uses); creating it again is safe, because an existing plan id counts as success.
+   */
+  async function ensureOnDemandPlan(client: CashfreeSubscriptionsClient, price: Awaited<ReturnType<SubscriptionRepository['getActivePrice']>> & object) {
+    const planId = cashfreeOnDemandPlanIdFor(price.id)
+    await client.createPlan({
+      planId,
+      name: `${PLAN_LABELS[price.planCode]} ${INTERVAL_LABELS[price.interval].adjective.toLowerCase()} offer`,
+      amountMinor: price.amountMinor,
+      interval: price.interval,
+      note: `Sea N Shore ${PLAN_LABELS[price.planCode]} with a coupon`,
+      planType: 'ON_DEMAND',
+    })
+    return planId
+  }
+
   function statusUpdate(subscription: CashfreeSubscription) {
     return {
       providerStatus: subscription.status,
@@ -223,11 +279,15 @@ export function createSubscriptionService(deps: {
     label?: string | null
     /** Plan coupons (owner 30 Nov): one code per subscription. */
     couponCode?: string | null
+    /**
+     * Owner (2 Dec): the actor is a signed-in platform administrator (checked by the server action), so an admin-only
+     * test price may be used. Anyone else never gets one, whatever the browser sends.
+     */
+    allowAdminOnlyPrices?: boolean
   }): Promise<StartedSubscriptionCheckout> {
     const { config, client } = await requireClient()
     const plan = planForSubject(input.subject)
-    const price = await repository.getActivePrice(plan, input.interval)
-    if (!price) throw new PlanPriceUnavailableError()
+    const price = await adminAwarePrice(plan, input.interval, Boolean(input.allowAdminOnlyPrices))
 
     const { customer, invalidPhone } = await loadCustomer(input.actor, input.typedPhone)
     const typedEmail = input.typedEmail?.trim() || null
@@ -256,29 +316,44 @@ export function createSubscriptionService(deps: {
       const refusal = couponRefusalAt(coupon, { plan: plan, interval: input.interval, now: at }) ?? (schedule.renewingPaid ? 'not_with_plan_change' : null)
       if (refusal) throw new CouponRefusedError(refusal)
       terms = couponTerms(coupon, { interval: input.interval, base: startsAt ?? at, amountMinor: price.amountMinor })
-      startsAt = terms.freeUntil
+      // Part B: at a price where the ₹1 floor leaves no discount, the code gives nothing; it is not used.
+      if (couponDiscountIsEmpty(terms)) throw new CouponRefusedError('not_available_yet')
+      // Owner (2 Dec): until the admin switch is on, a 1–99% coupon works only on an admin-only test price.
+      if (terms.discount && !await partialDiscountAllowed(price)) throw new CouponRefusedError('not_available_yet')
+      // Part A moves the first payment to the end of the free time. Part B has no free time: the first payment is when
+      // an equivalent checkout's would be (now, or the end of a free trial or the current plan).
+      if (!terms.discount) startsAt = terms.freeUntil
     }
+    // Part B (owner 1 Dec): only a 1–99% coupon checkout is charged by the app ('merchant'); every other checkout stays on
+    // Cashfree's own charging, exactly as before.
+    const discount = terms?.discount ?? null
+    const merchant = Boolean(discount)
 
     const reusable = await repository.findReusableCheckout(input.subject, price.id, config.environment, new Date(at.getTime() - REUSE_WINDOW_MS))
     if (reusable?.sessionId) {
       // A double click or a reload reopens the same Cashfree session: same start, and the same coupon (or none).
-      const reusableCoupon = reusable.couponFreeUntil ? await coupons.couponIdForCheckout(reusable.id) : null
+      const reusableCoupon = reusable.couponFreeUntil || reusable.chargeMode === 'merchant' ? await coupons.couponIdForCheckout(reusable.id) : null
       const sameCoupon = (reusableCoupon ?? null) === (coupon?.id ?? null)
-      const sameStart = coupon
+      const sameStart = coupon && !discount
         ? Boolean(reusable.startsAt && startsAt && Math.abs(Date.parse(reusable.startsAt) - startsAt.getTime()) <= REUSE_WINDOW_MS)
         : (reusable.startsAt ?? null) === (startsAt?.toISOString() ?? null)
-      if (sameCoupon && sameStart) {
+      const sameCharging = (reusable.chargeMode === 'merchant') === merchant
+        && (!discount || (reusable.couponAmountMinor === discount.amountMinor && reusable.couponPayments === discount.payments))
+      if (sameCoupon && sameStart && sameCharging) {
         return {
           checkoutId: reusable.id, subscriptionSessionId: reusable.sessionId, mode: config.environment, amountMinor: reusable.amountMinor,
           interval: reusable.interval, startsAt: reusable.startsAt,
-          coupon: coupon && reusable.couponFreeUntil ? { code: coupon.code, label: terms!.label, freeUntil: reusable.couponFreeUntil } : null,
+          coupon: coupon && reusable.couponFreeUntil
+            ? { code: coupon.code, label: terms!.label, freeUntil: reusable.couponFreeUntil }
+            : coupon && discount ? { code: coupon.code, label: terms!.label, freeUntil: terms!.freeUntil.toISOString() } : null,
+          ...(merchant ? { chargeMode: 'merchant' as const, couponAmountMinor: reusable.couponAmountMinor ?? null, couponPayments: reusable.couponPayments ?? null } : {}),
         }
       }
     }
 
     let planId: string
     try {
-      planId = await ensurePlan(client, config, price)
+      planId = merchant ? await ensureOnDemandPlan(client, price) : await ensurePlan(client, config, price)
     } catch (error) {
       log('billing_plan_create_failed', {
         priceId: price.id,
@@ -311,7 +386,10 @@ export function createSubscriptionService(deps: {
         providerSubscriptionId,
         startsAt,
         replacesCheckoutId,
-        couponFreeUntil: terms?.freeUntil ?? null,
+        couponFreeUntil: terms && !discount ? terms.freeUntil : null,
+        // Part B: the discounted price is worked out once, here, and stored; the price shown, the charges raised and
+        // the ledger's check all read it.
+        ...(discount ? { chargeMode: 'merchant' as const, couponAmountMinor: discount.amountMinor, couponPayments: discount.payments } : {}),
       })
       if (coupon && terms) {
         await coupons.insertRedemption(tx, {
@@ -333,7 +411,10 @@ export function createSubscriptionService(deps: {
           phoneE164: customer.phone,
         },
         returnUrl: returnUrlFor(await returnSiteUrl(), created.id),
-        firstChargeAt: startsAt,
+        // Part B: nothing is scheduled at Cashfree on an ON_DEMAND mandate; the billing job raises the first charge when
+        // it is due (after approval, or at the end of the trial or current plan) and every one after it.
+        firstChargeAt: merchant ? null : startsAt,
+        ...(merchant ? { authorizationOnly: true } : {}),
         paymentMethods: paymentMethods(),
         note: `${PLAN_LABELS[plan]} (${INTERVAL_LABELS[input.interval].adjective.toLowerCase()})${input.label ? ` for ${input.label}` : ''}`,
         tags: { sns_checkout_id: created.id, sns_plan: plan, sns_interval: input.interval },
@@ -376,7 +457,19 @@ export function createSubscriptionService(deps: {
       interval: created.interval,
       startsAt: created.startsAt,
       coupon: coupon && terms ? { code: coupon.code, label: terms.label, freeUntil: terms.freeUntil.toISOString() } : null,
+      ...(merchant ? { chargeMode: 'merchant' as const, couponAmountMinor: created.couponAmountMinor ?? null, couponPayments: created.couponPayments ?? null } : {}),
     }
+  }
+
+  /**
+   * The price a checkout uses. Owner (2 Dec): an admin-only test price (and so the daily interval) only for a platform
+   * administrator; for anyone else it does not exist (refused here as well as left out by the query).
+   */
+  async function adminAwarePrice(plan: PaidPlanCode, interval: BillingInterval, allowAdminOnly: boolean) {
+    const price = await repository.getActivePrice(plan, interval, { includeAdminOnly: allowAdminOnly })
+    if (!price || (price.adminOnly && !allowAdminOnly)) throw new PlanPriceUnavailableError()
+    if (price.interval === 'day' && !price.adminOnly) throw new PlanPriceUnavailableError()
+    return price
   }
 
   /**
@@ -421,12 +514,12 @@ export function createSubscriptionService(deps: {
    * Plan coupons (owner 30 Nov): what a code gives before checkout, computed exactly as the checkout will (same start,
    * same free time, same plan price), so the price shown is the price charged. Changes nothing.
    */
-  async function previewCoupon(input: { subject: BillingSubject; interval: BillingInterval; code: string }): Promise<
-    { ok: true; terms: CouponTerms; firstChargeAt: string } | { ok: false; refusal: CouponRefusal }
+  async function previewCoupon(input: { subject: BillingSubject; interval: BillingInterval; code: string; allowAdminOnlyPrices?: boolean }): Promise<
+    /** firstChargeAt: the first payment's date; null for a Part B discount charged straight after approval. */
+    { ok: true; terms: CouponTerms; firstChargeAt: string | null } | { ok: false; refusal: CouponRefusal }
   > {
     const plan = planForSubject(input.subject)
-    const price = await repository.getActivePrice(plan, input.interval)
-    if (!price) throw new PlanPriceUnavailableError()
+    const price = await adminAwarePrice(plan, input.interval, Boolean(input.allowAdminOnlyPrices))
     const at = now()
     const code = normalisePlanCouponCode(input.code)
     const coupon = code ? await coupons.findByCode(code) : null
@@ -436,6 +529,9 @@ export function createSubscriptionService(deps: {
     const refusal = await transaction((tx) => couponRefusalFor(tx, coupon, input.subject, plan, input.interval, at))
     if (refusal) return { ok: false, refusal }
     const terms = couponTerms(coupon, { interval: input.interval, base: schedule.startsAt ?? at, amountMinor: price.amountMinor })
+    if (couponDiscountIsEmpty(terms)) return { ok: false, refusal: 'not_available_yet' }
+    if (terms.discount && !await partialDiscountAllowed(price)) return { ok: false, refusal: 'not_available_yet' }
+    if (terms.discount) return { ok: true, terms, firstChargeAt: schedule.startsAt?.toISOString() ?? null }
     return { ok: true, terms, firstChargeAt: terms.freeUntil.toISOString() }
   }
 
@@ -623,7 +719,9 @@ export function createSubscriptionService(deps: {
    * 1. expire plans whose paid period and grace are over,
    * 2. re-read open mandates from Cashfree (missed webhooks, closed tabs) and finish
    *    cancelling mandates we replaced,
-   * 3. only in merchant charge mode: raise renewal charges that are due.
+   * 3. raise the charges that are due on 'merchant' mandates (Plan coupons Part B: 1–99% coupon checkouts only), and
+   *    send each one's advance-notice email once; in global merchant charge mode, every mandate's renewals as before.
+   *    A mandate Cashfree charges by itself ('auto', every other checkout) is never charged here in auto mode.
    * Idempotent: running it twice changes nothing more.
    */
   async function runSweep(options: { limit?: number } = {}) {
@@ -637,7 +735,7 @@ export function createSubscriptionService(deps: {
       return { closed: 0, reminders: 0, failures: 1 }
     })
     const config = await loadConfig()
-    const summary = { expired, trialsClosed: trials.closed, trialReminders: trials.reminders, reconciled: 0, paymentsApplied: 0, chargesRaised: 0, failures: trials.failures, configured: Boolean(config) }
+    const summary = { expired, trialsClosed: trials.closed, trialReminders: trials.reminders, reconciled: 0, paymentsApplied: 0, chargesRaised: 0, chargeNotices: 0, failures: trials.failures, configured: Boolean(config) }
     if (!config) return summary
     const client = createClient(config)
 
@@ -662,38 +760,114 @@ export function createSubscriptionService(deps: {
       }
     }
 
-    if (chargeMode() === 'merchant') {
-      for (const { checkout, paidCycles } of await repository.listChargesDue(at, 48, options.limit ?? 50)) {
-        if (checkout.environment !== config.environment) continue
-        try {
-          if (await raiseCharge(client, checkout, paidCycles + 1)) summary.chargesRaised += 1
-        } catch (error) {
-          summary.failures += 1
-          log('billing_charge_raise_failed', { checkoutId: checkout.id, message: error instanceof Error ? error.message : null })
-        }
+    // Global merchant charge mode (CASHFREE_SUBSCRIPTION_CHARGE_MODE, unchanged): every mandate's renewals. Otherwise
+    // (auto, the default) only 'merchant' mandates: the query lists only them, and each row is checked again here.
+    const everyMandate = chargeMode() === 'merchant'
+    for (const { checkout, paidCycles } of await repository.listChargesDue(at, 48, options.limit ?? 50, { merchantOnly: !everyMandate })) {
+      if (checkout.environment !== config.environment) continue
+      if (!everyMandate && checkout.chargeMode !== 'merchant') continue
+      try {
+        if (await raiseCharge(client, checkout, paidCycles + 1)) summary.chargesRaised += 1
+      } catch (error) {
+        summary.failures += 1
+        log('billing_charge_raise_failed', { checkoutId: checkout.id, message: error instanceof Error ? error.message : null })
       }
     }
+
+    const notices = await sendChargeNotices(at, options.limit ?? 50)
+    summary.chargeNotices = notices.sent
+    summary.failures += notices.failures
     return summary
   }
 
-  /** Merchant charge mode: one renewal charge per cycle, reserved in the database first. */
+  /**
+   * Plan coupons, Part B: the advance-notice email for each charge raised on a 'merchant' mandate, once (the payment's
+   * notice_sent_at). A failure is logged without any address or name and retried on the next run; a do-not-email
+   * address is skipped. Cashfree / NPCI also send their own pre-debit notice.
+   */
+  async function sendChargeNotices(at: Date, limit: number) {
+    const result = { sent: 0, failures: 0 }
+    let due: Awaited<ReturnType<SubscriptionRepository['listChargeNoticesDue']>>
+    try {
+      due = await repository.listChargeNoticesDue(at, limit)
+    } catch (error) {
+      result.failures += 1
+      log('billing_charge_notice_list_failed', { message: error instanceof Error ? error.message : null })
+      return result
+    }
+    if (!due.length) return result
+    const mailer = await chargeNotices().catch(() => null)
+    if (!mailer) {
+      log('billing_charge_notice_mailer_unavailable', { pending: due.length })
+      return result
+    }
+    for (const { checkout, payment } of due) {
+      try {
+        const attempt = chargeAttemptFromPaymentId(checkout.id, payment.providerPaymentId)
+        const scheduledFor = parseTime(payment.scheduledFor)
+        if (!attempt || !scheduledFor) {
+          log('billing_charge_notice_skipped', { checkoutId: checkout.id, paymentId: payment.id, reason: 'not_our_charge' })
+          continue
+        }
+        const { cycle } = attempt
+        const email = chargeNoticeEmail({ checkout, cycle, scheduledFor, retry: attempt.retry })
+        const recipients = (await repository.listChargeNoticeRecipients(checkout.subject)).filter((recipient) => recipient.email)
+        let skipped = 0
+        for (const [index, recipient] of recipients.entries()) {
+          const sent = await mailer({
+            to: recipient.email!,
+            subject: email.subject,
+            text: email.text,
+            html: email.html,
+            idempotencyKey: `billing-charge-notice/${payment.id}/${index}`,
+          })
+          if (!sent) skipped += 1
+        }
+        await repository.markChargeNoticeSent(payment.id, at)
+        result.sent += 1
+        log('billing_charge_notice_sent', { checkoutId: checkout.id, paymentId: payment.id, cycle, retry: attempt.retry, recipients: recipients.length, skipped })
+      } catch (error) {
+        result.failures += 1
+        log('billing_charge_notice_failed', { checkoutId: checkout.id, paymentId: payment.id, message: error instanceof Error ? error.name : null })
+      }
+    }
+    return result
+  }
+
+  /**
+   * One charge per cycle, reserved in the database first. Cycle N of a 'merchant' mandate (Plan coupons Part B) is the
+   * stored discounted price for payments 1..N and the plan price after; any other mandate is charged its plan price.
+   */
   async function raiseCharge(client: CashfreeSubscriptionsClient, checkout: CheckoutRecord, cycle: number) {
-    const paymentId = chargePaymentIdFor(checkout.id, cycle)
+    const firstId = chargePaymentIdFor(checkout.id, cycle)
+    const amountMinor = chargeAmountForCycle(checkout, cycle)
+    // Sandbox check: Cashfree / the bank do not retry a failed ON_DEMAND charge by themselves. Owner (2 Dec): on a
+    // 'merchant' mandate the job retries a failed charge ONCE (retryFor below); every other mandate is charged once
+    // per cycle as in today's merchant mode.
     const dueAt = parseTime(checkout.nextChargeAt) ?? now()
     const earliest = new Date(now().getTime() + SCHEDULED_START_MIN_MS)
-    const scheduleAt = dueAt.getTime() > earliest.getTime() ? dueAt : earliest
-    const reserved = await transaction(async (tx) => {
+    const firstScheduleAt = dueAt.getTime() > earliest.getTime() ? dueAt : earliest
+    // Owner (2 Dec): before a retry is reserved, Cashfree must confirm that the first attempt really failed.
+    if (checkout.chargeMode === 'merchant' && !await originalConfirmedFailed(client, checkout, cycle)) return false
+    const reservation = await transaction(async (tx): Promise<{ payment: PaymentRecord; paymentId: string; scheduleAt: Date; retry: boolean } | null> => {
       const store = storeFor(tx)
       await store.lockSubject(checkout.subject)
-      const existing = await store.findPayment({ cfPaymentId: null, providerPaymentId: paymentId })
-      if (existing) return existing.rawStatus === 'RAISE_ERROR' ? existing : null
+      const existing = await store.findPayment({ cfPaymentId: null, providerPaymentId: firstId })
+      if (existing) {
+        if (existing.rawStatus === 'RAISE_ERROR') return { payment: existing, paymentId: firstId, scheduleAt: firstScheduleAt, retry: false }
+        // A first attempt that was not taken (failed, or cancelled at Cashfree) gets its one retry.
+        if (checkout.chargeMode === 'merchant' && (existing.status === 'failed' || existing.status === 'cancelled')) return retryFor(store, checkout, cycle, existing, amountMinor)
+        return null
+      }
+      const scheduleAt = firstScheduleAt
+      const paymentId = firstId
       const payment = await store.insertPayment({
         checkoutId: checkout.id,
         subject: checkout.subject,
         providerPaymentId: paymentId,
         cfPaymentId: null,
         paymentType: 'CHARGE',
-        amountMinor: checkout.amountMinor,
+        amountMinor,
         currency: 'INR',
         status: 'pending',
         rawStatus: 'RAISING',
@@ -708,16 +882,18 @@ export function createSubscriptionService(deps: {
         toStatus: 'pending', amountMinor: payment.amountMinor, currency: 'INR', provider: 'cashfree', providerReference: paymentId,
         details: { checkoutId: checkout.id, cycle, scheduledFor: payment.scheduledFor },
       })
-      return payment
+      return { payment, paymentId, scheduleAt, retry: false }
     })
-    if (!reserved) return false
+    if (!reservation) return false
+    const { payment: reserved, paymentId, scheduleAt, retry } = reservation
     try {
+      const discounted = hasStoredDiscount(checkout) && cycle <= checkout.couponPayments
       const raised = await client.raiseCharge({
         subscriptionId: checkout.providerSubscriptionId,
         paymentId,
-        amountMinor: checkout.amountMinor,
+        amountMinor,
         scheduleAt,
-        remarks: `${PLAN_LABELS[checkout.planCode]} renewal`,
+        remarks: `${discounted ? `${PLAN_LABELS[checkout.planCode]} payment ${cycle} (coupon)` : `${PLAN_LABELS[checkout.planCode]} renewal`}${retry ? ' retry' : ''}`,
       })
       await transaction((tx) => storeFor(tx).updatePayment(reserved.id, {
         rawStatus: raised.status.slice(0, 60),
@@ -728,6 +904,93 @@ export function createSubscriptionService(deps: {
       await transaction((tx) => storeFor(tx).updatePayment(reserved.id, { rawStatus: 'RAISE_ERROR' }))
       throw error
     }
+  }
+
+  /**
+   * Owner (2 Dec): the one automatic retry of a failed charge on a 'merchant' mandate, inside the subject's lock. Raised
+   * about a day after the failure (never sooner than the ~1-day pre-debit floor), at the same amount for that payment
+   * number, and only while the plan's grace period (the current access row's end) still covers it. Never more than one
+   * retry per payment number: the retry has its own payment_id ("…r"), reserved here once.
+   */
+  async function retryFor(store: BillingStore, checkout: CheckoutRecord, cycle: number, failed: PaymentRecord, amountMinor: number) {
+    if (cycle > 99999) return null
+    const paymentId = chargeRetryPaymentIdFor(checkout.id, cycle)
+    const previous = await store.findPayment({ cfPaymentId: null, providerPaymentId: paymentId })
+    if (previous) {
+      // Reserved before: only a raise that never reached Cashfree is raised again (same id, same date).
+      return previous.rawStatus === 'RAISE_ERROR'
+        ? { payment: previous, paymentId, scheduleAt: parseTime(previous.scheduledFor) ?? new Date(now().getTime() + SCHEDULED_START_MIN_MS), retry: true }
+        : null
+    }
+    const failedAt = parseTime(failed.updatedAt) ?? now()
+    const aDayLater = new Date(failedAt.getTime() + RETRY_AFTER_MS)
+    const earliest = new Date(now().getTime() + SCHEDULED_START_MIN_MS)
+    const scheduleAt = aDayLater.getTime() > earliest.getTime() ? aDayLater : earliest
+    const access = await store.getAccessByProviderSubscriptionId(checkout.providerSubscriptionId)
+    const graceEnds = parseTime(access?.periodEndsAt)
+    const inGrace = Boolean(access && ['active', 'past_due'].includes(access.status) && !access.cancelAtPeriodEnd && graceEnds && scheduleAt.getTime() < graceEnds.getTime())
+    if (!inGrace) return null
+    const payment = await store.insertPayment({
+      checkoutId: checkout.id,
+      subject: checkout.subject,
+      providerPaymentId: paymentId,
+      cfPaymentId: null,
+      paymentType: 'CHARGE',
+      amountMinor,
+      currency: 'INR',
+      status: 'pending',
+      rawStatus: 'RAISING',
+      failureReason: null,
+      periodStart: null,
+      periodEnd: null,
+      scheduledFor: scheduleAt.toISOString(),
+      paidAt: null,
+    })
+    await store.audit({
+      actorType: 'system', subjectType: 'subscription_payment', subjectId: payment.id, action: 'charge_retry_requested',
+      toStatus: 'pending', amountMinor: payment.amountMinor, currency: 'INR', provider: 'cashfree', providerReference: paymentId,
+      details: { checkoutId: checkout.id, cycle, failedPaymentId: failed.id, scheduledFor: payment.scheduledFor },
+    })
+    return { payment, paymentId, scheduleAt, retry: true }
+  }
+
+  /**
+   * Owner (2 Dec): closes the double-charge risk of the one retry. When payment number `cycle` of a 'merchant' mandate
+   * is recorded as failed and has no retry yet, its first attempt is re-read from Cashfree before a retry is reserved:
+   * - FAILED / CANCELLED at Cashfree, or not in Cashfree's list at all: true (the retry may go ahead);
+   * - SUCCESS or still pending at Cashfree: that answer is recorded through the ledger, and no retry (false);
+   * - Cashfree unreachable, or its payments list not offered: false for this run (the job asks again next run, while
+   *   the plan is still in its grace period).
+   * Returns true when no confirmation is needed (nothing failed, or a retry is already reserved).
+   */
+  async function originalConfirmedFailed(client: CashfreeSubscriptionsClient, checkout: CheckoutRecord, cycle: number) {
+    const firstId = chargePaymentIdFor(checkout.id, cycle)
+    const state = await transaction(async (tx) => {
+      const store = storeFor(tx)
+      const first = await store.findPayment({ cfPaymentId: null, providerPaymentId: firstId })
+      const retry = cycle <= 99999 ? await store.findPayment({ cfPaymentId: null, providerPaymentId: chargeRetryPaymentIdFor(checkout.id, cycle) }) : null
+      return { first, retry }
+    })
+    if (!state.first || (state.first.status !== 'failed' && state.first.status !== 'cancelled') || state.retry) return true
+    let payments: Awaited<ReturnType<CashfreeSubscriptionsClient['listSubscriptionPayments']>>
+    try {
+      // Sandbox check: GET /subscriptions/{id}/payments lists a merchant-raised charge with our payment_id and its
+      // current payment_status (the same list the job already reads to catch up on payments).
+      payments = await client.listSubscriptionPayments(checkout.providerSubscriptionId)
+    } catch (error) {
+      log('billing_charge_retry_unconfirmed', { checkoutId: checkout.id, cycle, reason: 'cashfree_unreachable', message: error instanceof Error ? error.name : null })
+      return false
+    }
+    if (!payments) {
+      log('billing_charge_retry_unconfirmed', { checkoutId: checkout.id, cycle, reason: 'payments_list_not_offered' })
+      return false
+    }
+    const original = payments.find((entry) => entry.paymentId === firstId || (state.first!.cfPaymentId !== null && entry.cfPaymentId === state.first!.cfPaymentId))
+    if (!original || original.status === 'FAILED' || original.status === 'CANCELLED') return true
+    // Cashfree took (or is still taking) the first attempt: record its answer, and never raise the retry.
+    await transaction((tx) => applyMandatePayment(storeFor(tx), checkout.id, { payment: original, occurredAt: parseTime(original.initiatedAt) ?? now() }, now(), { type: 'provider' }))
+    log('billing_charge_retry_skipped', { checkoutId: checkout.id, cycle, reason: original.status === 'SUCCESS' ? 'original_succeeded' : 'original_pending' })
+    return false
   }
 
   async function isConfigured() {

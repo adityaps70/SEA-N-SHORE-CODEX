@@ -87,7 +87,7 @@ export default async function OrganizationBillingPage({
   const query = (await searchParams) ?? {}
   const subject = { kind: 'company' as const, companyId }
   const [view, checkoutNotice, payments] = await Promise.all([
-    loadPlanBillingView(subject),
+    loadPlanBillingView(subject, { viewerId: user.id }),
     loadCheckoutNotice(first(query.checkout), subject),
     // Round H (H7): read-only payment records for Payment history; the page still renders without them.
     paymentHistoryRepository.listForCompany(companyId).catch((error: unknown) => {

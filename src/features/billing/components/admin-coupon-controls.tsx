@@ -2,8 +2,8 @@
 
 import { useRouter } from 'next/navigation'
 import { useId, useState, useTransition } from 'react'
-import { createPlanCouponAction, setPlanCouponDisabledAction } from '../plan-coupon-actions'
-import { BILLING_INTERVALS, INTERVAL_LABELS, PAID_PLAN_CODES, PLAN_LABELS, type BillingInterval, type PaidPlanCode } from '../plans'
+import { createPlanCouponAction, setPartialDiscountCouponsAction, setPlanCouponDisabledAction } from '../plan-coupon-actions'
+import { ALL_BILLING_INTERVALS, BILLING_INTERVALS, INTERVAL_LABELS, TEST_BILLING_INTERVAL, PAID_PLAN_CODES, PLAN_LABELS, type BillingInterval, type PaidPlanCode } from '../plans'
 import { MAX_COUPON_PERIODS, MAX_FREE_MONTHS } from '../plan-coupons'
 import { buttonClass } from '@/components/ui/interactive-styles'
 
@@ -37,6 +37,7 @@ export function PlanCouponForm() {
   const [intervals, setIntervals] = useState<BillingInterval[]>([...BILLING_INTERVALS])
   const [kind, setKind] = useState<'free_months' | 'percent'>('free_months')
   const [freeMonths, setFreeMonths] = useState('1')
+  const [percentOff, setPercentOff] = useState('100')
   const [periods, setPeriods] = useState('1')
   const [newOnly, setNewOnly] = useState(false)
   const [usageLimit, setUsageLimit] = useState('')
@@ -60,8 +61,8 @@ export function PlanCouponForm() {
         planCodes: plans,
         intervals,
         discountKind: kind,
-        // Part A: a percentage coupon is 100% off (free) for a number of payments.
-        percentOff: kind === 'percent' ? 100 : null,
+        // 100% off is free time (Part A); 1–99% off is a discounted price for that many payments (Part B).
+        percentOff: kind === 'percent' ? intOrNull(percentOff) : null,
         freeMonths: kind === 'free_months' ? intOrNull(freeMonths) : null,
         periods: kind === 'percent' ? intOrNull(periods) ?? 1 : 1,
         newSubscribersOnly: newOnly,
@@ -112,9 +113,10 @@ export function PlanCouponForm() {
       </fieldset>
       <fieldset className="space-y-1">
         <legend className={labelClass}>Payment intervals</legend>
-        {BILLING_INTERVALS.map((interval) => (
+        {ALL_BILLING_INTERVALS.map((interval) => (
           <label key={interval} className="flex items-center gap-2 text-sm text-navy-900">
-            <input type="checkbox" checked={intervals.includes(interval)} onChange={() => setIntervals(toggle(intervals, interval))} /> {INTERVAL_LABELS[interval].adjective}
+            <input type="checkbox" checked={intervals.includes(interval)} onChange={() => setIntervals(toggle(intervals, interval))} />{' '}
+            {interval === TEST_BILLING_INTERVAL ? 'Daily (test prices, admins only)' : INTERVAL_LABELS[interval].adjective}
           </label>
         ))}
         {fieldError('intervals')}
@@ -133,17 +135,25 @@ export function PlanCouponForm() {
           </div>
         ) : null}
         <label className="flex items-center gap-2 text-sm text-navy-900">
-          <input type="radio" name={`${id}-kind`} checked={kind === 'percent'} onChange={() => setKind('percent')} /> 100% off (free) for a number of payments
+          <input type="radio" name={`${id}-kind`} checked={kind === 'percent'} onChange={() => setKind('percent')} /> A percentage off for a number of payments
         </label>
         {kind === 'percent' ? (
-          <div className="ml-6 max-w-48 space-y-1">
-            <label htmlFor={`${id}-periods`} className="text-xs font-semibold text-navy-800">Payments free (1–{MAX_COUPON_PERIODS})</label>
-            <input id={`${id}-periods`} inputMode="numeric" value={periods} onChange={(e) => setPeriods(e.target.value)} className={inputClass} aria-invalid={errors.periods ? true : undefined} />
-            {fieldError('periods')}
-            {fieldError('percentOff')}
+          <div className="ml-6 grid max-w-md gap-3 sm:grid-cols-2">
+            <div className="space-y-1">
+              <label htmlFor={`${id}-percent`} className="text-xs font-semibold text-navy-800">Percentage off (1–100; 100 = free)</label>
+              <input id={`${id}-percent`} inputMode="numeric" value={percentOff} onChange={(e) => setPercentOff(e.target.value)} className={inputClass} aria-invalid={errors.percentOff ? true : undefined} />
+              {fieldError('percentOff')}
+            </div>
+            <div className="space-y-1">
+              <label htmlFor={`${id}-periods`} className="text-xs font-semibold text-navy-800">Number of payments (1–{MAX_COUPON_PERIODS})</label>
+              <input id={`${id}-periods`} inputMode="numeric" value={periods} onChange={(e) => setPeriods(e.target.value)} className={inputClass} aria-invalid={errors.periods ? true : undefined} />
+              {fieldError('periods')}
+            </div>
           </div>
         ) : null}
-        <p className="text-xs leading-5 text-muted">A smaller percentage off (1–99%) comes in the next update. After a free trial the coupon covers the first paid periods after the trial.</p>
+        <p className="text-xs leading-5 text-muted">
+          100% off gives free time before the first payment. 1–99% off charges the discounted price (rounded down to whole rupees, never below ₹1) for that many payments, then the full price; Sea N Shore raises those payments itself and emails the member before each one. After a free trial the coupon covers the first paid periods after the trial.
+        </p>
       </fieldset>
 
       <div className="space-y-1">
@@ -207,6 +217,43 @@ export function PlanCouponToggle({ id, code, disabled }: { id: string; code: str
         {pending ? 'Saving…' : disabled ? 'Turn on' : 'Turn off'}
       </button>
       {error ? <p className="text-xs font-medium text-rose-700" role="alert">{error}</p> : null}
+    </div>
+  )
+}
+
+/**
+ * Owner (2 Dec): "Partial-discount coupons for members", off by default. While off, a 1–99% coupon works only on an
+ * admin-only test price (for the supervised live test); members are told the code can't be used yet.
+ */
+export function PartialDiscountCouponsSwitch({ enabled }: { enabled: boolean }) {
+  const router = useRouter()
+  const [, startTransition] = useTransition()
+  const [pending, setPending] = useState(false)
+  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null)
+  async function toggle() {
+    setPending(true)
+    setMessage(null)
+    try {
+      const result = await setPartialDiscountCouponsAction({ enabled: !enabled })
+      setMessage(result.ok ? { ok: true, text: result.message } : { ok: false, text: result.error })
+      if (result.ok) startTransition(() => router.refresh())
+    } catch {
+      setMessage({ ok: false, text: 'We couldn’t reach Sea N Shore. Try again.' })
+    } finally {
+      setPending(false)
+    }
+  }
+  return (
+    <div className="space-y-2" data-testid="partial-discount-switch">
+      <p className="text-sm text-navy-900">
+        Partial-discount coupons for members: <span className="font-semibold">{enabled ? 'On' : 'Off'}</span>
+      </p>
+      <button type="button" onClick={() => { void toggle() }} disabled={pending} aria-busy={pending || undefined} className={buttonClass({ variant: enabled ? 'secondary' : 'primary' })}>
+        {pending ? 'Saving…' : enabled ? 'Turn off for members' : 'Turn on for members'}
+      </button>
+      <div aria-live="polite">
+        {message ? <p className={`text-sm font-medium ${message.ok ? 'text-emerald-800' : 'text-rose-700'}`}>{message.text}</p> : null}
+      </div>
     </div>
   )
 }

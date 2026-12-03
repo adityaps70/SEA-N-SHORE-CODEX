@@ -88,7 +88,8 @@ export function PlanCheckout(props: PlanCheckoutProps) {
   const [autoPayUnavailable, setAutoPayUnavailable] = useState(false)
   const [couponOpen, setCouponOpen] = useState(false)
   const [couponInput, setCouponInput] = useState('')
-  const [coupon, setCoupon] = useState<{ code: string; label: string; line: string } | null>(null)
+  // discount: Plan coupons Part B (a percentage off the first payments), not free time.
+  const [coupon, setCoupon] = useState<{ code: string; label: string; line: string; discount: boolean } | null>(null)
   const [couponError, setCouponError] = useState<string | null>(null)
   const [couponChecking, setCouponChecking] = useState(false)
   const firstFieldRef = useRef<HTMLInputElement>(null)
@@ -233,7 +234,7 @@ export function PlanCheckout(props: PlanCheckoutProps) {
     try {
       const result = await previewPlanCouponAction({ target: props.target, interval: forInterval, code: trimmed })
       if (result.ok) {
-        setCoupon({ code: result.code, label: result.label, line: result.line })
+        setCoupon({ code: result.code, label: result.label, line: result.line, discount: Boolean(result.discount) })
       } else {
         setCoupon(null)
         setCouponError(result.error)
@@ -266,7 +267,7 @@ export function PlanCheckout(props: PlanCheckoutProps) {
     void begin({ ...(needs.phone ? { phone: phone.trim() } : {}), ...(needs.email ? { email: email.trim() } : {}) })
   }
 
-  const amount = props.prices[interval]
+  const amount = props.prices[interval] ?? null
   const priceText = amount !== null ? `${formatMoney(amount, 'INR')} ${INTERVAL_LABELS[interval].per}` : null
 
   if (phase === 'done' && status) {
@@ -507,7 +508,9 @@ export function PlanCheckout(props: PlanCheckoutProps) {
                 : props.submitLabel ?? `Set up auto-pay${coupon ? ` · ${coupon.label}` : priceText ? ` · ${priceText}` : ''}`}
           </button>
           <p className="text-xs leading-5 text-muted">
-            {coupon
+            {coupon?.discount
+              ? 'Cashfree takes a refundable ₹1 check today to set up auto-pay. Each payment is then taken automatically at the price above, and we email you before each discounted payment. Cancel auto-renew any time; your plan stays active until the end of the period you paid for.'
+              : coupon
               ? 'Cashfree takes a refundable ₹1 check today to set up auto-pay. Nothing more is taken before your free time ends, and you can cancel auto-renew any time before then.'
               : props.startsOn
               ? `Your ${INTERVAL_LABELS[interval].adjective.toLowerCase()} plan starts on ${props.startsOn}, when your current period ends, and renews automatically. Nothing is charged before then except a refundable ₹1 check that Cashfree uses to set up auto-pay.`
@@ -533,7 +536,7 @@ export function PlanCheckout(props: PlanCheckoutProps) {
 
 /** "Save ₹1,994 every 6 months" for a longer interval, compared with paying monthly; null when it saves nothing. */
 export function savingLabel(prices: PlanPriceSummary, interval: BillingInterval) {
-  const amount = prices[interval]
+  const amount = prices[interval] ?? null
   if (prices.month === null || amount === null) return null
   const saving = intervalSaving(prices.month, amount, interval)
   return saving ? `Save ${formatMoney(saving.savingMinor, 'INR')} every ${INTERVAL_LABELS[interval].noun}` : null

@@ -19,7 +19,8 @@ export function createCachedActivePrices(
   listActivePrices: () => Promise<PlanPrice[]> = () => subscriptionRepository.listActivePrices(),
 ): () => Promise<PlanPrice[]> {
   // A failed read throws and is not cached; the next request tries the database again.
-  return cache(() => listActivePrices(), ['billing', 'active-plan-prices', 'v1'], {
+  // Owner (2 Dec): an admin-only test price never enters the shared public cache.
+  return cache(async () => (await listActivePrices()).filter((price) => !price.adminOnly), ['billing', 'active-plan-prices', 'v1'], {
     tags: [PLAN_PRICES_CACHE_TAG],
     revalidate: PLAN_PRICES_CACHE_SECONDS,
   })

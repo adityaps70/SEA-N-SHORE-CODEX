@@ -85,12 +85,32 @@ async function seed() {
      values ('SANDBOX24', 'Sandbox E2E only', '{organization_pro}', '{month,half_year,year}', 'free_months', 24, 1, 1)`,
   )
 
+  // Plan coupons, Part B (owner 1 Dec), the GATING sandbox check before Part B is merged or deployed: a third verified
+  // organization and a 20%-off-for-3-payments Organization Pro coupon. Its checkout is charged by the app (ON_DEMAND
+  // mandate), and the first charge the billing job raises must be the discounted amount. TEST mode, this runner only.
+  const [discountCompany] = await query(
+    `insert into public.companies (slug, name, created_by, is_verified) values ('sandbox-discount-org', 'Sandbox Discount Org', $1, true) returning id`,
+    [member],
+  )
+  await query(`insert into public.company_members (company_id, user_id, role, approved_at) values ($1, $2, 'owner', now())`, [discountCompany!.id, member])
+  await query(
+    `insert into public.plan_coupons (code, note, plan_codes, intervals, discount_kind, percent_off, periods, per_subject_limit)
+     values ('SANDBOX20', 'Sandbox E2E only (Part B gate)', '{organization_pro}', '{month,half_year,year}', 'percent', 20, 3, 1)`,
+  )
+  // Owner (2 Dec): partial-discount coupons are off for members by default (Admin › Billing › Coupons); this runner's
+  // throwaway database turns them on so the fixture member can use SANDBOX20.
+  await query(
+    `insert into public.site_settings (key, value) values ('partial_discount_coupons', '{"enabledForMembers": true}'::jsonb)
+     on conflict (key) do update set value = excluded.value`,
+  )
+
   const fixtures = {
     memberId: member, courseSlug: course.slug, courseId: course.courseId, eventId: String(event!.id), companyId: String(company!.id),
     couponCompanyId: String(couponCompany!.id), couponCode: 'SANDBOX24',
+    discountCompanyId: String(discountCompany!.id), discountCouponCode: 'SANDBOX20',
   }
   writeFileSync(process.env.SANDBOX_FIXTURES_PATH ?? '/tmp/cashfree-sandbox-fixtures.json', JSON.stringify(fixtures))
-  console.log('SANDBOX_FIXTURES_READY course=1 event=1 organization=2 coupon=1 member=1')
+  console.log('SANDBOX_FIXTURES_READY course=1 event=1 organization=3 coupon=2 member=1')
 }
 
 async function main() {

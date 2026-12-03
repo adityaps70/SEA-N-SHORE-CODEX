@@ -142,6 +142,11 @@ export type AdminCouponUseRow = {
   freeUntil: string
   usedAt: string
   approvedAt: string | null
+  /**
+   * Plan coupons, Part B: a 1–99% use, from the figures stored on its checkout: the discounted price, how many payments
+   * it lasts, how many were paid and how many discounted payments are left. Null for free time (Part A).
+   */
+  discount: { percentOff: number | null; amountMinor: number; payments: number; paid: number; left: number } | null
 }
 
 export class PlanCouponExistsError extends Error {
@@ -195,8 +200,11 @@ export function createPlanCouponRepository(query: Query = (text, values) => data
     /** The uses log: newest first, with the member's or organization's name for the administrator. */
     async listUses(limit = 200): Promise<AdminCouponUseRow[]> {
       const rows = await query(
-        `select r.id, r.code, r.free_until, r.created_at, r.profile_id, r.company_id,
-                c.plan_code, c.billing_interval, c.status, c.activated_at,
+        `select r.id, r.code, r.free_until, r.created_at, r.profile_id, r.company_id, r.percent_off,
+                c.plan_code, c.billing_interval, c.status, c.activated_at, c.charge_mode, c.coupon_amount_minor, c.coupon_payments,
+                (select count(*) from public.subscription_payments sp
+                  where sp.checkout_id = c.id and sp.payment_type = 'CHARGE' and sp.status = 'success'
+                    and coalesce(sp.raw_status, '') <> 'DUPLICATE_CYCLE')::int as paid_cycles,
                 coalesce(nullif(btrim(p.full_name), ''), 'Member') as member_name, co.name as company_name
            from public.plan_coupon_redemptions r
            join public.subscription_checkouts c on c.id = r.checkout_id
@@ -217,6 +225,13 @@ export function createPlanCouponRepository(query: Query = (text, values) => data
         freeUntil: iso(row.free_until) ?? '',
         usedAt: iso(row.created_at) ?? '',
         approvedAt: iso(row.activated_at),
+        discount: row.charge_mode === 'merchant' && row.coupon_amount_minor !== null && row.coupon_payments !== null
+          ? (() => {
+              const payments = Number(row.coupon_payments)
+              const paid = Number(row.paid_cycles ?? 0)
+              return { percentOff: intOrNull(row.percent_off), amountMinor: Number(row.coupon_amount_minor), payments, paid, left: Math.max(0, payments - paid) }
+            })()
+          : null,
       }))
     },
   }

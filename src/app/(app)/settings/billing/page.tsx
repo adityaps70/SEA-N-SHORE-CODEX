@@ -52,7 +52,7 @@ export default async function BillingSettingsPage({ searchParams }: { searchPara
       console.error('billing_organizations_unavailable', { message: error instanceof Error ? error.message : null })
       return null
     }),
-    loadPlanBillingView(subject),
+    loadPlanBillingView(subject, { viewerId: user.id }),
     loadCheckoutNotice(first(params.checkout), subject),
     subscriptionRepository.listActivePrices().catch(() => [] as PlanPrice[]),
     // Round H (H7): read-only payment records for Payment history; the page still renders without them.

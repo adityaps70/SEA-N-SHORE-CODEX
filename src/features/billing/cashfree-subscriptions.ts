@@ -8,11 +8,12 @@ import type { BillingInterval } from './plans'
  * Cashfree Subscriptions over plain HTTPS (no SDK), inside the Payment Gateway API: same
  * /pg base URL, PG keys and pinned x-api-version as features/payments/cashfree.ts.
  * Reference: /home/claude/brief5/cashfree-api.txt section 2.
- *   POST /plans                              create a PERIODIC plan (once per plan_prices row)
+ *   POST /plans                              create a PERIODIC plan (once per plan_prices row), or the ON_DEMAND
+ *                                            plan of a 1–99% coupon checkout (Plan coupons, Part B)
  *   POST /subscriptions                      create a subscription -> subscription_session_id
  *   GET  /subscriptions/{id}                 status (the only proof we accept besides webhooks)
  *   POST /subscriptions/{id}/manage          CANCEL
- *   POST /subscriptions/pay                  raise a charge (only when charge mode = merchant)
+ *   POST /subscriptions/pay                  raise a charge (a 'merchant' checkout, or global charge mode = merchant)
  *   GET  /subscriptions/{id}/payments        payments for a mandate [path unconfirmed; tolerated]
  * Amounts: integer paise here, rupees with 2 decimals on the wire (currency.ts).
  */
@@ -74,10 +75,13 @@ export function cashfreeTime(date: Date) {
 }
 
 /** Cashfree PERIODIC plans: `plan_intervals` of `plan_interval_type` (six months = 6 × MONTH). */
-const CASHFREE_INTERVALS: Record<BillingInterval, { intervals: number; type: 'MONTH' | 'YEAR' }> = {
+const CASHFREE_INTERVALS: Record<BillingInterval, { intervals: number; type: 'DAY' | 'MONTH' | 'YEAR' }> = {
   month: { intervals: 1, type: 'MONTH' },
   half_year: { intervals: 6, type: 'MONTH' },
   year: { intervals: 1, type: 'YEAR' },
+  // Owner (2 Dec): admin-only daily test prices. Sandbox check: Cashfree's PERIODIC plans accept plan_interval_type
+  // DAY (a test price used WITH a 1–99% coupon is ON_DEMAND instead and never reaches this mapping).
+  day: { intervals: 1, type: 'DAY' },
 }
 
 /**
@@ -291,15 +295,26 @@ export function createCashfreeSubscriptionsClient(
     /**
      * Creates the PERIODIC plan for one price. Safe to repeat: an existing plan with the
      * same id counts as success (prices are immutable, so the plan never needs updating).
+     * Plan coupons, Part B: `planType: 'ON_DEMAND'` creates the plan a 1–99% coupon checkout uses instead; the app
+     * raises each of its charges (raiseCharge), so it has no recurring amount or interval, only a ceiling.
      */
-    async createPlan(input: { planId: string; name: string; amountMinor: number; interval: BillingInterval; note?: string }) {
+    async createPlan(input: { planId: string; name: string; amountMinor: number; interval: BillingInterval; note?: string; planType?: 'PERIODIC' | 'ON_DEMAND' }) {
       if (!/^[A-Za-z0-9._-]{1,40}$/.test(input.planId)) throw new PaymentProviderError('provider_request_failed', 400, 'plan_id_invalid')
       const amount = minorToDecimalAmount(input.amountMinor)
-      try {
-        await request('/plans', {
-          method: 'POST',
-          idempotencyKey: input.planId,
-          body: {
+      const body = input.planType === 'ON_DEMAND'
+        ? {
+            plan_id: input.planId,
+            plan_name: input.name.slice(0, 40),
+            // Sandbox check: Cashfree accepts plan_type ON_DEMAND with only plan_max_amount (no recurring amount,
+            // intervals or interval type), and lets the merchant raise charges of any amount up to it.
+            plan_type: 'ON_DEMAND',
+            plan_currency: 'INR',
+            // Sandbox check: the ceiling is the full plan price, so the discounted payments and the full-price payments
+            // after them both fit under it (the mandate's UPI/eNACH limit follows this amount).
+            plan_max_amount: amount,
+            ...(input.note ? { plan_note: input.note.slice(0, 200) } : {}),
+          }
+        : {
             plan_id: input.planId,
             plan_name: input.name.slice(0, 40),
             plan_type: 'PERIODIC',
@@ -309,7 +324,12 @@ export function createCashfreeSubscriptionsClient(
             plan_intervals: CASHFREE_INTERVALS[input.interval].intervals,
             plan_interval_type: CASHFREE_INTERVALS[input.interval].type,
             ...(input.note ? { plan_note: input.note.slice(0, 200) } : {}),
-          },
+          }
+      try {
+        await request('/plans', {
+          method: 'POST',
+          idempotencyKey: input.planId,
+          body,
         })
       } catch (error) {
         if (!isAlreadyExists(error)) throw error
@@ -327,6 +347,11 @@ export function createCashfreeSubscriptionsClient(
       paymentMethods: readonly string[]
       note: string
       tags: Record<string, string>
+      /**
+       * Plan coupons, Part B: an ON_DEMAND mandate the app charges itself. Approval takes only the refundable ₹1
+       * authorization and nothing is scheduled at Cashfree (firstChargeAt must be null).
+       */
+      authorizationOnly?: boolean
     }): Promise<CashfreeSubscription> {
       const tags = Object.fromEntries(
         Object.entries(input.tags).filter(([, value]) => value).slice(0, 10).map(([key, value]) => [key, value.slice(0, 255)]),
@@ -343,13 +368,15 @@ export function createCashfreeSubscriptionsClient(
           payment_methods: [...input.paymentMethods],
           // A scheduled first charge (free trial, plan starting later): only the minimum
           // authorisation amount, refunded by Cashfree after the mandate is approved.
-          ...(input.firstChargeAt ? { authorization_amount: MANDATE_AUTHORIZATION_RUPEES, authorization_amount_refund: true } : {}),
+          // Sandbox check: an ON_DEMAND mandate (Part B, authorizationOnly) is set up with the same refundable ₹1
+          // authorization and no subscription_first_charge_time; the app raises the first charge after approval.
+          ...(input.firstChargeAt || input.authorizationOnly ? { authorization_amount: MANDATE_AUTHORIZATION_RUPEES, authorization_amount_refund: true } : {}),
         },
         subscription_meta: {
           ...(input.returnUrl ? { return_url: input.returnUrl.slice(0, 250) } : {}),
           notification_channel: ['EMAIL', 'SMS'],
         },
-        ...(input.firstChargeAt ? { subscription_first_charge_time: cashfreeTime(input.firstChargeAt) } : {}),
+        ...(input.firstChargeAt && !input.authorizationOnly ? { subscription_first_charge_time: cashfreeTime(input.firstChargeAt) } : {}),
         subscription_note: input.note.slice(0, 200),
         ...(Object.keys(tags).length ? { subscription_tags: tags } : {}),
       }
@@ -366,7 +393,11 @@ export function createCashfreeSubscriptionsClient(
 
     getSubscription,
 
-    /** Stops the mandate at Cashfree. Already-cancelled counts as success. */
+    /**
+     * Stops the mandate at Cashfree. Already-cancelled counts as success.
+     * Sandbox check: cancelling an ON_DEMAND mandate (Part B) also stops a charge the app already raised for a later
+     * date; if not, a late charge is kept for a refund review by the ledger (charge_on_replaced / closed mandate).
+     */
     async cancelSubscription(subscriptionId: string): Promise<CashfreeSubscription | null> {
       try {
         return mapCashfreeSubscription(await request(`${subscriptionPath(subscriptionId)}/manage`, {
@@ -382,7 +413,13 @@ export function createCashfreeSubscriptionsClient(
       }
     },
 
-    /** Raises one renewal charge. paymentId is ours and makes the call idempotent. */
+    /**
+     * Raises one renewal charge. paymentId is ours and makes the call idempotent.
+     * Sandbox check: on an ON_DEMAND mandate (Part B) POST /subscriptions/pay takes any amount up to plan_max_amount
+     * (the discounted price, then the full price), with payment_schedule_date about a day ahead for UPI's pre-debit
+     * notice; Cashfree / NPCI send their own pre-debit notice for it; and Cashfree's payment webhook / payments list
+     * carries this payment_id and the charged amount back.
+     */
     async raiseCharge(input: { subscriptionId: string; paymentId: string; amountMinor: number; scheduleAt: Date; remarks: string }) {
       if (!/^[A-Za-z0-9_-]{3,40}$/.test(input.paymentId)) throw new PaymentProviderError('provider_request_failed', 400, 'payment_id_invalid')
       const payload = record(await request('/subscriptions/pay', {

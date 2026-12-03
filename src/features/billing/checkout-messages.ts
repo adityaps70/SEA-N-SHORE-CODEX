@@ -29,18 +29,28 @@ export type StartPlanCheckoutResult =
 
 /** Plan coupons (owner 30 Nov): a code's effect before checkout, from the server. */
 export type PreviewPlanCouponResult =
-  | { ok: true; code: string; label: string; line: string; firstCharge: FirstChargeNotice | null }
+  | {
+      ok: true; code: string; label: string; line: string; firstCharge: FirstChargeNotice | null
+      /** Plan coupons, Part B: a percentage off the first payments (charged by Sea N Shore), not free time. */
+      discount?: boolean
+    }
   | { ok: false; error: string }
 
-/** The first real charge of a mandate whose first charge is scheduled for later: "₹999" on "1 Mar 2027". */
-export type FirstChargeNotice = { amountLabel: string; on: string }
+/**
+ * The first real charge of a mandate whose first charge is scheduled for later: "₹999" on "1 Mar 2027". Plan coupons,
+ * Part B: a discounted first payment with `discounted`, and `on` null when it is taken straight after approval.
+ */
+export type FirstChargeNotice = { amountLabel: string; on: string | null; discounted?: boolean }
 
 /**
  * Owner (30 Nov): a mandate with a scheduled first charge is set up with a refundable ₹1 authorization
  * (cashfree-subscriptions.ts, MANDATE_AUTHORIZATION_RUPEES). Said before Cashfree opens and while setup is pending.
+ * Part B: a coupon checkout charged by Sea N Shore is always set up this way, and we email before each payment.
  */
 export function authorizationNotice(notice: FirstChargeNotice) {
-  return `You’ll see ₹1 in Cashfree. It’s a refundable check to set up auto-pay. ${notice.amountLabel} is charged on ${notice.on}.`
+  const when = notice.on ? `on ${notice.on}` : 'about a day after you approve auto-pay'
+  const base = `You’ll see ₹1 in Cashfree. It’s a refundable check to set up auto-pay. ${notice.amountLabel} is charged ${when}.`
+  return notice.discounted ? `${base} We email you before each discounted payment.` : base
 }
 
 /** "Start again" on an unfinished setup: what happened to the old one. */

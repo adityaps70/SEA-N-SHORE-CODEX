@@ -10,7 +10,7 @@ import { revalidatePlanPrices } from './plan-price-cache'
 import { addDays, BILLING_INTERVALS, INTERVAL_LABELS, PLAN_LABELS } from './plans'
 import { trialService } from './trial-service'
 import { TrialNotRunningError } from './trials'
-import { endManualSubscription, PlanPriceError, replacePlanPrice, subscriptionRepository } from './subscription-repository'
+import { ADMIN_TEST_PRICE_MIN_MINOR, createAdminTestPrice, deactivateAdminTestPrice, endManualSubscription, PlanPriceError, replacePlanPrice, subscriptionRepository } from './subscription-repository'
 import { BillingGatewayError, BillingNotConfiguredError, billingPaths, NothingToCancelError, subscriptionService } from './subscription-service'
 
 export type AdminBillingResult = { ok: true; message: string } | { ok: false; error: string }
@@ -62,6 +62,48 @@ export async function updatePlanPriceAction(input: { plan: string; interval: str
     if (error instanceof PlanPriceError) return { ok: false, error: 'Prices must be between ₹1.00 and ₹10,00,000.00.' }
     console.error('admin_plan_price_failed', { message: error instanceof Error ? error.message : null })
     return { ok: false, error: 'The price could not be saved. Nothing was changed. Please try again.' }
+  }
+}
+
+const testPriceSchema = z.object({ plan: z.enum(['creator_pro', 'organization_pro']), amount: z.string().trim().min(1).max(20) })
+
+/**
+ * Owner (2 Dec), for a supervised live test of Plan coupons Part B: a "Test price (admins only)" charged every day,
+ * at least ₹10. Only platform administrators can create it, see it on their billing page and check out with it;
+ * it is never on the public pages, their cache or the plan cards, and member prices are not touched.
+ */
+export async function createAdminTestPriceAction(input: { plan: string; amount: string }): Promise<AdminBillingResult> {
+  const admin = await requireAdmin()
+  if (!admin) return { ok: false, error: 'Only Sea N Shore administrators can create test prices.' }
+  const parsed = testPriceSchema.safeParse(input)
+  const amountMinor = parsed.success ? parsePriceToMinor(parsed.data.amount, 'INR') : null
+  if (!parsed.success || amountMinor === null || Number.isNaN(amountMinor)) return { ok: false, error: 'Enter the test price in rupees, for example 10.' }
+  if (amountMinor < ADMIN_TEST_PRICE_MIN_MINOR || amountMinor > 100000000) return { ok: false, error: 'A test price is between ₹10.00 and ₹10,00,000.00.' }
+  try {
+    const price = await withTransaction((tx) => createAdminTestPrice(tx, { plan: parsed.data.plan, amountMinor, adminId: admin.id }))
+    for (const path of ADMIN_PATHS) revalidatePath(path)
+    return { ok: true, message: `Test price (admins only) for ${PLAN_LABELS[price.planCode]}: ${formatMoney(price.amountMinor, 'INR')} ${INTERVAL_LABELS[price.interval].per}. Only administrators can see and use it.` }
+  } catch (error) {
+    if (error instanceof PlanPriceError) return { ok: false, error: 'A test price is between ₹10.00 and ₹10,00,000.00.' }
+    console.error('admin_test_price_failed', { message: error instanceof Error ? error.message : null })
+    return { ok: false, error: 'The test price could not be saved. Nothing was changed. Please try again.' }
+  }
+}
+
+/** Owner (2 Dec): switch an admin-only test price off. Test mandates already set up keep their price row. */
+export async function switchOffAdminTestPriceAction(input: { priceId: string }): Promise<AdminBillingResult> {
+  const admin = await requireAdmin()
+  if (!admin) return { ok: false, error: 'Only Sea N Shore administrators can change test prices.' }
+  const parsed = z.string().uuid().safeParse(input?.priceId)
+  if (!parsed.success) return { ok: false, error: 'We couldn’t find this test price. Refresh the page and try again.' }
+  try {
+    const price = await withTransaction((tx) => deactivateAdminTestPrice(tx, { priceId: parsed.data, adminId: admin.id }))
+    if (!price) return { ok: false, error: 'This test price is already off.' }
+    for (const path of ADMIN_PATHS) revalidatePath(path)
+    return { ok: true, message: `The ${PLAN_LABELS[price.planCode]} test price is off.` }
+  } catch (error) {
+    console.error('admin_test_price_off_failed', { message: error instanceof Error ? error.message : null })
+    return { ok: false, error: 'The test price could not be switched off just now. Please try again.' }
   }
 }
 

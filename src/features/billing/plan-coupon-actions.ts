@@ -3,6 +3,7 @@
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { requirePlatformAdministratorUser } from '@/features/admin/access'
+import { siteSettingsRepository } from '@/features/site-settings/repository'
 import { planCouponRepository, PlanCouponExistsError } from './plan-coupon-repository'
 import { planCouponInputSchema } from './plan-coupons'
 
@@ -54,4 +55,29 @@ export async function setPlanCouponDisabledAction(input: { id: string; disabled:
   if (!coupon) return { ok: false, error: 'We couldn’t find this coupon. Refresh the page and try again.' }
   revalidatePath(COUPON_PATH)
   return { ok: true, message: parsed.data.disabled ? `${coupon.code} is off. Members can no longer use it.` : `${coupon.code} is on again.` }
+}
+
+/**
+ * Owner (2 Dec): Admin › Billing › Coupons › "Partial-discount coupons for members" (off by default). While off, a
+ * 1–99% coupon works only on an admin-only test price; on, members can use them too. Saved in site settings with the
+ * administrator and an audit entry (site_setting.updated, previous and new value).
+ */
+export async function setPartialDiscountCouponsAction(input: { enabled: boolean }): Promise<PlanCouponActionResult> {
+  const admin = await requireAdmin()
+  if (!admin) return { ok: false, error: 'Only Sea N Shore administrators can change this setting.' }
+  const parsed = z.object({ enabled: z.boolean() }).safeParse(input)
+  if (!parsed.success) return { ok: false, error: 'Choose on or off, then try again.' }
+  try {
+    const saved = await siteSettingsRepository.set('partial_discount_coupons', { enabledForMembers: parsed.data.enabled }, admin.id)
+    revalidatePath(COUPON_PATH)
+    return {
+      ok: true,
+      message: saved.enabledForMembers
+        ? 'Partial-discount coupons are on for members.'
+        : 'Partial-discount coupons are off for members. They still work on admin-only test prices.',
+    }
+  } catch (error) {
+    console.error('plan_coupon_partial_switch_failed', { message: error instanceof Error ? error.message : null })
+    return { ok: false, error: 'We couldn’t save the setting just now. Nothing was changed. Please try again.' }
+  }
 }

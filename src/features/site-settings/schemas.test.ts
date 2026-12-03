@@ -18,6 +18,13 @@ describe('site setting schemas (round H, H7)', () => {
     expect(SITE_SETTING_DEFAULTS.about_page).toMatchObject({ founders: [], team: [], partners: [], memberNumbers: { enabled: false } })
   })
 
+  it('keeps partial-discount coupons off for members until an administrator turns them on (owner 2 Dec)', () => {
+    expect(SITE_SETTING_DEFAULTS.partial_discount_coupons).toEqual({ enabledForMembers: false })
+    expect(parseSiteSetting('partial_discount_coupons', undefined)).toEqual({ enabledForMembers: false })
+    expect(parseSiteSetting('partial_discount_coupons', { enabledForMembers: 'yes' })).toEqual({ enabledForMembers: false })
+    expect(parseSiteSetting('partial_discount_coupons', { enabledForMembers: true })).toEqual({ enabledForMembers: true })
+  })
+
   it('needs both a name and an email for the Grievance Officer, or neither', () => {
     expect(grievanceOfficerSchema.safeParse({ name: '', email: '', responseTime: '' }).success).toBe(true)
     const named = grievanceOfficerSchema.parse({ name: ' Placeholder Officer ', email: 'Officer@Example.com ', responseTime: 'Within 15 days' })

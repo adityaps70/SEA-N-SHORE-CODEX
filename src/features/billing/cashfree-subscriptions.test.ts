@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { CASHFREE_API_VERSION } from '@/features/payments/cashfree'
+import { cashfreeOnDemandPlanIdFor, cashfreePlanIdFor, chargeAttemptFromPaymentId, chargeCycleFromPaymentId, chargePaymentIdFor, chargeRetryPaymentIdFor } from './billing-config'
 import { PaymentProviderError } from '@/features/payments/types'
 import {
   CashfreeSubscriptionsError,
@@ -59,6 +60,31 @@ describe('Cashfree subscriptions client', () => {
       plan_interval_type: 'YEAR',
     })
     expect(url).not.toContain(config.clientSecret)
+  })
+
+  it('Plan coupons Part B: creates the ON_DEMAND plan with only a ceiling (the full price), separate from the PERIODIC one', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({ plan_id: 'snsd_1', plan_status: 'ACTIVE' }))
+    const client = createCashfreeSubscriptionsClient(config, fetchMock)
+    const planId = `snsd_${cashfreePlanIdFor('22222222-2222-4222-8222-222222222222').slice(5)}`
+    expect(cashfreeOnDemandPlanIdFor('22222222-2222-4222-8222-222222222222')).toBe(planId)
+    await client.createPlan({ planId, name: 'Creator Pro yearly offer', amountMinor: 99900, interval: 'year', note: 'Sea N Shore Creator Pro with a coupon', planType: 'ON_DEMAND' })
+    const { headers, body } = call(fetchMock)
+    expect(headers['x-idempotency-key']).toBe(planId)
+    expect(body).toEqual({
+      plan_id: planId, plan_name: 'Creator Pro yearly offer', plan_type: 'ON_DEMAND', plan_currency: 'INR', plan_max_amount: 999, plan_note: 'Sea N Shore Creator Pro with a coupon',
+    })
+  })
+
+  it('Plan coupons Part B: sets up an ON_DEMAND mandate with only the refundable ₹1 authorization and nothing scheduled', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse(subscriptionEntity()))
+    const client = createCashfreeSubscriptionsClient(config, fetchMock)
+    await client.createSubscription({
+      subscriptionId, planId: 'snsd_22222222222242228222222222222222', customer: { name: 'Member', email: 'a@b.co', phoneE164: '+919876543210' },
+      returnUrl: null, firstChargeAt: new Date('2027-01-01T06:00:00.000Z'), paymentMethods: ['upi'], note: 'Creator Pro', tags: {}, authorizationOnly: true,
+    })
+    const { body } = call(fetchMock)
+    expect(body.authorization_details).toEqual({ payment_methods: ['upi'], authorization_amount: 1, authorization_amount_refund: true })
+    expect(body).not.toHaveProperty('subscription_first_charge_time')
   })
 
   it('treats an existing plan id as success (a retry of a create that reached Cashfree)', async () => {
@@ -277,5 +303,30 @@ describe('billing event logging', () => {
       warn.mockRestore()
       error.mockRestore()
     }
+  })
+})
+
+describe('charge payment ids (Plan coupons Part B reads the payment number back)', () => {
+  it('reads the renewal number from our own payment id for that checkout only', () => {
+    const checkoutId = '0f7e5b1c-1111-4111-8111-111111111111'
+    for (const cycle of [1, 2, 12, 999999]) expect(chargeCycleFromPaymentId(checkoutId, chargePaymentIdFor(checkoutId, cycle))).toBe(cycle)
+    expect(chargeCycleFromPaymentId('0f7e5b1c-1111-4111-8111-222222222222', chargePaymentIdFor(checkoutId, 3))).toBeNull()
+    for (const other of [null, '', 'cfpay_1', `sc${checkoutId.replace(/-/g, '')}`, `sc${checkoutId.replace(/-/g, '')}0`, `sc${checkoutId.replace(/-/g, '')}1x`]) {
+      expect(chargeCycleFromPaymentId(checkoutId, other)).toBeNull()
+    }
+  })
+
+  it('gives the one retry of a payment its own id within Cashfree’s 40 characters (owner 2 Dec)', () => {
+    const checkoutId = '0f7e5b1c-1111-4111-8111-111111111111'
+    const hex = checkoutId.replace(/-/g, '')
+    expect(chargeRetryPaymentIdFor(checkoutId, 2)).toBe(`sc${hex}2r`)
+    expect(chargeRetryPaymentIdFor(checkoutId, 99999)).toHaveLength(40)
+    expect(chargeRetryPaymentIdFor(checkoutId, 99999)).toMatch(/^[A-Za-z0-9_-]{3,40}$/)
+    expect(() => chargeRetryPaymentIdFor(checkoutId, 100000)).toThrow('cycle_invalid')
+    expect(chargeAttemptFromPaymentId(checkoutId, chargePaymentIdFor(checkoutId, 2))).toEqual({ cycle: 2, retry: false })
+    expect(chargeAttemptFromPaymentId(checkoutId, chargeRetryPaymentIdFor(checkoutId, 2))).toEqual({ cycle: 2, retry: true })
+    expect(chargeCycleFromPaymentId(checkoutId, chargeRetryPaymentIdFor(checkoutId, 7))).toBe(7)
+    for (const other of [`sc${hex}2rr`, `sc${hex}r`, `sc${hex}123456r`, 'cfpay_1']) expect(chargeAttemptFromPaymentId(checkoutId, other)).toBeNull()
+    expect(chargeAttemptFromPaymentId('not-a-uuid', `sc${hex}2r`)).toBeNull()
   })
 })

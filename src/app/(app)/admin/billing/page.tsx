@@ -3,8 +3,9 @@ import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { AdminChip, AdminEmptyState, AdminFilterBar, AdminPageHeader, AdminPanel, formatAdminDate, type AdminChipTone } from '@/features/admin/components/admin-ui'
 import { subscriptionChargeMode } from '@/features/billing/billing-config'
-import { paymentMethodLabel } from '@/features/billing/billing-view'
+import { adminPaymentStatus, paymentMethodLabel } from '@/features/billing/billing-view'
 import { AdminCancelSubscription, AdminTrialControls, PlanPriceEditor } from '@/features/billing/components/admin-billing-controls'
+import { AdminTestPriceForm, AdminTestPriceSwitchOff } from '@/features/billing/components/admin-test-price-controls'
 import { INTERVAL_LABELS, PLAN_LABELS, PAID_PLAN_CODES, BILLING_INTERVALS, TRIAL_MONTHS, trialDaysLeft } from '@/features/billing/plans'
 import { subscriptionRepository } from '@/features/billing/subscription-repository'
 import { subscriptionService } from '@/features/billing/subscription-service'
@@ -27,8 +28,6 @@ const STATUS_FILTERS = [
 
 const accessTone: Record<string, AdminChipTone> = { active: 'success', trialing: 'info', past_due: 'warning', cancelled: 'neutral', expired: 'neutral', pending: 'info' }
 const accessLabel: Record<string, string> = { active: 'Active', trialing: 'Trial', past_due: 'Payment failed', cancelled: 'Cancelled', expired: 'Ended', pending: 'Pending' }
-const paymentTone: Record<string, AdminChipTone> = { success: 'success', pending: 'info', failed: 'danger', cancelled: 'neutral' }
-const paymentLabel: Record<string, string> = { success: 'Paid', pending: 'Scheduled', failed: 'Failed', cancelled: 'Cancelled' }
 
 function first(value: string | string[] | undefined) {
   return Array.isArray(value) ? value[0] : value
@@ -48,13 +47,14 @@ export default async function AdminBillingPage({ searchParams }: { searchParams?
   }
   const params = (await searchParams) ?? {}
   const status = first(params.status) ?? null
-  const [prices, history, subscriptions, payments, configuration, trials] = await Promise.all([
+  const [prices, history, subscriptions, payments, configuration, trials, testPrices] = await Promise.all([
     subscriptionRepository.listActivePrices(),
     subscriptionRepository.listPriceHistory(40),
     subscriptionRepository.listSubscriptionsForAdmin({ status, limit: 100 }),
     subscriptionRepository.listRecentPaymentsForAdmin(50),
     subscriptionService.isConfigured().catch(() => ({ configured: false as const, environment: null })),
     subscriptionRepository.listTrialsForAdmin(200).catch(() => []),
+    subscriptionRepository.listAdminTestPrices().catch(() => []),
   ])
   const chargeMode = subscriptionChargeMode()
   const now = new Date()
@@ -109,17 +109,42 @@ export default async function AdminBillingPage({ searchParams }: { searchParams?
             )
           }))}
         </ul>
-        {history.some((price) => !price.active) ? (
+        {history.some((price) => !price.active && !price.adminOnly) ? (
           <details className="border-t border-mist-100 px-4 py-3">
             <summary className="cursor-pointer text-sm font-semibold text-ocean-700 hover:underline">Previous prices</summary>
             <ul className="mt-2 space-y-1 text-sm text-navy-800">
-              {history.filter((price) => !price.active).map((price) => (
+              {history.filter((price) => !price.active && !price.adminOnly).map((price) => (
                 <li key={price.id}>
                   {PLAN_LABELS[price.planCode]} {INTERVAL_LABELS[price.interval].adjective.toLowerCase()}: {formatMoney(price.amountMinor, 'INR')} (from {formatAdminDate(price.createdAt)})
                 </li>
               ))}
             </ul>
           </details>
+        ) : null}
+      </AdminPanel>
+
+      {/* Owner (2 Dec): admin-only test prices for a supervised live test of Plan coupons Part B. */}
+      <AdminPanel>
+        <div className="border-b border-mist-100 px-4 py-3">
+          <h3 className="font-semibold text-navy-950">Test prices (admins only)</h3>
+          <p className="text-sm text-muted">A price charged every day, at least ₹10, that only Sea N Shore administrators see and can buy on their own billing page. Members, the public price pages and plan cards never show it. Switch it off when the test is done.</p>
+        </div>
+        <AdminTestPriceForm />
+        {testPrices.length ? (
+          <ul className="divide-y divide-mist-100 border-t border-mist-100">
+            {testPrices.map((price) => {
+              const label = `Test price (admins only): ${PLAN_LABELS[price.planCode]} ${formatMoney(price.amountMinor, 'INR')} ${INTERVAL_LABELS[price.interval].per}`
+              return (
+                <li key={price.id} className="grid gap-2 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
+                  <p className="flex flex-wrap items-center gap-2 text-sm text-navy-900">
+                    {label} <AdminChip tone={price.active ? 'warning' : 'neutral'}>{price.active ? 'On' : 'Off'}</AdminChip>
+                    <span className="text-muted">· since {formatAdminDate(price.createdAt)}</span>
+                  </p>
+                  {price.active ? <AdminTestPriceSwitchOff priceId={price.id} label={label} /> : null}
+                </li>
+              )
+            })}
+          </ul>
         ) : null}
       </AdminPanel>
 
@@ -257,7 +282,7 @@ export default async function AdminBillingPage({ searchParams }: { searchParams?
                   {payment.failureReason && payment.status === 'failed' ? <span className="block text-xs text-red-700">{payment.failureReason}</span> : null}
                 </span>
                 <span className="font-semibold text-navy-950 sm:text-right">{formatMoney(payment.amountMinor, 'INR')}</span>
-                <span className="sm:justify-self-end"><AdminChip tone={paymentTone[payment.status] ?? 'neutral'}>{paymentLabel[payment.status] ?? payment.status}</AdminChip></span>
+                <span className="sm:justify-self-end"><AdminChip tone={adminPaymentStatus(payment).tone}>{adminPaymentStatus(payment).label}</AdminChip></span>
               </li>
             ))}
           </ul>

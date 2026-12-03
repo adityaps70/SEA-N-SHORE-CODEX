@@ -19,8 +19,9 @@ function sameSecret(expected: string, received: string) {
 
 /**
  * Billing job entry point for an external scheduler (the outbox worker also runs the
- * same job hourly): expires lapsed plans, reconciles open mandates with Cashfree and, in
- * merchant charge mode, raises due renewal charges. Idempotent.
+ * same job hourly): expires lapsed plans, reconciles open mandates with Cashfree and raises
+ * due charges on 'merchant' mandates (Plan coupons Part B; every mandate in global merchant
+ * charge mode), with their advance-notice emails. Idempotent.
  *   POST with "Authorization: Bearer <BILLING_JOBS_SECRET>"
  *   503 when BILLING_JOBS_SECRET is not set · 401 wrong secret · 200 summary
  */

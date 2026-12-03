@@ -68,6 +68,7 @@ export function mapPlanPrice(row: Row): PlanPrice {
     providerEnvironment: environment === 'sandbox' || environment === 'production' ? environment : null,
     createdBy: str(row.created_by),
     createdAt: iso(row.created_at) ?? '',
+    adminOnly: row.admin_only === true,
   }
 }
 
@@ -96,6 +97,10 @@ export function mapCheckout(row: Row): CheckoutRecord {
     paymentMethod: str(row.payment_method),
     startsAt: iso(row.starts_at),
     couponFreeUntil: iso(row.coupon_free_until),
+    chargeMode: row.charge_mode === 'merchant' ? 'merchant' : 'auto',
+    couponAmountMinor: row.coupon_amount_minor === null || row.coupon_amount_minor === undefined ? null : num(row.coupon_amount_minor),
+    couponPayments: row.coupon_payments === null || row.coupon_payments === undefined ? null : num(row.coupon_payments),
+    adminTest: row.admin_test === true,
     nextChargeAt: iso(row.next_charge_at),
     paidThroughAt: iso(row.paid_through_at),
     replacesCheckoutId: str(row.replaces_checkout_id),
@@ -237,15 +242,23 @@ export async function insertCheckout(tx: DatabaseQueryClient, input: CheckoutIns
   const result = await tx.query<Row>(
     `insert into public.subscription_checkouts (
        id, ${column}, created_by, plan_code, plan_price_id, billing_interval, amount_minor, currency,
-       provider, provider_environment, provider_subscription_id, status, starts_at, replaces_checkout_id, coupon_free_until
+       provider, provider_environment, provider_subscription_id, status, starts_at, replaces_checkout_id, coupon_free_until,
+       charge_mode, coupon_amount_minor, coupon_payments, admin_test
      )
      values ($1::uuid, $2::uuid, $3::uuid, $4::text, $5::uuid, $6::text, $7::bigint, 'INR',
-       'cashfree', $8::text, $9::text, 'created', $10::timestamptz, $11::uuid, $12::timestamptz)
+       'cashfree', $8::text, $9::text, 'created', $10::timestamptz, $11::uuid, $12::timestamptz,
+       $13::text, $14::bigint, $15::int, $16::boolean)
      returning *`,
     [
       input.id, id, input.createdBy, input.price.planCode, input.price.id, input.price.interval, input.price.amountMinor,
       input.environment, input.providerSubscriptionId, input.startsAt?.toISOString() ?? null, input.replacesCheckoutId,
       input.couponFreeUntil?.toISOString() ?? null,
+      // Plan coupons, Part B: only a 1–99% coupon checkout is 'merchant'; everything else stays on Cashfree's charging.
+      input.chargeMode === 'merchant' ? 'merchant' : 'auto',
+      input.chargeMode === 'merchant' ? input.couponAmountMinor ?? null : null,
+      input.chargeMode === 'merchant' ? input.couponPayments ?? null : null,
+      // Owner (2 Dec): a checkout with an admin-only test price is marked (only it may be charged every day).
+      input.price.adminOnly === true,
     ],
   )
   const checkout = mapCheckout(result.rows[0]!)
@@ -266,6 +279,10 @@ export async function insertCheckout(tx: DatabaseQueryClient, input: CheckoutIns
       interval: checkout.interval,
       startsAt: checkout.startsAt,
       replacesCheckoutId: input.replacesCheckoutId,
+      ...(checkout.chargeMode === 'merchant'
+        ? { chargeMode: 'merchant', couponAmountMinor: checkout.couponAmountMinor, couponPayments: checkout.couponPayments }
+        : {}),
+      ...(checkout.adminTest ? { adminTest: true } : {}),
     },
   })
   return checkout
@@ -437,6 +454,30 @@ export function createSqlBillingStore(tx: DatabaseQueryClient): BillingStore {
            and coalesce(paid_at, created_at) > $2::timestamptz
          limit 1`,
         [checkoutId, after.toISOString()],
+      )
+      return Boolean(row)
+    },
+
+    async countSuccessfulCharges(checkoutId, exceptPaymentId) {
+      const row = await one(
+        `select count(*)::int as paid from public.subscription_payments
+         where checkout_id = $1::uuid and payment_type = 'CHARGE' and status = 'success'
+           and coalesce(raw_status, '') <> 'DUPLICATE_CYCLE'
+           and ($2::uuid is null or id <> $2::uuid)`,
+        [checkoutId, exceptPaymentId],
+      )
+      return Number(row?.paid ?? 0)
+    },
+
+    async hasSuccessfulChargeWithIds(checkoutId, providerPaymentIds, exceptPaymentId) {
+      if (!providerPaymentIds.length) return false
+      const row = await one(
+        `select 1 as found from public.subscription_payments
+         where checkout_id = $1::uuid and payment_type = 'CHARGE' and status = 'success'
+           and provider_payment_id = any($2::text[])
+           and ($3::uuid is null or id <> $3::uuid)
+         limit 1`,
+        [checkoutId, providerPaymentIds, exceptPaymentId],
       )
       return Boolean(row)
     },
