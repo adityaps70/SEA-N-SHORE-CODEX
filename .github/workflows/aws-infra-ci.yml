@@ -253,6 +253,8 @@ jobs:
         run: node --test scripts/aws/social-shared-iam-runtime-audit.test.mjs
       - name: Verify ECS Resend secret policy release contract
         run: node --test scripts/aws/ecs-resend-secret-policy-release.test.mjs
+      - name: Verify Cashfree secret policy release contract
+        run: node --test scripts/aws/cashfree-secret-policy-release.test.mjs
       - name: Verify newsletter signing secret release contract
         run: node --test scripts/aws/newsletter-signing-secret-release.test.mjs
       - name: Verify signed media CDN infra runner contract
