@@ -18,8 +18,8 @@ const remotePath = 'scripts/aws/billing-test-report-remote.py'
 const read = (path) => readFileSync(path, 'utf8')
 
 const DATA_API_READ = new Set(['begin-transaction', 'execute-statement', 'rollback-transaction'])
-const NAMES = ['setups', 'state', 'payments', 'all_scheduled']
-const WINDOWED = ['setups', 'state', 'payments']
+const NAMES = ['setups', 'state', 'payments', 'charges', 'all_scheduled']
+const WINDOWED = ['setups', 'state', 'payments', 'charges']
 const FORBIDDEN_OUTPUT = /\b(profile_id|company_id|created_by|provider_subscription_id|cf_subscription_id|subscription_session_id|cf_payment_id|provider_payment_id|email|name|phone)\b|\b[cp]\.id\b/i
 
 function python(code) {
@@ -84,9 +84,9 @@ test('the host wrapper: plan reads nothing; report-once refuses a moved branch; 
 })
 
 test('the window: "billing <start> <end>" in whole UTC minutes, end after start, at most 7 days', () => {
-  assert.equal(read(windowPath), 'billing 2026-12-02T15:00:00Z 2026-12-03T15:00:00Z\n')
+  assert.equal(read(windowPath), 'billing 2026-12-03T15:00:00Z 2026-12-10T15:00:00Z\n')
   python(`
-assert r.read_window() == ("2026-12-02T15:00:00Z", "2026-12-03T15:00:00Z")
+assert r.read_window() == ("2026-12-03T15:00:00Z", "2026-12-10T15:00:00Z")
 assert r.parse_window("billing 2026-12-02T15:00:00Z 2026-12-09T15:00:00Z") == ("2026-12-02T15:00:00Z", "2026-12-09T15:00:00Z")
 for bad in [
     "", "plan", "none", "billing", "billing 2026-12-02T15:00:00Z",
@@ -149,11 +149,11 @@ test('every AWS call reads; all SQL runs in one READ ONLY transaction with a 30 
   assert.match(remote, /"SET LOCAL statement_timeout = '30s'"/)
   assert.match(remote, /assert re\.match\(r"\^\\s\*\(select\|with\)\\b", statement, re\.I\)/)
   assert.match(remote, /finally:\n(?:\s+#.*\n)*\s+aws\("rds-data", "rollback-transaction", "--resource-arn", arn, "--secret-arn", secret, "--transaction-id", txid\)/)
-  assert.match(remote, /^REQUIRED_MIGRATION = "0114_plan_coupons"$/m)
+  assert.match(remote, /^REQUIRED_MIGRATION = "0115_plan_coupon_discounts"$/m)
   assert.doesNotMatch(remote, /sys\.stderr|file=/, 'nothing is ever written to stderr')
 })
 
-test('the four line types, from fake rows; unknown labels print as "other"; anything but counts is refused', () => {
+test('the five line types, from fake rows; unknown labels print as "other"; anything but counts is refused', () => {
   python(`
 answers = {
     "setups": [
@@ -167,6 +167,11 @@ answers = {
         {"kind": "CHARGE", "status": "success", "paise": 49900, "n": 1},
         {"kind": "CHARGE", "status": "failed", "paise": 5, "n": 1},
         {"kind": "CHARGE", "status": "pending", "paise": 0, "n": 3},
+    ],
+    "charges": [
+        {"status": "success", "paise": 500, "scheduled_for": "2026-12-04T18:10Z", "notice": True, "n": 1},
+        {"status": "pending", "paise": 1000, "scheduled_for": "2026-12-06T20:15Z", "notice": False, "n": 1},
+        {"status": "failed", "paise": 500, "scheduled_for": "none", "notice": False, "n": 1},
     ],
     "all_scheduled": [{"env": "production", "n": 14}, {"env": "+919812345678", "n": 1}],
 }
@@ -182,18 +187,25 @@ assert lines == [
     "BILL_PAYMENT CHARGE success rupees=499.00 n=1",
     "BILL_PAYMENT CHARGE failed rupees=0.05 n=1",
     "BILL_PAYMENT CHARGE pending rupees=0.00 n=3",
+    "BILL_CHARGE success rupees=5.00 scheduled=2026-12-04T18:10Z notice=sent n=1",
+    "BILL_CHARGE pending rupees=10.00 scheduled=2026-12-06T20:15Z notice=not_sent n=1",
+    "BILL_CHARGE failed rupees=5.00 scheduled=none notice=not_sent n=1",
     "BILL_ALL_SCHEDULED production n=14",
     "BILL_ALL_SCHEDULED other n=1",
     "BILLING_TEST_REPORT_COMPLETE=true",
 ], lines
 empty = r.report_lines("2026-12-02T15:00:00Z", "2026-12-03T15:00:00Z",
-                       {"setups": [], "state": [{"not_closed_at_cashfree": 0, "open_here": 0, "future_charge": 0}], "payments": [], "all_scheduled": []})
+                       {"setups": [], "state": [{"not_closed_at_cashfree": 0, "open_here": 0, "future_charge": 0}], "payments": [], "charges": [], "all_scheduled": []})
 assert empty[2:] == ["BILL_SETUP none", "BILL_STATE not_closed_at_cashfree=0 open_here=0 future_charge=0", "BILL_PAYMENT none",
-                     "BILL_ALL_SCHEDULED none", "BILLING_TEST_REPORT_COMPLETE=true"], empty
+                     "BILL_CHARGE none", "BILL_ALL_SCHEDULED none", "BILLING_TEST_REPORT_COMPLETE=true"], empty
 for name, bad in [("setups", [{**answers["setups"][0], "n": "2"}]), ("setups", [{**answers["setups"][0], "coupon": "yes"}]),
                   ("setups", [{**answers["setups"][0], "n": True}]), ("state", []), ("state", answers["state"] * 2),
                   ("state", [{"not_closed_at_cashfree": -1, "open_here": 0, "future_charge": 0}]),
-                  ("payments", [{**answers["payments"][0], "paise": "100"}]), ("all_scheduled", [{"env": "production", "n": 1.5}])]:
+                  ("payments", [{**answers["payments"][0], "paise": "100"}]), ("all_scheduled", [{"env": "production", "n": 1.5}]),
+                  ("charges", [{**answers["charges"][0], "notice": "yes"}]),
+                  ("charges", [{**answers["charges"][0], "scheduled_for": "2026-12-04 18:10 asha@example.com"}]),
+                  ("charges", [{**answers["charges"][0], "scheduled_for": "2026-12-04T18:10:00Z"}]),
+                  ("charges", [{**answers["charges"][0], "paise": "500"}])]:
     try:
         r.report_lines("2026-12-02T15:00:00Z", "2026-12-03T15:00:00Z", {**answers, name: bad})
         raise SystemExit("accepted " + name)
@@ -228,6 +240,8 @@ if (service, action) == ("rds-data", "execute-statement"):
         name = "migration"
     elif "as not_closed_at_cashfree" in sql:
         name = "state"
+    elif "as scheduled_for" in sql:
+        name = "charges"
     elif "public.subscription_payments p" in sql:
         name = "payments"
     elif "as cashfree" in sql:
@@ -245,6 +259,7 @@ const ANSWERS = {
   setups: [{ env: 'production', plan: 'creator_pro', every: 'month', coupon: true, status: 'cancelled', cashfree: 'CANCELLED', n: 1 }],
   state: [{ not_closed_at_cashfree: 0, open_here: 0, future_charge: 0 }],
   payments: [{ kind: 'AUTH', status: 'success', paise: 100, n: 1 }],
+  charges: [{ status: 'pending', paise: 500, scheduled_for: '2026-12-04T18:10Z', notice: true, n: 1 }],
   all_scheduled: [{ env: 'production', n: 3 }],
 }
 
@@ -264,10 +279,11 @@ test('end to end against a fake: one rolled-back READ ONLY transaction, nothing 
   assert.equal(result.stderr, '')
   assert.deepEqual(result.stdout.trim().split('\n'), [
     'BILLING_TEST_REPORT read-only, counts only (no ids, names, emails, phones or Cashfree ids)',
-    'BILL_WINDOW 2026-12-02T15:00:00Z 2026-12-03T15:00:00Z',
+    'BILL_WINDOW 2026-12-03T15:00:00Z 2026-12-10T15:00:00Z',
     'BILL_SETUP production creator_pro month coupon=true cancelled cashfree=CANCELLED n=1',
     'BILL_STATE not_closed_at_cashfree=0 open_here=0 future_charge=0',
     'BILL_PAYMENT AUTH success rupees=1.00 n=1',
+    'BILL_CHARGE pending rupees=5.00 scheduled=2026-12-04T18:10Z notice=sent n=1',
     'BILL_ALL_SCHEDULED production n=3',
     'BILLING_TEST_REPORT_COMPLETE=true',
   ])

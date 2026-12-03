@@ -23,14 +23,14 @@ REGION = "ap-south-1"
 CLUSTER_ID = "sea-n-shore-staging-aurora"
 DATABASE = "sea_n_shore"
 WINDOW_PATH = "scripts/aws/billing-test-report-window.txt"
-REQUIRED_MIGRATION = "0114_plan_coupons"
+REQUIRED_MIGRATION = "0115_plan_coupon_discounts"
 MAX_WINDOW = dt.timedelta(days=7)
 MINUTE = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:00Z"
 # Statuses that mean the setup is closed at Cashfree.
 CLOSED_AT_CASHFREE = ["CANCELLED", "CUSTOMER_CANCELLED", "COMPLETED", "EXPIRED", "LINK_EXPIRED", "CARD_EXPIRED"]
 # Statuses that mean the setup is still open here (the app's own open list, subscription_checkouts_open_idx).
 OPEN_HERE = ["created", "pending_approval", "active", "on_hold", "paused"]
-STATEMENT_NAMES = ["setups", "state", "payments", "all_scheduled"]
+STATEMENT_NAMES = ["setups", "state", "payments", "charges", "all_scheduled"]
 
 LOWER_LABEL = re.compile(r"^[a-z][a-z_]{0,39}$")
 UPPER_LABEL = re.compile(r"^[A-Za-z][A-Za-z_]{0,39}$")
@@ -57,7 +57,7 @@ def read_window():
 
 
 def statements(start, end):
-    """The four read-only statements. start and end are already proven to be whole UTC minutes (parse_window)."""
+    """The five read-only statements. start and end are already proven to be whole UTC minutes (parse_window)."""
     assert re.fullmatch(MINUTE, start) and re.fullmatch(MINUTE, end)
     window = f"c.created_at >= timestamptz '{start}' and c.created_at < timestamptz '{end}'"
     closed = ", ".join(f"'{status}'" for status in CLOSED_AT_CASHFREE)
@@ -81,6 +81,16 @@ def statements(start, end):
             "select p.payment_type as kind, p.status, p.amount_minor as paise, count(*)::int as n "
             "from public.subscription_payments p join public.subscription_checkouts c on c.id = p.checkout_id "
             f"where {window} group by 1, 2, 3 order by 1, 2, 3"
+        ),
+        # Plan coupons Part B (owner, 3 Dec): each charge the app raised on a 'merchant' mandate, with the minute (UTC)
+        # it is scheduled to be taken and whether its advance-notice email went out. Times and counts only.
+        "charges": (
+            "select charge.status, charge.amount_minor as paise, coalesce(to_char(charge.scheduled_for at time zone 'UTC', "
+            "'YYYY-MM-DD\"T\"HH24:MI\"Z\"'), 'none') as scheduled_for, (charge.notice_sent_at is not null) as notice, "
+            "count(*)::int as n from public.subscription_payments charge "
+            "join public.subscription_checkouts c on c.id = charge.checkout_id "
+            f"where {window} and c.charge_mode = 'merchant' and charge.payment_type = 'CHARGE' "
+            "group by 1, 2, 3, 4 order by 3, 1, 2, 4"
         ),
         "all_scheduled": (
             "select c.provider_environment as env, count(*)::int as n from public.subscription_checkouts c "
@@ -171,6 +181,20 @@ def payment_line(row):
             f"rupees={rupees(row.get('paise'))} n={count(row.get('n'))}")
 
 
+SCHEDULED_MINUTE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z$")
+
+
+def charge_line(row):
+    notice = row.get("notice")
+    if not isinstance(notice, bool):
+        raise ValueError("not a flag")
+    scheduled = row.get("scheduled_for")
+    if scheduled != "none" and not (isinstance(scheduled, str) and SCHEDULED_MINUTE.match(scheduled)):
+        raise ValueError("not a scheduled minute")
+    return (f"BILL_CHARGE {label(row.get('status'), LOWER_LABEL)} rupees={rupees(row.get('paise'))} "
+            f"scheduled={scheduled} notice={'sent' if notice else 'not_sent'} n={count(row.get('n'))}")
+
+
 def scheduled_line(row):
     env = row.get("env") if row.get("env") in ENVIRONMENTS else "other"
     return f"BILL_ALL_SCHEDULED {env} n={count(row.get('n'))}"
@@ -178,7 +202,7 @@ def scheduled_line(row):
 
 def report_lines(start, end, answers):
     """Every line of the report, from the rows of each statement; raises ValueError on anything but counts."""
-    setups, state, payments, scheduled = (answers[name] for name in STATEMENT_NAMES)
+    setups, state, payments, charges, scheduled = (answers[name] for name in STATEMENT_NAMES)
     if len(state) != 1:
         raise ValueError("state is one row")
     lines = ["BILLING_TEST_REPORT read-only, counts only (no ids, names, emails, phones or Cashfree ids)",
@@ -186,6 +210,7 @@ def report_lines(start, end, answers):
     lines += [setup_line(row) for row in setups] or ["BILL_SETUP none"]
     lines.append(state_line(state[0]))
     lines += [payment_line(row) for row in payments] or ["BILL_PAYMENT none"]
+    lines += [charge_line(row) for row in charges] or ["BILL_CHARGE none"]
     lines += [scheduled_line(row) for row in scheduled] or ["BILL_ALL_SCHEDULED none"]
     lines.append("BILLING_TEST_REPORT_COMPLETE=true")
     return lines
