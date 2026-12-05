@@ -68,7 +68,11 @@ describe('refresh recovery in the ledger (auth_refresh_tokens, auth_sessions)', 
     )
     expect(typeof kept!.recovery_sealed).toBe('string')
     expect(String(kept!.recovery_sealed)).not.toContain(`${device.origin}-r1`)
-    expect(String(kept!.recovery_sealed)).not.toContain('eyJ')
+    // Ciphertext is random base64url, so a three-letter 'eyJ' can occur in it by chance (about 1 run in 700): check the
+    // whole clear access token and its own claims segment instead, which cannot.
+    const clearAccessToken = renewal(device.origin, 1, 'x').accessToken
+    expect(String(kept!.recovery_sealed)).not.toContain(clearAccessToken)
+    expect(String(kept!.recovery_sealed)).not.toContain(clearAccessToken.split('.')[1]!)
     expect(Number(kept!.seconds_left)).toBeLessThanOrEqual(30 * DAY_SECONDS)
     expect(Number(kept!.seconds_left)).toBeGreaterThan(30 * DAY_SECONDS - 60)
     expect(REFRESH_RECOVERY_SECONDS).toBe(30 * DAY_SECONDS)
