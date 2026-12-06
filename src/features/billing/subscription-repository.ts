@@ -339,6 +339,30 @@ export function createSubscriptionRepository(input: { query?: Query } = {}) {
     return rows.map((row) => ({ checkout: mapCheckout(row), payment: mapPayment(row.payment_row as Row) }))
   }
 
+  /**
+   * Round 2 live test (6 Dec): charges the app reserved but never got to Cashfree (still being raised, or refused), on a
+   * mandate that has since closed (auto-renew turned off, cancelled, replaced, ended). The billing job closes each one as
+   * cancelled, not charged, so it is never raised again. A raise still in flight (RAISING for under an hour) is left
+   * alone. Charges Cashfree did take keep following Cashfree's own status.
+   */
+  async function listStrandedCharges(now: Date, limit = 50): Promise<PaymentRecord[]> {
+    const rows = await queryRows(
+      `select payment.*
+       from public.subscription_payments payment
+       join public.subscription_checkouts checkout on checkout.id = payment.checkout_id
+       where payment.payment_type = 'CHARGE'
+         and payment.status = 'pending'
+         and payment.cf_payment_id is null
+         and (payment.raw_status = 'RAISE_ERROR'
+           or (payment.raw_status = 'RAISING' and payment.updated_at < $1::timestamptz - interval '1 hour'))
+         and checkout.status not in ('created', 'pending_approval', 'active', 'on_hold', 'paused')
+       order by payment.created_at asc
+       limit $2::int`,
+      [now.toISOString(), Math.min(Math.max(limit, 1), 200)],
+    )
+    return rows.map(mapPayment)
+  }
+
   /** Part B: the advance notice for this charge went out (once: a second call changes nothing). */
   async function markChargeNoticeSent(paymentId: string, at: Date) {
     const rows = await queryRows(
@@ -456,6 +480,7 @@ export function createSubscriptionRepository(input: { query?: Query } = {}) {
     listCheckoutsToReconcile,
     listChargesDue,
     listChargeNoticesDue,
+    listStrandedCharges,
     markChargeNoticeSent,
     listChargeNoticeRecipients,
     countPaidCycles,

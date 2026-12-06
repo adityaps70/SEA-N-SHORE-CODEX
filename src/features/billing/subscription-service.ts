@@ -13,6 +13,7 @@ import {
   chargeAttemptFromPaymentId,
   chargePaymentIdFor,
   chargeRetryPaymentIdFor,
+  SCHEDULED_START_MIN_MS,
   siteUrlFromEnvironment,
   subscriptionChargeMode,
   subscriptionPaymentMethods,
@@ -45,7 +46,7 @@ import { INTERVAL_LABELS, PLAN_LABELS, planForSubject, type BillingInterval, typ
 import { applyCancellation, applyMandatePayment, applyMandateUpdate, expireAllLapsedAccess } from './subscription-ledger'
 import { subscriptionRepository, type SubscriptionRepository } from './subscription-repository'
 import { createSqlBillingStore } from './subscription-store'
-import { CLOSED_CHECKOUT_STATUSES, TRIAL_BILLING_PROVIDER, type BillingStore, type CheckoutRecord, type LedgerFollowUp, type LedgerResult, type PaymentRecord } from './subscription-types'
+import { CLOSED_CHECKOUT_STATUSES, OPEN_CHECKOUT_STATUSES, TRIAL_BILLING_PROVIDER, type BillingStore, type CheckoutRecord, type LedgerFollowUp, type LedgerResult, type PaymentRecord } from './subscription-types'
 import { parseSubscriptionWebhook } from './subscription-webhook'
 import { runTrialSweep } from './trial-service'
 import { currentSiteOrigin } from '@/lib/site-url-request'
@@ -117,10 +118,12 @@ const EMAIL = /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,}$/
 const REUSE_WINDOW_MS = 20 * 60_000
 /** A browser "check status" never asks Cashfree more often than this per mandate. */
 const REFRESH_MIN_INTERVAL_MS = 8_000
-/** Scheduled starts are only used when the current plan has more than a day left (UPI pre-debit rules). */
-const SCHEDULED_START_MIN_MS = 26 * 60 * 60_000
 /** Owner (2 Dec): a failed charge on a 'merchant' mandate is retried once, about a day after it failed. */
 const RETRY_AFTER_MS = 24 * 60 * 60_000
+/** raw_status of a reserved charge whose raise Cashfree refused or never answered (raised again on the next run). */
+const RAISE_ERROR = 'RAISE_ERROR'
+/** raw_status of a reserved charge closed before it ever reached Cashfree (its mandate closed, or the grace ended). */
+const NOT_RAISED = 'NOT_RAISED'
 const CLOSED_PROVIDER_STATUSES = new Set(['CANCELLED', 'CUSTOMER_CANCELLED', 'COMPLETED', 'EXPIRED', 'CARD_EXPIRED'])
 
 function parseTime(value: string | null | undefined) {
@@ -735,7 +738,7 @@ export function createSubscriptionService(deps: {
       return { closed: 0, reminders: 0, failures: 1 }
     })
     const config = await loadConfig()
-    const summary = { expired, trialsClosed: trials.closed, trialReminders: trials.reminders, reconciled: 0, paymentsApplied: 0, chargesRaised: 0, chargeNotices: 0, failures: trials.failures, configured: Boolean(config) }
+    const summary = { expired, trialsClosed: trials.closed, trialReminders: trials.reminders, reconciled: 0, paymentsApplied: 0, chargesRaised: 0, chargesClosed: 0, chargeNotices: 0, failures: trials.failures, configured: Boolean(config) }
     if (!config) return summary
     const client = createClient(config)
 
@@ -760,6 +763,10 @@ export function createSubscriptionService(deps: {
       }
     }
 
+    const closed = await closeStrandedCharges(at, options.limit ?? 50)
+    summary.chargesClosed = closed.closed
+    summary.failures += closed.failures
+
     // Global merchant charge mode (CASHFREE_SUBSCRIPTION_CHARGE_MODE, unchanged): every mandate's renewals. Otherwise
     // (auto, the default) only 'merchant' mandates: the query lists only them, and each row is checked again here.
     const everyMandate = chargeMode() === 'merchant'
@@ -778,6 +785,82 @@ export function createSubscriptionService(deps: {
     summary.chargeNotices = notices.sent
     summary.failures += notices.failures
     return summary
+  }
+
+  /**
+   * Round 2 live test (6 Dec): a charge the app reserved but never got to Cashfree, on a mandate that has since closed
+   * (auto-renew turned off, cancelled, replaced), is closed as cancelled, not charged: it is never raised again and the
+   * payment history stops showing it as scheduled. Checked again inside the subject's lock.
+   */
+  async function closeStrandedCharges(at: Date, limit: number) {
+    const result = { closed: 0, failures: 0 }
+    let stranded: PaymentRecord[]
+    try {
+      stranded = await repository.listStrandedCharges(at, limit)
+    } catch (error) {
+      log('billing_stranded_charges_list_failed', { message: error instanceof Error ? error.message : null })
+      return { closed: 0, failures: 1 }
+    }
+    for (const listed of stranded) {
+      try {
+        const closed = await transaction(async (tx) => {
+          const store = storeFor(tx)
+          await store.lockSubject(listed.subject)
+          const checkout = await store.getCheckout(listed.checkoutId)
+          const payment = await store.findPayment({ cfPaymentId: null, providerPaymentId: listed.providerPaymentId })
+          if (!checkout || OPEN_CHECKOUT_STATUSES.includes(checkout.status)) return false
+          if (!payment || payment.id !== listed.id || !isUnraised(payment)) return false
+          await closeUnraisedCharge(store, payment, 'plan_ended', { checkoutStatus: checkout.status })
+          return true
+        })
+        if (closed) {
+          result.closed += 1
+          log('billing_charge_closed', { checkoutId: listed.checkoutId, paymentId: listed.id, reason: 'plan_ended' })
+        }
+      } catch (error) {
+        result.failures += 1
+        log('billing_charge_close_failed', { checkoutId: listed.checkoutId, paymentId: listed.id, message: error instanceof Error ? error.message : null })
+      }
+    }
+    return result
+  }
+
+  /** A reserved charge that Cashfree never took: still being raised, or refused. */
+  function isUnraised(payment: PaymentRecord) {
+    return payment.paymentType === 'CHARGE' && payment.status === 'pending' && !payment.cfPaymentId
+      && (payment.rawStatus === 'RAISING' || payment.rawStatus === RAISE_ERROR)
+  }
+
+  async function closeUnraisedCharge(store: BillingStore, payment: PaymentRecord, reason: 'plan_ended' | 'grace_ended', details: Record<string, unknown> = {}) {
+    const closed = await store.updatePayment(payment.id, { status: 'cancelled', rawStatus: NOT_RAISED, failureReason: reason })
+    await store.audit({
+      actorType: 'system', subjectType: 'subscription_payment', subjectId: payment.id, action: 'charge_closed',
+      fromStatus: payment.status, toStatus: 'cancelled', amountMinor: payment.amountMinor, currency: 'INR', provider: 'cashfree',
+      providerReference: payment.providerPaymentId, details: { checkoutId: payment.checkoutId, reason, rawStatus: payment.rawStatus, ...details },
+    })
+    return closed
+  }
+
+  /**
+   * Round 2 live test (5-6 Dec): a reserved charge that never reached Cashfree is raised again on the next run, with a
+   * date Cashfree accepts now. The stored date is kept while it is still at least SCHEDULED_START_MIN_MS ahead (the
+   * request is then identical, idempotency key included); otherwise the charge moves to `fresh` and the row is updated,
+   * so the notice email and the billing page show the real debit date.
+   */
+  async function reraiseAt(store: BillingStore, payment: PaymentRecord, fresh: Date) {
+    const earliest = now().getTime() + SCHEDULED_START_MIN_MS
+    const stored = parseTime(payment.scheduledFor)
+    if (stored && stored.getTime() >= earliest) {
+      return { payment: await store.updatePayment(payment.id, { rawStatus: 'RAISING' }), scheduleAt: stored }
+    }
+    const scheduleAt = fresh.getTime() >= earliest ? fresh : new Date(earliest)
+    const moved = await store.updatePayment(payment.id, { rawStatus: 'RAISING', scheduledFor: scheduleAt.toISOString() })
+    await store.audit({
+      actorType: 'system', subjectType: 'subscription_payment', subjectId: payment.id, action: 'charge_rescheduled',
+      fromStatus: payment.status, toStatus: payment.status, amountMinor: payment.amountMinor, currency: 'INR', provider: 'cashfree',
+      providerReference: payment.providerPaymentId, details: { checkoutId: payment.checkoutId, from: payment.scheduledFor, scheduledFor: moved.scheduledFor },
+    })
+    return { payment: moved, scheduleAt }
   }
 
   /**
@@ -854,7 +937,10 @@ export function createSubscriptionService(deps: {
       await store.lockSubject(checkout.subject)
       const existing = await store.findPayment({ cfPaymentId: null, providerPaymentId: firstId })
       if (existing) {
-        if (existing.rawStatus === 'RAISE_ERROR') return { payment: existing, paymentId: firstId, scheduleAt: firstScheduleAt, retry: false }
+        if (existing.rawStatus === RAISE_ERROR && existing.status === 'pending') {
+          const { payment, scheduleAt } = await reraiseAt(store, existing, firstScheduleAt)
+          return { payment, paymentId: firstId, scheduleAt, retry: false }
+        }
         // A first attempt that was not taken (failed, or cancelled at Cashfree) gets its one retry.
         if (checkout.chargeMode === 'merchant' && (existing.status === 'failed' || existing.status === 'cancelled')) return retryFor(store, checkout, cycle, existing, amountMinor)
         return null
@@ -893,7 +979,8 @@ export function createSubscriptionService(deps: {
         paymentId,
         amountMinor,
         scheduleAt,
-        remarks: `${discounted ? `${PLAN_LABELS[checkout.planCode]} payment ${cycle} (coupon)` : `${PLAN_LABELS[checkout.planCode]} renewal`}${retry ? ' retry' : ''}`,
+        // Letters, digits and spaces only (Cashfree refused "(coupon)" on 5 Dec; the client also strips anything else).
+        remarks: `${discounted ? `${PLAN_LABELS[checkout.planCode]} payment ${cycle} coupon` : `${PLAN_LABELS[checkout.planCode]} renewal`}${retry ? ' retry' : ''}`,
       })
       await transaction((tx) => storeFor(tx).updatePayment(reserved.id, {
         rawStatus: raised.status.slice(0, 60),
@@ -901,7 +988,7 @@ export function createSubscriptionService(deps: {
       }))
       return true
     } catch (error) {
-      await transaction((tx) => storeFor(tx).updatePayment(reserved.id, { rawStatus: 'RAISE_ERROR' }))
+      await transaction((tx) => storeFor(tx).updatePayment(reserved.id, { rawStatus: RAISE_ERROR }))
       throw error
     }
   }
@@ -916,20 +1003,27 @@ export function createSubscriptionService(deps: {
     if (cycle > 99999) return null
     const paymentId = chargeRetryPaymentIdFor(checkout.id, cycle)
     const previous = await store.findPayment({ cfPaymentId: null, providerPaymentId: paymentId })
+    const access = await store.getAccessByProviderSubscriptionId(checkout.providerSubscriptionId)
+    const graceEnds = parseTime(access?.periodEndsAt)
+    const inGrace = (at: Date) => Boolean(access && ['active', 'past_due'].includes(access.status) && !access.cancelAtPeriodEnd && graceEnds && at.getTime() < graceEnds.getTime())
+    const earliest = new Date(now().getTime() + SCHEDULED_START_MIN_MS)
     if (previous) {
-      // Reserved before: only a raise that never reached Cashfree is raised again (same id, same date).
-      return previous.rawStatus === 'RAISE_ERROR'
-        ? { payment: previous, paymentId, scheduleAt: parseTime(previous.scheduledFor) ?? new Date(now().getTime() + SCHEDULED_START_MIN_MS), retry: true }
-        : null
+      // Reserved before: only a raise that never reached Cashfree is raised again, with a date Cashfree accepts now
+      // (reraiseAt), and only while the grace period still covers that date; past it, the retry is closed, not charged.
+      if (previous.rawStatus !== RAISE_ERROR || previous.status !== 'pending') return null
+      const stored = parseTime(previous.scheduledFor)
+      const next = stored && stored.getTime() >= earliest.getTime() ? stored : earliest
+      if (!inGrace(next)) {
+        await closeUnraisedCharge(store, previous, 'grace_ended')
+        return null
+      }
+      const { payment, scheduleAt } = await reraiseAt(store, previous, next)
+      return { payment, paymentId, scheduleAt, retry: true }
     }
     const failedAt = parseTime(failed.updatedAt) ?? now()
     const aDayLater = new Date(failedAt.getTime() + RETRY_AFTER_MS)
-    const earliest = new Date(now().getTime() + SCHEDULED_START_MIN_MS)
     const scheduleAt = aDayLater.getTime() > earliest.getTime() ? aDayLater : earliest
-    const access = await store.getAccessByProviderSubscriptionId(checkout.providerSubscriptionId)
-    const graceEnds = parseTime(access?.periodEndsAt)
-    const inGrace = Boolean(access && ['active', 'past_due'].includes(access.status) && !access.cancelAtPeriodEnd && graceEnds && scheduleAt.getTime() < graceEnds.getTime())
-    if (!inGrace) return null
+    if (!inGrace(scheduleAt)) return null
     const payment = await store.insertPayment({
       checkoutId: checkout.id,
       subject: checkout.subject,

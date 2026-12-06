@@ -4,6 +4,8 @@ import { cashfreeOnDemandPlanIdFor, cashfreePlanIdFor, chargeAttemptFromPaymentI
 import { PaymentProviderError } from '@/features/payments/types'
 import {
   CashfreeSubscriptionsError,
+  cashfreeIdempotencyKey,
+  cashfreePaymentRemarks,
   createCashfreeSubscriptionsClient,
   isSubscriptionsNotEnabledError,
   mapCashfreeSubscription,
@@ -176,8 +178,39 @@ describe('Cashfree subscriptions client', () => {
       .resolves.toEqual({ cfPaymentId: '77001', status: 'PENDING' })
     const { url, headers, body } = call(fetchMock)
     expect(url).toBe('https://sandbox.cashfree.com/pg/subscriptions/pay')
-    expect(headers['x-idempotency-key']).toBe('sc0f7e5b1c1111411181111111111111112')
-    expect(body).toMatchObject({ subscription_id: subscriptionId, payment_type: 'CHARGE', payment_amount: 2000, payment_schedule_date: '2026-11-01T06:00:00Z' })
+    expect(headers['x-idempotency-key']).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+    expect(body).toEqual({
+      subscription_id: subscriptionId, payment_id: 'sc0f7e5b1c1111411181111111111111112', payment_type: 'CHARGE', payment_amount: 2000,
+      payment_schedule_date: '2026-11-01T06:00:00Z', payment_remarks: 'Organization Pro renewal',
+    })
+  })
+
+  it('Round 2 live test (5 Dec): sends a payment note of letters, digits and spaces only', async () => {
+    expect(cashfreePaymentRemarks('Creator Pro payment 1 (coupon)')).toBe('Creator Pro payment 1 coupon')
+    expect(cashfreePaymentRemarks('  Creator–Pro: payment #2 (coupon) retry! ')).toBe('Creator Pro payment 2 coupon retry')
+    expect(cashfreePaymentRemarks('(—)')).toBe('')
+    expect(cashfreePaymentRemarks('a'.repeat(150))).toHaveLength(100)
+    const fetchMock = vi.fn(async () => jsonResponse({ cf_payment_id: '77001', payment_status: 'PENDING' }))
+    const client = createCashfreeSubscriptionsClient(config, fetchMock)
+    await client.raiseCharge({ subscriptionId, paymentId: 'sc0f7e5b1c1111411181111111111111111', amountMinor: 500, scheduleAt: new Date('2026-12-06T08:20:00Z'), remarks: 'Creator Pro payment 1 (coupon)' })
+    expect(call(fetchMock).body.payment_remarks).toBe('Creator Pro payment 1 coupon')
+    await client.raiseCharge({ subscriptionId, paymentId: 'sc0f7e5b1c1111411181111111111111111', amountMinor: 500, scheduleAt: new Date('2026-12-06T08:20:00Z'), remarks: '()' })
+    expect(call(fetchMock, 1).body).not.toHaveProperty('payment_remarks')
+  })
+
+  it('Round 2 live test (6 Dec): the idempotency key follows the exact request, so a re-raise with a new date is a new request', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({ cf_payment_id: '77001', payment_status: 'PENDING' }))
+    const client = createCashfreeSubscriptionsClient(config, fetchMock)
+    const input = { subscriptionId, paymentId: 'sc0f7e5b1c1111411181111111111111111', amountMinor: 500, scheduleAt: new Date('2026-12-06T08:20:00Z'), remarks: 'Creator Pro payment 1 coupon' }
+    await client.raiseCharge(input)
+    await client.raiseCharge(input)
+    await client.raiseCharge({ ...input, scheduleAt: new Date('2026-12-07T09:22:00Z') })
+    await client.raiseCharge({ ...input, paymentId: 'sc0f7e5b1c1111411181111111111111111r' })
+    const keys = [0, 1, 2, 3].map((index) => call(fetchMock, index).headers['x-idempotency-key'])
+    expect(keys[1]).toBe(keys[0])
+    expect(new Set(keys).size).toBe(3)
+    expect(keys[0]).toBe(cashfreeIdempotencyKey(input.paymentId, call(fetchMock).body))
+    expect(keys.join(' ')).not.toContain(input.paymentId)
   })
 
   it('treats a missing payments list endpoint as "not available" and surfaces other failures', async () => {

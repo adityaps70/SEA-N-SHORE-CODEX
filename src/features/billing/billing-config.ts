@@ -83,6 +83,12 @@ export function checkoutIdFromSubscriptionId(value: string): string | null {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
+/**
+ * The earliest a charge or scheduled start may be set, from now (UPI pre-debit rules: about a day of notice). The app
+ * schedules each charge it raises at max(due date, now + this), so the billing page shows that date too.
+ */
+export const SCHEDULED_START_MIN_MS = 26 * 60 * 60_000
+
 /** Our payment_id for renewal number `cycle` of a checkout: "sc" + 32 hex + cycle (<= 40 chars). */
 export function chargePaymentIdFor(checkoutId: string, cycle: number) {
   if (!Number.isInteger(cycle) || cycle < 1 || cycle > 999999) throw new RangeError('cycle_invalid')

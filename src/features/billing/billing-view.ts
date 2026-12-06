@@ -1,4 +1,4 @@
-import { chargeAttemptFromPaymentId } from './billing-config'
+import { chargeAttemptFromPaymentId, SCHEDULED_START_MIN_MS } from './billing-config'
 import type { FirstChargeNotice } from './checkout-messages'
 import { chargeAmountForCycle, discountProgressLine, hasStoredDiscount } from './plan-coupons'
 import { BILLING_INTERVALS, INTERVAL_LABELS, PLAN_LABELS, TRIAL_MONTHS, trialDaysLeft, yearlySaving, type BillingInterval, type PaidPlanCode } from './plans'
@@ -177,6 +177,23 @@ function merchantPastDueHelp(billing: SubjectBilling, checkout: CheckoutRecord, 
   return `We couldn’t take your ${amountLabel} payment. We’ll try once more in about a day while your plan is still active — make sure your account has enough balance, or set up a different payment method. ${until}.`
 }
 
+/**
+ * Round 2 live test (finding #1, 5 Dec): the day a 'merchant' mandate is really debited. The app schedules each charge
+ * at least SCHEDULED_START_MIN_MS ahead (UPI pre-debit notice), so a renewal due today is taken tomorrow. The date of
+ * the charge already raised at Cashfree when there is one, else max(due date, now + that notice).
+ */
+function merchantDebitDate(billing: SubjectBilling, checkout: CheckoutRecord, now: Date) {
+  const raised = billing.payments
+    .filter((payment) => payment.checkoutId === checkout.id && payment.paymentType === 'CHARGE' && payment.status === 'pending'
+      && payment.scheduledFor && payment.rawStatus !== 'RAISING' && payment.rawStatus !== 'RAISE_ERROR')
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0]
+  if (raised) return raised.scheduledFor
+  const due = checkout.nextChargeAt ?? checkout.paidThroughAt
+  if (!checkout.nextChargeAt || !due) return due
+  const earliest = now.getTime() + SCHEDULED_START_MIN_MS
+  return Date.parse(due) >= earliest ? due : new Date(earliest).toISOString()
+}
+
 /** Part B: successful payments of a 'merchant' mandate (from the repository, else counted from the history shown). */
 function paidCyclesOf(billing: SubjectBilling, checkout: CheckoutRecord) {
   if (typeof billing.paidCycles === 'number') return billing.paidCycles
@@ -345,7 +362,9 @@ export function buildPlanBillingView(input: {
   }
 
   const paidThrough = formatBillingDate(checkout.paidThroughAt)
-  const renewsOn = formatBillingDate(checkout.nextChargeAt ?? checkout.paidThroughAt)
+  const renewsOn = formatBillingDate(checkout.chargeMode === 'merchant'
+    ? merchantDebitDate(billing, checkout, now)
+    : checkout.nextChargeAt ?? checkout.paidThroughAt)
   // Plan coupons, Part B: a coupon checkout charged by Sea N Shore shows its next payment's own amount (discounted for
   // payments 1..N) and how many discounted payments are left; every other plan is shown exactly as before.
   const paidCycles = hasStoredDiscount(checkout) ? paidCyclesOf(billing, checkout) : 0

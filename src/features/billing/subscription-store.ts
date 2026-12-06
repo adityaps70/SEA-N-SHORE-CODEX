@@ -220,6 +220,7 @@ const PAYMENT_COLUMNS: Record<keyof PaymentPatch, [column: string, cast: string]
   periodEnd: ['period_end', 'timestamptz'],
   paidAt: ['paid_at', 'timestamptz'],
   amountMinor: ['amount_minor', 'bigint'],
+  scheduledFor: ['scheduled_for', 'timestamptz'],
 }
 
 /** "col = $2::type, …" for the patch keys that are set, with their values. */

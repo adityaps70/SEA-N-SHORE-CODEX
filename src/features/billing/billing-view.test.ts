@@ -206,6 +206,30 @@ describe('billing page view, Plan coupons Part B (owner 1 Dec)', () => {
     expect(plain.current).not.toHaveProperty('discount')
   })
 
+  it('Round 2 live test (finding #1): shows the day the charge is really taken, at least a day after it falls due', () => {
+    // Due today: the app raises it for tomorrow (UPI pre-debit notice), and the page says tomorrow.
+    const dueToday = discounted({ nextChargeAt: NOW.toISOString(), paidThroughAt: NOW.toISOString() })
+    const tomorrow = formatBillingDate(new Date(NOW.getTime() + 26 * 3600_000).toISOString())
+    expect(tomorrow).not.toBe(formatBillingDate(NOW.toISOString()))
+    const before = view({ access: access(), accessIsCurrent: true, checkout: dueToday, paidCycles: 1 })
+    expect(before.current).toMatchObject({ renewsOn: tomorrow, discount: { nextPayment: `₹80 on ${tomorrow}` } })
+
+    // Once raised at Cashfree, the charge's own date; a raise that did not go through yet does not count.
+    const charge = (rawStatus: string): PaymentRecord => ({
+      ...paid(2, 8000), id: `charge-${rawStatus}`, cfPaymentId: rawStatus === 'PENDING' ? '88' : null, status: 'pending', rawStatus, paidAt: null,
+      periodStart: null, periodEnd: null, scheduledFor: '2026-10-12T09:00:00.000Z', createdAt: NOW.toISOString(),
+    })
+    const raised = view({ access: access(), accessIsCurrent: true, checkout: dueToday, paidCycles: 1, payments: [charge('PENDING')] })
+    expect(raised.current?.renewsOn).toBe(formatBillingDate('2026-10-12T09:00:00.000Z'))
+    const refused = view({ access: access(), accessIsCurrent: true, checkout: dueToday, paidCycles: 1, payments: [charge('RAISE_ERROR')] })
+    expect(refused.current?.renewsOn).toBe(tomorrow)
+
+    // Due later than that: unchanged. A mandate Cashfree charges by itself: unchanged.
+    expect(view({ access: access(), accessIsCurrent: true, checkout: discounted(), paidCycles: 1 }).current?.renewsOn).toBe(on)
+    const auto = view({ access: access(), accessIsCurrent: true, checkout: checkout({ nextChargeAt: NOW.toISOString(), paidThroughAt: NOW.toISOString() }) })
+    expect(auto.current?.renewsOn).toBe(formatBillingDate(NOW.toISOString()))
+  })
+
   it('says the discounted amount on a failed payment, and while a discounted setup is pending', () => {
     const pastDue = view({ access: access({ status: 'past_due' }), accessIsCurrent: true, checkout: discounted(), paidCycles: 1 })
     expect(pastDue.statusHelp).toContain('We couldn’t take your ₹80 payment.')
