@@ -222,10 +222,16 @@ type ClientLog = (message: string, details: Record<string, unknown>) => void
 
 /**
  * Round 2 live test (5 Dec): Cashfree refused payment_remarks "… payment 1 (coupon)" with 400 "paymentRemarks : allows
- * only alpha…". The note keeps letters, digits and single spaces only.
+ * only alpha…" (the rest of the message was masked in our logs). Owner (6 Dec): letters and digits only, no spaces
+ * either: each word starts with a capital and the words are joined ("Creator Pro payment 1 coupon" ->
+ * "CreatorProPayment1Coupon").
  */
 export function cashfreePaymentRemarks(remarks: string) {
-  return remarks.replace(/[^A-Za-z0-9 ]+/g, ' ').replace(/ {2,}/g, ' ').trim().slice(0, 100).trim()
+  return remarks.split(/[^A-Za-z0-9]+/)
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join('')
+    .slice(0, 100)
 }
 
 /**
