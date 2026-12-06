@@ -979,7 +979,7 @@ export function createSubscriptionService(deps: {
         paymentId,
         amountMinor,
         scheduleAt,
-        // Letters, digits and spaces only (Cashfree refused "(coupon)" on 5 Dec; the client also strips anything else).
+        // Cashfree refused "(coupon)" on 5 Dec: the client sends this as letters and digits only ("CreatorProPayment1Coupon").
         remarks: `${discounted ? `${PLAN_LABELS[checkout.planCode]} payment ${cycle} coupon` : `${PLAN_LABELS[checkout.planCode]} renewal`}${retry ? ' retry' : ''}`,
       })
       await transaction((tx) => storeFor(tx).updatePayment(reserved.id, {

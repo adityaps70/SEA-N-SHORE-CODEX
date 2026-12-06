@@ -181,19 +181,22 @@ describe('Cashfree subscriptions client', () => {
     expect(headers['x-idempotency-key']).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
     expect(body).toEqual({
       subscription_id: subscriptionId, payment_id: 'sc0f7e5b1c1111411181111111111111112', payment_type: 'CHARGE', payment_amount: 2000,
-      payment_schedule_date: '2026-11-01T06:00:00Z', payment_remarks: 'Organization Pro renewal',
+      payment_schedule_date: '2026-11-01T06:00:00Z', payment_remarks: 'OrganizationProRenewal',
     })
   })
 
-  it('Round 2 live test (5 Dec): sends a payment note of letters, digits and spaces only', async () => {
-    expect(cashfreePaymentRemarks('Creator Pro payment 1 (coupon)')).toBe('Creator Pro payment 1 coupon')
-    expect(cashfreePaymentRemarks('  Creator–Pro: payment #2 (coupon) retry! ')).toBe('Creator Pro payment 2 coupon retry')
+  it('Round 2 live test (5-6 Dec): sends a payment note of letters and digits only, no spaces', async () => {
+    expect(cashfreePaymentRemarks('Creator Pro payment 1 (coupon)')).toBe('CreatorProPayment1Coupon')
+    expect(cashfreePaymentRemarks('Creator Pro payment 1 coupon')).toBe('CreatorProPayment1Coupon')
+    expect(cashfreePaymentRemarks('  Creator–Pro: payment #2 (coupon) retry! ')).toBe('CreatorProPayment2CouponRetry')
+    expect(cashfreePaymentRemarks('Organization Pro renewal retry')).toBe('OrganizationProRenewalRetry')
+    expect(cashfreePaymentRemarks('Creator Pro payment 12 coupon')).toMatch(/^[A-Za-z0-9]+$/)
     expect(cashfreePaymentRemarks('(—)')).toBe('')
     expect(cashfreePaymentRemarks('a'.repeat(150))).toHaveLength(100)
     const fetchMock = vi.fn(async () => jsonResponse({ cf_payment_id: '77001', payment_status: 'PENDING' }))
     const client = createCashfreeSubscriptionsClient(config, fetchMock)
     await client.raiseCharge({ subscriptionId, paymentId: 'sc0f7e5b1c1111411181111111111111111', amountMinor: 500, scheduleAt: new Date('2026-12-06T08:20:00Z'), remarks: 'Creator Pro payment 1 (coupon)' })
-    expect(call(fetchMock).body.payment_remarks).toBe('Creator Pro payment 1 coupon')
+    expect(call(fetchMock).body.payment_remarks).toBe('CreatorProPayment1Coupon')
     await client.raiseCharge({ subscriptionId, paymentId: 'sc0f7e5b1c1111411181111111111111111', amountMinor: 500, scheduleAt: new Date('2026-12-06T08:20:00Z'), remarks: '()' })
     expect(call(fetchMock, 1).body).not.toHaveProperty('payment_remarks')
   })
