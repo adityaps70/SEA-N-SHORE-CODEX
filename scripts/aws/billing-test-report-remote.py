@@ -11,6 +11,11 @@ All statements run through the RDS Data API in ONE transaction: SET TRANSACTION 
 the statements, then a rollback. Nothing is written anywhere. The repository and its Actions logs are public, so every
 line printed carries labels and counts only: never an id, a name, an email, a phone number or a Cashfree id. Every
 label is checked against a fixed pattern before it is printed, and anything else prints as "other".
+
+Round 2 (6 Dec): it also reads the outbox worker's billing log lines from the window start until now (CloudWatch Logs,
+filter-log-events, read-only) and prints, grouped and counted, the billing / Cashfree event names and the Cashfree error
+fields of each refused request (HTTP status, code, type, and the message with anything id-like masked). Ids, emails and
+any other field are never printed. If the logs cannot be read, the report says so and goes on.
 """
 import datetime as dt
 import decimal
@@ -31,6 +36,16 @@ CLOSED_AT_CASHFREE = ["CANCELLED", "CUSTOMER_CANCELLED", "COMPLETED", "EXPIRED",
 # Statuses that mean the setup is still open here (the app's own open list, subscription_checkouts_open_idx).
 OPEN_HERE = ["created", "pending_approval", "active", "on_hold", "paused"]
 STATEMENT_NAMES = ["setups", "state", "payments", "charges", "all_scheduled"]
+
+OUTBOX_LOG_GROUP = "/ecs/sea-n-shore-staging/outbox-worker"
+# The worker's billing lines: the sweep summary, the billing service's events and the Cashfree client's events.
+LOG_FILTER = "?billing_ ?cashfree_ ?payment_provider_issue ?chargesRaised ?chargeNotices ?configured"
+MAX_LOG_EVENTS = 20000
+EVENT_NAME = re.compile(r"^\[?((?:billing|cashfree)_[a-z_]{1,60})\]?(?:\s|$)")
+# Continuation lines of a multi-line console object: only these keys are read, and only their values are printed.
+LOG_FIELD = re.compile(r"^\s+(chargesRaised|chargeNotices|configured|httpStatus|cashfreeCode|cashfreeType|error|reason|"
+                       r"endpoint): '?([^']*?)'?,?$")
+ISSUE_TAG = "[payment_provider_issue] "
 
 LOWER_LABEL = re.compile(r"^[a-z][a-z_]{0,39}$")
 UPPER_LABEL = re.compile(r"^[A-Za-z][A-Za-z_]{0,39}$")
@@ -84,13 +99,16 @@ def statements(start, end):
         ),
         # Plan coupons Part B (owner, 3 Dec): each charge the app raised on a 'merchant' mandate, with the minute (UTC)
         # it is scheduled to be taken and whether its advance-notice email went out. Times and counts only.
+        # Round 2 (6 Dec): plus the charge's raw status (RAISING / RAISE_ERROR while the app raises it, then the status
+        # Cashfree returned), to tell a charge Cashfree accepted from one it refused.
         "charges": (
             "select charge.status, charge.amount_minor as paise, coalesce(to_char(charge.scheduled_for at time zone 'UTC', "
             "'YYYY-MM-DD\"T\"HH24:MI\"Z\"'), 'none') as scheduled_for, (charge.notice_sent_at is not null) as notice, "
+            "coalesce(charge.raw_status, 'none') as raw, "
             "count(*)::int as n from public.subscription_payments charge "
             "join public.subscription_checkouts c on c.id = charge.checkout_id "
             f"where {window} and c.charge_mode = 'merchant' and charge.payment_type = 'CHARGE' "
-            "group by 1, 2, 3, 4 order by 3, 1, 2, 4"
+            "group by 1, 2, 3, 4, 5 order by 3, 1, 2, 4, 5"
         ),
         "all_scheduled": (
             "select c.provider_environment as env, count(*)::int as n from public.subscription_checkouts c "
@@ -192,7 +210,87 @@ def charge_line(row):
     if scheduled != "none" and not (isinstance(scheduled, str) and SCHEDULED_MINUTE.match(scheduled)):
         raise ValueError("not a scheduled minute")
     return (f"BILL_CHARGE {label(row.get('status'), LOWER_LABEL)} rupees={rupees(row.get('paise'))} "
-            f"scheduled={scheduled} notice={'sent' if notice else 'not_sent'} n={count(row.get('n'))}")
+            f"scheduled={scheduled} notice={'sent' if notice else 'not_sent'} "
+            f"cashfree={label(row.get('raw'), UPPER_LABEL)} n={count(row.get('n'))}")
+
+
+EMAIL = re.compile(r"[^\s@]+@[^\s@]+")
+ISO_TIME = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}([T ][0-9:.]+(Z|[+-][0-9:]+)?)?[.,;:)]?$")
+
+
+def masked_text(value, limit=160):
+    """Free text from a log or Cashfree (an error message) with anything that could identify someone or something
+    masked: emails, and every word with a digit (dates and times aside) or of 24+ characters becomes <x>."""
+    if not isinstance(value, str):
+        return "none"
+    words = []
+    for word in EMAIL.sub("<x>", value).split():
+        if ISO_TIME.match(word):
+            words.append(word)
+        elif any(ch.isdigit() for ch in word) or len(word) >= 24:
+            words.append("<x>")
+        else:
+            words.append(word)
+    text = re.sub(r"[^A-Za-z0-9 _.,:;'()/<>=-]", "", " ".join(words))
+    return text[:limit] or "none"
+
+
+def log_minute(ms):
+    return dt.datetime.fromtimestamp(ms / 1000, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+
+
+def log_lines(events):
+    """Grouped, counted lines from the worker's log events (dicts with message and timestamp)."""
+    groups = {}
+
+    def add(key, ms):
+        first, last, n = groups.get(key, (ms, ms, 0))
+        groups[key] = (min(first, ms), max(last, ms), n + 1)
+
+    for event in events:
+        message, ms = event.get("message"), event.get("timestamp")
+        if not isinstance(message, str) or isinstance(ms, bool) or not isinstance(ms, int):
+            continue
+        message = message.rstrip("\n")
+        if message.startswith(ISSUE_TAG):
+            try:
+                issue = json.loads(message[len(ISSUE_TAG):])
+            except ValueError:
+                issue = None
+            if isinstance(issue, dict):
+                status = issue.get("httpStatus")
+                add(("BILL_LOG_CASHFREE", label(issue.get("event"), LOWER_LABEL),
+                     f"{label(issue.get('method'), UPPER_LABEL)} {masked_text(issue.get('endpoint'), 40)}",
+                     f"http={status if isinstance(status, int) and not isinstance(status, bool) else 'none'}",
+                     f"code={label(issue.get('cashfreeCode'), UPPER_LABEL)}",
+                     f"type={label(issue.get('cashfreeType'), UPPER_LABEL)}",
+                     f'message="{masked_text(issue.get("cashfreeMessage"))}"'), ms)
+                continue
+        name = EVENT_NAME.match(message)
+        if name:
+            add(("BILL_LOG_EVENT", name.group(1)), ms)
+            continue
+        field = LOG_FIELD.match(message)
+        if field:
+            value = field.group(2)
+            # Counts and HTTP statuses print as they are; anything else is masked text.
+            shown = value if re.fullmatch(r"[0-9]{1,6}", value) else masked_text(value, 60)
+            add(("BILL_LOG_FIELD", f"{field.group(1)}={shown}"), ms)
+    lines = []
+    for key in sorted(groups):
+        first, last, n = groups[key]
+        lines.append(f"{' '.join(key)} first={log_minute(first)} last={log_minute(last)} n={n}")
+    return lines or ["BILL_LOG none"]
+
+
+def read_log_events(start, now_ms):
+    """The worker's billing log events from the window start until now; None when they cannot be read."""
+    start_ms = int(dt.datetime.strptime(start, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc).timestamp() * 1000)
+    result = aws("logs", "filter-log-events", "--log-group-name", OUTBOX_LOG_GROUP, "--start-time", start_ms,
+                 "--end-time", now_ms, "--filter-pattern", LOG_FILTER, "--max-items", MAX_LOG_EVENTS)
+    if result is None or not isinstance(result.get("events"), list):
+        return None
+    return result["events"]
 
 
 def scheduled_line(row):
@@ -241,6 +339,14 @@ def main(argv):
     except (ValueError, TypeError, AttributeError):
         print("BILLING_TEST_REPORT=FAIL stage=content")
         return 1
+    now_ms = int(dt.datetime.now(dt.timezone.utc).timestamp() * 1000)
+    events = read_log_events(start, now_ms)
+    if events is None:
+        lines.insert(-1, "BILL_LOG unavailable")
+    else:
+        lines[-1:-1] = log_lines(events)
+        if len(events) >= MAX_LOG_EVENTS:
+            lines.insert(-1, "BILL_LOG truncated")
     print("\n".join(lines))
     return 0
 

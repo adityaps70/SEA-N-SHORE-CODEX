@@ -140,6 +140,7 @@ test('every AWS call reads; all SQL runs in one READ ONLY transaction with a 30 
   assert.ok(calls.length >= 5)
   for (const [service, action] of calls) {
     const allowed = (service === 'rds' && action === 'describe-db-clusters') || (service === 'rds-data' && DATA_API_READ.has(action))
+      || (service === 'logs' && action === 'filter-log-events')
     assert.ok(allowed, `${service} ${action} is not a read-only call`)
   }
   assert.equal(calls.filter(([s, a]) => s === 'rds-data' && a === 'begin-transaction').length, 1)
@@ -169,9 +170,9 @@ answers = {
         {"kind": "CHARGE", "status": "pending", "paise": 0, "n": 3},
     ],
     "charges": [
-        {"status": "success", "paise": 500, "scheduled_for": "2026-12-04T18:10Z", "notice": True, "n": 1},
-        {"status": "pending", "paise": 1000, "scheduled_for": "2026-12-06T20:15Z", "notice": False, "n": 1},
-        {"status": "failed", "paise": 500, "scheduled_for": "none", "notice": False, "n": 1},
+        {"status": "success", "paise": 500, "scheduled_for": "2026-12-04T18:10Z", "notice": True, "raw": "SUCCESS", "n": 1},
+        {"status": "pending", "paise": 1000, "scheduled_for": "2026-12-06T20:15Z", "notice": False, "raw": "RAISE_ERROR", "n": 1},
+        {"status": "failed", "paise": 500, "scheduled_for": "none", "notice": False, "raw": "cf_payment 9f1 asha@example.com", "n": 1},
     ],
     "all_scheduled": [{"env": "production", "n": 14}, {"env": "+919812345678", "n": 1}],
 }
@@ -187,9 +188,9 @@ assert lines == [
     "BILL_PAYMENT CHARGE success rupees=499.00 n=1",
     "BILL_PAYMENT CHARGE failed rupees=0.05 n=1",
     "BILL_PAYMENT CHARGE pending rupees=0.00 n=3",
-    "BILL_CHARGE success rupees=5.00 scheduled=2026-12-04T18:10Z notice=sent n=1",
-    "BILL_CHARGE pending rupees=10.00 scheduled=2026-12-06T20:15Z notice=not_sent n=1",
-    "BILL_CHARGE failed rupees=5.00 scheduled=none notice=not_sent n=1",
+    "BILL_CHARGE success rupees=5.00 scheduled=2026-12-04T18:10Z notice=sent cashfree=SUCCESS n=1",
+    "BILL_CHARGE pending rupees=10.00 scheduled=2026-12-06T20:15Z notice=not_sent cashfree=RAISE_ERROR n=1",
+    "BILL_CHARGE failed rupees=5.00 scheduled=none notice=not_sent cashfree=other n=1",
     "BILL_ALL_SCHEDULED production n=14",
     "BILL_ALL_SCHEDULED other n=1",
     "BILLING_TEST_REPORT_COMPLETE=true",
@@ -251,6 +252,11 @@ if (service, action) == ("rds-data", "execute-statement"):
     if answers.get(name) == "error":
         sys.stderr.write("An error occurred (BadRequestException): ERROR: column x does not exist\n"); sys.exit(254)
     reply({"formattedRecords": json.dumps(answers[name])})
+if (service, action) == ("logs", "filter-log-events"):
+    logs = json.loads(os.environ.get("FAKE_LOGS", "[]"))
+    if logs == "error":
+        sys.stderr.write("An error occurred (AccessDeniedException)\n"); sys.exit(254)
+    reply({"events": logs})
 sys.stderr.write("unexpected call\n"); sys.exit(1)
 `
 
@@ -259,15 +265,34 @@ const ANSWERS = {
   setups: [{ env: 'production', plan: 'creator_pro', every: 'month', coupon: true, status: 'cancelled', cashfree: 'CANCELLED', n: 1 }],
   state: [{ not_closed_at_cashfree: 0, open_here: 0, future_charge: 0 }],
   payments: [{ kind: 'AUTH', status: 'success', paise: 100, n: 1 }],
-  charges: [{ status: 'pending', paise: 500, scheduled_for: '2026-12-04T18:10Z', notice: true, n: 1 }],
+  charges: [{ status: 'pending', paise: 500, scheduled_for: '2026-12-04T18:10Z', notice: true, raw: 'PENDING', n: 1 }],
   all_scheduled: [{ env: 'production', n: 3 }],
 }
 
-function runReport(answers = ANSWERS) {
+// Round 2 (6 Dec): the worker's billing log lines, as CloudWatch returns them (console.info / console.error objects
+// arrive one line per event). Ids, emails and Cashfree ids in them must never be printed.
+const ISSUE = '[payment_provider_issue] ' + JSON.stringify({
+  event: 'cashfree_subscriptions_request_failed', method: 'POST', endpoint: '/subscriptions/pay', environment: 'production',
+  error: 'provider_request_failed', httpStatus: 400, cashfreeCode: 'payment_schedule_date_invalid', cashfreeType: 'invalid_request_error',
+  cashfreeMessage: 'payment_schedule_date : should be after 2026-12-06T10:20:00Z for snss_1af5d30f9e asha@example.com',
+})
+const LOGS = [
+  { timestamp: Date.UTC(2026, 11, 5, 8, 20, 5), message: ISSUE },
+  { timestamp: Date.UTC(2026, 11, 5, 8, 20, 5), message: 'billing_charge_raise_failed {' },
+  { timestamp: Date.UTC(2026, 11, 5, 8, 20, 5), message: "  checkoutId: '6f1c2d4e-0000-4000-8000-123456789abc'," },
+  { timestamp: Date.UTC(2026, 11, 5, 8, 20, 5), message: "  message: 'provider_request_failed'" },
+  { timestamp: Date.UTC(2026, 11, 5, 8, 20, 6), message: '[billing_sweep] {' },
+  { timestamp: Date.UTC(2026, 11, 5, 8, 20, 6), message: '  chargesRaised: 0,' },
+  { timestamp: Date.UTC(2026, 11, 5, 8, 20, 6), message: '  configured: true' },
+  { timestamp: Date.UTC(2026, 11, 5, 9, 20, 6), message: ISSUE },
+  { timestamp: Date.UTC(2026, 11, 5, 9, 20, 6), message: 'billing_charge_raise_failed {' },
+]
+
+function runReport(answers = ANSWERS, logs = LOGS) {
   const dir = mkdtempSync(join(tmpdir(), 'billing-test-report-'))
   writeFileSync(join(dir, 'aws'), FAKE_AWS)
   chmodSync(join(dir, 'aws'), 0o755)
-  const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, FAKE_AWS_LOG: join(dir, 'calls.log'), FAKE_ANSWERS: JSON.stringify(answers) }
+  const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, FAKE_AWS_LOG: join(dir, 'calls.log'), FAKE_ANSWERS: JSON.stringify(answers), FAKE_LOGS: JSON.stringify(logs) }
   const result = spawnSync('python3', ['-I', remotePath], { env, encoding: 'utf8' })
   const calls = existsSync(join(dir, 'calls.log')) ? read(join(dir, 'calls.log')).trim().split('\n').map((line) => JSON.parse(line)) : []
   return { result, calls }
@@ -283,20 +308,56 @@ test('end to end against a fake: one rolled-back READ ONLY transaction, nothing 
     'BILL_SETUP production creator_pro month coupon=true cancelled cashfree=CANCELLED n=1',
     'BILL_STATE not_closed_at_cashfree=0 open_here=0 future_charge=0',
     'BILL_PAYMENT AUTH success rupees=1.00 n=1',
-    'BILL_CHARGE pending rupees=5.00 scheduled=2026-12-04T18:10Z notice=sent n=1',
+    'BILL_CHARGE pending rupees=5.00 scheduled=2026-12-04T18:10Z notice=sent cashfree=PENDING n=1',
     'BILL_ALL_SCHEDULED production n=3',
+    'BILL_LOG_CASHFREE cashfree_subscriptions_request_failed POST /subscriptions/pay http=400 code=payment_schedule_date_invalid type=invalid_request_error message="payment_schedule_date : should be after 2026-12-06T10:20:00Z for <x> <x>" first=2026-12-05T08:20Z last=2026-12-05T09:20Z n=2',
+    'BILL_LOG_EVENT billing_charge_raise_failed first=2026-12-05T08:20Z last=2026-12-05T09:20Z n=2',
+    'BILL_LOG_EVENT billing_sweep first=2026-12-05T08:20Z last=2026-12-05T08:20Z n=1',
+    'BILL_LOG_FIELD chargesRaised=0 first=2026-12-05T08:20Z last=2026-12-05T08:20Z n=1',
+    'BILL_LOG_FIELD configured=true first=2026-12-05T08:20Z last=2026-12-05T08:20Z n=1',
     'BILLING_TEST_REPORT_COMPLETE=true',
   ])
+  assert.doesNotMatch(result.stdout, /asha|snss_|6f1c2d4e|checkoutId|example\.com/)
   for (const [service, action] of calls) {
-    assert.ok((service === 'rds' && action === 'describe-db-clusters') || (service === 'rds-data' && DATA_API_READ.has(action)), `${service} ${action}`)
+    assert.ok((service === 'rds' && action === 'describe-db-clusters') || (service === 'rds-data' && DATA_API_READ.has(action))
+      || (service === 'logs' && action === 'filter-log-events'), `${service} ${action}`)
   }
+  const logCalls = calls.filter(([service]) => service === 'logs')
+  assert.equal(logCalls.length, 1)
+  assert.equal(logCalls[0][logCalls[0].indexOf('--log-group-name') + 1], '/ecs/sea-n-shore-staging/outbox-worker')
+  assert.equal(logCalls[0][logCalls[0].indexOf('--start-time') + 1], String(Date.UTC(2026, 11, 3, 15, 0)))
   assert.equal(calls.filter(([, a]) => a === 'begin-transaction').length, 1)
   assert.equal(calls.filter(([, a]) => a === 'rollback-transaction').length, 1)
   const sql = calls.filter(([, a]) => a === 'execute-statement').map((call) => call[call.indexOf('--sql') + 1])
   assert.deepEqual(sql.slice(0, 2), ['SET TRANSACTION READ ONLY', "SET LOCAL statement_timeout = '30s'"])
   assert.equal(sql.length, 2 + 1 + NAMES.length)
   for (const call of calls.filter(([, a]) => a === 'execute-statement')) assert.equal(call[call.indexOf('--transaction-id') + 1], 'tx1')
-  assert.equal(calls.at(-1)[1], 'rollback-transaction')
+  assert.equal(calls.filter(([service]) => service !== 'logs').at(-1)[1], 'rollback-transaction')
+})
+
+test('worker logs that cannot be read are reported as unavailable, and the report still completes', () => {
+  const { result } = runReport(ANSWERS, 'error')
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+  assert.equal(result.stderr, '')
+  const lines = result.stdout.trim().split('\n')
+  assert.deepEqual(lines.slice(-2), ['BILL_LOG unavailable', 'BILLING_TEST_REPORT_COMPLETE=true'])
+  const empty = runReport(ANSWERS, [])
+  assert.deepEqual(empty.result.stdout.trim().split('\n').slice(-2), ['BILL_LOG none', 'BILLING_TEST_REPORT_COMPLETE=true'])
+})
+
+test('log text is masked: emails, ids and long or numbered words never print', () => {
+  python(`
+assert r.masked_text("Subscription snss_1af5d30f9e not found for asha@example.com") == "Subscription <x> not found for <x>", r.masked_text("Subscription snss_1af5d30f9e not found for asha@example.com")
+assert r.masked_text("payment_schedule_date should be after 2026-12-06T10:20:00Z") == "payment_schedule_date should be after 2026-12-06T10:20:00Z"
+assert r.masked_text("amount 5.00 exceeds 9876543210") == "amount <x> exceeds <x>"
+assert r.masked_text("x-idempotency-key is invalid") == "x-idempotency-key is invalid"
+assert r.masked_text("aVeryLongOpaqueTokenWithoutDigitsAtAll") == "<x>"
+assert r.masked_text("<script>alert(1)</script>") == "<x>"
+assert r.masked_text(None) == "none"
+lines = r.log_lines([{"message": "  checkoutId: 'abc'", "timestamp": 1}, {"message": "  email: 'a@b.c'", "timestamp": 1},
+                     {"message": "[payment_provider_issue] not json", "timestamp": 1}, {"message": "billing_x {", "timestamp": "1"}])
+assert lines == ["BILL_LOG none"], lines
+`)
 })
 
 test('refuses without the coupon migration, on a failed statement, or on anything but counts; still rolls back', () => {
