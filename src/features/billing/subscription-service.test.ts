@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
 import type { DatabaseQueryClient } from '@/lib/db/client'
 import { PaymentProviderError, PaymentVerificationError } from '@/features/payments/types'
-import { CashfreeSubscriptionsError, type CashfreeSubscriptionsClient } from './cashfree-subscriptions'
+import { cashfreePaymentRemarks, CashfreeSubscriptionsError, type CashfreeSubscriptionsClient } from './cashfree-subscriptions'
 import { CURRENT_ACCESS_STATUSES, type CheckoutRecord } from './subscription-types'
 import type { SubscriptionRepository } from './subscription-repository'
 import {
@@ -997,7 +997,7 @@ describe('plan coupons, Part B: a percentage off the first payments, charged by 
     })
   })
 
-  it('a USD coupon charge follows the same raise rules: plain note, fresh date and row on a re-raise, closed when the plan ends (owner, 6 Dec)', async () => {
+  it('a USD coupon charge follows the same raise rules: letters-and-digits note, fresh date and row on a re-raise, closed when the plan ends (owner, 6 Dec)', async () => {
     let clock = NOW
     const context = setup({ clock: () => clock })
     chargesDueFromMemory(context)
@@ -1013,7 +1013,8 @@ describe('plan coupons, Part B: a percentage off the first payments, charged by 
     await context.service.runSweep()
     expect(row()).toMatchObject({ currency: 'USD', amountMinor: 1200, status: 'pending', rawStatus: 'RAISE_ERROR' })
     expect(call(raise, 0)).toMatchObject({ amountMinor: 1200 })
-    expect(call(raise, 0).remarks).toMatch(/^[A-Za-z0-9 ]+$/)
+    // #685: Cashfree gets the note as letters and digits only, no spaces.
+    expect(cashfreePaymentRemarks(call(raise, 0).remarks)).toBe('CreatorProPayment1Coupon')
 
     // An hour later: raised again with a date Cashfree accepts, recorded on the row, audited in USD, the notice in dollars.
     clock = new Date(NOW.getTime() + 3600_000)
