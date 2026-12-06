@@ -997,6 +997,50 @@ describe('plan coupons, Part B: a percentage off the first payments, charged by 
     })
   })
 
+  it('a USD coupon charge follows the same raise rules: plain note, fresh date and row on a re-raise, closed when the plan ends (owner, 6 Dec)', async () => {
+    let clock = NOW
+    const context = setup({ clock: () => clock })
+    chargesDueFromMemory(context)
+    // $15 a month, 20% off: $12 for the first 3 payments (rounded down to whole dollars).
+    const checkout = context.memory.seedCheckout({
+      price: monthlyUsd, subject, status: 'active', chargeMode: 'merchant', couponAmountMinor: 1200, couponPayments: 3,
+      paidThroughAt: '2026-10-02T06:00:00.000Z', nextChargeAt: '2026-10-02T06:00:00.000Z',
+    })
+    context.memory.seedAccess({ subject, planCode: 'creator_pro', status: 'active', billingProvider: 'cashfree', providerSubscriptionId: checkout.providerSubscriptionId, periodStartedAt: null, periodEndsAt: '2026-10-05T06:00:00.000Z', cancelAtPeriodEnd: false })
+    const row = () => [...context.memory.payments.values()].find((entry) => entry.providerPaymentId === `sc${hex(checkout.id)}1`)!
+    const raise = context.client.raiseCharge as unknown as ReturnType<typeof vi.fn>
+    raise.mockRejectedValueOnce(new CashfreeSubscriptionsError(400, 'paymentRemarks : allows only alphanumeric', 'api_request_failed', 'invalid_request_error'))
+    await context.service.runSweep()
+    expect(row()).toMatchObject({ currency: 'USD', amountMinor: 1200, status: 'pending', rawStatus: 'RAISE_ERROR' })
+    expect(call(raise, 0)).toMatchObject({ amountMinor: 1200 })
+    expect(call(raise, 0).remarks).toMatch(/^[A-Za-z0-9 ]+$/)
+
+    // An hour later: raised again with a date Cashfree accepts, recorded on the row, audited in USD, the notice in dollars.
+    clock = new Date(NOW.getTime() + 3600_000)
+    raise.mockResolvedValueOnce({ cfPaymentId: 'cf_usd', status: 'PENDING' })
+    await expect(context.service.runSweep()).resolves.toMatchObject({ chargesRaised: 1, chargeNotices: 1 })
+    expect(call(raise, 1)).toMatchObject({ amountMinor: 1200, paymentId: `sc${hex(checkout.id)}1` })
+    expect(call(raise, 1).scheduleAt.toISOString()).toBe('2026-10-02T09:00:00.000Z')
+    expect(row()).toMatchObject({ currency: 'USD', cfPaymentId: 'cf_usd', scheduledFor: '2026-10-02T09:00:00.000Z' })
+    expect(context.memory.audits.filter((entry) => entry.action === 'charge_rescheduled')).toEqual([expect.objectContaining({ currency: 'USD', amountMinor: 1200 })])
+    expect(call(context.mailer).subject).toBe('Creator Pro: $12 will be charged on 2 Oct 2026')
+  })
+
+  it('a refused USD charge is closed, not charged, in USD once auto-renew is off (owner, 6 Dec)', async () => {
+    const context = setup()
+    chargesDueFromMemory(context)
+    const checkout = context.memory.seedCheckout({
+      price: monthlyUsd, subject, status: 'active', chargeMode: 'merchant', couponAmountMinor: 1200, couponPayments: 3,
+      paidThroughAt: '2026-10-02T06:00:00.000Z', nextChargeAt: '2026-10-02T06:00:00.000Z',
+    })
+    context.memory.seedAccess({ subject, planCode: 'creator_pro', status: 'active', billingProvider: 'cashfree', providerSubscriptionId: checkout.providerSubscriptionId, periodStartedAt: null, periodEndsAt: '2026-10-05T06:00:00.000Z', cancelAtPeriodEnd: false })
+    ;(context.client.raiseCharge as unknown as ReturnType<typeof vi.fn>).mockRejectedValue(new PaymentProviderError('provider_unreachable'))
+    await context.service.runSweep()
+    await context.service.cancelAutoRenew({ subject, actorProfileId: profileId })
+    await expect(context.service.runSweep()).resolves.toMatchObject({ chargesClosed: 1 })
+    expect(context.memory.audits.filter((entry) => entry.action === 'charge_closed')).toEqual([expect.objectContaining({ currency: 'USD', amountMinor: 1200 })])
+  })
+
   it('does not use a discount that is no discount at the plan price (the ₹1 floor)', async () => {
     const { service, couponGate, prices, client } = setup()
     prices[0]!.amountMinor = 100

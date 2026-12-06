@@ -871,7 +871,7 @@ export function createSubscriptionService(deps: {
     const closed = await store.updatePayment(payment.id, { status: 'cancelled', rawStatus: NOT_RAISED, failureReason: reason })
     await store.audit({
       actorType: 'system', subjectType: 'subscription_payment', subjectId: payment.id, action: 'charge_closed',
-      fromStatus: payment.status, toStatus: 'cancelled', amountMinor: payment.amountMinor, currency: 'INR', provider: 'cashfree',
+      fromStatus: payment.status, toStatus: 'cancelled', amountMinor: payment.amountMinor, currency: payment.currency, provider: 'cashfree',
       providerReference: payment.providerPaymentId, details: { checkoutId: payment.checkoutId, reason, rawStatus: payment.rawStatus, ...details },
     })
     return closed
@@ -893,7 +893,7 @@ export function createSubscriptionService(deps: {
     const moved = await store.updatePayment(payment.id, { rawStatus: 'RAISING', scheduledFor: scheduleAt.toISOString() })
     await store.audit({
       actorType: 'system', subjectType: 'subscription_payment', subjectId: payment.id, action: 'charge_rescheduled',
-      fromStatus: payment.status, toStatus: payment.status, amountMinor: payment.amountMinor, currency: 'INR', provider: 'cashfree',
+      fromStatus: payment.status, toStatus: payment.status, amountMinor: payment.amountMinor, currency: payment.currency, provider: 'cashfree',
       providerReference: payment.providerPaymentId, details: { checkoutId: payment.checkoutId, from: payment.scheduledFor, scheduledFor: moved.scheduledFor },
     })
     return { payment: moved, scheduleAt }
