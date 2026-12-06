@@ -84,13 +84,16 @@ def statements(start, end):
         ),
         # Plan coupons Part B (owner, 3 Dec): each charge the app raised on a 'merchant' mandate, with the minute (UTC)
         # it is scheduled to be taken and whether its advance-notice email went out. Times and counts only.
+        # Round 2 (6 Dec): plus the charge's raw status (RAISING / RAISE_ERROR while the app raises it, then the status
+        # Cashfree returned), to tell a charge Cashfree accepted from one it refused.
         "charges": (
             "select charge.status, charge.amount_minor as paise, coalesce(to_char(charge.scheduled_for at time zone 'UTC', "
             "'YYYY-MM-DD\"T\"HH24:MI\"Z\"'), 'none') as scheduled_for, (charge.notice_sent_at is not null) as notice, "
+            "coalesce(charge.raw_status, 'none') as raw, "
             "count(*)::int as n from public.subscription_payments charge "
             "join public.subscription_checkouts c on c.id = charge.checkout_id "
             f"where {window} and c.charge_mode = 'merchant' and charge.payment_type = 'CHARGE' "
-            "group by 1, 2, 3, 4 order by 3, 1, 2, 4"
+            "group by 1, 2, 3, 4, 5 order by 3, 1, 2, 4, 5"
         ),
         "all_scheduled": (
             "select c.provider_environment as env, count(*)::int as n from public.subscription_checkouts c "
@@ -192,7 +195,8 @@ def charge_line(row):
     if scheduled != "none" and not (isinstance(scheduled, str) and SCHEDULED_MINUTE.match(scheduled)):
         raise ValueError("not a scheduled minute")
     return (f"BILL_CHARGE {label(row.get('status'), LOWER_LABEL)} rupees={rupees(row.get('paise'))} "
-            f"scheduled={scheduled} notice={'sent' if notice else 'not_sent'} n={count(row.get('n'))}")
+            f"scheduled={scheduled} notice={'sent' if notice else 'not_sent'} "
+            f"cashfree={label(row.get('raw'), UPPER_LABEL)} n={count(row.get('n'))}")
 
 
 def scheduled_line(row):

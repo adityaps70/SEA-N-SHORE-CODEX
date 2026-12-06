@@ -169,9 +169,9 @@ answers = {
         {"kind": "CHARGE", "status": "pending", "paise": 0, "n": 3},
     ],
     "charges": [
-        {"status": "success", "paise": 500, "scheduled_for": "2026-12-04T18:10Z", "notice": True, "n": 1},
-        {"status": "pending", "paise": 1000, "scheduled_for": "2026-12-06T20:15Z", "notice": False, "n": 1},
-        {"status": "failed", "paise": 500, "scheduled_for": "none", "notice": False, "n": 1},
+        {"status": "success", "paise": 500, "scheduled_for": "2026-12-04T18:10Z", "notice": True, "raw": "SUCCESS", "n": 1},
+        {"status": "pending", "paise": 1000, "scheduled_for": "2026-12-06T20:15Z", "notice": False, "raw": "RAISE_ERROR", "n": 1},
+        {"status": "failed", "paise": 500, "scheduled_for": "none", "notice": False, "raw": "cf_payment 9f1 asha@example.com", "n": 1},
     ],
     "all_scheduled": [{"env": "production", "n": 14}, {"env": "+919812345678", "n": 1}],
 }
@@ -187,9 +187,9 @@ assert lines == [
     "BILL_PAYMENT CHARGE success rupees=499.00 n=1",
     "BILL_PAYMENT CHARGE failed rupees=0.05 n=1",
     "BILL_PAYMENT CHARGE pending rupees=0.00 n=3",
-    "BILL_CHARGE success rupees=5.00 scheduled=2026-12-04T18:10Z notice=sent n=1",
-    "BILL_CHARGE pending rupees=10.00 scheduled=2026-12-06T20:15Z notice=not_sent n=1",
-    "BILL_CHARGE failed rupees=5.00 scheduled=none notice=not_sent n=1",
+    "BILL_CHARGE success rupees=5.00 scheduled=2026-12-04T18:10Z notice=sent cashfree=SUCCESS n=1",
+    "BILL_CHARGE pending rupees=10.00 scheduled=2026-12-06T20:15Z notice=not_sent cashfree=RAISE_ERROR n=1",
+    "BILL_CHARGE failed rupees=5.00 scheduled=none notice=not_sent cashfree=other n=1",
     "BILL_ALL_SCHEDULED production n=14",
     "BILL_ALL_SCHEDULED other n=1",
     "BILLING_TEST_REPORT_COMPLETE=true",
@@ -259,7 +259,7 @@ const ANSWERS = {
   setups: [{ env: 'production', plan: 'creator_pro', every: 'month', coupon: true, status: 'cancelled', cashfree: 'CANCELLED', n: 1 }],
   state: [{ not_closed_at_cashfree: 0, open_here: 0, future_charge: 0 }],
   payments: [{ kind: 'AUTH', status: 'success', paise: 100, n: 1 }],
-  charges: [{ status: 'pending', paise: 500, scheduled_for: '2026-12-04T18:10Z', notice: true, n: 1 }],
+  charges: [{ status: 'pending', paise: 500, scheduled_for: '2026-12-04T18:10Z', notice: true, raw: 'PENDING', n: 1 }],
   all_scheduled: [{ env: 'production', n: 3 }],
 }
 
@@ -283,7 +283,7 @@ test('end to end against a fake: one rolled-back READ ONLY transaction, nothing 
     'BILL_SETUP production creator_pro month coupon=true cancelled cashfree=CANCELLED n=1',
     'BILL_STATE not_closed_at_cashfree=0 open_here=0 future_charge=0',
     'BILL_PAYMENT AUTH success rupees=1.00 n=1',
-    'BILL_CHARGE pending rupees=5.00 scheduled=2026-12-04T18:10Z notice=sent n=1',
+    'BILL_CHARGE pending rupees=5.00 scheduled=2026-12-04T18:10Z notice=sent cashfree=PENDING n=1',
     'BILL_ALL_SCHEDULED production n=3',
     'BILLING_TEST_REPORT_COMPLETE=true',
   ])
