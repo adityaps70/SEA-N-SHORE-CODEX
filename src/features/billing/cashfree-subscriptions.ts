@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { CASHFREE_API_VERSION, CASHFREE_PG_BASE_URLS, cashfreeCustomerPhone } from '@/features/payments/cashfree'
 import type { CashfreeConfig } from '@/features/payments/cashfree-config'
 import { decimalAmountToMinor, minorToDecimalAmount } from '@/features/payments/currency'
@@ -200,6 +201,24 @@ function isAlreadyExists(error: unknown) {
 }
 
 type ClientLog = (message: string, details: Record<string, unknown>) => void
+
+/**
+ * Round 2 live test (5 Dec): Cashfree refused payment_remarks "… payment 1 (coupon)" with 400 "paymentRemarks : allows
+ * only alpha…". The note keeps letters, digits and single spaces only.
+ */
+export function cashfreePaymentRemarks(remarks: string) {
+  return remarks.replace(/[^A-Za-z0-9 ]+/g, ' ').replace(/ {2,}/g, ' ').trim().slice(0, 100).trim()
+}
+
+/**
+ * Round 2 live test (5 Dec): Cashfree answers 422 idempotency_error when one x-idempotency-key comes back with a
+ * different body (a re-raise with a later date). The key is derived from the exact body: the same request repeated
+ * (a timeout) reuses its key, and a request with a new date gets a new one. UUID-shaped, 36 characters.
+ */
+export function cashfreeIdempotencyKey(scope: string, body: unknown) {
+  const hex = createHash('sha256').update(`${scope}\n${JSON.stringify(body)}`).digest('hex')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
+}
 
 export const PAYMENT_PROVIDER_ISSUE_TAG = '[payment_provider_issue]'
 
@@ -414,7 +433,7 @@ export function createCashfreeSubscriptionsClient(
     },
 
     /**
-     * Raises one renewal charge. paymentId is ours and makes the call idempotent.
+     * Raises one renewal charge. paymentId is ours; the idempotency key follows the exact body (cashfreeIdempotencyKey).
      * Sandbox check: on an ON_DEMAND mandate (Part B) POST /subscriptions/pay takes any amount up to plan_max_amount
      * (the discounted price, then the full price), with payment_schedule_date about a day ahead for UPI's pre-debit
      * notice; Cashfree / NPCI send their own pre-debit notice for it; and Cashfree's payment webhook / payments list
@@ -422,18 +441,16 @@ export function createCashfreeSubscriptionsClient(
      */
     async raiseCharge(input: { subscriptionId: string; paymentId: string; amountMinor: number; scheduleAt: Date; remarks: string }) {
       if (!/^[A-Za-z0-9_-]{3,40}$/.test(input.paymentId)) throw new PaymentProviderError('provider_request_failed', 400, 'payment_id_invalid')
-      const payload = record(await request('/subscriptions/pay', {
-        method: 'POST',
-        idempotencyKey: input.paymentId,
-        body: {
-          subscription_id: input.subscriptionId,
-          payment_id: input.paymentId,
-          payment_type: 'CHARGE',
-          payment_amount: minorToDecimalAmount(input.amountMinor),
-          payment_schedule_date: cashfreeTime(input.scheduleAt),
-          payment_remarks: input.remarks.slice(0, 100),
-        },
-      }))
+      const remarks = cashfreePaymentRemarks(input.remarks)
+      const body = {
+        subscription_id: input.subscriptionId,
+        payment_id: input.paymentId,
+        payment_type: 'CHARGE',
+        payment_amount: minorToDecimalAmount(input.amountMinor),
+        payment_schedule_date: cashfreeTime(input.scheduleAt),
+        ...(remarks ? { payment_remarks: remarks } : {}),
+      }
+      const payload = record(await request('/subscriptions/pay', { method: 'POST', idempotencyKey: cashfreeIdempotencyKey(input.paymentId, body), body }))
       return { cfPaymentId: text(payload.cf_payment_id), status: text(payload.payment_status) ?? 'PENDING' }
     },
 

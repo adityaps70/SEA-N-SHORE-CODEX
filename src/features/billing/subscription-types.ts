@@ -141,7 +141,7 @@ export const DUPLICATE_CYCLE_RAW_STATUS = 'DUPLICATE_CYCLE'
 
 export type PaymentInsert = Omit<PaymentRecord, 'id' | 'createdAt' | 'updatedAt'>
 export type PaymentPatch = Partial<Pick<PaymentRecord,
-  'providerPaymentId' | 'cfPaymentId' | 'status' | 'rawStatus' | 'failureReason' | 'periodStart' | 'periodEnd' | 'paidAt' | 'amountMinor'>>
+  'providerPaymentId' | 'cfPaymentId' | 'status' | 'rawStatus' | 'failureReason' | 'periodStart' | 'periodEnd' | 'paidAt' | 'amountMinor' | 'scheduledFor'>>
 
 export type AccessInsert = Omit<AccessRecord, 'id' | 'createdAt' | 'updatedAt'>
 

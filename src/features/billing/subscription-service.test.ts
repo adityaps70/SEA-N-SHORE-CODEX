@@ -97,6 +97,14 @@ function setup(options: { configured?: boolean; phone?: string | null; email?: s
           && Date.parse(payment.scheduledFor ?? '') > at.getTime()
       })
       .map((payment) => ({ checkout: memory.checkouts.get(payment.checkoutId)!, payment }))),
+    // Round 2 live test (6 Dec): the real query's rule (subscription-repository.ts listStrandedCharges).
+    listStrandedCharges: vi.fn(async (at: Date) => [...memory.payments.values()]
+      .filter((payment) => {
+        const checkout = memory.checkouts.get(payment.checkoutId)
+        return checkout && !['created', 'pending_approval', 'active', 'on_hold', 'paused'].includes(checkout.status)
+          && payment.paymentType === 'CHARGE' && payment.status === 'pending' && !payment.cfPaymentId
+          && (payment.rawStatus === 'RAISE_ERROR' || (payment.rawStatus === 'RAISING' && Date.parse(payment.updatedAt) < at.getTime() - 3600_000))
+      })),
     markChargeNoticeSent: vi.fn(async (paymentId: string) => {
       if (noticesSent.has(paymentId)) return false
       noticesSent.add(paymentId)
@@ -759,7 +767,7 @@ describe('plan coupons, Part B: a percentage off the first payments, charged by 
     await service.runSweep()
     expect(client.raiseCharge).toHaveBeenCalledTimes(1)
     const raised = call(client.raiseCharge)
-    expect(raised).toMatchObject({ subscriptionId: `snss_${hex(started.checkoutId)}`, paymentId: `sc${hex(started.checkoutId)}1`, amountMinor: 8000, remarks: 'Creator Pro payment 1 (coupon)' })
+    expect(raised).toMatchObject({ subscriptionId: `snss_${hex(started.checkoutId)}`, paymentId: `sc${hex(started.checkoutId)}1`, amountMinor: 8000, remarks: 'Creator Pro payment 1 coupon' })
     expect(raised.scheduleAt.getTime()).toBeGreaterThanOrEqual(NOW.getTime() + 26 * 3600_000)
     expect(context.repository.listChargesDue).toHaveBeenCalledWith(NOW, 48, 50, { merchantOnly: true })
 
@@ -889,6 +897,95 @@ describe('plan coupons, Part B: a percentage off the first payments, charged by 
     expect(other.client.cancelSubscription).toHaveBeenCalledWith(discounted.providerSubscriptionId)
     await other.service.runSweep()
     expect(other.client.raiseCharge).not.toHaveBeenCalled()
+  })
+
+  describe('a charge Cashfree refused (Round 2 live test, 5-6 Dec)', () => {
+    const refused = () => new CashfreeSubscriptionsError(400, 'paymentRemarks : allows only alphanumeric', 'api_request_failed', 'invalid_request_error')
+    const chargeRow = (context: ReturnType<typeof setup>, checkout: CheckoutRecord, cycle = 1) =>
+      [...context.memory.payments.values()].find((row) => row.providerPaymentId === `sc${hex(checkout.id)}${cycle}`)!
+
+    it('raises it again on a later run with a date Cashfree accepts then, and the row, notice and date follow', async () => {
+      let clock = NOW
+      const context = setup({ clock: () => clock })
+      chargesDueFromMemory(context)
+      const checkout = seedMerchant(context)
+      const raise = context.client.raiseCharge as unknown as ReturnType<typeof vi.fn>
+      raise.mockRejectedValueOnce(refused())
+      await expect(context.service.runSweep()).resolves.toMatchObject({ chargesRaised: 0, chargeNotices: 0, failures: 1 })
+      expect(chargeRow(context, checkout)).toMatchObject({ status: 'pending', rawStatus: 'RAISE_ERROR', scheduledFor: '2026-10-02T08:00:00.000Z' })
+      expect(context.mailer).not.toHaveBeenCalled()
+
+      // An hour later the stored date is under a day ahead: the charge moves to now + 26 hours, recorded on the row.
+      clock = new Date(NOW.getTime() + 3600_000)
+      raise.mockResolvedValueOnce({ cfPaymentId: 'cf_second', status: 'PENDING' })
+      await expect(context.service.runSweep()).resolves.toMatchObject({ chargesRaised: 1, chargeNotices: 1, failures: 0 })
+      expect(raise).toHaveBeenCalledTimes(2)
+      const second = call(raise, 1)
+      expect(second.paymentId).toBe(`sc${hex(checkout.id)}1`)
+      expect(second.scheduleAt.toISOString()).toBe('2026-10-02T09:00:00.000Z')
+      expect(call(raise, 0).scheduleAt.toISOString()).toBe('2026-10-02T08:00:00.000Z')
+      expect(chargeRow(context, checkout)).toMatchObject({ status: 'pending', rawStatus: 'PENDING', cfPaymentId: 'cf_second', scheduledFor: '2026-10-02T09:00:00.000Z' })
+      expect(context.memory.audits.filter((entry) => entry.action === 'charge_rescheduled')).toEqual([
+        expect.objectContaining({ details: expect.objectContaining({ from: '2026-10-02T08:00:00.000Z', scheduledFor: '2026-10-02T09:00:00.000Z' }) }),
+      ])
+      expect(call(context.mailer).subject).toBe('Creator Pro: ₹80 will be charged on 2 Oct 2026')
+
+      // Raised now: never raised again.
+      await context.service.runSweep()
+      expect(raise).toHaveBeenCalledTimes(2)
+    })
+
+    it('keeps the stored date while Cashfree would still accept it (the same request again)', async () => {
+      const context = setup()
+      chargesDueFromMemory(context)
+      const checkout = seedMerchant(context, { nextChargeAt: '2026-10-03T00:00:00.000Z' })
+      const raise = context.client.raiseCharge as unknown as ReturnType<typeof vi.fn>
+      raise.mockRejectedValueOnce(new PaymentProviderError('provider_unreachable'))
+      await context.service.runSweep()
+      await context.service.runSweep()
+      expect(raise).toHaveBeenCalledTimes(2)
+      expect(call(raise, 1)).toEqual(call(raise, 0))
+      expect(chargeRow(context, checkout)).toMatchObject({ rawStatus: 'PENDING', scheduledFor: '2026-10-03T00:00:00.000Z' })
+      expect(context.memory.audits.filter((entry) => entry.action === 'charge_rescheduled')).toHaveLength(0)
+    })
+
+    it('closes it as cancelled, not charged, once auto-renew is turned off, and never raises it again', async () => {
+      const context = setup()
+      chargesDueFromMemory(context)
+      const checkout = seedMerchant(context)
+      const raise = context.client.raiseCharge as unknown as ReturnType<typeof vi.fn>
+      raise.mockRejectedValue(refused())
+      await context.service.runSweep()
+      expect(chargeRow(context, checkout)).toMatchObject({ status: 'pending', rawStatus: 'RAISE_ERROR' })
+
+      await context.service.cancelAutoRenew({ subject, actorProfileId: profileId })
+      expect(context.memory.checkouts.get(checkout.id)?.status).toBe('cancelled')
+      await expect(context.service.runSweep()).resolves.toMatchObject({ chargesRaised: 0, chargesClosed: 1, failures: 0 })
+      expect(chargeRow(context, checkout)).toMatchObject({ status: 'cancelled', rawStatus: 'NOT_RAISED', failureReason: 'plan_ended', cfPaymentId: null })
+      expect(context.memory.audits.filter((entry) => entry.action === 'charge_closed')).toEqual([
+        expect.objectContaining({ fromStatus: 'pending', toStatus: 'cancelled', details: expect.objectContaining({ reason: 'plan_ended', rawStatus: 'RAISE_ERROR' }) }),
+      ])
+      expect(context.log).toHaveBeenCalledWith('billing_charge_closed', expect.objectContaining({ checkoutId: checkout.id, reason: 'plan_ended' }))
+
+      await expect(context.service.runSweep()).resolves.toMatchObject({ chargesClosed: 0, failures: 0 })
+      expect(raise).toHaveBeenCalledTimes(1)
+      expect(context.mailer).not.toHaveBeenCalled()
+    })
+
+    it('leaves alone a charge Cashfree took, and one still being raised, on a closed mandate', async () => {
+      const context = setup()
+      chargesDueFromMemory(context)
+      const checkout = seedMerchant(context)
+      await context.service.runSweep()
+      const raised = chargeRow(context, checkout)
+      expect(raised).toMatchObject({ status: 'pending', cfPaymentId: 'cfp_raised' })
+      context.memory.checkouts.set(checkout.id, { ...context.memory.checkouts.get(checkout.id)!, status: 'cancelled' })
+      const inFlight = { ...raised, id: 'in-flight', providerPaymentId: `sc${hex(checkout.id)}2`, cfPaymentId: null, rawStatus: 'RAISING', updatedAt: NOW.toISOString() }
+      context.memory.payments.set(inFlight.id, inFlight)
+      await expect(context.service.runSweep()).resolves.toMatchObject({ chargesClosed: 0 })
+      expect(chargeRow(context, checkout)).toMatchObject({ status: 'pending', cfPaymentId: 'cfp_raised' })
+      expect(context.memory.payments.get('in-flight')).toMatchObject({ status: 'pending', rawStatus: 'RAISING' })
+    })
   })
 
   it('does not use a discount that is no discount at the plan price (the ₹1 floor)', async () => {
@@ -1048,7 +1145,7 @@ describe('plan coupons, Part B: a percentage off the first payments, charged by 
       const first = await context.service.runSweep()
       expect(first).toMatchObject({ chargesRaised: 1, chargeNotices: 1 })
       const retry = call(context.client.raiseCharge)
-      expect(retry).toMatchObject({ paymentId: `sc${hex(checkout.id)}2r`, amountMinor: 8000, remarks: 'Creator Pro payment 2 (coupon) retry' })
+      expect(retry).toMatchObject({ paymentId: `sc${hex(checkout.id)}2r`, amountMinor: 8000, remarks: 'Creator Pro payment 2 coupon retry' })
       expect(retry.scheduleAt.getTime()).toBeGreaterThanOrEqual(NOW.getTime() + 26 * 3600_000)
       expect(retry.scheduleAt.getTime()).toBeLessThan(Date.parse('2026-10-05T06:00:00.000Z'))
       const notice = call(context.mailer)
@@ -1131,6 +1228,29 @@ describe('plan coupons, Part B: a percentage off the first payments, charged by 
       seedFailed(global, plain, 2, 10000)
       await global.service.runSweep()
       expect(global.client.raiseCharge).not.toHaveBeenCalled()
+    })
+
+    it('raises a refused retry again only while the grace period covers its new date, else closes it, not charged (5-6 Dec)', async () => {
+      let clock = NOW
+      const context = setup({ clock: () => clock })
+      chargesDueFromMemory(context)
+      const checkout = seedMerchant(context, { paidCycles: 1 })
+      seedFailed(context, checkout, 2)
+      const raise = context.client.raiseCharge as unknown as ReturnType<typeof vi.fn>
+      raise.mockRejectedValueOnce(new CashfreeSubscriptionsError(400, 'refused', 'api_request_failed', 'invalid_request_error'))
+      await context.service.runSweep()
+      const retryRow = () => [...context.memory.payments.values()].find((row) => row.providerPaymentId === `sc${hex(checkout.id)}2r`)!
+      expect(retryRow()).toMatchObject({ status: 'pending', rawStatus: 'RAISE_ERROR' })
+
+      // Three days on, a new date (now + 26 h = 5 Oct 08:00) would land after the plan's grace ends (5 Oct 06:00):
+      // closed, never raised.
+      clock = new Date('2026-10-04T06:00:00.000Z')
+      await context.service.runSweep()
+      expect(raise).toHaveBeenCalledTimes(1)
+      expect(retryRow()).toMatchObject({ status: 'cancelled', rawStatus: 'NOT_RAISED', failureReason: 'grace_ended' })
+      expect(context.memory.audits.filter((entry) => entry.action === 'charge_closed')).toHaveLength(1)
+      await context.service.runSweep()
+      expect(raise).toHaveBeenCalledTimes(1)
     })
 
     it('a success on the retry pays the period normally, counted as that payment number', async () => {

@@ -142,6 +142,31 @@ describe('plan coupon discounts in the database (migration 0115)', () => {
     await expect(repository().listChargeNoticesDue(NOW)).resolves.toEqual([])
   })
 
+  it('Round 2 live test (6 Dec): lists charges that never reached Cashfree on a closed mandate, and stores a moved date', async () => {
+    const closed = await checkoutFor(member, { amountMinor: 8000, payments: 3 }, 'cancelled')
+    const refused = await paymentFor(closed, { cycle: 1, status: 'pending', amountMinor: 8000, rawStatus: 'RAISE_ERROR' })
+    const stale = await paymentFor(closed, { cycle: 2, status: 'pending', amountMinor: 8000, rawStatus: 'RAISING' })
+    const inFlight = await paymentFor(closed, { cycle: 3, status: 'pending', amountMinor: 8000, rawStatus: 'RAISING' })
+    const taken = await paymentFor(closed, { cycle: 4, status: 'pending', amountMinor: 8000 })
+    await db.query(`update public.subscription_payments set cf_payment_id = '99' where id = $1::uuid`, [taken])
+    await db.query(`update public.subscription_payments set updated_at = $2::timestamptz where id = any($1::uuid[])`, [[stale, inFlight], '2026-12-02T04:00:00.000Z'])
+    await db.query(`update public.subscription_payments set updated_at = $2::timestamptz where id = $1::uuid`, [inFlight, '2026-12-02T05:30:00.000Z'])
+    const open = await checkoutFor(member, { amountMinor: 8000, payments: 3 })
+    await paymentFor(open, { cycle: 1, status: 'pending', amountMinor: 8000, rawStatus: 'RAISE_ERROR' })
+
+    const ours = new Set([closed, open])
+    const listed = (await repository().listStrandedCharges(NOW, 200)).filter((payment) => ours.has(payment.checkoutId))
+    expect(listed.map((payment) => payment.id).sort()).toEqual([refused, stale].sort())
+
+    const store = (tx: Tx) => createSqlBillingStore(tx as never)
+    await expect(inTx((tx) => store(tx).updatePayment(refused, { scheduledFor: '2026-12-07T09:00:00.000Z', rawStatus: 'RAISING' })))
+      .resolves.toMatchObject({ scheduledFor: '2026-12-07T09:00:00.000Z', rawStatus: 'RAISING' })
+    await expect(inTx((tx) => store(tx).updatePayment(refused, { status: 'cancelled', rawStatus: 'NOT_RAISED', failureReason: 'plan_ended' })))
+      .resolves.toMatchObject({ status: 'cancelled', rawStatus: 'NOT_RAISED' })
+    const after = (await repository().listStrandedCharges(NOW, 200)).filter((payment) => ours.has(payment.checkoutId))
+    expect(after.map((payment) => payment.id)).toEqual([stale])
+  })
+
   it('sends the notice to the member, or the organization’s owner, at a verified address', async () => {
     await expect(repository().listChargeNoticeRecipients({ kind: 'profile', profileId: member })).resolves.toEqual([{ profileId: member, email: 'buyer@sea-n-shore.dev' }])
     await expect(repository().listChargeNoticeRecipients({ kind: 'company', companyId: company })).resolves.toEqual([{ profileId: owner, email: 'owner@sea-n-shore.dev' }])
