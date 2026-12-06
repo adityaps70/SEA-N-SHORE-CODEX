@@ -14,6 +14,11 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('@/features/auth/queries', () => ({ getVerifiedUser: mocks.getVerifiedUser }))
+vi.mock('@/features/billing/plan-currency-context', () => ({
+  // Owner (6 Dec): USD prices are off in these tests; the page shows the rupee prices it is given.
+  planCurrencyContext: { pricesForViewer: async ({ prices }: { prices: unknown[] }) => ({ prices, currencies: { creator_pro: 'INR', organization_pro: 'INR' } }) },
+  requestHeadersOrNull: async () => null,
+}))
 vi.mock('next/headers', () => ({
   cookies: async () => ({ get: (name: string) => (mocks.cookies.has(name) ? { name, value: mocks.cookies.get(name) } : undefined) }),
 }))

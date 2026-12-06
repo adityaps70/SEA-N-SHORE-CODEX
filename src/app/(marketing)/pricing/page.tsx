@@ -12,6 +12,7 @@ import {
   PlanCards,
 } from '@/features/billing/components/plan-cards'
 import { ORGANIZATION_PRO_CHOOSER_HREF } from '@/features/billing/organization-pro-path'
+import { planCurrencyContext, requestHeadersOrNull } from '@/features/billing/plan-currency-context'
 import { loadPublicPlanPrices } from '@/features/billing/public-prices'
 import { metaDescription } from '@/lib/seo/meta'
 
@@ -27,16 +28,20 @@ export const metadata: Metadata = {
 // (features/billing/plan-price-cache.ts) that an admin price change expires at once.
 export const dynamic = 'force-dynamic'
 
-async function isSignedIn() {
+async function signedInUserId() {
   try {
-    return Boolean(await getVerifiedUser())
+    return (await getVerifiedUser())?.id ?? null
   } catch {
-    return false
+    return null
   }
 }
 
 export default async function PricingPage() {
-  const [{ prices, available }, signedIn] = await Promise.all([loadPublicPlanPrices(), isSignedIn()])
+  const [{ prices: allPrices, available }, viewerId, requestHeaders] = await Promise.all([loadPublicPlanPrices(), signedInUserId(), requestHeadersOrNull()])
+  const signedIn = Boolean(viewerId)
+  // Owner (6 Dec): a signed-in member sees their profile country's currency, a visitor CloudFront's; INR until switched on.
+  const { prices, currencies } = await planCurrencyContext.pricesForViewer({ viewerId, headers: requestHeaders, prices: allPrices })
+  const anyUsd = currencies.creator_pro === 'USD' || currencies.organization_pro === 'USD'
 
   const creatorAction = signedIn ? (
     <Link href="/settings/billing?plan=creator_pro#creator-pro" className={PLAN_ACTION_CLASS}>Get Creator Pro</Link>
@@ -73,7 +78,7 @@ export default async function PricingPage() {
         <p className="text-xs font-bold uppercase tracking-[0.18em] text-teal-700">Pricing</p>
         <h1 className="mt-2 text-4xl font-bold tracking-tight text-navy-950 sm:text-5xl">Plans and prices</h1>
         <p className="mt-4 text-base leading-7 text-muted">
-          Joining {BUSINESS.brandName} is free. Paid plans unlock tools for creators and maritime organizations. All prices are in Indian rupees (INR), and you see the exact amount before you pay.
+          Joining {BUSINESS.brandName} is free. Paid plans unlock tools for creators and maritime organizations. {anyUsd ? 'Plan prices are shown in US dollars (USD) for members outside India' : 'All prices are in Indian rupees (INR)'}, and you see the exact amount before you pay.
         </p>
       </header>
 

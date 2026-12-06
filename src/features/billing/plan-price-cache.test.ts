@@ -110,7 +110,7 @@ describe('admin price change', () => {
     const result = await updatePlanPriceAction({ plan: 'creator_pro', interval: 'month', amount: '1200' })
 
     expect(result.ok).toBe(true)
-    expect(mocks.replacePlanPrice).toHaveBeenCalledWith({}, { plan: 'creator_pro', interval: 'month', amountMinor: 120000, adminId: 'admin-1' })
+    expect(mocks.replacePlanPrice).toHaveBeenCalledWith({}, { plan: 'creator_pro', interval: 'month', amountMinor: 120000, adminId: 'admin-1', currency: 'INR' })
     expect(mocks.revalidateTag).toHaveBeenCalledExactlyOnceWith('plan-prices', { expire: 0 })
     expect(mocks.revalidatePath).toHaveBeenCalledWith('/plans')
   })

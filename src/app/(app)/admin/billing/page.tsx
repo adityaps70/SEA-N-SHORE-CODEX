@@ -4,7 +4,9 @@ import { notFound } from 'next/navigation'
 import { AdminChip, AdminEmptyState, AdminFilterBar, AdminPageHeader, AdminPanel, formatAdminDate, type AdminChipTone } from '@/features/admin/components/admin-ui'
 import { subscriptionChargeMode } from '@/features/billing/billing-config'
 import { adminPaymentStatus, paymentMethodLabel } from '@/features/billing/billing-view'
-import { AdminCancelSubscription, AdminTrialControls, PlanPriceEditor } from '@/features/billing/components/admin-billing-controls'
+import { AdminCancelSubscription, AdminTrialControls, PlanPriceEditor, UsdPlanPricesSwitch } from '@/features/billing/components/admin-billing-controls'
+import { usdPricesComplete } from '@/features/billing/plan-currency'
+import { planCurrencyContext } from '@/features/billing/plan-currency-context'
 import { AdminTestPriceForm, AdminTestPriceSwitchOff } from '@/features/billing/components/admin-test-price-controls'
 import { INTERVAL_LABELS, PLAN_LABELS, PAID_PLAN_CODES, BILLING_INTERVALS, TRIAL_MONTHS, trialDaysLeft } from '@/features/billing/plans'
 import { subscriptionRepository } from '@/features/billing/subscription-repository'
@@ -47,7 +49,7 @@ export default async function AdminBillingPage({ searchParams }: { searchParams?
   }
   const params = (await searchParams) ?? {}
   const status = first(params.status) ?? null
-  const [prices, history, subscriptions, payments, configuration, trials, testPrices] = await Promise.all([
+  const [prices, history, subscriptions, payments, configuration, trials, testPrices, usd] = await Promise.all([
     subscriptionRepository.listActivePrices(),
     subscriptionRepository.listPriceHistory(40),
     subscriptionRepository.listSubscriptionsForAdmin({ status, limit: 100 }),
@@ -55,6 +57,7 @@ export default async function AdminBillingPage({ searchParams }: { searchParams?
     subscriptionService.isConfigured().catch(() => ({ configured: false as const, environment: null })),
     subscriptionRepository.listTrialsForAdmin(200).catch(() => []),
     subscriptionRepository.listAdminTestPrices().catch(() => []),
+    planCurrencyContext.usdStatus(),
   ])
   const chargeMode = subscriptionChargeMode()
   const now = new Date()
@@ -81,14 +84,36 @@ export default async function AdminBillingPage({ searchParams }: { searchParams?
         </ul>
       </AdminPanel>
 
+      <AdminPanel className="space-y-3 p-4">
+        <h3 className="font-semibold text-navy-950">USD prices for members outside India</h3>
+        <p className="text-sm text-muted">
+          Members whose profile country (or organization country) is outside India see and pay plan prices in US dollars, by card, once all of these are in place. Signed-out visitors see USD by their location. Anyone with India on their profile, and everyone already subscribed, keeps rupees.
+        </p>
+        <ul className="flex flex-wrap gap-2">
+          <li><AdminChip tone={usd.switchOn ? 'success' : 'neutral'}>{usd.switchOn ? 'Switch: on' : 'Switch: off'}</AdminChip></li>
+          <li><AdminChip tone={usd.international ? 'success' : 'warning'}>{usd.international ? 'Cashfree international: on' : 'Cashfree international: off'}</AdminChip></li>
+          <li><AdminChip tone={usd.lutArn ? 'success' : 'warning'}>{usd.lutArn ? `LUT for this year: ${usd.lutArn}` : 'No LUT for this year (Admin › Payments › Tax)'}</AdminChip></li>
+          {PAID_PLAN_CODES.map((plan) => (
+            <li key={plan}>
+              <AdminChip tone={usdPricesComplete(prices, plan) ? 'success' : 'warning'}>
+                {PLAN_LABELS[plan]}: {usdPricesComplete(prices, plan) ? 'USD price set for every option' : 'USD price missing for an option'}
+              </AdminChip>
+            </li>
+          ))}
+          <li><AdminChip tone={usd.live ? 'success' : 'info'}>{usd.live ? 'Members outside India see USD now' : 'Everyone sees rupees now'}</AdminChip></li>
+        </ul>
+        <UsdPlanPricesSwitch enabled={usd.switchOn} />
+      </AdminPanel>
+
       <AdminPanel>
         <div className="border-b border-mist-100 px-4 py-3">
           <h3 className="font-semibold text-navy-950">Prices</h3>
-          <p className="text-sm text-muted">Amounts in rupees, charged every month, six months or year until the subscriber cancels. Creator Pro starts with {TRIAL_MONTHS.creator_pro} months free, Organization Pro with {TRIAL_MONTHS.organization_pro}.</p>
+          <p className="text-sm text-muted">Amounts in rupees (and US dollars for members outside India), charged every month, six months or year until the subscriber cancels. Creator Pro starts with {TRIAL_MONTHS.creator_pro} months free, Organization Pro with {TRIAL_MONTHS.organization_pro}.</p>
         </div>
         <ul className="divide-y divide-mist-100">
           {PAID_PLAN_CODES.flatMap((plan) => BILLING_INTERVALS.map((interval) => {
-            const price = prices.find((entry) => entry.planCode === plan && entry.interval === interval) ?? null
+            const price = prices.find((entry) => entry.planCode === plan && entry.interval === interval && entry.currency === 'INR') ?? null
+            const usdPrice = prices.find((entry) => entry.planCode === plan && entry.interval === interval && entry.currency === 'USD') ?? null
             const label = `${PLAN_LABELS[plan]} ${INTERVAL_LABELS[interval].adjective.toLowerCase()}`
             return (
               <li key={`${plan}-${interval}`} className="grid gap-3 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start">
@@ -105,6 +130,19 @@ export default async function AdminBillingPage({ searchParams }: { searchParams?
                   ) : null}
                 </div>
                 <PlanPriceEditor plan={plan} interval={interval} label={label} currentRupees={price ? minorToPriceInput(price.amountMinor, 'INR') : ''} />
+                {price || usdPrice ? (
+                  <>
+                    <div className="min-w-0 sm:pl-4" data-testid={`usd-price-${plan}-${interval}`}>
+                      <p className="text-sm text-navy-800">
+                        <span className="font-semibold">USD: </span>
+                        {usdPrice ? `${formatMoney(usdPrice.amountMinor, 'USD')} ${INTERVAL_LABELS[interval].per}` : 'Not set (members outside India keep rupees for this plan)'}
+                        {usdPrice ? <span className="text-muted"> · since {formatAdminDate(usdPrice.createdAt)}</span> : null}
+                      </p>
+                      {usdPrice?.providerPlanId ? <p className="text-xs text-muted">Cashfree plan {usdPrice.providerPlanId} ({usdPrice.providerEnvironment})</p> : null}
+                    </div>
+                    <PlanPriceEditor plan={plan} interval={interval} label={`${label} USD`} currency="USD" currentRupees={usdPrice ? minorToPriceInput(usdPrice.amountMinor, 'USD') : ''} />
+                  </>
+                ) : null}
               </li>
             )
           }))}
@@ -115,7 +153,7 @@ export default async function AdminBillingPage({ searchParams }: { searchParams?
             <ul className="mt-2 space-y-1 text-sm text-navy-800">
               {history.filter((price) => !price.active && !price.adminOnly).map((price) => (
                 <li key={price.id}>
-                  {PLAN_LABELS[price.planCode]} {INTERVAL_LABELS[price.interval].adjective.toLowerCase()}: {formatMoney(price.amountMinor, 'INR')} (from {formatAdminDate(price.createdAt)})
+                  {PLAN_LABELS[price.planCode]} {INTERVAL_LABELS[price.interval].adjective.toLowerCase()}: {formatMoney(price.amountMinor, price.currency)} (from {formatAdminDate(price.createdAt)})
                 </li>
               ))}
             </ul>
@@ -217,7 +255,7 @@ export default async function AdminBillingPage({ searchParams }: { searchParams?
                       <Link href={subjectHref} className="font-semibold text-ocean-700 hover:underline">{subjectName}</Link>
                       <p className="text-sm text-navy-800">
                         {PLAN_LABELS[access.planCode]}
-                        {checkout ? ` · ${formatMoney(checkout.amountMinor, 'INR')} ${INTERVAL_LABELS[checkout.interval].per}` : ' · given by the team'}
+                        {checkout ? ` · ${formatMoney(checkout.amountMinor, checkout.currency)} ${INTERVAL_LABELS[checkout.interval].per}` : ' · given by the team'}
                       </p>
                       <div className="mt-1 flex flex-wrap gap-1.5">
                         <AdminChip tone={accessTone[access.status] ?? 'neutral'}>{accessLabel[access.status] ?? access.status}</AdminChip>
@@ -281,7 +319,7 @@ export default async function AdminBillingPage({ searchParams }: { searchParams?
                   <span className="text-muted"> · {PLAN_LABELS[payment.planCode]} {INTERVAL_LABELS[payment.interval].adjective.toLowerCase()}{payment.paymentType === 'AUTH' ? ' · approval' : ''}</span>
                   {payment.failureReason && payment.status === 'failed' ? <span className="block text-xs text-red-700">{payment.failureReason}</span> : null}
                 </span>
-                <span className="font-semibold text-navy-950 sm:text-right">{formatMoney(payment.amountMinor, 'INR')}</span>
+                <span className="font-semibold text-navy-950 sm:text-right">{formatMoney(payment.amountMinor, payment.currency)}</span>
                 <span className="sm:justify-self-end"><AdminChip tone={adminPaymentStatus(payment).tone}>{adminPaymentStatus(payment).label}</AdminChip></span>
               </li>
             ))}

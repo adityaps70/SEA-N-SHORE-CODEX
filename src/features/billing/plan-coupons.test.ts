@@ -168,3 +168,22 @@ describe('plan coupons, Part B: a percentage off the first payments (owner 1 Dec
       .toBe('50% off: ₹49.50 for 1 payment · all 1 discounted payment taken')
   })
 })
+
+describe('partial-discount coupons on a USD price (owner, 6 Dec)', () => {
+  it('rounds down to whole dollars, never below $1', () => {
+    expect(discountedAmountMinor(1599, 20)).toBe(1200) // 20% off $15.99 = $12.79 → $12
+    expect(discountedAmountMinor(1500, 50)).toBe(700) // 50% off $15 = $7.50 → $7
+    expect(discountedAmountMinor(150, 90)).toBe(100) // never below $1
+  })
+
+  it('shows dollars on the price line and on the admin coupon-use line', () => {
+    const terms = { amountMinor: 1500, discount: { percentOff: 20, amountMinor: 1200, payments: 3 } }
+    const line = couponPriceLine(terms as never, 'month', () => null, { currency: 'USD' })
+    expect(line).toContain('$12')
+    expect(line).toContain('$15')
+    expect(line).not.toContain('₹')
+    const use = couponUseTermsLine({ freeUntil: '2026-12-06T00:00:00.000Z', discount: { percentOff: 20, amountMinor: 1200, payments: 3, paid: 1, left: 2 }, currency: 'USD' } as never, () => '')
+    expect(use).toContain('$12')
+    expect(use).not.toContain('₹')
+  })
+})

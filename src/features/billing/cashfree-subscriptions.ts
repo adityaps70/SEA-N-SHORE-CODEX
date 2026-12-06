@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { CASHFREE_API_VERSION, CASHFREE_PG_BASE_URLS, cashfreeCustomerPhone } from '@/features/payments/cashfree'
 import type { CashfreeConfig } from '@/features/payments/cashfree-config'
 import { decimalAmountToMinor, minorToDecimalAmount } from '@/features/payments/currency'
-import { PaymentProviderError } from '@/features/payments/types'
+import { PaymentProviderError, type PaymentCurrency } from '@/features/payments/types'
 import type { BillingInterval } from './plans'
 
 /**
@@ -91,6 +91,24 @@ const CASHFREE_INTERVALS: Record<BillingInterval, { intervals: number; type: 'DA
  * current one ends): nobody pays before the free period ends.
  */
 export const MANDATE_AUTHORIZATION_RUPEES = 1
+
+/**
+ * Owner (6 Dec): the same refundable authorisation on a USD mandate (members outside India, card only), in dollars.
+ * Cashfree's docs state the minimum only in rupees ("For UPI and card, the minimum value is ₹1") and list USD 0.1 as the
+ * smallest USD order. $1 is the whole-dollar amount above both; it is refunded after approval like the ₹1. To be
+ * confirmed with Cashfree before USD is switched on (owner's Cashfree email).
+ */
+export const MANDATE_AUTHORIZATION_DOLLARS = 1
+
+/** The refundable authorisation amount, in the mandate's currency (major units, as Cashfree expects). */
+export function mandateAuthorizationAmount(currency: PaymentCurrency) {
+  return currency === 'USD' ? MANDATE_AUTHORIZATION_DOLLARS : MANDATE_AUTHORIZATION_RUPEES
+}
+
+/** Owner (6 Dec): a USD mandate can only be a card (UPI AutoPay, eNACH and pNACH are Indian rupee methods). */
+export function paymentMethodsForCurrency(methods: readonly string[], currency: PaymentCurrency): string[] {
+  return currency === 'USD' ? ['card'] : [...methods]
+}
 
 /** "upi" from "upi", {upi:{…}}, "UPI_AUTOPAY", "enach", "card"… */
 export function normalizePaymentMethod(value: unknown): string | null {
@@ -317,9 +335,11 @@ export function createCashfreeSubscriptionsClient(
      * Plan coupons, Part B: `planType: 'ON_DEMAND'` creates the plan a 1–99% coupon checkout uses instead; the app
      * raises each of its charges (raiseCharge), so it has no recurring amount or interval, only a ceiling.
      */
-    async createPlan(input: { planId: string; name: string; amountMinor: number; interval: BillingInterval; note?: string; planType?: 'PERIODIC' | 'ON_DEMAND' }) {
+    async createPlan(input: { planId: string; name: string; amountMinor: number; interval: BillingInterval; note?: string; planType?: 'PERIODIC' | 'ON_DEMAND'; currency?: PaymentCurrency }) {
       if (!/^[A-Za-z0-9._-]{1,40}$/.test(input.planId)) throw new PaymentProviderError('provider_request_failed', 400, 'plan_id_invalid')
       const amount = minorToDecimalAmount(input.amountMinor)
+      // Owner (6 Dec): a USD price gets its own USD plan (plan ids are per price row, so it never collides with INR).
+      const planCurrency: PaymentCurrency = input.currency === 'USD' ? 'USD' : 'INR'
       const body = input.planType === 'ON_DEMAND'
         ? {
             plan_id: input.planId,
@@ -327,7 +347,7 @@ export function createCashfreeSubscriptionsClient(
             // Sandbox check: Cashfree accepts plan_type ON_DEMAND with only plan_max_amount (no recurring amount,
             // intervals or interval type), and lets the merchant raise charges of any amount up to it.
             plan_type: 'ON_DEMAND',
-            plan_currency: 'INR',
+            plan_currency: planCurrency,
             // Sandbox check: the ceiling is the full plan price, so the discounted payments and the full-price payments
             // after them both fit under it (the mandate's UPI/eNACH limit follows this amount).
             plan_max_amount: amount,
@@ -337,7 +357,7 @@ export function createCashfreeSubscriptionsClient(
             plan_id: input.planId,
             plan_name: input.name.slice(0, 40),
             plan_type: 'PERIODIC',
-            plan_currency: 'INR',
+            plan_currency: planCurrency,
             plan_recurring_amount: amount,
             plan_max_amount: amount,
             plan_intervals: CASHFREE_INTERVALS[input.interval].intervals,
@@ -371,6 +391,8 @@ export function createCashfreeSubscriptionsClient(
        * authorization and nothing is scheduled at Cashfree (firstChargeAt must be null).
        */
       authorizationOnly?: boolean
+      /** Owner (6 Dec): the plan's currency, for the refundable authorisation amount (₹1 or $1). */
+      currency?: PaymentCurrency
     }): Promise<CashfreeSubscription> {
       const tags = Object.fromEntries(
         Object.entries(input.tags).filter(([, value]) => value).slice(0, 10).map(([key, value]) => [key, value.slice(0, 255)]),
@@ -389,7 +411,7 @@ export function createCashfreeSubscriptionsClient(
           // authorisation amount, refunded by Cashfree after the mandate is approved.
           // Sandbox check: an ON_DEMAND mandate (Part B, authorizationOnly) is set up with the same refundable ₹1
           // authorization and no subscription_first_charge_time; the app raises the first charge after approval.
-          ...(input.firstChargeAt || input.authorizationOnly ? { authorization_amount: MANDATE_AUTHORIZATION_RUPEES, authorization_amount_refund: true } : {}),
+          ...(input.firstChargeAt || input.authorizationOnly ? { authorization_amount: mandateAuthorizationAmount(input.currency === 'USD' ? 'USD' : 'INR'), authorization_amount_refund: true } : {}),
         },
         subscription_meta: {
           ...(input.returnUrl ? { return_url: input.returnUrl.slice(0, 250) } : {}),

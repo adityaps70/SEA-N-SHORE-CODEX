@@ -29,8 +29,10 @@ export async function loadPublicPlanPrices({
   try {
     const rows = await Promise.race([read, timeout])
     // Owner (2 Dec): an admin-only test price is never public (listActivePrices already leaves it out).
-    const prices = rows.filter((price) => price.active !== false && !price.adminOnly && price.currency === 'INR' && Number.isInteger(price.amountMinor) && price.amountMinor > 0)
-    return { prices, available: prices.length > 0 }
+    // Owner (6 Dec): INR and USD prices both come back; each page keeps only the viewer's currency per plan
+    // (planCurrencyContext.pricesForViewer), which is INR for everyone until USD is switched on.
+    const prices = rows.filter((price) => price.active !== false && !price.adminOnly && (price.currency === 'INR' || price.currency === 'USD') && Number.isInteger(price.amountMinor) && price.amountMinor > 0)
+    return { prices, available: prices.some((price) => price.currency === 'INR') }
   } catch (error) {
     console.error('pricing_prices_unavailable', { message: error instanceof Error ? error.message : null })
     return { prices: [], available: false }

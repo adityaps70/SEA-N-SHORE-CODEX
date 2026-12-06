@@ -12,6 +12,8 @@ import { PaymentHistory } from '@/features/billing/components/payment-history'
 import { paymentHistoryRepository, paymentHistoryRows, type PaymentHistoryEntry } from '@/features/billing/payment-history'
 import { organizationProCandidates, resolveOrganizationProPath } from '@/features/billing/organization-pro-path'
 import { loadCheckoutNotice, loadPlanBillingView } from '@/features/billing/page-data'
+import { pricesInCurrencies } from '@/features/billing/plan-currency'
+import { planCurrencyContext } from '@/features/billing/plan-currency-context'
 import { subscriptionRepository } from '@/features/billing/subscription-repository'
 import type { PlanPrice } from '@/features/billing/subscription-types'
 import { organizationRepository } from '@/features/organizations/repository'
@@ -63,6 +65,10 @@ export default async function BillingSettingsPage({ searchParams }: { searchPara
     // Organization closure (0116): closed organizations the member managed keep their billing records (read only).
     Promise.resolve().then(() => organizationRepository.listUserClosedOrganizations(user.id)).catch(() => [] as Array<{ id: string; name: string; closedAt: string }>),
   ])
+  // Owner (6 Dec): Creator Pro's price line in this page's currency; Organization Pro's in the member's (its own
+  // billing page then follows the organization's country). INR for everyone until USD is switched on.
+  const { currencies } = await planCurrencyContext.pricesForViewer({ viewerId: user.id, headers: null, prices })
+  const shownPrices = pricesInCurrencies(prices, { creator_pro: view.currency, organization_pro: currencies.organization_pro })
   const [organizations, application] = organizationData ?? [[], { kind: 'none' as const }]
   const organizationPath = organizationData ? resolveOrganizationProPath({ access, organizations, application }) : null
   const candidates = organizationProCandidates(access, organizations)
@@ -96,7 +102,7 @@ export default async function BillingSettingsPage({ searchParams }: { searchPara
       summary={view.state === 'free'
         ? 'Creator Pro is for independent recruiters, trainers, consultants, coaches and event organizers who publish under their own name.'
         : 'For independent recruiters, trainers, consultants, coaches and event organizers who publish under their own name.'}
-      priceLine={view.state === 'free' ? planPriceLine(prices, 'creator_pro') : view.current?.priceLabel ?? null}
+      priceLine={view.state === 'free' ? planPriceLine(shownPrices, 'creator_pro') : view.current?.priceLabel ?? null}
       note={view.state === 'free' ? view.trialOffer : null}
       openLabel={view.state === 'free' ? 'Get Creator Pro' : 'Manage Creator Pro'}
       defaultOpen={creatorOpen}
@@ -108,7 +114,7 @@ export default async function BillingSettingsPage({ searchParams }: { searchPara
     <OrganizationProChooser
       path={organizationPath}
       candidates={candidates}
-      priceLine={planPriceLine(prices, 'organization_pro')}
+      priceLine={planPriceLine(shownPrices, 'organization_pro')}
       trialLine={trialOfferLabel('organization_pro')}
       highlight={wantsOrganizationPro}
     />

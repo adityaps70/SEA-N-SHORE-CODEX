@@ -33,7 +33,24 @@ function receiptCurrency(currency: string): 'INR' | 'USD' {
   return currency === 'USD' ? 'USD' : 'INR'
 }
 
-export function paymentReceiptContent(receipt: PaymentReceiptRecord): PaymentReceiptContent {
+/**
+ * Owner (6 Dec): what a receipt says about tax for a payment in US dollars from a member outside India: an export of
+ * services, zero-rated under the LUT for that financial year (no GST charged). Null `lutArn`: the LUT line is left out
+ * (USD stays off without one, so this only happens for an old or unusual payment).
+ */
+export type ReceiptTaxOptions = {
+  /** A plan subscription (not an event ticket: admission to an event in India is taxed where it is held). */
+  exportOfServices?: boolean
+  lutArn?: string | null
+}
+
+export function exportOfServicesNote(lutArn: string | null | undefined) {
+  return lutArn
+    ? `Export of services: supplied to a recipient outside India and paid in US dollars. Zero-rated supply under LUT ${lutArn}; no GST charged.`
+    : 'Export of services: supplied to a recipient outside India and paid in US dollars; no GST charged.'
+}
+
+export function paymentReceiptContent(receipt: PaymentReceiptRecord, options: ReceiptTaxOptions = {}): PaymentReceiptContent {
   const currency = receiptCurrency(receipt.currency)
   const number = receiptNumber(receipt.id)
   const receivedFrom = [
@@ -48,6 +65,8 @@ export function paymentReceiptContent(receipt: PaymentReceiptRecord): PaymentRec
       { label: 'Receipt number', value: number },
       { label: 'Payment date', value: taxDocumentDate(indiaDate(new Date(receipt.paidAt))) },
       { label: 'Payment reference', value: receipt.reference },
+      // Owner (6 Dec): the currency is always stated, so a USD payment can't be read as rupees.
+      { label: 'Currency', value: currency === 'USD' ? 'Charged in US dollars (USD)' : 'Charged in Indian rupees (INR)' },
       ...(receipt.refunded ? [{ label: 'Status', value: 'Refunded after payment' }] : []),
     ],
     receivedFrom: receivedFrom.length ? receivedFrom : ['Sea N Shore member'],
@@ -57,6 +76,7 @@ export function paymentReceiptContent(receipt: PaymentReceiptRecord): PaymentRec
     notes: [
       NOT_A_TAX_INVOICE,
       'It confirms that the amount above was received through our payment provider. It carries no GST breakdown and cannot be used to claim input tax credit.',
+      ...(currency === 'USD' && options.exportOfServices ? [exportOfServicesNote(options.lutArn)] : []),
     ],
   }
 }
@@ -89,8 +109,8 @@ function lines(canvas: Canvas, values: string[], x: number, y: number, maxWidth:
   return baseline
 }
 
-export async function buildPaymentReceiptPdf(receipt: PaymentReceiptRecord): Promise<Uint8Array> {
-  const content = paymentReceiptContent(receipt)
+export async function buildPaymentReceiptPdf(receipt: PaymentReceiptRecord, options: ReceiptTaxOptions = {}): Promise<Uint8Array> {
+  const content = paymentReceiptContent(receipt, options)
   const pdf = await PDFDocument.create()
   pdf.setTitle(safeText(`Payment receipt ${content.number}`))
   pdf.setSubject('Payment receipt (not a tax invoice)')

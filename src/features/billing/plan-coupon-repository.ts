@@ -1,6 +1,7 @@
 import type { QueryResultRow } from 'pg'
 import { query as databaseQuery, type DatabaseQueryClient } from '@/lib/db/client'
 import { recordPaymentAudit } from '@/features/payments/audit'
+import type { PaymentCurrency } from '@/features/payments/types'
 import type { PlanCoupon, PlanCouponInput } from './plan-coupons'
 import { isBillingInterval, isPaidPlanCode, type BillingInterval, type BillingSubject, type PaidPlanCode } from './plans'
 
@@ -50,6 +51,8 @@ export type CouponRedemptionInsert = {
   code: string
   coupon: Pick<PlanCoupon, 'discountKind' | 'percentOff' | 'freeMonths' | 'periods'>
   baseAmountMinor: number
+  /** Owner (6 Dec): the price's currency (INR when absent). */
+  currency?: PaymentCurrency
   freeUntil: Date
   createdBy: string
 }
@@ -117,7 +120,7 @@ export function createSqlCouponGate(query: Query = (text, values) => databaseQue
         subjectId: input.checkoutId,
         action: 'coupon_applied',
         amountMinor: input.baseAmountMinor,
-        currency: 'INR',
+        currency: input.currency ?? 'INR',
         provider: 'cashfree',
         details: { couponId: input.couponId, code: input.code, freeUntil: input.freeUntil.toISOString() },
       })
@@ -142,6 +145,8 @@ export type AdminCouponUseRow = {
   freeUntil: string
   usedAt: string
   approvedAt: string | null
+  /** Owner (6 Dec): the checkout's currency, for the amounts in the uses log. */
+  currency: PaymentCurrency
   /**
    * Plan coupons, Part B: a 1–99% use, from the figures stored on its checkout: the discounted price, how many payments
    * it lasts, how many were paid and how many discounted payments are left. Null for free time (Part A).
@@ -201,7 +206,7 @@ export function createPlanCouponRepository(query: Query = (text, values) => data
     async listUses(limit = 200): Promise<AdminCouponUseRow[]> {
       const rows = await query(
         `select r.id, r.code, r.free_until, r.created_at, r.profile_id, r.company_id, r.percent_off,
-                c.plan_code, c.billing_interval, c.status, c.activated_at, c.charge_mode, c.coupon_amount_minor, c.coupon_payments,
+                c.plan_code, c.billing_interval, c.status, c.activated_at, c.charge_mode, c.coupon_amount_minor, c.coupon_payments, c.currency,
                 (select count(*) from public.subscription_payments sp
                   where sp.checkout_id = c.id and sp.payment_type = 'CHARGE' and sp.status = 'success'
                     and coalesce(sp.raw_status, '') <> 'DUPLICATE_CYCLE')::int as paid_cycles,
@@ -225,6 +230,7 @@ export function createPlanCouponRepository(query: Query = (text, values) => data
         freeUntil: iso(row.free_until) ?? '',
         usedAt: iso(row.created_at) ?? '',
         approvedAt: iso(row.activated_at),
+        currency: row.currency === 'USD' ? 'USD' : 'INR',
         discount: row.charge_mode === 'merchant' && row.coupon_amount_minor !== null && row.coupon_payments !== null
           ? (() => {
               const payments = Number(row.coupon_payments)

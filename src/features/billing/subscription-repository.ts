@@ -1,7 +1,7 @@
 import type { QueryResultRow } from 'pg'
 import { query as databaseQuery, type DatabaseQueryClient } from '@/lib/db/client'
 import { recordPaymentAudit } from '@/features/payments/audit'
-import type { CashfreeMode } from '@/features/payments/types'
+import type { CashfreeMode, PaymentCurrency } from '@/features/payments/types'
 import { isBillingInterval, isPublicBillingInterval, type BillingInterval, type BillingSubject, type PaidPlanCode } from './plans'
 import { mapAccess, mapCheckout, mapPayment, mapPlanPrice, mapTrial } from './subscription-store'
 import type { AccessRecord, CheckoutRecord, PaymentRecord, PlanPrice, TrialRecord } from './subscription-types'
@@ -91,13 +91,15 @@ export function createSubscriptionRepository(input: { query?: Query } = {}) {
    * The active price for a plan and interval. An admin-only test price is returned only with `includeAdminOnly`, which
    * the server sets for a signed-in platform administrator (owner 2 Dec); anyone else never gets one.
    */
-  async function getActivePrice(plan: PaidPlanCode, interval: BillingInterval, options: { includeAdminOnly?: boolean } = {}): Promise<PlanPrice | null> {
+  async function getActivePrice(plan: PaidPlanCode, interval: BillingInterval, options: { includeAdminOnly?: boolean; currency?: PaymentCurrency } = {}): Promise<PlanPrice | null> {
+    // Owner (6 Dec): one active price per plan, interval and currency (migration 0117). INR unless asked otherwise.
     const rows = await queryRows(
       `select * from public.plan_prices
        where plan_code = $1::text and billing_interval = $2::text and active and ($3::boolean or not admin_only)
+         and currency = $4::text
        order by admin_only asc
        limit 1`,
-      [plan, interval, Boolean(options.includeAdminOnly)],
+      [plan, interval, Boolean(options.includeAdminOnly), options.currency === 'USD' ? 'USD' : 'INR'],
     )
     const price = rows[0] ? mapPlanPrice(rows[0]) : null
     return price && (!price.adminOnly || options.includeAdminOnly) ? price : null
@@ -506,14 +508,17 @@ export async function replacePlanPrice(tx: DatabaseQueryClient, input: {
   interval: BillingInterval
   amountMinor: number
   adminId: string
+  /** Owner (6 Dec): INR (default) or USD. Each currency has its own active price; one never replaces the other. */
+  currency?: PaymentCurrency
 }): Promise<PlanPrice> {
+  const currency: PaymentCurrency = input.currency === 'USD' ? 'USD' : 'INR'
   if (!Number.isSafeInteger(input.amountMinor) || input.amountMinor < 100 || input.amountMinor > 100000000) throw new PlanPriceError('price_invalid')
   // The daily interval is for admin-only test prices only (createAdminTestPrice); a member price never uses it.
   if (!isPublicBillingInterval(input.interval)) throw new PlanPriceError('price_invalid')
-  await tx.query(`select pg_advisory_xact_lock(hashtextextended($1::text, 0))`, [`plan_price:${input.plan}:${input.interval}`])
+  await tx.query(`select pg_advisory_xact_lock(hashtextextended($1::text, 0))`, [`plan_price:${input.plan}:${input.interval}:${currency}`])
   const current = await tx.query<Row>(
-    `select * from public.plan_prices where plan_code = $1::text and billing_interval = $2::text and active and not admin_only for update`,
-    [input.plan, input.interval],
+    `select * from public.plan_prices where plan_code = $1::text and billing_interval = $2::text and currency = $3::text and active and not admin_only for update`,
+    [input.plan, input.interval, currency],
   )
   const previous = current.rows[0] ? mapPlanPrice(current.rows[0]) : null
   if (previous && previous.amountMinor === input.amountMinor) throw new PlanPriceError('price_unchanged')
@@ -522,9 +527,9 @@ export async function replacePlanPrice(tx: DatabaseQueryClient, input: {
   }
   const inserted = await tx.query<Row>(
     `insert into public.plan_prices (plan_code, billing_interval, amount_minor, currency, active, provider, created_by)
-     values ($1::text, $2::text, $3::bigint, 'INR', true, 'cashfree', $4::uuid)
+     values ($1::text, $2::text, $3::bigint, $5::text, true, 'cashfree', $4::uuid)
      returning *`,
-    [input.plan, input.interval, input.amountMinor, input.adminId],
+    [input.plan, input.interval, input.amountMinor, input.adminId, currency],
   )
   const price = mapPlanPrice(inserted.rows[0]!)
   await recordPaymentAudit(tx, {
@@ -534,7 +539,7 @@ export async function replacePlanPrice(tx: DatabaseQueryClient, input: {
     subjectId: price.id,
     action: 'price_changed',
     amountMinor: price.amountMinor,
-    currency: 'INR',
+    currency,
     details: { plan: input.plan, interval: input.interval, previousPriceId: previous?.id ?? null, previousAmountMinor: previous?.amountMinor ?? null },
   })
   return price

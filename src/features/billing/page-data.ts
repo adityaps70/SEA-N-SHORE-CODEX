@@ -1,6 +1,8 @@
 import { z } from 'zod'
 import { canUsePlatformAdminAuthority } from '@/features/admin/mfa-gate'
 import { buildPlanBillingView, formatBillingDate } from './billing-view'
+import { pricesInCurrencies } from './plan-currency'
+import { planCurrencyContext, type PlanCurrencyContext } from './plan-currency-context'
 import { checkoutStateCopy, type CheckPlanCheckoutResult } from './checkout-messages'
 import { PLAN_LABELS, planForSubject, TEST_BILLING_INTERVAL, type BillingSubject } from './plans'
 import { subscriptionRepository, type SubscriptionRepository } from './subscription-repository'
@@ -24,6 +26,8 @@ export async function loadPlanBillingView(subject: BillingSubject, deps: {
    */
   viewerId?: string
   isPlatformAdmin?: (userId: string) => Promise<boolean>
+  /** Owner (6 Dec): the plan's currency for this subject (plan-currency-context.ts); fails closed to INR. */
+  currencyFor?: PlanCurrencyContext['currencyForSubject']
 } = {}) {
   const repository = deps.repository ?? subscriptionRepository
   const service = deps.service ?? subscriptionService
@@ -38,7 +42,12 @@ export async function loadPlanBillingView(subject: BillingSubject, deps: {
       ? repository.getActivePrice(plan, TEST_BILLING_INTERVAL, { includeAdminOnly: true }).catch(() => null)
       : Promise.resolve(null),
   ])
-  return buildPlanBillingView({ plan, billing, prices, configured: configuration.configured, now, adminTestPrice: adminTestPrice?.adminOnly ? adminTestPrice : null })
+  // Owner (6 Dec): only the prices in this subject's currency (its live subscription's, else INR or USD by country).
+  const currency = await (deps.currencyFor ?? planCurrencyContext.currencyForSubject)(subject, { prices, billing }).catch(() => 'INR' as const)
+  return buildPlanBillingView({
+    plan, billing, prices: pricesInCurrencies(prices, { [plan]: currency }), configured: configuration.configured, now,
+    adminTestPrice: adminTestPrice?.adminOnly ? adminTestPrice : null,
+  })
 }
 
 /**

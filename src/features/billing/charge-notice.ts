@@ -1,5 +1,6 @@
 import { DEFAULT_PUBLIC_SITE_URL } from '@/config/public-site'
 import { formatMoney } from '@/features/payments/currency'
+import type { PaymentCurrency } from '@/features/payments/types'
 import { createResendEmailClient, loadResendApiKey, type ResendEmailClient } from '@/lib/email/resend'
 import { emailSuppressions, isReservedRecipient } from '@/lib/email/suppression'
 import { chargeAmountForCycle, discountedPaymentsLeft, hasStoredDiscount, INTERVAL_EVERY, type ChargePricing } from './plan-coupons'
@@ -34,7 +35,8 @@ function formatDate(date: Date, timeZone = 'Asia/Kolkata') {
 }
 
 export type ChargeNoticeInput = {
-  checkout: ChargePricing & { planCode: PaidPlanCode; interval: BillingInterval; paidThroughAt: string | null }
+  /** Owner (6 Dec): `currency` is the checkout's (INR when absent), so a USD mandate's notice says $. */
+  checkout: ChargePricing & { planCode: PaidPlanCode; interval: BillingInterval; paidThroughAt: string | null; currency?: PaymentCurrency }
   /** Payment number of this charge (1 = the first payment). */
   cycle: number
   /** When Cashfree takes it. */
@@ -49,8 +51,9 @@ export function chargeNoticeEmail(input: ChargeNoticeInput): ChargeNoticeEmail &
   const { checkout, cycle } = input
   const plan = PLAN_LABELS[checkout.planCode]
   const which = INTERVAL_LABELS[checkout.interval].adjective.toLowerCase()
-  const amount = formatMoney(chargeAmountForCycle(checkout, cycle), 'INR')
-  const full = formatMoney(checkout.amountMinor, 'INR')
+  const currency = checkout.currency ?? 'INR'
+  const amount = formatMoney(chargeAmountForCycle(checkout, cycle), currency)
+  const full = formatMoney(checkout.amountMinor, currency)
   const on = formatDate(input.scheduledFor)
   const siteUrl = (input.siteUrl || process.env.NEXT_PUBLIC_SITE_URL || DEFAULT_PUBLIC_SITE_URL).trim().replace(/\/+$/, '')
   const billingUrl = `${siteUrl}/settings/billing`

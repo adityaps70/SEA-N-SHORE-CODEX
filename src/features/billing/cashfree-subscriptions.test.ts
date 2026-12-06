@@ -12,6 +12,8 @@ import {
   mapCashfreeSubscriptionPayment,
   normalizePaymentMethod,
   logBillingEvent,
+  mandateAuthorizationAmount,
+  paymentMethodsForCurrency,
   PAYMENT_PROVIDER_ISSUE_TAG,
 } from './cashfree-subscriptions'
 
@@ -361,5 +363,29 @@ describe('charge payment ids (Plan coupons Part B reads the payment number back)
     expect(chargeCycleFromPaymentId(checkoutId, chargeRetryPaymentIdFor(checkoutId, 7))).toBe(7)
     for (const other of [`sc${hex}2rr`, `sc${hex}r`, `sc${hex}123456r`, 'cfpay_1']) expect(chargeAttemptFromPaymentId(checkoutId, other)).toBeNull()
     expect(chargeAttemptFromPaymentId('not-a-uuid', `sc${hex}2r`)).toBeNull()
+  })
+})
+
+describe('USD plans for members outside India (owner, 6 Dec)', () => {
+  it('creates a USD plan with plan_currency USD (INR stays the default)', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({ plan_id: 'snsp_usd' }))
+    const client = createCashfreeSubscriptionsClient(config, fetchMock)
+    await client.createPlan({ planId: 'snsp_usd', name: 'Creator Pro monthly', amountMinor: 1500, interval: 'month', currency: 'USD' })
+    expect(call(fetchMock).body).toMatchObject({ plan_currency: 'USD', plan_recurring_amount: 15, plan_max_amount: 15 })
+    await client.createPlan({ planId: 'snsp_inr', name: 'Creator Pro monthly', amountMinor: 10000, interval: 'month' })
+    expect(call(fetchMock, 1).body).toMatchObject({ plan_currency: 'INR' })
+  })
+
+  it('a USD mandate is card only, with a refundable $1 check', async () => {
+    expect(paymentMethodsForCurrency(['upi', 'card', 'enach'], 'USD')).toEqual(['card'])
+    expect(paymentMethodsForCurrency(['upi', 'card', 'enach'], 'INR')).toEqual(['upi', 'card', 'enach'])
+    expect(mandateAuthorizationAmount('USD')).toBe(1)
+    const fetchMock = vi.fn(async () => jsonResponse(subscriptionEntity()))
+    const client = createCashfreeSubscriptionsClient(config, fetchMock)
+    await client.createSubscription({
+      subscriptionId, planId: 'snsp_usd', customer: { name: 'Member', email: 'a@b.co', phoneE164: '+639171234567' },
+      returnUrl: null, firstChargeAt: new Date('2027-01-01T06:00:00.000Z'), paymentMethods: ['card'], note: 'Creator Pro', tags: {}, currency: 'USD',
+    })
+    expect(call(fetchMock).body.authorization_details).toEqual({ payment_methods: ['card'], authorization_amount: 1, authorization_amount_refund: true })
   })
 })

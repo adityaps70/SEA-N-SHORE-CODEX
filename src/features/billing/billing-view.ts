@@ -6,6 +6,7 @@ import type { SubjectBilling } from './subscription-repository'
 import { DUPLICATE_CYCLE_RAW_STATUS, TRIAL_BILLING_PROVIDER, type CheckoutRecord, type PaymentRecord, type PlanPrice } from './subscription-types'
 import { trialEligibility } from './trials'
 import { formatMoney } from '@/features/payments/currency'
+import type { PaymentCurrency } from '@/features/payments/types'
 
 /**
  * Turns the stored billing state into what the billing pages show, in plain words.
@@ -47,6 +48,11 @@ export type PlanBillingView = {
   trialOffer: string | null
   configured: boolean
   prices: Record<BillingInterval, { id: string; amountMinor: number } | null>
+  /**
+   * Owner (6 Dec): the currency of the prices offered on this page (INR, or USD for a member / organization outside
+   * India once switched on). Checkout says "Charged in …" with it. The prices passed in are already in this currency.
+   */
+  currency: PaymentCurrency
   /** e.g. "Save ₹200.00 a year — 2 months free", when yearly is cheaper. */
   yearlySavingLabel: string | null
   state: PlanBillingState
@@ -146,16 +152,16 @@ export function trialOfferLabel(plan: PaidPlanCode) {
   return `Try ${PLAN_LABELS[plan]} free for ${TRIAL_MONTHS[plan]} months. No payment details needed.`
 }
 
-function priceLabel(amountMinor: number, interval: BillingInterval) {
-  return `${formatMoney(amountMinor, 'INR')} ${INTERVAL_LABELS[interval].per}`
+function priceLabel(amountMinor: number, interval: BillingInterval, currency: PaymentCurrency = 'INR') {
+  return `${formatMoney(amountMinor, currency)} ${INTERVAL_LABELS[interval].per}`
 }
 
 /** Plan coupons, Part B: "₹799 per year for 3 payments, then ₹999 per year" for a coupon checkout charged by Sea N Shore. */
 function discountedPriceLabel(checkout: CheckoutRecord, paidCycles: number) {
-  if (!hasStoredDiscount(checkout)) return priceLabel(checkout.amountMinor, checkout.interval)
+  if (!hasStoredDiscount(checkout)) return priceLabel(checkout.amountMinor, checkout.interval, checkout.currency)
   const left = Math.max(0, checkout.couponPayments - paidCycles)
-  if (left <= 0) return priceLabel(checkout.amountMinor, checkout.interval)
-  return `${priceLabel(checkout.couponAmountMinor, checkout.interval)} for ${left === 1 ? '1 more payment' : `${left} payments`}, then ${priceLabel(checkout.amountMinor, checkout.interval)}`
+  if (left <= 0) return priceLabel(checkout.amountMinor, checkout.interval, checkout.currency)
+  return `${priceLabel(checkout.couponAmountMinor, checkout.interval, checkout.currency)} for ${left === 1 ? '1 more payment' : `${left} payments`}, then ${priceLabel(checkout.amountMinor, checkout.interval, checkout.currency)}`
 }
 
 /**
@@ -205,7 +211,7 @@ function paidCyclesOf(billing: SubjectBilling, checkout: CheckoutRecord) {
 export function planPriceLine(prices: readonly PlanPrice[], plan: PaidPlanCode) {
   const parts = BILLING_INTERVALS.flatMap((interval) => {
     const price = prices.find((entry) => entry.planCode === plan && entry.interval === interval && entry.active && !entry.adminOnly)
-    return price ? [priceLabel(price.amountMinor, interval)] : []
+    return price ? [priceLabel(price.amountMinor, interval, price.currency)] : []
   })
   return parts.length ? parts.join(' or ') : null
 }
@@ -226,7 +232,7 @@ function historyRow(payment: PaymentRecord, plan: PaidPlanCode, intervalFor: (ch
       : payment.status === 'cancelled'
         ? { status: 'Cancelled — not charged', tone: 'neutral' as const }
         : { status: 'Scheduled', tone: 'pending' as const }
-  return { id: payment.id, date, description, amount: formatMoney(payment.amountMinor, 'INR'), ...status }
+  return { id: payment.id, date, description, amount: formatMoney(payment.amountMinor, payment.currency), ...status }
 }
 
 export function buildPlanBillingView(input: {
@@ -247,7 +253,7 @@ export function buildPlanBillingView(input: {
   const year = memberPrices.find((price) => price.planCode === plan && price.interval === 'year' && price.active) ?? null
   const saving = month && year ? yearlySaving(month.amountMinor, year.amountMinor) : null
   const yearlySavingLabel = saving
-    ? `Save ${formatMoney(saving.savingMinor, 'INR')} a year${saving.monthsFree >= 1 ? ` — ${saving.monthsFree} month${saving.monthsFree === 1 ? '' : 's'} free` : ''}`
+    ? `Save ${formatMoney(saving.savingMinor, month!.currency)} a year${saving.monthsFree >= 1 ? ` — ${saving.monthsFree} month${saving.monthsFree === 1 ? '' : 's'} free` : ''}`
     : null
 
   const { access, checkout } = billing
@@ -271,9 +277,9 @@ export function buildPlanBillingView(input: {
         startsAt: formatBillingDate(pendingSource.startsAt),
         // Part B: a coupon checkout charged by Sea N Shore always starts with the ₹1 check; its first payment is discounted.
         firstCharge: hasStoredDiscount(pendingSource)
-          ? { amountLabel: formatMoney(pendingSource.couponAmountMinor, 'INR'), on: formatBillingDate(pendingSource.startsAt), discounted: true }
+          ? { amountLabel: formatMoney(pendingSource.couponAmountMinor, pendingSource.currency), on: formatBillingDate(pendingSource.startsAt), discounted: true, currency: pendingSource.currency }
           : pendingSource.startsAt && formatBillingDate(pendingSource.startsAt)
-            ? { amountLabel: formatMoney(pendingSource.amountMinor, 'INR'), on: formatBillingDate(pendingSource.startsAt)! }
+            ? { amountLabel: formatMoney(pendingSource.amountMinor, pendingSource.currency), on: formatBillingDate(pendingSource.startsAt)!, currency: pendingSource.currency }
             : null,
       }
     : null
@@ -289,6 +295,7 @@ export function buildPlanBillingView(input: {
     headline: planLabel,
     trialOffer: trial.canStart ? trialOfferLabel(plan) : null,
     configured: input.configured,
+    currency: memberPrices.find((price) => price.planCode === plan && price.active)?.currency ?? 'INR',
     prices: Object.fromEntries(BILLING_INTERVALS.map((interval) => {
       const price = memberPrices.find((entry) => entry.planCode === plan && entry.interval === interval && entry.active) ?? null
       return [interval, price ? { id: price.id, amountMinor: price.amountMinor } : null]
@@ -298,7 +305,7 @@ export function buildPlanBillingView(input: {
     history,
     trial,
     ...(input.adminTestPrice?.adminOnly && input.adminTestPrice.planCode === plan
-      ? { adminTestPrice: { amountMinor: input.adminTestPrice.amountMinor, label: `Test price (admins only): ${priceLabel(input.adminTestPrice.amountMinor, input.adminTestPrice.interval)}` } }
+      ? { adminTestPrice: { amountMinor: input.adminTestPrice.amountMinor, label: `Test price (admins only): ${priceLabel(input.adminTestPrice.amountMinor, input.adminTestPrice.interval, input.adminTestPrice.currency)}` } }
       : {}),
   }
 
@@ -372,7 +379,7 @@ export function buildPlanBillingView(input: {
   const progress = discountProgressLine(checkout, paidCycles)
   const details = {
     interval: checkout.interval,
-    priceLabel: hasStoredDiscount(checkout) ? discountedPriceLabel(checkout, paidCycles) : priceLabel(checkout.amountMinor, checkout.interval),
+    priceLabel: hasStoredDiscount(checkout) ? discountedPriceLabel(checkout, paidCycles) : priceLabel(checkout.amountMinor, checkout.interval, checkout.currency),
     renewsOn: null as string | null,
     accessUntil,
     paidThrough: checkout.paidThroughAt && Date.parse(checkout.paidThroughAt) > now.getTime() ? paidThrough : null,
@@ -382,8 +389,8 @@ export function buildPlanBillingView(input: {
       ? {
           discount: progress
             ? {
-                nextPayment: `${formatMoney(nextAmountMinor, 'INR')}${renewsOn ? ` on ${renewsOn}` : ''}`,
-                progress: `${progress}, then ${priceLabel(checkout.amountMinor, checkout.interval)}`,
+                nextPayment: `${formatMoney(nextAmountMinor, checkout.currency)}${renewsOn ? ` on ${renewsOn}` : ''}`,
+                progress: `${progress}, then ${priceLabel(checkout.amountMinor, checkout.interval, checkout.currency)}`,
               }
             : null,
         }
@@ -411,7 +418,7 @@ export function buildPlanBillingView(input: {
       statusLabel: 'Payment didn’t go through',
       statusHelp: checkout.chargeMode === 'merchant'
         // Part B: Sea N Shore raised this payment; owner (2 Dec): it tries once more about a day later, within the grace.
-        ? merchantPastDueHelp(billing, checkout, formatMoney(nextAmountMinor, 'INR'), accessUntil)
+        ? merchantPastDueHelp(billing, checkout, formatMoney(nextAmountMinor, checkout.currency), accessUntil)
         : `We couldn’t take your ${details.priceLabel} renewal payment. Our payment partner retries automatically. Your plan stays active until ${accessUntil} — make sure your account has enough balance, or set up a different payment method.`,
       current: { ...details, renewsOn: null },
       endedOn: null,
@@ -425,9 +432,9 @@ export function buildPlanBillingView(input: {
     state: 'active',
     statusLabel: 'Active — renews automatically',
     statusHelp: (firstChargePending
-      ? `Auto-pay is approved. The first payment of ${formatMoney(nextAmountMinor, 'INR')} is taken${renewsOn ? ` on ${renewsOn}` : ' within a few days'}; you can use ${planLabel} now.`
-      : `Paid until ${paidThrough}. The next payment of ${formatMoney(nextAmountMinor, 'INR')} is taken automatically on ${renewsOn}.`)
-      + (progress ? ` ${progress}, then ${priceLabel(checkout.amountMinor, checkout.interval)}. We email you before each discounted payment.` : ''),
+      ? `Auto-pay is approved. The first payment of ${formatMoney(nextAmountMinor, checkout.currency)} is taken${renewsOn ? ` on ${renewsOn}` : ' within a few days'}; you can use ${planLabel} now.`
+      : `Paid until ${paidThrough}. The next payment of ${formatMoney(nextAmountMinor, checkout.currency)} is taken automatically on ${renewsOn}.`)
+      + (progress ? ` ${progress}, then ${priceLabel(checkout.amountMinor, checkout.interval, checkout.currency)}. We email you before each discounted payment.` : ''),
     current: { ...details, renewsOn },
     endedOn: null,
     actions: {

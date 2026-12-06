@@ -7,6 +7,7 @@ import { canUsePlatformAdminAuthority } from '@/features/admin/mfa-gate'
 import { requireAwsUser } from '@/features/auth/aws-queries'
 import { PHONE_INVALID_MESSAGE, PHONE_REJECTED_MESSAGE } from '@/features/payments/checkout-types'
 import { formatMoney } from '@/features/payments/currency'
+import type { PaymentCurrency } from '@/features/payments/types'
 import { canBuyCreatorPro, canManageOrganizationBilling, organizationIsVerified } from './billing-access'
 import { closedOrganizationMembership } from '@/features/access/policy'
 import { formatBillingDate } from './billing-view'
@@ -101,12 +102,12 @@ function sameSubject(checkout: CheckoutRecord, subject: BillingSubject) {
  * coupons, Part B: a coupon checkout charged by Sea N Shore always starts with the ₹1 authorization, and its first
  * payment is the discounted price.
  */
-function firstChargeOf(checkout: { amountMinor: number; startsAt: string | null; chargeMode?: 'auto' | 'merchant'; couponAmountMinor?: number | null; couponPayments?: number | null }): FirstChargeNotice | null {
+function firstChargeOf(checkout: { amountMinor: number; currency: PaymentCurrency; startsAt: string | null; chargeMode?: 'auto' | 'merchant'; couponAmountMinor?: number | null; couponPayments?: number | null }): FirstChargeNotice | null {
   const on = formatBillingDate(checkout.startsAt)
   if (checkout.chargeMode === 'merchant') {
-    return { amountLabel: formatMoney(chargeAmountForCycle(checkout, 1), 'INR'), on, discounted: hasStoredDiscount(checkout) }
+    return { amountLabel: formatMoney(chargeAmountForCycle(checkout, 1), checkout.currency), on, discounted: hasStoredDiscount(checkout), currency: checkout.currency }
   }
-  return on ? { amountLabel: formatMoney(checkout.amountMinor, 'INR'), on } : null
+  return on ? { amountLabel: formatMoney(checkout.amountMinor, checkout.currency), on, currency: checkout.currency } : null
 }
 
 /**
@@ -214,11 +215,11 @@ export async function previewPlanCouponAction(input: { target: PlanCheckoutTarge
       ok: true,
       code: result.terms.code,
       label: result.terms.label,
-      line: couponPriceLine(result.terms, parsed.data.interval, (iso) => formatBillingDate(iso), { startsOn: discount ? on : null }),
+      line: couponPriceLine(result.terms, parsed.data.interval, (iso) => formatBillingDate(iso), { startsOn: discount ? on : null, currency: result.currency }),
       // Part B: the first payment is the discounted price, after approval or on the day a trial / current plan ends.
       firstCharge: discount
-        ? { amountLabel: formatMoney(discount.amountMinor, 'INR'), on, discounted: true }
-        : on ? { amountLabel: formatMoney(result.terms.amountMinor, 'INR'), on } : null,
+        ? { amountLabel: formatMoney(discount.amountMinor, result.currency), on, discounted: true, currency: result.currency }
+        : on ? { amountLabel: formatMoney(result.terms.amountMinor, result.currency), on, currency: result.currency } : null,
       ...(discount ? { discount: true } : {}),
     }
   } catch (error) {

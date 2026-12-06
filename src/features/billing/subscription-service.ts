@@ -24,6 +24,7 @@ import {
   logBillingEvent,
   createCashfreeSubscriptionsClient,
   isSubscriptionsNotEnabledError,
+  paymentMethodsForCurrency,
   type CashfreeSubscription,
   type CashfreeSubscriptionsClient,
 } from './cashfree-subscriptions'
@@ -42,7 +43,9 @@ import {
 } from './plan-coupons'
 import { siteSettingsRepository } from '@/features/site-settings/repository'
 import { syncPlanContentVisibility } from './plan-visibility'
-import { INTERVAL_LABELS, PLAN_LABELS, planForSubject, type BillingInterval, type BillingSubject, type PaidPlanCode } from './plans'
+import { planCurrencyContext, type PlanCurrencyContext } from './plan-currency-context'
+import type { PlanCurrency } from './plan-currency'
+import { INTERVAL_LABELS, PLAN_LABELS, planForSubject, TEST_BILLING_INTERVAL, type BillingInterval, type BillingSubject, type PaidPlanCode } from './plans'
 import { applyCancellation, applyMandatePayment, applyMandateUpdate, expireAllLapsedAccess } from './subscription-ledger'
 import { subscriptionRepository, type SubscriptionRepository } from './subscription-repository'
 import { createSqlBillingStore } from './subscription-store'
@@ -98,6 +101,8 @@ export type StartedSubscriptionCheckout = {
   subscriptionSessionId: string
   mode: CashfreeConfig['environment']
   amountMinor: number
+  /** Owner (6 Dec): the checkout's currency (fixed for good). */
+  currency: PlanCurrency
   interval: BillingInterval
   /** First charge date when the new plan starts at the end of the current one. */
   startsAt: string | null
@@ -164,6 +169,11 @@ export function createSubscriptionService(deps: {
    * While off, a 1–99% coupon works only on an admin-only test price. A failed read counts as off.
    */
   partialDiscountsForMembers?: () => Promise<boolean>
+  /**
+   * Owner (6 Dec): the currency a subject's new checkout uses (plan-currency-context.ts): its live subscription's
+   * currency, else INR, or USD for a member / organization outside India once both switches are on. Never the browser.
+   */
+  currencyFor?: PlanCurrencyContext['currencyForSubject']
 } = {}) {
   const loadConfig = deps.loadConfig ?? (() => loadCashfreeConfig())
   const createClient = deps.createClient ?? ((config: CashfreeConfig) => createCashfreeSubscriptionsClient(config, cashfreeReportingFetch('pg')))
@@ -184,6 +194,23 @@ export function createSubscriptionService(deps: {
   const chargeNotices = deps.chargeNotices ?? createChargeNoticeMailer()
   const partialDiscountsForMembers = deps.partialDiscountsForMembers
     ?? (async () => (await siteSettingsRepository.get('partial_discount_coupons')).enabledForMembers)
+
+  const currencyFor = deps.currencyFor ?? ((subject: BillingSubject, input: Parameters<PlanCurrencyContext['currencyForSubject']>[1]) => planCurrencyContext.currencyForSubject(subject, input))
+
+  /**
+   * Owner (6 Dec): the currency of a new checkout, decided on the server. The admin-only daily test price is INR only.
+   * Any failure gives INR (fails closed).
+   */
+  async function checkoutCurrency(subject: BillingSubject, interval: BillingInterval, at: Date): Promise<PlanCurrency> {
+    if (interval === TEST_BILLING_INTERVAL) return 'INR'
+    try {
+      const [prices, billing] = await Promise.all([repository.listActivePrices(), repository.getSubjectBilling(subject, at)])
+      return await currencyFor(subject, { prices, billing })
+    } catch (error) {
+      log('billing_checkout_currency_failed', { message: error instanceof Error ? error.message : null })
+      return 'INR'
+    }
+  }
 
   /** Owner (2 Dec): a 1–99% coupon is used on a member price only once the admin switch is on (fails closed). */
   async function partialDiscountAllowed(price: { adminOnly?: boolean }) {
@@ -233,6 +260,7 @@ export function createSubscriptionService(deps: {
       amountMinor: price.amountMinor,
       interval: price.interval,
       note: `Sea N Shore ${PLAN_LABELS[price.planCode]}`,
+      currency: price.currency,
     })
     await repository.markPlanCreated(price.id, planId, config.environment)
     return planId
@@ -252,6 +280,7 @@ export function createSubscriptionService(deps: {
       interval: price.interval,
       note: `Sea N Shore ${PLAN_LABELS[price.planCode]} with a coupon`,
       planType: 'ON_DEMAND',
+      currency: price.currency,
     })
     return planId
   }
@@ -290,7 +319,8 @@ export function createSubscriptionService(deps: {
   }): Promise<StartedSubscriptionCheckout> {
     const { config, client } = await requireClient()
     const plan = planForSubject(input.subject)
-    const price = await adminAwarePrice(plan, input.interval, Boolean(input.allowAdminOnlyPrices))
+    const currency = await checkoutCurrency(input.subject, input.interval, now())
+    const price = await adminAwarePrice(plan, input.interval, Boolean(input.allowAdminOnlyPrices), currency)
 
     const { customer, invalidPhone } = await loadCustomer(input.actor, input.typedPhone)
     const typedEmail = input.typedEmail?.trim() || null
@@ -345,6 +375,7 @@ export function createSubscriptionService(deps: {
       if (sameCoupon && sameStart && sameCharging) {
         return {
           checkoutId: reusable.id, subscriptionSessionId: reusable.sessionId, mode: config.environment, amountMinor: reusable.amountMinor,
+          currency: reusable.currency,
           interval: reusable.interval, startsAt: reusable.startsAt,
           coupon: coupon && reusable.couponFreeUntil
             ? { code: coupon.code, label: terms!.label, freeUntil: reusable.couponFreeUntil }
@@ -397,7 +428,7 @@ export function createSubscriptionService(deps: {
       if (coupon && terms) {
         await coupons.insertRedemption(tx, {
           couponId: coupon.id, checkoutId: row.id, subject: input.subject, code: coupon.code, coupon,
-          baseAmountMinor: price.amountMinor, freeUntil: terms.freeUntil, createdBy: input.actor.id,
+          baseAmountMinor: price.amountMinor, currency: price.currency, freeUntil: terms.freeUntil, createdBy: input.actor.id,
         })
       }
       return row
@@ -418,7 +449,9 @@ export function createSubscriptionService(deps: {
         // it is due (after approval, or at the end of the trial or current plan) and every one after it.
         firstChargeAt: merchant ? null : startsAt,
         ...(merchant ? { authorizationOnly: true } : {}),
-        paymentMethods: paymentMethods(),
+        // Owner (6 Dec): a USD mandate is card only, with a refundable $1 authorisation instead of ₹1.
+        paymentMethods: paymentMethodsForCurrency(paymentMethods(), price.currency),
+        currency: price.currency,
         note: `${PLAN_LABELS[plan]} (${INTERVAL_LABELS[input.interval].adjective.toLowerCase()})${input.label ? ` for ${input.label}` : ''}`,
         tags: { sns_checkout_id: created.id, sns_plan: plan, sns_interval: input.interval },
       })
@@ -430,7 +463,7 @@ export function createSubscriptionService(deps: {
         await store.updateCheckout(created.id, { status: 'failed', failureReason: (providerMessage ?? 'create_failed').slice(0, 500) })
         await store.audit({
           actorType: 'system', subjectType: 'subscription_checkout', subjectId: created.id, action: 'checkout_failed',
-          fromStatus: 'created', toStatus: 'failed', amountMinor: created.amountMinor, currency: 'INR', provider: 'cashfree',
+          fromStatus: 'created', toStatus: 'failed', amountMinor: created.amountMinor, currency: created.currency, provider: 'cashfree',
           providerReference: providerSubscriptionId, details: { reason: providerMessage },
         })
       })
@@ -457,6 +490,7 @@ export function createSubscriptionService(deps: {
       subscriptionSessionId: subscription.sessionId!,
       mode: config.environment,
       amountMinor: created.amountMinor,
+      currency: created.currency,
       interval: created.interval,
       startsAt: created.startsAt,
       coupon: coupon && terms ? { code: coupon.code, label: terms.label, freeUntil: terms.freeUntil.toISOString() } : null,
@@ -468,9 +502,11 @@ export function createSubscriptionService(deps: {
    * The price a checkout uses. Owner (2 Dec): an admin-only test price (and so the daily interval) only for a platform
    * administrator; for anyone else it does not exist (refused here as well as left out by the query).
    */
-  async function adminAwarePrice(plan: PaidPlanCode, interval: BillingInterval, allowAdminOnly: boolean) {
-    const price = await repository.getActivePrice(plan, interval, { includeAdminOnly: allowAdminOnly })
+  async function adminAwarePrice(plan: PaidPlanCode, interval: BillingInterval, allowAdminOnly: boolean, currency: PlanCurrency = 'INR') {
+    const price = await repository.getActivePrice(plan, interval, { includeAdminOnly: allowAdminOnly, currency })
     if (!price || (price.adminOnly && !allowAdminOnly)) throw new PlanPriceUnavailableError()
+    // Owner (6 Dec): the price must be in the currency decided for this subject (the query already asks for it).
+    if (price.currency !== currency) throw new PlanPriceUnavailableError()
     if (price.interval === 'day' && !price.adminOnly) throw new PlanPriceUnavailableError()
     return price
   }
@@ -519,11 +555,11 @@ export function createSubscriptionService(deps: {
    */
   async function previewCoupon(input: { subject: BillingSubject; interval: BillingInterval; code: string; allowAdminOnlyPrices?: boolean }): Promise<
     /** firstChargeAt: the first payment's date; null for a Part B discount charged straight after approval. */
-    { ok: true; terms: CouponTerms; firstChargeAt: string | null } | { ok: false; refusal: CouponRefusal }
+    { ok: true; terms: CouponTerms; firstChargeAt: string | null; currency: PlanCurrency } | { ok: false; refusal: CouponRefusal }
   > {
     const plan = planForSubject(input.subject)
-    const price = await adminAwarePrice(plan, input.interval, Boolean(input.allowAdminOnlyPrices))
     const at = now()
+    const price = await adminAwarePrice(plan, input.interval, Boolean(input.allowAdminOnlyPrices), await checkoutCurrency(input.subject, input.interval, at))
     const code = normalisePlanCouponCode(input.code)
     const coupon = code ? await coupons.findByCode(code) : null
     if (!coupon) return { ok: false, refusal: 'not_found' }
@@ -534,8 +570,8 @@ export function createSubscriptionService(deps: {
     const terms = couponTerms(coupon, { interval: input.interval, base: schedule.startsAt ?? at, amountMinor: price.amountMinor })
     if (couponDiscountIsEmpty(terms)) return { ok: false, refusal: 'not_available_yet' }
     if (terms.discount && !await partialDiscountAllowed(price)) return { ok: false, refusal: 'not_available_yet' }
-    if (terms.discount) return { ok: true, terms, firstChargeAt: schedule.startsAt?.toISOString() ?? null }
-    return { ok: true, terms, firstChargeAt: terms.freeUntil.toISOString() }
+    if (terms.discount) return { ok: true, terms, firstChargeAt: schedule.startsAt?.toISOString() ?? null, currency: price.currency }
+    return { ok: true, terms, firstChargeAt: terms.freeUntil.toISOString(), currency: price.currency }
   }
 
   /**
@@ -954,7 +990,7 @@ export function createSubscriptionService(deps: {
         cfPaymentId: null,
         paymentType: 'CHARGE',
         amountMinor,
-        currency: 'INR',
+        currency: checkout.currency,
         status: 'pending',
         rawStatus: 'RAISING',
         failureReason: null,
@@ -965,7 +1001,7 @@ export function createSubscriptionService(deps: {
       })
       await store.audit({
         actorType: 'system', subjectType: 'subscription_payment', subjectId: payment.id, action: 'charge_requested',
-        toStatus: 'pending', amountMinor: payment.amountMinor, currency: 'INR', provider: 'cashfree', providerReference: paymentId,
+        toStatus: 'pending', amountMinor: payment.amountMinor, currency: payment.currency, provider: 'cashfree', providerReference: paymentId,
         details: { checkoutId: checkout.id, cycle, scheduledFor: payment.scheduledFor },
       })
       return { payment, paymentId, scheduleAt, retry: false }
@@ -1031,7 +1067,7 @@ export function createSubscriptionService(deps: {
       cfPaymentId: null,
       paymentType: 'CHARGE',
       amountMinor,
-      currency: 'INR',
+      currency: checkout.currency,
       status: 'pending',
       rawStatus: 'RAISING',
       failureReason: null,
@@ -1042,7 +1078,7 @@ export function createSubscriptionService(deps: {
     })
     await store.audit({
       actorType: 'system', subjectType: 'subscription_payment', subjectId: payment.id, action: 'charge_retry_requested',
-      toStatus: 'pending', amountMinor: payment.amountMinor, currency: 'INR', provider: 'cashfree', providerReference: paymentId,
+      toStatus: 'pending', amountMinor: payment.amountMinor, currency: payment.currency, provider: 'cashfree', providerReference: paymentId,
       details: { checkoutId: checkout.id, cycle, failedPaymentId: failed.id, scheduledFor: payment.scheduledFor },
     })
     return { payment, paymentId, scheduleAt, retry: true }
