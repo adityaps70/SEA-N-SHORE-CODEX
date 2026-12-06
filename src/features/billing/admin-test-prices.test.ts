@@ -83,7 +83,7 @@ describe('an admin-only test price never reaches members or the public', () => {
     const cached = createCachedActivePrices(((fn: () => unknown) => fn) as never, async () => [...member, test])
     await expect(cached()).resolves.toEqual(member)
     const summary = summarizePlanPrices([...member, { ...test, interval: 'month', amountMinor: 1000 }], 'creator_pro')
-    expect(summary).toEqual({ month: 10000, half_year: null, year: 100000 })
+    expect(summary).toEqual({ month: 10000, half_year: null, year: 100000, currency: 'INR' })
   })
 
   it('is on the billing page only for a platform administrator, clearly labelled', async () => {

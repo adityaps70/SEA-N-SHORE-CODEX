@@ -25,6 +25,9 @@ const monthly = testPrice()
 const yearly = testPrice({ id: '44444444-4444-4444-8444-444444444444', interval: 'year', amountMinor: 100000 })
 // Owner (2 Dec): an admin-only test price, ₹10 charged every day.
 const dailyTest = testPrice({ id: '45454545-4545-4545-8545-454545454545', interval: 'day', amountMinor: 1000, adminOnly: true })
+// Owner (6 Dec): USD prices for members outside India ($15 a month, $150 a year).
+const monthlyUsd = testPrice({ id: '46464646-4646-4646-8646-464646464646', amountMinor: 1500, currency: 'USD' })
+const yearlyUsd = testPrice({ id: '47474747-4747-4747-8747-474747474747', interval: 'year', amountMinor: 15000, currency: 'USD' })
 const NOW = new Date('2026-10-01T06:00:00.000Z')
 
 function fakeClient(overrides: Partial<CashfreeSubscriptionsClient> = {}) {
@@ -46,11 +49,11 @@ function fakeClient(overrides: Partial<CashfreeSubscriptionsClient> = {}) {
   } as unknown as CashfreeSubscriptionsClient & Record<string, ReturnType<typeof vi.fn>>
 }
 
-function setup(options: { configured?: boolean; phone?: string | null; email?: string | null; client?: ReturnType<typeof fakeClient>; chargeMode?: 'auto' | 'merchant'; mailer?: null; clock?: () => Date; partialDiscountsForMembers?: boolean } = {}) {
+function setup(options: { configured?: boolean; phone?: string | null; email?: string | null; client?: ReturnType<typeof fakeClient>; chargeMode?: 'auto' | 'merchant'; mailer?: null; clock?: () => Date; partialDiscountsForMembers?: boolean; currency?: 'INR' | 'USD'; currencyFails?: boolean } = {}) {
   const memory = createMemoryBillingStore(() => NOW)
   const couponGate = createMemoryCouponGate(memory.checkouts, () => NOW)
   const deliveries = new Set<string>()
-  const prices = [monthly, yearly, dailyTest].map((price) => ({ ...price }))
+  const prices = [monthly, yearly, dailyTest, monthlyUsd, yearlyUsd].map((price) => ({ ...price }))
   const client = options.client ?? fakeClient()
   const tx = {
     async query(text: string, values?: readonly unknown[]) {
@@ -68,8 +71,9 @@ function setup(options: { configured?: boolean; phone?: string | null; email?: s
   const mailer = vi.fn(async (input: { to: string; subject: string; text: string; html: string; idempotencyKey: string }) => Boolean(input.to))
   const repository = {
     // The real query's rule: an admin-only test price only with includeAdminOnly.
-    getActivePrice: vi.fn(async (plan: string, interval: string, options: { includeAdminOnly?: boolean } = {}) =>
-      prices.find((price) => price.planCode === plan && price.interval === interval && price.active && (!price.adminOnly || options.includeAdminOnly)) ?? null),
+    getActivePrice: vi.fn(async (plan: string, interval: string, options: { includeAdminOnly?: boolean; currency?: string } = {}) =>
+      prices.find((price) => price.planCode === plan && price.interval === interval && price.active && price.currency === (options.currency ?? 'INR') && (!price.adminOnly || options.includeAdminOnly)) ?? null),
+    listActivePrices: vi.fn(async () => prices.filter((price) => price.active)),
     markPlanCreated: vi.fn(async (priceId: string, planId: string, environment: 'sandbox' | 'production') => {
       const price = prices.find((entry) => entry.id === priceId)!
       price.providerPlanId = planId
@@ -112,6 +116,11 @@ function setup(options: { configured?: boolean; phone?: string | null; email?: s
     syncVisibility,
     trialSweep,
     coupons: couponGate.gate,
+    // Owner (6 Dec): the plan currency is decided by plan-currency-context (its own tests); INR unless a test asks.
+    currencyFor: async () => {
+      if (options.currencyFails) throw new Error('settings unreadable')
+      return options.currency ?? 'INR'
+    },
     chargeNotices: async () => (options.mailer === null ? null : mailer),
     // Owner (2 Dec): the admin switch; the Part B member tests below run with it on, and its own tests set it.
     partialDiscountsForMembers: async () => options.partialDiscountsForMembers ?? true,
@@ -700,12 +709,12 @@ describe('plan coupons, Part B: a percentage off the first payments, charged by 
     couponGate.add(twenty)
     const preview = await service.previewCoupon({ subject, interval: 'year', code: 'twenty' })
     // 20% off ₹1,000 a year: ₹800 for each of the first 3 yearly payments; charged after approval (no date yet).
-    expect(preview).toEqual({ ok: true, firstChargeAt: null, terms: expect.objectContaining({ amountMinor: 100000, discount: { percentOff: 20, amountMinor: 80000, payments: 3 } }) })
+    expect(preview).toEqual({ ok: true, currency: 'INR', firstChargeAt: null, terms: expect.objectContaining({ amountMinor: 100000, discount: { percentOff: 20, amountMinor: 80000, payments: 3 } }) })
 
     const started = await service.startCheckout({ subject, actor, interval: 'year', couponCode: 'TWENTY' })
     expect(started).toMatchObject({ chargeMode: 'merchant', couponAmountMinor: 80000, couponPayments: 3, amountMinor: 100000, startsAt: null })
     expect(call(client.createPlan)).toEqual({
-      planId: `snsd_${hex(yearly.id)}`, name: 'Creator Pro yearly offer', amountMinor: 100000, interval: 'year', note: 'Sea N Shore Creator Pro with a coupon', planType: 'ON_DEMAND',
+      planId: `snsd_${hex(yearly.id)}`, name: 'Creator Pro yearly offer', amountMinor: 100000, interval: 'year', note: 'Sea N Shore Creator Pro with a coupon', planType: 'ON_DEMAND', currency: 'INR',
     })
     // The PERIODIC plan id on plan_prices is left alone.
     expect(repository.markPlanCreated).not.toHaveBeenCalled()
@@ -727,7 +736,7 @@ describe('plan coupons, Part B: a percentage off the first payments, charged by 
   it('keeps every other checkout on PERIODIC plans and Cashfree’s own charging, exactly as before', async () => {
     const { service, client, couponGate, memory } = setup()
     const plain = await startMonthly(service)
-    expect(call(client.createPlan)).toEqual({ planId: `snsp_${hex(monthly.id)}`, name: 'Creator Pro monthly', amountMinor: 10000, interval: 'month', note: 'Sea N Shore Creator Pro' })
+    expect(call(client.createPlan)).toEqual({ planId: `snsp_${hex(monthly.id)}`, name: 'Creator Pro monthly', amountMinor: 10000, interval: 'month', note: 'Sea N Shore Creator Pro', currency: 'INR' })
     expect(call(client.createSubscription)).not.toHaveProperty('authorizationOnly')
     expect(memory.checkouts.get(plain.checkoutId)).toMatchObject({ chargeMode: 'auto', couponAmountMinor: null, couponPayments: null })
     expect(plain).not.toHaveProperty('chargeMode')
@@ -1160,5 +1169,43 @@ describe('plan coupons, Part B: a percentage off the first payments, charged by 
       await context.service.runSweep()
       expect(call(context.client.raiseCharge)).toMatchObject({ paymentId: `sc${hex(checkout.id)}3`, amountMinor: 8000 })
     })
+  })
+})
+
+describe('USD plans for members outside India (owner, 6 Dec)', () => {
+  const actor = { id: profileId, email: 'meera@example.com' }
+  const call = (fn: unknown, index = 0) => (fn as ReturnType<typeof vi.fn>).mock.calls[index]![0]
+
+  it('a member outside India checks out in USD: a USD plan, card only, the $1 check, the checkout stored in USD', async () => {
+    const { service, client, memory } = setup({ currency: 'USD' })
+    const started = await service.startCheckout({ subject, actor, interval: 'month' })
+    expect(started.currency).toBe('USD')
+    expect(call(client.createPlan)).toMatchObject({ amountMinor: 1500, currency: 'USD' })
+    expect(call(client.createSubscription)).toMatchObject({ paymentMethods: ['card'], currency: 'USD' })
+    expect(memory.checkouts.get(started.checkoutId)).toMatchObject({ currency: 'USD', amountMinor: 1500, planPriceId: monthlyUsd.id })
+  })
+
+  it('a member in India (or with USD off) checks out in INR exactly as before', async () => {
+    const { service, client, memory } = setup()
+    const started = await service.startCheckout({ subject, actor, interval: 'month' })
+    expect(started.currency).toBe('INR')
+    expect(call(client.createPlan)).toMatchObject({ amountMinor: 10000, currency: 'INR' })
+    expect(call(client.createSubscription)).toMatchObject({ paymentMethods: ['upi', 'card', 'enach'], currency: 'INR' })
+    expect(memory.checkouts.get(started.checkoutId)).toMatchObject({ currency: 'INR', planPriceId: monthly.id })
+  })
+
+  it('a coupon preview on a USD price is in USD, rounded down to whole dollars', async () => {
+    const { service, couponGate } = setup({ currency: 'USD' })
+    couponGate.add({ code: 'TWENTY', discountKind: 'percent', percentOff: 20, freeMonths: null, periods: 3 })
+    const preview = await service.previewCoupon({ subject, interval: 'year', code: 'TWENTY' })
+    expect(preview).toMatchObject({ ok: true, currency: 'USD', terms: expect.objectContaining({ amountMinor: 15000, discount: expect.objectContaining({ amountMinor: 12000 }) }) })
+  })
+
+  it('a failure deciding the currency gives INR (fails closed)', async () => {
+    const { service, client, log } = setup({ currencyFails: true })
+    const started = await service.startCheckout({ subject, actor, interval: 'month' })
+    expect(started.currency).toBe('INR')
+    expect(call(client.createPlan)).toMatchObject({ currency: 'INR' })
+    expect(log).toHaveBeenCalledWith('billing_checkout_currency_failed', expect.anything())
   })
 })

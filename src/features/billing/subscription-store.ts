@@ -1,6 +1,7 @@
 import type { QueryResultRow } from 'pg'
 import type { DatabaseQueryClient } from '@/lib/db/client'
 import { recordPaymentAudit } from '@/features/payments/audit'
+import type { PaymentCurrency } from '@/features/payments/types'
 import { isBillingInterval, isPaidPlanCode, subjectKey, type BillingSubject } from './plans'
 import {
   CHECKOUT_STATUSES,
@@ -52,6 +53,11 @@ function subjectColumns(subject: BillingSubject) {
     : { column: 'company_id' as const, id: subject.companyId }
 }
 
+/** Owner (6 Dec): a stored amount's currency (migration 0117 allows INR and USD only); anything else reads as INR. */
+export function rowCurrency(value: unknown): PaymentCurrency {
+  return value === 'USD' ? 'USD' : 'INR'
+}
+
 export function mapPlanPrice(row: Row): PlanPrice {
   const plan = row.plan_code
   const interval = row.billing_interval
@@ -62,7 +68,7 @@ export function mapPlanPrice(row: Row): PlanPrice {
     planCode: plan,
     interval,
     amountMinor: num(row.amount_minor),
-    currency: 'INR',
+    currency: rowCurrency(row.currency),
     active: Boolean(row.active),
     providerPlanId: str(row.provider_plan_id),
     providerEnvironment: environment === 'sandbox' || environment === 'production' ? environment : null,
@@ -87,7 +93,7 @@ export function mapCheckout(row: Row): CheckoutRecord {
     planPriceId: String(row.plan_price_id),
     interval,
     amountMinor: num(row.amount_minor),
-    currency: 'INR',
+    currency: rowCurrency(row.currency),
     environment: row.provider_environment === 'production' ? 'production' : 'sandbox',
     providerSubscriptionId: String(row.provider_subscription_id),
     cfSubscriptionId: str(row.cf_subscription_id),
@@ -163,7 +169,7 @@ export function mapPayment(row: Row): PaymentRecord {
     cfPaymentId: str(row.cf_payment_id),
     paymentType: row.payment_type === 'AUTH' ? 'AUTH' : 'CHARGE',
     amountMinor: num(row.amount_minor),
-    currency: 'INR',
+    currency: rowCurrency(row.currency),
     status: String(row.status) as SubscriptionPaymentStatus,
     rawStatus: str(row.raw_status),
     failureReason: str(row.failure_reason),
@@ -245,7 +251,7 @@ export async function insertCheckout(tx: DatabaseQueryClient, input: CheckoutIns
        provider, provider_environment, provider_subscription_id, status, starts_at, replaces_checkout_id, coupon_free_until,
        charge_mode, coupon_amount_minor, coupon_payments, admin_test
      )
-     values ($1::uuid, $2::uuid, $3::uuid, $4::text, $5::uuid, $6::text, $7::bigint, 'INR',
+     values ($1::uuid, $2::uuid, $3::uuid, $4::text, $5::uuid, $6::text, $7::bigint, $17::text,
        'cashfree', $8::text, $9::text, 'created', $10::timestamptz, $11::uuid, $12::timestamptz,
        $13::text, $14::bigint, $15::int, $16::boolean)
      returning *`,
@@ -259,6 +265,8 @@ export async function insertCheckout(tx: DatabaseQueryClient, input: CheckoutIns
       input.chargeMode === 'merchant' ? input.couponPayments ?? null : null,
       // Owner (2 Dec): a checkout with an admin-only test price is marked (only it may be charged every day).
       input.price.adminOnly === true,
+      // Owner (6 Dec): the price's currency, fixed on the checkout for good.
+      input.price.currency === 'USD' ? 'USD' : 'INR',
     ],
   )
   const checkout = mapCheckout(result.rows[0]!)
@@ -270,7 +278,7 @@ export async function insertCheckout(tx: DatabaseQueryClient, input: CheckoutIns
     action: 'checkout_created',
     toStatus: 'created',
     amountMinor: checkout.amountMinor,
-    currency: 'INR',
+    currency: checkout.currency,
     provider: 'cashfree',
     providerReference: checkout.providerSubscriptionId,
     details: {
@@ -423,12 +431,13 @@ export function createSqlBillingStore(tx: DatabaseQueryClient): BillingStore {
            checkout_id, ${column}, provider, provider_payment_id, cf_payment_id, payment_type, amount_minor, currency,
            status, raw_status, failure_reason, period_start, period_end, scheduled_for, paid_at
          )
-         values ($1::uuid, $2::uuid, 'cashfree', $3::text, $4::text, $5::text, $6::bigint, 'INR',
+         values ($1::uuid, $2::uuid, 'cashfree', $3::text, $4::text, $5::text, $6::bigint, $14::text,
            $7::text, $8::text, $9::text, $10::timestamptz, $11::timestamptz, $12::timestamptz, $13::timestamptz)
          returning *`,
         [
           input.checkoutId, id, input.providerPaymentId, input.cfPaymentId, input.paymentType, input.amountMinor,
           input.status, input.rawStatus, input.failureReason, input.periodStart, input.periodEnd, input.scheduledFor, input.paidAt,
+          input.currency === 'USD' ? 'USD' : 'INR',
         ],
       )
       return mapPayment(row!)

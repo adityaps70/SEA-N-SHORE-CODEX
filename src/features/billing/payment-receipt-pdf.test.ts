@@ -41,3 +41,21 @@ describe('payment receipt PDF (Round H, H7)', () => {
     expect(pdf.getTitle()).toBe('Payment receipt SNS-R-22222222')
   })
 })
+
+describe('a USD plan receipt (owner, 6 Dec)', () => {
+  const usd = { ...receipt, amountMinor: 1500, currency: 'USD', item: 'Creator Pro · monthly', organizationName: null }
+
+  it('says it was charged in US dollars, and is an export under the LUT', () => {
+    const content = paymentReceiptContent(usd, { exportOfServices: true, lutArn: 'AD-TEST-LUT' })
+    expect(content.amount).toBe('USD 15.00')
+    expect(content.details).toContainEqual({ label: 'Currency', value: 'Charged in US dollars (USD)' })
+    expect(content.notes.join(' ')).toContain('AD-TEST-LUT')
+    expect(content.notes.join(' ')).toMatch(/no GST charged/)
+  })
+
+  it('an INR receipt says rupees and has no export note', () => {
+    const content = paymentReceiptContent(receipt, { exportOfServices: true, lutArn: 'AD-TEST-LUT' })
+    expect(content.details).toContainEqual({ label: 'Currency', value: 'Charged in Indian rupees (INR)' })
+    expect(content.notes.join(' ')).not.toContain('AD-TEST-LUT')
+  })
+})

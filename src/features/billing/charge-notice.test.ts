@@ -71,3 +71,14 @@ describe('the notice mailer', () => {
     expect(loadApiKey).toHaveBeenCalledTimes(2)
   })
 })
+
+describe('the advance notice for a USD subscription (owner, 6 Dec)', () => {
+  it('shows dollars, never rupees', () => {
+    const usd = { ...yearly, amountMinor: 15000, couponAmountMinor: 12000, currency: 'USD' as const }
+    const email = chargeNoticeEmail({ checkout: usd, cycle: 1, scheduledFor: on })
+    expect(email.subject).toBe('Creator Pro: $120 will be charged on 5 Jan 2027')
+    expect(email.text).toContain('We’ll take $120 for Creator Pro (yearly)')
+    expect(email.text).not.toContain('₹')
+    expect(email.html).not.toContain('₹')
+  })
+})

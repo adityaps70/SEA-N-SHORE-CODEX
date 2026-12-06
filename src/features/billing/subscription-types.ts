@@ -1,5 +1,5 @@
 import type { PaymentAuditEntry } from '@/features/payments/audit'
-import type { CashfreeMode } from '@/features/payments/types'
+import type { CashfreeMode, PaymentCurrency } from '@/features/payments/types'
 import type { BillingInterval, BillingSubject, PaidPlanCode } from './plans'
 
 export const CHECKOUT_STATUSES = ['created', 'pending_approval', 'active', 'on_hold', 'paused', 'failed', 'cancelled', 'ended', 'replaced'] as const
@@ -19,7 +19,8 @@ export type PlanPrice = {
   planCode: PaidPlanCode
   interval: BillingInterval
   amountMinor: number
-  currency: 'INR'
+  /** Owner (6 Dec): INR, or USD for members outside India (migration 0117). A price never changes currency. */
+  currency: PaymentCurrency
   active: boolean
   providerPlanId: string | null
   providerEnvironment: CashfreeMode | null
@@ -40,7 +41,8 @@ export type CheckoutRecord = {
   planPriceId: string
   interval: BillingInterval
   amountMinor: number
-  currency: 'INR'
+  /** Copied from the price when the subscription is created; fixed for good (VPN or travel never changes it). */
+  currency: PaymentCurrency
   environment: CashfreeMode
   providerSubscriptionId: string
   cfSubscriptionId: string | null
@@ -121,7 +123,7 @@ export type PaymentRecord = {
   cfPaymentId: string | null
   paymentType: 'AUTH' | 'CHARGE'
   amountMinor: number
-  currency: 'INR'
+  currency: PaymentCurrency
   status: SubscriptionPaymentStatus
   rawStatus: string | null
   failureReason: string | null

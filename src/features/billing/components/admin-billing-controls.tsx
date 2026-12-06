@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useId, useRef, useState } from 'react'
-import { adminCancelSubscriptionAction, adminEndTrialAction, adminExtendTrialAction, updatePlanPriceAction } from '../admin-actions'
+import { adminCancelSubscriptionAction, adminEndTrialAction, adminExtendTrialAction, setUsdPlanPricesAction, updatePlanPriceAction } from '../admin-actions'
 
 const secondaryButton = 'inline-flex min-h-10 cursor-pointer items-center justify-center rounded-lg border border-mist-200 bg-white px-3 text-sm font-semibold text-navy-900 transition hover:border-ocean-300 hover:bg-ocean-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ocean-700 disabled:cursor-not-allowed disabled:opacity-60'
 const primaryButton = 'inline-flex min-h-10 cursor-pointer items-center justify-center rounded-lg bg-navy-950 px-3 text-sm font-semibold text-white transition hover:bg-navy-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy-950 disabled:cursor-not-allowed disabled:opacity-60'
@@ -22,7 +22,7 @@ function useFocusReturn(open: boolean) {
 }
 
 /** Change the price new subscribers pay. Saves a new price row; existing subscribers keep theirs. */
-export function PlanPriceEditor({ plan, interval, label, currentRupees }: { plan: string; interval: string; label: string; currentRupees: string }) {
+export function PlanPriceEditor({ plan, interval, label, currentRupees, currency = 'INR' }: { plan: string; interval: string; label: string; currentRupees: string; /** Owner (6 Dec): which price this edits. */ currency?: 'INR' | 'USD' }) {
   const [open, setOpen] = useState(false)
   const [amount, setAmount] = useState(currentRupees)
   const [pending, setPending] = useState(false)
@@ -40,7 +40,7 @@ export function PlanPriceEditor({ plan, interval, label, currentRupees }: { plan
     setPending(true)
     setMessage(null)
     try {
-      const result = await updatePlanPriceAction({ plan, interval, amount })
+      const result = await updatePlanPriceAction({ plan, interval, amount, currency })
       if (result.ok) {
         setMessage({ tone: 'ok', text: result.message })
         close()
@@ -59,7 +59,7 @@ export function PlanPriceEditor({ plan, interval, label, currentRupees }: { plan
       {open ? (
         <form onSubmit={save} onKeyDown={(event) => { if (event.key === 'Escape' && !pending) close() }} className="flex flex-col gap-2 sm:flex-row sm:items-end" noValidate>
           <div className="space-y-1">
-            <label htmlFor={inputId} className="text-xs font-semibold text-navy-900">New {label} price (₹)</label>
+            <label htmlFor={inputId} className="text-xs font-semibold text-navy-900">New {label} price ({currency === 'USD' ? 'US$' : '₹'})</label>
             <input
               ref={(node) => { firstRef.current = node }}
               id={inputId}
@@ -76,7 +76,7 @@ export function PlanPriceEditor({ plan, interval, label, currentRupees }: { plan
         </form>
       ) : (
         <button ref={triggerRef} type="button" onClick={() => { setAmount(currentRupees); setOpen(true); setMessage(null) }} className={secondaryButton}>
-          Change price
+          {currency === 'USD' ? (currentRupees ? 'Change USD price' : 'Set USD price') : 'Change price'}
         </button>
       )}
       <div aria-live="polite">
@@ -226,6 +226,40 @@ export function AdminTrialControls({ trialId, subjectName, planLabel, endsOn }: 
         </div>
       )}
       <div aria-live="polite">{message?.tone === 'error' ? <p className="text-sm font-medium text-red-700">{message.text}</p> : null}</div>
+    </div>
+  )
+}
+
+/**
+ * Owner (6 Dec): Admin › Billing › "USD prices for members outside India" (off by default; every change is in the
+ * audit log). The status lines beside it say what else USD needs before members see it.
+ */
+export function UsdPlanPricesSwitch({ enabled }: { enabled: boolean }) {
+  const [pending, setPending] = useState(false)
+  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null)
+  async function toggle() {
+    setPending(true)
+    setMessage(null)
+    try {
+      const result = await setUsdPlanPricesAction({ enabled: !enabled })
+      setMessage(result.ok ? { ok: true, text: result.message } : { ok: false, text: result.error })
+    } catch {
+      setMessage({ ok: false, text: 'We couldn’t reach Sea N Shore. Try again.' })
+    } finally {
+      setPending(false)
+    }
+  }
+  return (
+    <div className="space-y-2" data-testid="usd-plan-prices-switch">
+      <p className="text-sm text-navy-900">
+        USD prices for members outside India: <span className="font-semibold">{enabled ? 'On' : 'Off'}</span>
+      </p>
+      <button type="button" onClick={() => { void toggle() }} disabled={pending} aria-busy={pending || undefined} className={enabled ? secondaryButton : primaryButton}>
+        {pending ? 'Saving…' : enabled ? 'Turn off USD prices' : 'Turn on USD prices'}
+      </button>
+      <div aria-live="polite">
+        {message ? <p className={`text-sm font-medium ${message.ok ? 'text-emerald-800' : 'text-red-700'}`}>{message.text}</p> : null}
+      </div>
     </div>
   )
 }
