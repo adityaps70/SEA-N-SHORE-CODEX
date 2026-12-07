@@ -363,3 +363,26 @@ test('plan skip: every gated workflow\'s step runs under bash and decides from t
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// Owner (7 Dec): the exact-head AWS Infrastructure CI wait allows 25 minutes (150 × 10 s), not 15: on the #690 merge
+// Infrastructure CI took 16m38s and two plan runs timed out a minute short. Each job holding the wait keeps room for it.
+test('the exact-head Infrastructure CI wait allows 25 minutes and its job has room for it', () => {
+  let waits = 0
+  const template = readFileSync(new URL('../aws/templates/guarded-migration/workflow.yml.tmpl', import.meta.url), 'utf8')
+  const sources = [...workflows, { name: 'guarded-migration template', text: template }]
+  for (const { name, text } of sources) {
+    const jobs = text.slice(text.indexOf('\njobs:\n')).split(/^(?=  (?:[A-Za-z0-9_-]+|@@NAME@@):\n)/m).slice(1)
+    for (const job of jobs) {
+      const at = job.indexOf('      - name: Wait for exact-head AWS Infrastructure CI\n')
+      if (at < 0) continue
+      waits += 1
+      const next = job.indexOf('\n      - name: ', at + 1)
+      const step = job.slice(at, next < 0 ? job.length : next)
+      assert.match(step, /for attempt in \$\(seq 1 150\); do/, `${name}: 150 attempts`)
+      assert.match(step, /sleep 10\n/, `${name}: 10 s apart`)
+      const minutes = Number(/^    timeout-minutes: (\d+)$/m.exec(job)?.[1])
+      assert.ok(minutes >= 30, `${name}: ${job.split('\n')[0].trim()} timeout-minutes ${minutes} leaves room for the 25-minute wait`)
+    }
+  }
+  assert.ok(waits >= 113, `expected the exact-head waits, found ${waits}`)
+})

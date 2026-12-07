@@ -140,7 +140,7 @@ jobs:
       SES_CONFIGURATION_SET: sea-n-shore-staging-transactional
       COGNITO_USER_POOL_NAME: sea-n-shore-staging-users
 
-    timeout-minutes: 60
+    timeout-minutes: 70
     steps:
       - name: Checkout exact branch head
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -166,7 +166,7 @@ jobs:
         run: |
           set -euo pipefail
           API="https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=${GITHUB_SHA}&per_page=100"
-          for attempt in $(seq 1 90); do
+          for attempt in $(seq 1 150); do
             JSON="$(curl -fsSL \
               -H "Authorization: Bearer ${GH_TOKEN}" \
               -H "Accept: application/vnd.github+json" \

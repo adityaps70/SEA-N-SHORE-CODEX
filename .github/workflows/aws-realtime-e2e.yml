@@ -135,7 +135,7 @@ jobs:
     if: needs.guard.outputs.run_e2e == 'true'
     runs-on: ubuntu-latest
     environment: staging
-    timeout-minutes: 45
+    timeout-minutes: 55
     env:
       AWS_REGION: ap-south-1
       COGNITO_POOL_NAME: sea-n-shore-staging-users
@@ -166,7 +166,7 @@ jobs:
         run: |
           set -euo pipefail
           API="https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=${GITHUB_SHA}&per_page=100"
-          for attempt in $(seq 1 90); do
+          for attempt in $(seq 1 150); do
             JSON=$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' "$API")
             STATUS=$(jq -r '[.workflow_runs[] | select(.name == "AWS Infrastructure CI")][0].status // "missing"' <<<"$JSON")
             CONCLUSION=$(jq -r '[.workflow_runs[] | select(.name == "AWS Infrastructure CI")][0].conclusion // ""' <<<"$JSON")
@@ -296,7 +296,7 @@ jobs:
     if: needs.guard.outputs.run_probe == 'true'
     runs-on: ubuntu-latest
     environment: staging
-    timeout-minutes: 30
+    timeout-minutes: 40
     env:
       AWS_REGION: ap-south-1
       COGNITO_POOL_NAME: sea-n-shore-staging-users
@@ -320,7 +320,7 @@ jobs:
         run: |
           set -euo pipefail
           API="https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=${GITHUB_SHA}&per_page=100"
-          for attempt in $(seq 1 90); do
+          for attempt in $(seq 1 150); do
             JSON=$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' "$API")
             STATUS=$(jq -r '[.workflow_runs[] | select(.name == "AWS Infrastructure CI")][0].status // "missing"' <<<"$JSON")
             CONCLUSION=$(jq -r '[.workflow_runs[] | select(.name == "AWS Infrastructure CI")][0].conclusion // ""' <<<"$JSON")
@@ -419,7 +419,7 @@ jobs:
     if: needs.guard.outputs.run_cleanup == 'true'
     runs-on: ubuntu-latest
     environment: staging
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       AWS_REGION: ap-south-1
       COGNITO_POOL_NAME: sea-n-shore-staging-users
@@ -444,7 +444,7 @@ jobs:
         run: |
           set -euo pipefail
           API="https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=${GITHUB_SHA}&per_page=100"
-          for attempt in $(seq 1 90); do
+          for attempt in $(seq 1 150); do
             JSON=$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' "$API")
             STATUS=$(jq -r '[.workflow_runs[] | select(.name == "AWS Infrastructure CI")][0].status // "missing"' <<<"$JSON")
             CONCLUSION=$(jq -r '[.workflow_runs[] | select(.name == "AWS Infrastructure CI")][0].conclusion // ""' <<<"$JSON")
@@ -506,7 +506,7 @@ jobs:
     if: needs.guard.outputs.run_diagnostic == 'true'
     runs-on: ubuntu-latest
     environment: staging
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       AWS_REGION: ap-south-1
       SOURCE_RUN_ID: ${{ needs.guard.outputs.diagnostic_source_run_id }}
@@ -530,7 +530,7 @@ jobs:
         run: |
           set -euo pipefail
           API="https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=${GITHUB_SHA}&per_page=100"
-          for attempt in $(seq 1 90); do
+          for attempt in $(seq 1 150); do
             JSON=$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' "$API")
             STATUS=$(jq -r '[.workflow_runs[] | select(.name == "AWS Infrastructure CI")][0].status // "missing"' <<<"$JSON")
             CONCLUSION=$(jq -r '[.workflow_runs[] | select(.name == "AWS Infrastructure CI")][0].conclusion // ""' <<<"$JSON")
