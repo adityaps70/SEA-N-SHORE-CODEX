@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { AUTHORIZATION_LINE, autoPaySetupLines, setupFor } from './checkout-messages'
+
+const BANK_WITH_CHECK = 'Paying from a bank account? There’s no ₹1 check. Your bank takes a few working days to approve the auto-pay. We’ll email you once it’s approved, and your first payment is taken after that.'
+const BANK = 'Paying from a bank account? Your bank takes a few working days to approve the auto-pay. We’ll email you once it’s approved, and your first payment is taken after that.'
 import { formatMoney } from '@/features/payments/currency'
 import { INTERVAL_LABELS, type BillingInterval } from './plans'
 
@@ -15,15 +18,17 @@ describe('what the member sees when setting up auto-pay (owner 7 Dec)', () => {
       'Cashfree takes ₹1 now to check your auto-pay. It’s refunded in 3–5 working days.',
       'Your UPI app will show an auto-pay limit of up to ₹999 per year. That’s the most that can ever be taken, not a charge.',
       'Your first real payment of ₹999 is taken on 8 Jan 2027.',
+      BANK_WITH_CHECK,
     ])
   })
 
-  it('no trial: no ₹1 check is asked for, so the first payment is taken when the member approves', () => {
+  it('no trial: no ₹1 check is asked for, and the first payment is taken within 4 days of approving (owner 7 Dec)', () => {
     const setup = setupFor({ amount: 9900, interval: 'month', startsOn: null })
     expect(setup?.authorization).toBe(false)
     expect(autoPaySetupLines(setup!.notice, setup!.authorization)).toEqual([
       'Your UPI app will show an auto-pay limit of up to ₹99 per month. That’s the most that can ever be taken, not a charge.',
-      'Your first payment of ₹99 is taken when you approve auto-pay.',
+      'Your first payment of ₹99 is taken within 4 days of approving auto-pay.',
+      BANK,
     ])
   })
 
@@ -35,6 +40,7 @@ describe('what the member sees when setting up auto-pay (owner 7 Dec)', () => {
       AUTHORIZATION_LINE,
       'Your UPI app will show an auto-pay limit of up to ₹99 per month. That’s the most that can ever be taken, not a charge.',
       'Your first real payment of ₹99 is taken on 7 Feb 2027.',
+      BANK_WITH_CHECK,
     ])
   })
 
@@ -45,12 +51,32 @@ describe('what the member sees when setting up auto-pay (owner 7 Dec)', () => {
       AUTHORIZATION_LINE,
       'Your UPI app will show up to ₹10 per day (the full price). We only take ₹5 for the first 2 payments and email you before each one.',
       'Your first real payment of ₹5 is taken on 8 Dec 2026.',
+      BANK_WITH_CHECK,
     ])
     // One discounted payment, taken straight after approval (no date yet).
     expect(autoPaySetupLines({ ...couponFirstCharge, discountPayments: 1, on: null })).toEqual([
       AUTHORIZATION_LINE,
       'Your UPI app will show up to ₹10 per day (the full price). We only take ₹5 for the first payment and email you before each one.',
       'Your first real payment of ₹5 is taken about a day after you approve auto-pay.',
+      BANK_WITH_CHECK,
+    ])
+  })
+
+  it('a bank account (eNACH) once approved: no ₹1 line, the bank shows the limit, and no promised date without one', () => {
+    const notice = { amountLabel: '₹99', on: null, limitLabel: '₹99', per: 'per month' }
+    expect(autoPaySetupLines(notice, false, { method: 'enach', after: true })).toEqual([
+      'Your bank shows an auto-pay limit of up to ₹99 per month. That’s the most that can ever be taken, not a charge.',
+      'Your first payment of ₹99 is taken in the next few working days.',
+    ])
+    // A trial or a free-time coupon asks for the check, but a bank mandate's check is ₹0: still no ₹1 line.
+    expect(autoPaySetupLines({ ...notice, on: '7 Feb 2027' }, true, { method: 'pnach', after: true })).toEqual([
+      'Your bank shows an auto-pay limit of up to ₹99 per month. That’s the most that can ever be taken, not a charge.',
+      'Your first payment of ₹99 is taken on 7 Feb 2027.',
+    ])
+    // UPI once approved: the no-trial line stays "within 4 days", and the bank line is not repeated.
+    expect(autoPaySetupLines(notice, false, { method: 'upi', after: true })).toEqual([
+      'Your UPI app shows an auto-pay limit of up to ₹99 per month. That’s the most that can ever be taken, not a charge.',
+      'Your first payment of ₹99 is taken within 4 days of approving auto-pay.',
     ])
   })
 

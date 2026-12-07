@@ -261,6 +261,7 @@ describe('billing page view, Plan coupons Part B (owner 1 Dec)', () => {
       'Cashfree takes ₹1 now to check your auto-pay. It’s refunded in 3–5 working days.',
       'Your UPI app will show up to ₹100 per month (the full price). We only take ₹80 for the first 3 payments and email you before each one.',
       'Your first real payment of ₹80 is taken about a day after you approve auto-pay.',
+      'Paying from a bank account? There’s no ₹1 check. Your bank takes a few working days to approve the auto-pay. We’ll email you once it’s approved, and your first payment is taken after that.',
     ])
   })
 })

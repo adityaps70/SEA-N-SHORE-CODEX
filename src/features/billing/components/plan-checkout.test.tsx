@@ -353,8 +353,9 @@ describe('What you’ll see when you set up auto-pay (owner 7 Dec)', () => {
     const box = screen.getByTestId('auto-pay-setup')
     expect(screen.getByText('What you’ll see when you set up auto-pay')).toBeInTheDocument()
     expect(box).toHaveTextContent('Your UPI app will show an auto-pay limit of up to ₹999 per year.')
-    expect(box).toHaveTextContent('Your first payment of ₹999 is taken when you approve auto-pay.')
-    expect(box).not.toHaveTextContent('₹1 now')
+    expect(box).toHaveTextContent('Your first payment of ₹999 is taken within 4 days of approving auto-pay.')
+    expect(box).toHaveTextContent('Paying from a bank account? Your bank takes a few working days to approve the auto-pay.')
+    expect(box).not.toHaveTextContent('₹1')
     // The box comes before the button in the page.
     const button = screen.getByRole('button', { name: /Set up auto-pay/ })
     expect(box.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
@@ -369,6 +370,7 @@ describe('What you’ll see when you set up auto-pay (owner 7 Dec)', () => {
       'Cashfree takes ₹1 now to check your auto-pay. It’s refunded in 3–5 working days.',
       'Your UPI app will show an auto-pay limit of up to ₹99 per month. That’s the most that can ever be taken, not a charge.',
       'Your first real payment of ₹99 is taken on 8 Jan 2027.',
+      'Paying from a bank account? There’s no ₹1 check. Your bank takes a few working days to approve the auto-pay. We’ll email you once it’s approved, and your first payment is taken after that.',
     ])
   })
 })

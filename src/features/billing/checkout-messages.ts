@@ -74,6 +74,11 @@ export const AUTHORIZATION_DONE_LINE = 'Cashfree took ₹1 to check your auto-pa
  * account (eNACH) mandate, whose check is always ₹0 at Cashfree.
  *
  * `method` (known once the mandate is approved): where the limit shows. `after`: the email sent after approval.
+ *
+ * Owner (7 Dec): a plan charged straight away says "within 4 days of approving" (Cashfree schedules that first charge
+ * itself; tighten it once the billing report's BILL_FIRST_CHARGE line shows real timing). Before the member picks a
+ * method, a last line covers a bank account (eNACH): no ₹1 check, and the bank's few working days to approve. Once a
+ * bank mandate is approved, no date is promised for an unscheduled first payment ("in the next few working days").
  */
 export function autoPaySetupLines(notice: FirstChargeNotice, authorization = true, options: { method?: string | null; after?: boolean } = {}): string[] {
   const bank = options.method === 'enach' || options.method === 'pnach'
@@ -86,10 +91,17 @@ export function autoPaySetupLines(notice: FirstChargeNotice, authorization = tru
     : `${where} ${shows} an auto-pay limit of up to ${notice.limitLabel} ${notice.per}. That’s the most that can ever be taken, not a charge.`
   const when = notice.on
     ? `on ${notice.on}`
-    : authorization ? `about a day after you ${options.after ? 'approved' : 'approve'} auto-pay` : `when you ${options.after ? 'approved' : 'approve'} auto-pay`
+    : bank ? 'in the next few working days'
+      : authorization ? `about a day after you ${options.after ? 'approved' : 'approve'} auto-pay` : 'within 4 days of approving auto-pay'
   const first = `Your ${check ? 'first real payment' : 'first payment'} of ${notice.amountLabel} is taken ${when}.`
-  return check ? [options.after ? AUTHORIZATION_DONE_LINE : AUTHORIZATION_LINE, limit, first] : [limit, first]
+  const lines = check ? [options.after ? AUTHORIZATION_DONE_LINE : AUTHORIZATION_LINE, limit, first] : [limit, first]
+  if (options.after || options.method) return lines
+  return [...lines, `${BANK_ACCOUNT_LEAD}${check ? ' There’s no ₹1 check.' : ''} ${BANK_ACCOUNT_LINE}`]
 }
+
+/** Owner (7 Dec): the box's last line, for a member who pays from a bank account (eNACH) instead. */
+export const BANK_ACCOUNT_LEAD = 'Paying from a bank account?'
+export const BANK_ACCOUNT_LINE = 'Your bank takes a few working days to approve the auto-pay. We’ll email you once it’s approved, and your first payment is taken after that.'
 
 /**
  * Owner (7 Dec): the "What you'll see when you set up auto-pay" lines for the current choice, before anything is set

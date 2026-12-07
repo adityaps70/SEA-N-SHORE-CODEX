@@ -245,8 +245,8 @@ test('sandbox checkouts with the CSP enforced: course, organization Pro plan, ev
     await expect(page.getByRole('status').filter({ hasText: /Creator Pro is on\. Your \d+-month free trial ends on / })).toBeVisible({ timeout: 30_000 })
     await page.reload()
 
-    // Owner (7 Dec): the three lines (the ₹1 check, the UPI limit, the first real payment), read as one text.
-    const notice = /^Cashfree takes ₹1 now to check your auto-pay\. It’s refunded in 3–5 working days\.Your UPI app will show an auto-pay limit of up to ₹[\d,]+ per [\w ]+\. That’s the most that can ever be taken, not a charge\.Your first real payment of ₹[\d,]+ is taken on \d{1,2} [A-Z][a-z]{2} \d{4}\.$/
+    // Owner (7 Dec): the lines (the ₹1 check, the UPI limit, the first real payment, the bank-account line), read as one text.
+    const notice = /^Cashfree takes ₹1 now to check your auto-pay\. It’s refunded in 3–5 working days\.Your UPI app will show an auto-pay limit of up to ₹[\d,]+ per [\w ]+\. That’s the most that can ever be taken, not a charge\.Your first real payment of ₹[\d,]+ is taken on \d{1,2} [A-Z][a-z]{2} \d{4}\.Paying from a bank account\? There’s no ₹1 check\. Your bank takes a few working days to approve the auto-pay\. We’ll email you once it’s approved, and your first payment is taken after that\.$/
     // First setup: the ₹1 notice comes before Cashfree opens; the window is then closed without approving.
     await page.getByRole('button', { name: /^Set up auto-pay/ }).filter({ visible: true }).first().click()
     await expect(page.getByTestId('authorization-notice')).toHaveText(notice, { timeout: 30_000 })
@@ -312,7 +312,7 @@ test('sandbox checkouts with the CSP enforced: course, organization Pro plan, ev
       await page.getByRole('button', { name: /continue|set up auto-pay/i }).first().click()
     }
     await expect(page.getByTestId('authorization-notice')).toHaveText(
-      /^Cashfree takes ₹1 now to check your auto-pay\. It’s refunded in 3–5 working days\.Your UPI app will show an auto-pay limit of up to ₹[\d,]+ per [\w ]+\. That’s the most that can ever be taken, not a charge\.Your first real payment of ₹[\d,]+ is taken on \d{1,2} [A-Z][a-z]{2} \d{4}\.$/, { timeout: 30_000 },
+      /^Cashfree takes ₹1 now to check your auto-pay\. It’s refunded in 3–5 working days\.Your UPI app will show an auto-pay limit of up to ₹[\d,]+ per [\w ]+\. That’s the most that can ever be taken, not a charge\.Your first real payment of ₹[\d,]+ is taken on \d{1,2} [A-Z][a-z]{2} \d{4}\.Paying from a bank account\? There’s no ₹1 check\. Your bank takes a few working days to approve the auto-pay\. We’ll email you once it’s approved, and your first payment is taken after that\.$/, { timeout: 30_000 },
     )
     // Cashfree accepted a first charge about two years ahead: the mandate was created with a session to open.
     const created = await one(
@@ -354,7 +354,7 @@ test('sandbox checkouts with the CSP enforced: course, organization Pro plan, ev
       await page.getByRole('button', { name: /continue|set up auto-pay/i }).first().click()
     }
     await expect(page.getByTestId('authorization-notice')).toHaveText(
-      /^Cashfree takes ₹1 now to check your auto-pay\. It’s refunded in 3–5 working days\.Your UPI app will show up to ₹[\d,]+ per [\w ]+ \(the full price\)\. We only take ₹[\d,.]+ for the first (?:payment|\d+ payments) and email you before each one\.Your first real payment of ₹[\d,.]+ is taken about a day after you approve auto-pay\.$/, { timeout: 30_000 },
+      /^Cashfree takes ₹1 now to check your auto-pay\. It’s refunded in 3–5 working days\.Your UPI app will show up to ₹[\d,]+ per [\w ]+ \(the full price\)\. We only take ₹[\d,.]+ for the first (?:payment|\d+ payments) and email you before each one\.Your first real payment of ₹[\d,.]+ is taken about a day after you approve auto-pay\.Paying from a bank account\? There’s no ₹1 check\. Your bank takes a few working days to approve the auto-pay\. We’ll email you once it’s approved, and your first payment is taken after that\.$/, { timeout: 30_000 },
     )
     // The discounted figure is stored once on the checkout: 20% off the plan price, rounded down to whole rupees.
     const created = await one(
