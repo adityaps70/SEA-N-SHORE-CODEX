@@ -59,23 +59,36 @@ export const AUTHORIZATION_LINE = 'Cashfree takes ₹1 now to check your auto-pa
 
 export const AUTO_PAY_SETUP_TITLE = 'What you’ll see when you set up auto-pay'
 
+/** After approval (the "auto-pay is set up" email): the same check, in the past tense. */
+export const AUTHORIZATION_DONE_LINE = 'Cashfree took ₹1 to check your auto-pay. It’s refunded in 3–5 working days.'
+
 /**
  * Owner (7 Dec): what the member sees when setting up auto-pay, in three simple lines: the ₹1 check, the limit the UPI
  * app shows (the most that can ever be taken, not a charge), and when the first real payment is taken. Shown above the
- * "Set up auto-pay" button, before Cashfree opens and on the "Auto-pay setup not finished" panel.
+ * "Set up auto-pay" button, before Cashfree opens, on the "Auto-pay setup not finished" panel, and (with `after`) in
+ * the "auto-pay is set up" email.
  *
  * `authorization`: Cashfree takes the refundable ₹1 check. True for every mandate whose first charge is scheduled for
  * later (a trial, a plan starting later, a free-time coupon) and every coupon charged by Sea N Shore; false for a plan
- * charged straight away, where the app asks Cashfree for no separate check (createSubscription).
+ * charged straight away, where the app asks Cashfree for no separate check (createSubscription), and for a bank
+ * account (eNACH) mandate, whose check is always ₹0 at Cashfree.
+ *
+ * `method` (known once the mandate is approved): where the limit shows. `after`: the email sent after approval.
  */
-export function autoPaySetupLines(notice: FirstChargeNotice, authorization = true): string[] {
+export function autoPaySetupLines(notice: FirstChargeNotice, authorization = true, options: { method?: string | null; after?: boolean } = {}): string[] {
+  const bank = options.method === 'enach' || options.method === 'pnach'
+  const check = authorization && !bank
+  const where = bank ? 'Your bank' : options.method === 'card' ? 'Your card issuer' : 'Your UPI app'
+  const shows = options.after ? 'shows' : 'will show'
   const payments = notice.discounted && notice.discountPayments ? notice.discountPayments : null
   const limit = payments
-    ? `Your UPI app will show up to ${notice.limitLabel} ${notice.per} (the full price). We only take ${notice.amountLabel} for the first ${payments === 1 ? 'payment' : `${payments} payments`} and email you before each one.`
-    : `Your UPI app will show an auto-pay limit of up to ${notice.limitLabel} ${notice.per}. That’s the most that can ever be taken, not a charge.`
-  const when = notice.on ? `on ${notice.on}` : authorization ? 'about a day after you approve auto-pay' : 'when you approve auto-pay'
-  const first = `Your ${authorization ? 'first real payment' : 'first payment'} of ${notice.amountLabel} is taken ${when}.`
-  return authorization ? [AUTHORIZATION_LINE, limit, first] : [limit, first]
+    ? `${where} ${shows} up to ${notice.limitLabel} ${notice.per} (the full price). We only take ${notice.amountLabel} for the first ${payments === 1 ? 'payment' : `${payments} payments`} and email you before each one.`
+    : `${where} ${shows} an auto-pay limit of up to ${notice.limitLabel} ${notice.per}. That’s the most that can ever be taken, not a charge.`
+  const when = notice.on
+    ? `on ${notice.on}`
+    : authorization ? `about a day after you ${options.after ? 'approved' : 'approve'} auto-pay` : `when you ${options.after ? 'approved' : 'approve'} auto-pay`
+  const first = `Your ${check ? 'first real payment' : 'first payment'} of ${notice.amountLabel} is taken ${when}.`
+  return check ? [options.after ? AUTHORIZATION_DONE_LINE : AUTHORIZATION_LINE, limit, first] : [limit, first]
 }
 
 /**

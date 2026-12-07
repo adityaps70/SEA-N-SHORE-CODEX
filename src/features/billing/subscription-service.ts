@@ -28,6 +28,7 @@ import {
   type CashfreeSubscriptionsClient,
 } from './cashfree-subscriptions'
 import { chargeNoticeEmail, createChargeNoticeMailer, type ChargeNoticeMailer } from './charge-notice'
+import { setupConfirmationEmail } from './setup-confirmation'
 import { sqlCouponGate, type CouponGate } from './plan-coupon-repository'
 import {
   chargeAmountForCycle,
@@ -159,6 +160,8 @@ export function createSubscriptionService(deps: {
   coupons?: CouponGate
   /** Plan coupons, Part B: the advance-notice email before each charge the app raises (null = no email path yet). */
   chargeNotices?: () => Promise<ChargeNoticeMailer | null>
+  /** Owner (7 Dec): the "auto-pay is set up" email; the same Resend path as the charge notices unless given. */
+  setupEmails?: () => Promise<ChargeNoticeMailer | null>
   /**
    * Owner (2 Dec): Admin › Billing › Coupons › "Partial-discount coupons for members" (site setting, off by default).
    * While off, a 1–99% coupon works only on an admin-only test price. A failed read counts as off.
@@ -182,6 +185,7 @@ export function createSubscriptionService(deps: {
   const trialSweep = deps.trialSweep ?? ((at: Date) => runTrialSweep(at))
   const coupons = deps.coupons ?? sqlCouponGate
   const chargeNotices = deps.chargeNotices ?? createChargeNoticeMailer()
+  const setupEmailMailer = deps.setupEmails ?? chargeNotices
   const partialDiscountsForMembers = deps.partialDiscountsForMembers
     ?? (async () => (await siteSettingsRepository.get('partial_discount_coupons')).enabledForMembers)
 
@@ -738,7 +742,7 @@ export function createSubscriptionService(deps: {
       return { closed: 0, reminders: 0, failures: 1 }
     })
     const config = await loadConfig()
-    const summary = { expired, trialsClosed: trials.closed, trialReminders: trials.reminders, reconciled: 0, paymentsApplied: 0, chargesRaised: 0, chargesClosed: 0, chargeNotices: 0, failures: trials.failures, configured: Boolean(config) }
+    const summary = { expired, trialsClosed: trials.closed, trialReminders: trials.reminders, reconciled: 0, paymentsApplied: 0, chargesRaised: 0, chargesClosed: 0, chargeNotices: 0, setupEmails: 0, failures: trials.failures, configured: Boolean(config) }
     if (!config) return summary
     const client = createClient(config)
 
@@ -784,7 +788,60 @@ export function createSubscriptionService(deps: {
     const notices = await sendChargeNotices(at, options.limit ?? 50)
     summary.chargeNotices = notices.sent
     summary.failures += notices.failures
+
+    // After the charges are raised, so a mandate the job charges itself is told the date of its first payment.
+    const setupEmails = await sendSetupEmails(at, options.limit ?? 50, config.environment)
+    summary.setupEmails = setupEmails.sent
+    summary.failures += setupEmails.failures
     return summary
+  }
+
+  /**
+   * Owner (7 Dec): the "auto-pay is set up" email, once per approved mandate (setup_email_sent_at), with the same lines
+   * as "What you'll see when you set up auto-pay". To the member, or the organization's owner and administrators. A
+   * failure is logged without any address or name and retried on the next run; a do-not-email address is skipped.
+   */
+  async function sendSetupEmails(at: Date, limit: number, environment: CheckoutRecord['environment']) {
+    const result = { sent: 0, failures: 0 }
+    let due: Awaited<ReturnType<SubscriptionRepository['listSetupEmailsDue']>>
+    try {
+      due = (await repository.listSetupEmailsDue(at, limit)).filter(({ checkout }) => checkout.environment === environment)
+    } catch (error) {
+      result.failures += 1
+      log('billing_setup_email_list_failed', { message: error instanceof Error ? error.message : null })
+      return result
+    }
+    if (!due.length) return result
+    const mailer = await setupEmailMailer().catch(() => null)
+    if (!mailer) {
+      log('billing_setup_email_mailer_unavailable', { pending: due.length })
+      return result
+    }
+    for (const { checkout, firstScheduledFor, firstPaidAt } of due) {
+      try {
+        const email = setupConfirmationEmail({ checkout, firstScheduledFor, firstPaidAt })
+        const recipients = (await repository.listChargeNoticeRecipients(checkout.subject)).filter((recipient) => recipient.email)
+        let skipped = 0
+        for (const [index, recipient] of recipients.entries()) {
+          const sent = await mailer({
+            to: recipient.email!,
+            subject: email.subject,
+            text: email.text,
+            html: email.html,
+            idempotencyKey: `billing-setup-email/${checkout.id}/${index}`,
+            category: 'billing_setup_email',
+          })
+          if (!sent) skipped += 1
+        }
+        await repository.markSetupEmailSent(checkout.id, at)
+        result.sent += 1
+        log('billing_setup_email_sent', { checkoutId: checkout.id, recipients: recipients.length, skipped })
+      } catch (error) {
+        result.failures += 1
+        log('billing_setup_email_failed', { checkoutId: checkout.id, message: error instanceof Error ? error.name : null })
+      }
+    }
+    return result
   }
 
   /**
