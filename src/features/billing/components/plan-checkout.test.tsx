@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -179,25 +179,28 @@ describe('PlanCheckout', () => {
   it('says nothing but the refundable ₹1 check is charged before a plan that starts later', () => {
     render(<PlanCheckout {...base} onlyInterval="year" startsOn="1 Nov 2026" submitLabel="Switch to yearly · ₹999 per year" />)
     expect(screen.queryByRole('radio')).not.toBeInTheDocument()
-    expect(screen.getByText(/Your yearly plan starts on 1 Nov 2026, when your current period ends, and renews automatically\. Nothing is charged before then except a refundable ₹1 check/)).toBeInTheDocument()
+    expect(screen.getByText(/Your yearly plan starts on 1 Nov 2026, when your current period ends, and renews automatically\. Nothing is charged before then except the refundable ₹1 check\./)).toBeInTheDocument()
+    expect(screen.getByTestId('auto-pay-setup')).toHaveTextContent('Your first real payment of ₹999 is taken on 1 Nov 2026.')
     expect(screen.getByRole('button', { name: 'Switch to yearly · ₹999 per year' })).toBeInTheDocument()
   })
 })
 
 describe('the ₹1 check before Cashfree opens (owner 30 Nov)', () => {
   it('explains the ₹1 and the real first charge, and opens Cashfree only when the member continues', async () => {
-    mocks.start.mockResolvedValue({ ok: true, checkoutId: 'c1', subscriptionSessionId: 's', mode: 'sandbox', firstCharge: { amountLabel: '₹999', on: '1 Feb 2027' } })
+    mocks.start.mockResolvedValue({ ok: true, checkoutId: 'c1', subscriptionSessionId: 's', mode: 'sandbox', firstCharge: { amountLabel: '₹999', on: '1 Feb 2027', limitLabel: '₹999', per: 'per year' } })
     mocks.open.mockResolvedValue({ outcome: 'opened', target: '_blank' })
     render(<PlanCheckout {...base} />)
     fireEvent.click(screen.getByRole('button', { name: /Set up auto-pay/ }))
     expect(await screen.findByTestId('authorization-notice')).toHaveTextContent(
-      'You’ll see ₹1 in Cashfree. It’s a refundable check to set up auto-pay. ₹999 is charged on 1 Feb 2027.',
+      'Cashfree takes ₹1 now to check your auto-pay. It’s refunded in 3–5 working days.'
+      + 'Your UPI app will show an auto-pay limit of up to ₹999 per year. That’s the most that can ever be taken, not a charge.'
+      + 'Your first real payment of ₹999 is taken on 1 Feb 2027.',
     )
     expect(mocks.open).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: /Continue to Cashfree/ }))
     await waitFor(() => expect(mocks.open).toHaveBeenCalledWith({ subscriptionSessionId: 's', mode: 'sandbox', target: '_blank' }))
     // Still said while the member approves.
-    expect(await screen.findByText('You’ll see ₹1 in Cashfree. It’s a refundable check to set up auto-pay. ₹999 is charged on 1 Feb 2027.')).toBeInTheDocument()
+    expect(await screen.findByText('Your first real payment of ₹999 is taken on 1 Feb 2027.')).toBeInTheDocument()
   })
 
   it('opens Cashfree straight away when the first payment is taken on approval (no ₹1 check)', async () => {
@@ -212,18 +215,21 @@ describe('the ₹1 check before Cashfree opens (owner 30 Nov)', () => {
 
 describe('a coupon code before checkout (owner 30 Nov)', () => {
   it('shows the server’s price line for the code and sends the code with the checkout', async () => {
-    mocks.preview.mockResolvedValue({ ok: true, code: 'WELCOME3', label: '3 extra months free', line: '3 extra months free: free until 1 Mar 2027, then ₹99 per month.', firstCharge: { amountLabel: '₹99', on: '1 Mar 2027' } })
-    mocks.start.mockResolvedValue({ ok: true, checkoutId: 'c1', subscriptionSessionId: 's', mode: 'sandbox', firstCharge: { amountLabel: '₹99', on: '1 Mar 2027' }, coupon: { code: 'WELCOME3', label: '3 extra months free' } })
+    mocks.preview.mockResolvedValue({ ok: true, code: 'WELCOME3', label: '3 extra months free', line: '3 extra months free: free until 1 Mar 2027, then ₹99 per month.', firstCharge: { amountLabel: '₹99', on: '1 Mar 2027', limitLabel: '₹99', per: 'per month' } })
+    mocks.start.mockResolvedValue({ ok: true, checkoutId: 'c1', subscriptionSessionId: 's', mode: 'sandbox', firstCharge: { amountLabel: '₹99', on: '1 Mar 2027', limitLabel: '₹99', per: 'per month' }, coupon: { code: 'WELCOME3', label: '3 extra months free' } })
     render(<PlanCheckout {...base} defaultInterval="month" allowCoupon />)
     fireEvent.click(screen.getByRole('button', { name: 'Have a coupon code?' }))
     fireEvent.change(screen.getByLabelText('Coupon code'), { target: { value: 'welcome3' } })
     fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
     expect(await screen.findByText(/3 extra months free: free until 1 Mar 2027, then ₹99 per month\./)).toBeInTheDocument()
+    // Owner (7 Dec): the box above the button follows the code: the ₹1 check, then the first payment after the free time.
+    expect(screen.getByTestId('auto-pay-setup')).toHaveTextContent('Cashfree takes ₹1 now to check your auto-pay.')
+    expect(screen.getByTestId('auto-pay-setup')).toHaveTextContent('Your first real payment of ₹99 is taken on 1 Mar 2027.')
     expect(mocks.preview).toHaveBeenCalledWith({ target: { kind: 'personal' }, interval: 'month', code: 'WELCOME3' })
     fireEvent.click(screen.getByRole('button', { name: 'Set up auto-pay · 3 extra months free' }))
     await waitFor(() => expect(mocks.start).toHaveBeenCalledWith({ target: { kind: 'personal' }, interval: 'month', couponCode: 'WELCOME3' }))
     // The ₹1 check and the first real payment come straight from the checkout.
-    expect(await screen.findByTestId('authorization-notice')).toHaveTextContent('₹99 is charged on 1 Mar 2027.')
+    expect(await screen.findByTestId('authorization-notice')).toHaveTextContent('Your first real payment of ₹99 is taken on 1 Mar 2027.')
   })
 
   it('checks the code again for a new interval, and shows a refusal', async () => {
@@ -247,18 +253,18 @@ describe('a coupon code before checkout (owner 30 Nov)', () => {
   })
 
   it('Part B: shows a percentage off with its discounted price and the ₹1 check before Cashfree opens', async () => {
-    mocks.preview.mockResolvedValue({ ok: true, code: 'TWENTY', label: '20% off the first 3 monthly payments', line: '20% off: ₹79 for your first 3 monthly payments, then ₹99 a month.', firstCharge: { amountLabel: '₹79', on: null, discounted: true }, discount: true })
-    mocks.start.mockResolvedValue({ ok: true, checkoutId: 'c1', subscriptionSessionId: 's', mode: 'sandbox', firstCharge: { amountLabel: '₹79', on: null, discounted: true }, coupon: { code: 'TWENTY', label: '20% off the first 3 monthly payments' } })
+    mocks.preview.mockResolvedValue({ ok: true, code: 'TWENTY', label: '20% off the first 3 monthly payments', line: '20% off: ₹79 for your first 3 monthly payments, then ₹99 a month.', firstCharge: { amountLabel: '₹79', on: null, discounted: true, discountPayments: 3, limitLabel: '₹99', per: 'per month' }, discount: true })
+    mocks.start.mockResolvedValue({ ok: true, checkoutId: 'c1', subscriptionSessionId: 's', mode: 'sandbox', firstCharge: { amountLabel: '₹79', on: null, discounted: true, discountPayments: 3, limitLabel: '₹99', per: 'per month' }, coupon: { code: 'TWENTY', label: '20% off the first 3 monthly payments' } })
     render(<PlanCheckout {...base} defaultInterval="month" allowCoupon />)
     fireEvent.click(screen.getByRole('button', { name: 'Have a coupon code?' }))
     fireEvent.change(screen.getByLabelText('Coupon code'), { target: { value: 'twenty' } })
     fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
     expect(await screen.findByText(/20% off: ₹79 for your first 3 monthly payments, then ₹99 a month\./)).toBeInTheDocument()
-    expect(screen.getByText(/we email you before each discounted payment/)).toBeInTheDocument()
+    expect(screen.getByTestId('auto-pay-setup')).toHaveTextContent('Your UPI app will show up to ₹99 per month (the full price). We only take ₹79 for the first 3 payments and email you before each one.')
     expect(screen.queryByText(/before your free time ends/)).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Set up auto-pay · 20% off the first 3 monthly payments' }))
     await waitFor(() => expect(mocks.start).toHaveBeenCalledWith({ target: { kind: 'personal' }, interval: 'month', couponCode: 'TWENTY' }))
-    expect(await screen.findByTestId('authorization-notice')).toHaveTextContent('₹79 is charged about a day after you approve auto-pay. We email you before each discounted payment.')
+    expect(await screen.findByTestId('authorization-notice')).toHaveTextContent('Your first real payment of ₹79 is taken about a day after you approve auto-pay.')
     expect(mocks.open).not.toHaveBeenCalled()
   })
 })
@@ -338,5 +344,31 @@ describe('CancelAutoRenewButton', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Turn off auto-renew' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('auto-renew is still on')
     expect(screen.getByRole('button', { name: 'Keep auto-renew' })).toBeInTheDocument()
+  })
+})
+
+describe('What you’ll see when you set up auto-pay (owner 7 Dec)', () => {
+  it('sits right above the Set up auto-pay button and follows the chosen interval', () => {
+    render(<PlanCheckout {...base} defaultInterval="year" />)
+    const box = screen.getByTestId('auto-pay-setup')
+    expect(screen.getByText('What you’ll see when you set up auto-pay')).toBeInTheDocument()
+    expect(box).toHaveTextContent('Your UPI app will show an auto-pay limit of up to ₹999 per year.')
+    expect(box).toHaveTextContent('Your first payment of ₹999 is taken when you approve auto-pay.')
+    expect(box).not.toHaveTextContent('₹1 now')
+    // The box comes before the button in the page.
+    const button = screen.getByRole('button', { name: /Set up auto-pay/ })
+    expect(box.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    fireEvent.click(screen.getByRole('radio', { name: /Monthly/ }))
+    expect(screen.getByTestId('auto-pay-setup')).toHaveTextContent('Your UPI app will show an auto-pay limit of up to ₹99 per month.')
+  })
+
+  it('a trial or a plan starting later: the ₹1 check comes first and the first payment is on that date', () => {
+    render(<PlanCheckout {...base} defaultInterval="month" startsOn="8 Jan 2027" />)
+    const items = within(screen.getByTestId('auto-pay-setup')).getAllByRole('listitem').map((item) => item.textContent)
+    expect(items).toEqual([
+      'Cashfree takes ₹1 now to check your auto-pay. It’s refunded in 3–5 working days.',
+      'Your UPI app will show an auto-pay limit of up to ₹99 per month. That’s the most that can ever be taken, not a charge.',
+      'Your first real payment of ₹99 is taken on 8 Jan 2027.',
+    ])
   })
 })

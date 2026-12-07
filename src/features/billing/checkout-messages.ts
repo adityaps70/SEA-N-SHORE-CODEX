@@ -3,6 +3,9 @@
  * Safe to import from client components.
  */
 
+import { formatMoney } from '@/features/payments/currency'
+import { INTERVAL_LABELS, type BillingInterval } from './plans'
+
 export type PlanCheckoutTarget = { kind: 'personal' } | { kind: 'organization'; companyId: string }
 
 export type StartPlanCheckoutResult =
@@ -38,19 +41,58 @@ export type PreviewPlanCouponResult =
 
 /**
  * The first real charge of a mandate whose first charge is scheduled for later: "₹999" on "1 Mar 2027". Plan coupons,
- * Part B: a discounted first payment with `discounted`, and `on` null when it is taken straight after approval.
+ * Part B: a discounted first payment with `discounted` (and how many payments are discounted), and `on` null when it
+ * is taken straight after approval. `limitLabel` / `per`: the full plan price and its period ("₹999", "per year"), the
+ * mandate's limit (plan_max_amount) that the member's UPI app shows.
  */
-export type FirstChargeNotice = { amountLabel: string; on: string | null; discounted?: boolean }
+export type FirstChargeNotice = {
+  amountLabel: string
+  on: string | null
+  discounted?: boolean
+  discountPayments?: number
+  limitLabel: string
+  per: string
+}
+
+/** The refundable check Cashfree takes to set up a mandate (cashfree-subscriptions.ts, MANDATE_AUTHORIZATION_RUPEES). */
+export const AUTHORIZATION_LINE = 'Cashfree takes ₹1 now to check your auto-pay. It’s refunded in 3–5 working days.'
+
+export const AUTO_PAY_SETUP_TITLE = 'What you’ll see when you set up auto-pay'
 
 /**
- * Owner (30 Nov): a mandate with a scheduled first charge is set up with a refundable ₹1 authorization
- * (cashfree-subscriptions.ts, MANDATE_AUTHORIZATION_RUPEES). Said before Cashfree opens and while setup is pending.
- * Part B: a coupon checkout charged by Sea N Shore is always set up this way, and we email before each payment.
+ * Owner (7 Dec): what the member sees when setting up auto-pay, in three simple lines: the ₹1 check, the limit the UPI
+ * app shows (the most that can ever be taken, not a charge), and when the first real payment is taken. Shown above the
+ * "Set up auto-pay" button, before Cashfree opens and on the "Auto-pay setup not finished" panel.
+ *
+ * `authorization`: Cashfree takes the refundable ₹1 check. True for every mandate whose first charge is scheduled for
+ * later (a trial, a plan starting later, a free-time coupon) and every coupon charged by Sea N Shore; false for a plan
+ * charged straight away, where the app asks Cashfree for no separate check (createSubscription).
  */
-export function authorizationNotice(notice: FirstChargeNotice) {
-  const when = notice.on ? `on ${notice.on}` : 'about a day after you approve auto-pay'
-  const base = `You’ll see ₹1 in Cashfree. It’s a refundable check to set up auto-pay. ${notice.amountLabel} is charged ${when}.`
-  return notice.discounted ? `${base} We email you before each discounted payment.` : base
+export function autoPaySetupLines(notice: FirstChargeNotice, authorization = true): string[] {
+  const payments = notice.discounted && notice.discountPayments ? notice.discountPayments : null
+  const limit = payments
+    ? `Your UPI app will show up to ${notice.limitLabel} ${notice.per} (the full price). We only take ${notice.amountLabel} for the first ${payments === 1 ? 'payment' : `${payments} payments`} and email you before each one.`
+    : `Your UPI app will show an auto-pay limit of up to ${notice.limitLabel} ${notice.per}. That’s the most that can ever be taken, not a charge.`
+  const when = notice.on ? `on ${notice.on}` : authorization ? 'about a day after you approve auto-pay' : 'when you approve auto-pay'
+  const first = `Your ${authorization ? 'first real payment' : 'first payment'} of ${notice.amountLabel} is taken ${when}.`
+  return authorization ? [AUTHORIZATION_LINE, limit, first] : [limit, first]
+}
+
+/**
+ * Owner (7 Dec): the "What you'll see when you set up auto-pay" lines for the current choice, before anything is set
+ * up. With a coupon, its first payment as the server worked it out for this interval (`couponFirstCharge`); a plan
+ * starting later (a trial, the current period) starts with the ₹1 check and its first payment on that date; otherwise
+ * the first payment is taken when the member approves, with no separate check. The limit is always the full price.
+ */
+export function setupFor(input: { amount: number | null; interval: BillingInterval; startsOn: string | null; couponFirstCharge?: FirstChargeNotice | null }): { notice: FirstChargeNotice; authorization: boolean } | null {
+  if (input.amount === null) return null
+  const full = formatMoney(input.amount, 'INR')
+  const limit = { limitLabel: full, per: INTERVAL_LABELS[input.interval].per }
+  if (input.couponFirstCharge) return { notice: input.couponFirstCharge, authorization: true }
+  // A free-time coupon always has a date and a Part B coupon always has a first charge: the ₹1 check either way.
+  if (input.couponFirstCharge === null) return { notice: { amountLabel: full, on: input.startsOn, ...limit }, authorization: true }
+  if (input.startsOn) return { notice: { amountLabel: full, on: input.startsOn, ...limit }, authorization: true }
+  return { notice: { amountLabel: full, on: null, ...limit }, authorization: false }
 }
 
 /** "Start again" on an unfinished setup: what happened to the old one. */

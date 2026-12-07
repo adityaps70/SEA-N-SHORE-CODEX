@@ -7,7 +7,7 @@ import { checkPlanCheckoutAction, previewPlanCouponAction, startPlanCheckoutActi
 import {
   BILLING_NOT_CONFIGURED_MESSAGE,
   BILLING_NOT_CONFIGURED_TITLE,
-  authorizationNotice,
+  setupFor,
   type CheckPlanCheckoutResult,
   type FirstChargeNotice,
   type PlanCheckoutTarget,
@@ -15,6 +15,7 @@ import {
 import { BILLING_INTERVALS, INTERVAL_LABELS, intervalSaving, type BillingInterval } from '../plans'
 import type { PlanPriceSummary } from './plan-cards'
 import { openSubscriptionCheckout, type SubscriptionRedirectTarget } from './subscription-sdk'
+import { AutoPaySetupBox, AutoPaySetupList } from './auto-pay-setup'
 import { buttonClass } from '@/components/ui/interactive-styles'
 import { formatMoney } from '@/features/payments/currency'
 
@@ -88,8 +89,9 @@ export function PlanCheckout(props: PlanCheckoutProps) {
   const [autoPayUnavailable, setAutoPayUnavailable] = useState(false)
   const [couponOpen, setCouponOpen] = useState(false)
   const [couponInput, setCouponInput] = useState('')
-  // discount: Plan coupons Part B (a percentage off the first payments), not free time.
-  const [coupon, setCoupon] = useState<{ code: string; label: string; line: string; discount: boolean } | null>(null)
+  // discount: Plan coupons Part B (a percentage off the first payments), not free time. firstCharge: the code's first
+  // payment for the chosen interval, from the server, for "What you'll see when you set up auto-pay".
+  const [coupon, setCoupon] = useState<{ code: string; label: string; line: string; discount: boolean; firstCharge: FirstChargeNotice | null } | null>(null)
   const [couponError, setCouponError] = useState<string | null>(null)
   const [couponChecking, setCouponChecking] = useState(false)
   const firstFieldRef = useRef<HTMLInputElement>(null)
@@ -234,7 +236,7 @@ export function PlanCheckout(props: PlanCheckoutProps) {
     try {
       const result = await previewPlanCouponAction({ target: props.target, interval: forInterval, code: trimmed })
       if (result.ok) {
-        setCoupon({ code: result.code, label: result.label, line: result.line, discount: Boolean(result.discount) })
+        setCoupon({ code: result.code, label: result.label, line: result.line, discount: Boolean(result.discount), firstCharge: result.firstCharge })
       } else {
         setCoupon(null)
         setCouponError(result.error)
@@ -269,6 +271,7 @@ export function PlanCheckout(props: PlanCheckoutProps) {
 
   const amount = props.prices[interval] ?? null
   const priceText = amount !== null ? `${formatMoney(amount, 'INR')} ${INTERVAL_LABELS[interval].per}` : null
+  const setup = setupFor({ amount, interval, startsOn: props.startsOn ?? null, couponFirstCharge: coupon ? coupon.firstCharge : undefined })
 
   if (phase === 'done' && status) {
     const tone = status.state === 'active'
@@ -297,11 +300,8 @@ export function PlanCheckout(props: PlanCheckoutProps) {
 
   if (phase === 'confirm' && checkout?.firstCharge) {
     return (
-      <div className="space-y-3 rounded-2xl border border-ocean-200 bg-ocean-50/60 p-4" role="status">
-        <div className="flex items-start gap-3">
-          <Info aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-ocean-700" />
-          <p className="min-w-0 text-sm leading-6 text-navy-900" data-testid="authorization-notice">{authorizationNotice(checkout.firstCharge)}</p>
-        </div>
+      <div className="space-y-3" role="status">
+        <AutoPaySetupBox notice={checkout.firstCharge} authorization testId="authorization-notice" />
         <div className="flex flex-col gap-2">
           <button type="button" onClick={() => { void open('_blank') }} className={primaryButton}>
             <Lock aria-hidden="true" className="size-4" />
@@ -323,7 +323,7 @@ export function PlanCheckout(props: PlanCheckoutProps) {
           <div className="min-w-0">
             <p className="text-sm font-bold text-navy-950">{status?.title ?? 'Opening Cashfree…'}</p>
             <p className="mt-1 text-sm leading-6 text-navy-800">{status?.message ?? 'Approve the auto-pay mandate in the Cashfree window.'}</p>
-            {checkout?.firstCharge ? <p className="mt-1 text-sm leading-6 text-navy-800">{authorizationNotice(checkout.firstCharge)}</p> : null}
+            {checkout?.firstCharge ? <AutoPaySetupList notice={checkout.firstCharge} authorization className="mt-2" /> : null}
           </div>
         </div>
         {windowProblem ? <p className="text-sm font-medium text-rose-700">{windowProblem}</p> : null}
@@ -499,6 +499,7 @@ export function PlanCheckout(props: PlanCheckoutProps) {
         <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-950">{props.blockedMessage}</p>
       ) : (
         <div className="space-y-2">
+          {setup ? <AutoPaySetupBox notice={setup.notice} authorization={setup.authorization} testId="auto-pay-setup" /> : null}
           <button type="button" onClick={() => { void begin() }} disabled={busy || amount === null} aria-busy={busy || undefined} className={primaryButton}>
             <Lock aria-hidden="true" className="size-4" />
             {phase === 'starting'
@@ -508,12 +509,13 @@ export function PlanCheckout(props: PlanCheckoutProps) {
                 : props.submitLabel ?? `Set up auto-pay${coupon ? ` · ${coupon.label}` : priceText ? ` · ${priceText}` : ''}`}
           </button>
           <p className="text-xs leading-5 text-muted">
+            {/* The ₹1 check, the limit and the first payment are in the box above (owner 7 Dec). */}
             {coupon?.discount
-              ? 'Cashfree takes a refundable ₹1 check today to set up auto-pay. Each payment is then taken automatically at the price above, and we email you before each discounted payment. Cancel auto-renew any time; your plan stays active until the end of the period you paid for.'
+              ? 'Each payment is then taken automatically at the price above. Cancel auto-renew any time; your plan stays active until the end of the period you paid for.'
               : coupon
-              ? 'Cashfree takes a refundable ₹1 check today to set up auto-pay. Nothing more is taken before your free time ends, and you can cancel auto-renew any time before then.'
+              ? 'Nothing more is taken before your free time ends, and you can cancel auto-renew any time before then.'
               : props.startsOn
-              ? `Your ${INTERVAL_LABELS[interval].adjective.toLowerCase()} plan starts on ${props.startsOn}, when your current period ends, and renews automatically. Nothing is charged before then except a refundable ₹1 check that Cashfree uses to set up auto-pay.`
+              ? `Your ${INTERVAL_LABELS[interval].adjective.toLowerCase()} plan starts on ${props.startsOn}, when your current period ends, and renews automatically. Nothing is charged before then except the refundable ₹1 check.`
               : `You approve a secure auto-pay mandate with UPI AutoPay, a card or your bank account through our payment partner, Cashfree.${amount !== null ? ` ${formatMoney(amount, 'INR')} is charged every ${INTERVAL_LABELS[interval].noun} until you cancel.` : ''} Cancel auto-renew any time; your plan stays active until the end of the period you paid for.`}
           </p>
           {amount !== null && amount > 1500000 ? (

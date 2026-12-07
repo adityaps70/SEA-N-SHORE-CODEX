@@ -1,10 +1,11 @@
 import { AlertTriangle, CheckCircle2, Clock3, Crown, Building2, ReceiptText, XCircle } from 'lucide-react'
 import type { BillingHistoryRow, PlanBillingView } from '../billing-view'
-import { authorizationNotice, type CheckPlanCheckoutResult, type PlanCheckoutTarget } from '../checkout-messages'
+import { AUTO_PAY_SETUP_TITLE, type CheckPlanCheckoutResult, type PlanCheckoutTarget } from '../checkout-messages'
 import { BILLING_INTERVALS } from '../plans'
 import { CancelAutoRenewButton } from './cancel-auto-renew'
 import type { PlanPriceSummary } from './plan-cards'
 import { CheckoutStatusButton, PlanChangeButton, UnfinishedCheckoutActions } from './plan-change'
+import { AutoPaySetupList } from './auto-pay-setup'
 import { PlanCheckout } from './plan-checkout'
 import { TrialStartButton } from './trial-start-button'
 import { formatMoney } from '@/features/payments/currency'
@@ -141,8 +142,11 @@ export function PlanBillingPanel({ view, target, eyebrow, description, highlight
                 ? `${pending.priceLabel}. Bank account mandates can take up to 2 working days. ${view.planLabel} switches on${pending.startsAt ? ` from ${pending.startsAt}` : ''} as soon as it is approved.`
                 : `${pending.priceLabel}. If you approved it in the Cashfree window, check the status. If not, reopen the Cashfree window or start again.`}
           </p>
-          {pending.status !== 'failed' && pending.firstCharge ? (
-            <p className="mt-1 text-sm leading-6 text-navy-800" data-testid="pending-authorization-notice">{authorizationNotice(pending.firstCharge)}</p>
+          {pending.status !== 'failed' ? (
+            <div className="mt-2">
+              <p className="text-sm font-semibold text-navy-950">{AUTO_PAY_SETUP_TITLE}</p>
+              <AutoPaySetupList notice={pending.setup.notice} authorization={pending.setup.authorization} testId="pending-authorization-notice" className="mt-1" />
+            </div>
           ) : null}
           {pending.status === 'created'
             ? <div className="mt-3"><UnfinishedCheckoutActions checkoutId={pending.checkoutId} /></div>

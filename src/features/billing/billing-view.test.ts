@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { autoPaySetupLines } from './checkout-messages'
 import { buildPlanBillingView, formatBillingDate, trialOfferLabel } from './billing-view'
 import { TRIAL_MONTHS } from './plans'
 import type { SubjectBilling } from './subscription-repository'
@@ -140,12 +141,17 @@ describe('billing page view', () => {
 
   it('shows a mandate waiting for the bank', () => {
     const waiting = view({ pendingCheckout: checkout({ id: 'c2', status: 'pending_approval', interval: 'year', amountMinor: 100000, paidThroughAt: null }) })
-    expect(waiting.pending).toEqual({ checkoutId: 'c2', status: 'pending_approval', interval: 'year', priceLabel: '₹1,000 per year', startsAt: null, firstCharge: null })
+    expect(waiting.pending).toEqual({
+      checkoutId: 'c2', status: 'pending_approval', interval: 'year', priceLabel: '₹1,000 per year', startsAt: null, firstCharge: null,
+      // Owner (7 Dec): charged straight away, so no ₹1 check; the limit is the yearly price.
+      setup: { notice: { amountLabel: '₹1,000', on: null, limitLabel: '₹1,000', per: 'per year' }, authorization: false },
+    })
   })
 
   it('gives an unfinished setup with a scheduled first charge its amount and date, for the ₹1 notice (owner 30 Nov)', () => {
     const scheduled = view({ pendingCheckout: checkout({ id: 'c3', status: 'created', interval: 'year', amountMinor: 99900, paidThroughAt: null, startsAt: '2027-01-31T18:30:00.000Z' }) })
     expect(scheduled.pending).toMatchObject({ checkoutId: 'c3', status: 'created', startsAt: '1 Feb 2027', firstCharge: { amountLabel: '₹999', on: '1 Feb 2027' } })
+    expect(scheduled.pending?.setup).toEqual({ notice: { amountLabel: '₹999', on: '1 Feb 2027', limitLabel: '₹999', per: 'per year' }, authorization: true })
   })
 
   it('lists billing history with plain statuses and periods', () => {
@@ -247,5 +253,14 @@ describe('billing page view, Plan coupons Part B (owner 1 Dec)', () => {
     expect(withRetry('failed').statusHelp).toContain('set up a different payment method')
     const pending = view({ pendingCheckout: discounted({ status: 'created', activatedAt: null, paidThroughAt: null, nextChargeAt: null }) })
     expect(pending.pending).toMatchObject({ priceLabel: '₹80 per month for 3 payments, then ₹100 per month', firstCharge: { amountLabel: '₹80', on: null, discounted: true } })
+    // Owner (7 Dec): the "Auto-pay setup not finished" panel shows the same three lines as the checkout.
+    expect(pending.pending?.setup).toEqual({
+      notice: { amountLabel: '₹80', on: null, discounted: true, discountPayments: 3, limitLabel: '₹100', per: 'per month' }, authorization: true,
+    })
+    expect(autoPaySetupLines(pending.pending!.setup.notice, pending.pending!.setup.authorization)).toEqual([
+      'Cashfree takes ₹1 now to check your auto-pay. It’s refunded in 3–5 working days.',
+      'Your UPI app will show up to ₹100 per month (the full price). We only take ₹80 for the first 3 payments and email you before each one.',
+      'Your first real payment of ₹80 is taken about a day after you approve auto-pay.',
+    ])
   })
 })
