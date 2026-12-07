@@ -18,7 +18,7 @@ const remotePath = 'scripts/aws/billing-test-report-remote.py'
 const read = (path) => readFileSync(path, 'utf8')
 
 const DATA_API_READ = new Set(['begin-transaction', 'execute-statement', 'rollback-transaction'])
-const NAMES = ['setups', 'state', 'payments', 'charges', 'all_scheduled']
+const NAMES = ['setups', 'state', 'payments', 'charges', 'all_scheduled', 'first_charge']
 const WINDOWED = ['setups', 'state', 'payments', 'charges']
 const FORBIDDEN_OUTPUT = /\b(profile_id|company_id|created_by|provider_subscription_id|cf_subscription_id|subscription_session_id|cf_payment_id|provider_payment_id|email|name|phone)\b|\b[cp]\.id\b/i
 
@@ -113,7 +113,7 @@ for bad in ["2026-12-02T15:00:00Z'", "2026-12-02"]:
 `)
 })
 
-test('SQL: four reads, every one read-only, windowed (setups, state, payments) and with no ids or contact details in its select list', () => {
+test('SQL: six reads, every one read-only, windowed (setups, state, payments, charges) and with no ids or contact details in its select list', () => {
   const sql = statements()
   assert.deepEqual(Object.keys(sql), NAMES)
   const window = "c.created_at >= timestamptz '2026-12-02T15:00:00Z' and c.created_at < timestamptz '2026-12-03T15:00:00Z'"
@@ -132,6 +132,11 @@ test('SQL: four reads, every one read-only, windowed (setups, state, payments) a
   assert.ok(sql.state.includes("c.status in ('active', 'on_hold') and c.next_charge_at > now())::int as future_charge"))
   assert.match(sql.payments, /^select p\.payment_type as kind, p\.status, p\.amount_minor as paise, count\(\*\)::int as n from public\.subscription_payments p join public\.subscription_checkouts c on c\.id = p\.checkout_id where .* group by 1, 2, 3 order by 1, 2, 3$/)
   assert.equal(sql.all_scheduled, "select c.provider_environment as env, count(*)::int as n from public.subscription_checkouts c where c.status in ('active', 'on_hold') and c.next_charge_at > now() group by 1 order by 1")
+  // Owner (7 Dec): mandates charged straight away only (no trial, no later start, no coupon charged by Sea N Shore).
+  assert.match(sql.first_charge, /where coalesce\(c\.charge_mode, 'auto'\) = 'auto' and c\.starts_at is null and c\.activated_at is not null\) mandates group by 1, 2, 3, 4 order by 1, 2, 3, 4$/)
+  assert.ok(sql.first_charge.includes("ap.payment_type = 'AUTH' and ap.status = 'success') as auth_paise"))
+  assert.ok(sql.first_charge.includes("fc.payment_type = 'CHARGE' and fc.status = 'success') as first_charge_hours"))
+  for (const sub of sql.first_charge.matchAll(/\(select ([\s\S]*?) from /g)) assert.doesNotMatch(sub[1], FORBIDDEN_OUTPUT)
 })
 
 test('every AWS call reads; all SQL runs in one READ ONLY transaction with a 30 s timeout that is always rolled back', () => {
@@ -154,7 +159,7 @@ test('every AWS call reads; all SQL runs in one READ ONLY transaction with a 30 
   assert.doesNotMatch(remote, /sys\.stderr|file=/, 'nothing is ever written to stderr')
 })
 
-test('the five line types, from fake rows; unknown labels print as "other"; anything but counts is refused', () => {
+test('the six line types, from fake rows; unknown labels print as "other"; anything but counts is refused', () => {
   python(`
 answers = {
     "setups": [
@@ -175,6 +180,11 @@ answers = {
         {"status": "failed", "paise": 500, "scheduled_for": "none", "notice": False, "raw": "cf_payment 9f1 asha@example.com", "n": 1},
     ],
     "all_scheduled": [{"env": "production", "n": 14}, {"env": "+919812345678", "n": 1}],
+    "first_charge": [
+        {"env": "production", "method": "upi", "auth_paise": 1000, "first_charge_hours": 26, "n": 2},
+        {"env": "production", "method": "enach", "auth_paise": None, "first_charge_hours": None, "n": 1},
+        {"env": "sandbox", "method": "asha@example.com", "auth_paise": 100, "first_charge_hours": 0, "n": 1},
+    ],
 }
 lines = r.report_lines("2026-12-02T15:00:00Z", "2026-12-03T15:00:00Z", answers)
 assert lines == [
@@ -193,12 +203,15 @@ assert lines == [
     "BILL_CHARGE failed rupees=5.00 scheduled=none notice=not_sent cashfree=other n=1",
     "BILL_ALL_SCHEDULED production n=14",
     "BILL_ALL_SCHEDULED other n=1",
+    "BILL_FIRST_CHARGE production method=upi auth_rupees=10.00 hours_after_approval=26 n=2",
+    "BILL_FIRST_CHARGE production method=enach auth_rupees=none hours_after_approval=none n=1",
+    "BILL_FIRST_CHARGE sandbox method=other auth_rupees=1.00 hours_after_approval=0 n=1",
     "BILLING_TEST_REPORT_COMPLETE=true",
 ], lines
 empty = r.report_lines("2026-12-02T15:00:00Z", "2026-12-03T15:00:00Z",
-                       {"setups": [], "state": [{"not_closed_at_cashfree": 0, "open_here": 0, "future_charge": 0}], "payments": [], "charges": [], "all_scheduled": []})
+                       {"setups": [], "state": [{"not_closed_at_cashfree": 0, "open_here": 0, "future_charge": 0}], "payments": [], "charges": [], "all_scheduled": [], "first_charge": []})
 assert empty[2:] == ["BILL_SETUP none", "BILL_STATE not_closed_at_cashfree=0 open_here=0 future_charge=0", "BILL_PAYMENT none",
-                     "BILL_CHARGE none", "BILL_ALL_SCHEDULED none", "BILLING_TEST_REPORT_COMPLETE=true"], empty
+                     "BILL_CHARGE none", "BILL_ALL_SCHEDULED none", "BILL_FIRST_CHARGE none", "BILLING_TEST_REPORT_COMPLETE=true"], empty
 for name, bad in [("setups", [{**answers["setups"][0], "n": "2"}]), ("setups", [{**answers["setups"][0], "coupon": "yes"}]),
                   ("setups", [{**answers["setups"][0], "n": True}]), ("state", []), ("state", answers["state"] * 2),
                   ("state", [{"not_closed_at_cashfree": -1, "open_here": 0, "future_charge": 0}]),
@@ -206,7 +219,10 @@ for name, bad in [("setups", [{**answers["setups"][0], "n": "2"}]), ("setups", [
                   ("charges", [{**answers["charges"][0], "notice": "yes"}]),
                   ("charges", [{**answers["charges"][0], "scheduled_for": "2026-12-04 18:10 asha@example.com"}]),
                   ("charges", [{**answers["charges"][0], "scheduled_for": "2026-12-04T18:10:00Z"}]),
-                  ("charges", [{**answers["charges"][0], "paise": "500"}])]:
+                  ("charges", [{**answers["charges"][0], "paise": "500"}]),
+                  ("first_charge", [{**answers["first_charge"][0], "first_charge_hours": "26"}]),
+                  ("first_charge", [{**answers["first_charge"][0], "first_charge_hours": 2.5}]),
+                  ("first_charge", [{**answers["first_charge"][0], "auth_paise": "100"}])]:
     try:
         r.report_lines("2026-12-02T15:00:00Z", "2026-12-03T15:00:00Z", {**answers, name: bad})
         raise SystemExit("accepted " + name)
@@ -239,6 +255,8 @@ if (service, action) == ("rds-data", "execute-statement"):
     answers = json.loads(os.environ["FAKE_ANSWERS"])
     if "sea_n_shore_applied_migrations" in sql:
         name = "migration"
+    elif "as first_charge_hours" in sql:
+        name = "first_charge"
     elif "as not_closed_at_cashfree" in sql:
         name = "state"
     elif "as scheduled_for" in sql:
@@ -267,6 +285,7 @@ const ANSWERS = {
   payments: [{ kind: 'AUTH', status: 'success', paise: 100, n: 1 }],
   charges: [{ status: 'pending', paise: 500, scheduled_for: '2026-12-04T18:10Z', notice: true, raw: 'PENDING', n: 1 }],
   all_scheduled: [{ env: 'production', n: 3 }],
+  first_charge: [{ env: 'production', method: 'upi', auth_paise: 1000, first_charge_hours: 25, n: 1 }],
 }
 
 // Round 2 (6 Dec): the worker's billing log lines, as CloudWatch returns them (console.info / console.error objects
@@ -310,6 +329,7 @@ test('end to end against a fake: one rolled-back READ ONLY transaction, nothing 
     'BILL_PAYMENT AUTH success rupees=1.00 n=1',
     'BILL_CHARGE pending rupees=5.00 scheduled=2026-12-04T18:10Z notice=sent cashfree=PENDING n=1',
     'BILL_ALL_SCHEDULED production n=3',
+    'BILL_FIRST_CHARGE production method=upi auth_rupees=10.00 hours_after_approval=25 n=1',
     'BILL_LOG_CASHFREE cashfree_subscriptions_request_failed POST /subscriptions/pay http=400 code=payment_schedule_date_invalid type=invalid_request_error message="payment_schedule_date : should be after 2026-12-06T10:20:00Z for <x> <x>" first=2026-12-05T08:20Z last=2026-12-05T09:20Z n=2',
     'BILL_LOG_EVENT billing_charge_raise_failed first=2026-12-05T08:20Z last=2026-12-05T09:20Z n=2',
     'BILL_LOG_EVENT billing_sweep first=2026-12-05T08:20Z last=2026-12-05T08:20Z n=1',

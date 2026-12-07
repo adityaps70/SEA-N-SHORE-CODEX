@@ -16,6 +16,11 @@ Round 2 (6 Dec): it also reads the outbox worker's billing log lines from the wi
 filter-log-events, read-only) and prints, grouped and counted, the billing / Cashfree event names and the Cashfree error
 fields of each refused request (HTTP status, code, type, and the message with anything id-like masked). Ids, emails and
 any other field are never printed. If the logs cannot be read, the report says so and goes on.
+
+Owner (7 Dec): one more line type, not limited to the window, answers when Cashfree takes the first real payment of a
+mandate charged straight away (a periodic plan with no trial, no plan starting later and no coupon): for every such
+mandate ever approved, the method, the amount of the approval check Cashfree took, and the whole hours from approval
+(activated_at) to the first successful payment, grouped and counted.
 """
 import datetime as dt
 import decimal
@@ -35,7 +40,7 @@ MINUTE = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:00Z"
 CLOSED_AT_CASHFREE = ["CANCELLED", "CUSTOMER_CANCELLED", "COMPLETED", "EXPIRED", "LINK_EXPIRED", "CARD_EXPIRED"]
 # Statuses that mean the setup is still open here (the app's own open list, subscription_checkouts_open_idx).
 OPEN_HERE = ["created", "pending_approval", "active", "on_hold", "paused"]
-STATEMENT_NAMES = ["setups", "state", "payments", "charges", "all_scheduled"]
+STATEMENT_NAMES = ["setups", "state", "payments", "charges", "all_scheduled", "first_charge"]
 
 OUTBOX_LOG_GROUP = "/ecs/sea-n-shore-staging/outbox-worker"
 # The worker's billing lines: the sweep summary, the billing service's events and the Cashfree client's events.
@@ -113,6 +118,18 @@ def statements(start, end):
         "all_scheduled": (
             "select c.provider_environment as env, count(*)::int as n from public.subscription_checkouts c "
             "where c.status in ('active', 'on_hold') and c.next_charge_at > now() group by 1 order by 1"
+        ),
+        # Owner (7 Dec): every approved mandate charged straight away (Cashfree schedules its first charge), any time.
+        "first_charge": (
+            "select env, method, auth_paise, first_charge_hours, count(*)::int as n from ("
+            "select c.provider_environment as env, coalesce(c.payment_method, 'none') as method, "
+            "(select max(ap.amount_minor) from public.subscription_payments ap where ap.checkout_id = c.id "
+            "and ap.payment_type = 'AUTH' and ap.status = 'success') as auth_paise, "
+            "(select floor(extract(epoch from min(coalesce(fc.paid_at, fc.created_at)) - c.activated_at) / 3600)::int "
+            "from public.subscription_payments fc where fc.checkout_id = c.id and fc.payment_type = 'CHARGE' "
+            "and fc.status = 'success') as first_charge_hours "
+            "from public.subscription_checkouts c where coalesce(c.charge_mode, 'auto') = 'auto' and c.starts_at is null "
+            "and c.activated_at is not null) mandates group by 1, 2, 3, 4 order by 1, 2, 3, 4"
         ),
     }
 
@@ -298,9 +315,19 @@ def scheduled_line(row):
     return f"BILL_ALL_SCHEDULED {env} n={count(row.get('n'))}"
 
 
+def first_charge_line(row):
+    env = row.get("env") if row.get("env") in ENVIRONMENTS else "other"
+    auth, hours = row.get("auth_paise"), row.get("first_charge_hours")
+    if hours is not None and (isinstance(hours, bool) or not isinstance(hours, int)):
+        raise ValueError("not whole hours")
+    return (f"BILL_FIRST_CHARGE {env} method={label(row.get('method'), LOWER_LABEL)} "
+            f"auth_rupees={'none' if auth is None else rupees(auth)} "
+            f"hours_after_approval={'none' if hours is None else hours} n={count(row.get('n'))}")
+
+
 def report_lines(start, end, answers):
     """Every line of the report, from the rows of each statement; raises ValueError on anything but counts."""
-    setups, state, payments, charges, scheduled = (answers[name] for name in STATEMENT_NAMES)
+    setups, state, payments, charges, scheduled, first = (answers[name] for name in STATEMENT_NAMES)
     if len(state) != 1:
         raise ValueError("state is one row")
     lines = ["BILLING_TEST_REPORT read-only, counts only (no ids, names, emails, phones or Cashfree ids)",
@@ -310,6 +337,7 @@ def report_lines(start, end, answers):
     lines += [payment_line(row) for row in payments] or ["BILL_PAYMENT none"]
     lines += [charge_line(row) for row in charges] or ["BILL_CHARGE none"]
     lines += [scheduled_line(row) for row in scheduled] or ["BILL_ALL_SCHEDULED none"]
+    lines += [first_charge_line(row) for row in first] or ["BILL_FIRST_CHARGE none"]
     lines.append("BILLING_TEST_REPORT_COMPLETE=true")
     return lines
 
