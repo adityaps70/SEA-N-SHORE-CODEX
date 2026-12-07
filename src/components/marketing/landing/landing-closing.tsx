@@ -100,8 +100,8 @@ export type LandingPlanPrices = {
 /** "or ₹999 a year" / "or ₹10,000 per 6 months · ₹14,999 a year": the longer intervals with a price. */
 export function longerIntervalNote(prices: PlanPriceSummary) {
   const parts = [
-    prices.half_year !== null ? `${formatMoney(prices.half_year, 'INR')} ${INTERVAL_LABELS.half_year.per}` : null,
-    prices.year !== null ? `${formatMoney(prices.year, 'INR')} a year` : null,
+    prices.half_year !== null ? `${formatMoney(prices.half_year, prices.currency ?? 'INR')} ${INTERVAL_LABELS.half_year.per}` : null,
+    prices.year !== null ? `${formatMoney(prices.year, prices.currency ?? 'INR')} a year` : null,
   ].filter((part): part is string => part !== null)
   return parts.length ? `or ${parts.join(' · ')}` : null
 }
@@ -127,7 +127,7 @@ function PlanAmount({ plan, prices }: { plan: PaidPlanCode; prices: PlanPriceSum
     <>
       {badge}
       <div className="amt">
-        {formatMoney(headline.amount, 'INR')}<small>{headline.per}</small>
+        {formatMoney(headline.amount, prices.currency ?? 'INR')}<small>{headline.per}</small>
       </div>
       <p>{prices.month !== null && longer ? longer : 'Renews automatically'}</p>
     </>

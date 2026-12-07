@@ -1,6 +1,7 @@
 import { getVerifiedUser } from '@/features/auth/queries'
 import { paymentHistoryRepository } from '@/features/billing/payment-history'
 import { buildPaymentReceiptPdf, paymentReceiptFileName } from '@/features/billing/payment-receipt-pdf'
+import { lutForDate } from '@/features/tax/tax-settings'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -27,7 +28,10 @@ export async function GET(_request: Request, { params }: { params: Promise<{ kin
       ? await paymentHistoryRepository.getSubscriptionReceipt(id, user.id)
       : await paymentHistoryRepository.getEventReceipt(id, user.id)
     if (!receipt) return textResponse('Not found', 404)
-    const bytes = await buildPaymentReceiptPdf(receipt)
+    // Owner (6 Dec): a USD plan payment is an export of services, zero-rated under that financial year's LUT.
+    const exportOfServices = kind === 'subscription' && receipt.currency === 'USD'
+    const lutArn = exportOfServices ? await lutForDate(new Date(receipt.paidAt)).catch(() => null) : null
+    const bytes = await buildPaymentReceiptPdf(receipt, { exportOfServices, lutArn })
     return new Response(Buffer.from(bytes), {
       status: 200,
       headers: {

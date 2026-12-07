@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { formatMoney } from '@/features/payments/currency'
+import type { PaymentCurrency } from '@/features/payments/types'
 import { ALL_BILLING_INTERVALS, INTERVAL_LABELS, PAID_PLAN_CODES, PLAN_LABELS, addInterval, type BillingInterval, type PaidPlanCode } from './plans'
 
 /**
@@ -65,7 +66,8 @@ export const MIN_CHARGE_MINOR = 100
 
 /**
  * Part B: THE price of one discounted payment, in paise. Owner (2 Dec): rounded DOWN to whole rupees,
- * floor(full × (100 − percent) / 100 / 100) × 100, never below ₹1 (20% off ₹999 = ₹799; 50% off ₹10 = ₹5). A result
+ * floor(full × (100 − percent) / 100 / 100) × 100, never below ₹1 (20% off ₹999 = ₹799; 50% off ₹10 = ₹5). Owner (6 Dec):
+ * a USD price is in cents, so the same rule rounds down to whole dollars, never below $1 (20% off $15.99 = $12). A result
  * that is not below the plan price gives no discount and is refused (couponDiscountIsEmpty). Computed once at checkout
  * and stored on it (subscription_checkouts.coupon_amount_minor); the price shown, the charge raised and the ledger's
  * amount check all read that stored figure.
@@ -249,14 +251,15 @@ export type PlanCouponInput = z.infer<typeof planCouponInputSchema>
  * "Free until 1 Mar 2027, then ₹999 per year" for the member, before checkout. Part B: "20% off: ₹799 for your first
  * 3 yearly payments, then ₹999 a year" ("…your first yearly payment…" for one; "…from 1 Mar 2027…" after a trial).
  */
-export function couponPriceLine(terms: CouponTerms, interval: BillingInterval, formatDate: (iso: string) => string | null, options: { startsOn?: string | null } = {}) {
+export function couponPriceLine(terms: CouponTerms, interval: BillingInterval, formatDate: (iso: string) => string | null, options: { startsOn?: string | null; currency?: PaymentCurrency } = {}) {
+  const currency = options.currency ?? 'INR'
   if (terms.discount) {
     const which = INTERVAL_LABELS[interval].adjective.toLowerCase()
     const payments = terms.discount.payments === 1 ? `your first ${which} payment` : `your first ${terms.discount.payments} ${which} payments`
     const from = options.startsOn ? ` from ${options.startsOn}` : ''
-    return `${terms.discount.percentOff}% off: ${formatMoney(terms.discount.amountMinor, 'INR')} for ${payments}${from}, then ${formatMoney(terms.amountMinor, 'INR')} ${INTERVAL_EVERY[interval]}.`
+    return `${terms.discount.percentOff}% off: ${formatMoney(terms.discount.amountMinor, currency)} for ${payments}${from}, then ${formatMoney(terms.amountMinor, currency)} ${INTERVAL_EVERY[interval]}.`
   }
-  return `${terms.label}: free until ${formatDate(terms.freeUntil.toISOString()) ?? 'the free time ends'}, then ${formatMoney(terms.amountMinor, 'INR')} ${INTERVAL_LABELS[interval].per}.`
+  return `${terms.label}: free until ${formatDate(terms.freeUntil.toISOString()) ?? 'the free time ends'}, then ${formatMoney(terms.amountMinor, currency)} ${INTERVAL_LABELS[interval].per}.`
 }
 
 /**
@@ -264,12 +267,12 @@ export function couponPriceLine(terms: CouponTerms, interval: BillingInterval, f
  * 2 of 3 discounted payments left" (or "· all 3 discounted payments taken").
  */
 export function couponUseTermsLine(
-  use: { freeUntil: string; discount: { percentOff: number | null; amountMinor: number; payments: number; paid: number; left: number } | null },
+  use: { freeUntil: string; discount: { percentOff: number | null; amountMinor: number; payments: number; paid: number; left: number } | null; currency?: PaymentCurrency },
   formatDate: (iso: string) => string,
 ) {
   if (!use.discount) return `free until ${formatDate(use.freeUntil)}`
   const { percentOff, amountMinor, payments, left } = use.discount
-  const price = `${percentOff !== null ? `${percentOff}% off: ` : ''}${formatMoney(amountMinor, 'INR')} for ${payments} payment${payments === 1 ? '' : 's'}`
+  const price = `${percentOff !== null ? `${percentOff}% off: ` : ''}${formatMoney(amountMinor, use.currency ?? 'INR')} for ${payments} payment${payments === 1 ? '' : 's'}`
   const status = left > 0
     ? `${left} of ${payments} discounted payment${payments === 1 ? '' : 's'} left`
     : `all ${payments} discounted payment${payments === 1 ? '' : 's'} taken`

@@ -429,6 +429,11 @@ export async function applyMandatePayment(store: BillingStore, checkoutId: strin
   const merchant = checkout.chargeMode === 'merchant'
 
   const existing = await store.findPayment({ cfPaymentId: payment.cfPaymentId, providerPaymentId: payment.paymentId })
+  // Owner (6 Dec): the currency Cashfree reports (INR or USD), else the checkout's own. A different currency from the
+  // checkout's is recorded as reported and flagged in the audit row for review, never converted.
+  const reportedCurrency = payment.currency?.trim().toUpperCase() ?? null
+  const currency = reportedCurrency === 'INR' || reportedCurrency === 'USD' ? reportedCurrency : checkout.currency
+  const currencyMismatch = currency !== checkout.currency
   const amountMinor = payment.amountMinor ?? (payment.paymentType === 'AUTH' ? 0 : merchant ? existing?.amountMinor ?? checkout.amountMinor : checkout.amountMinor)
   if (existing && (existing.status === 'success' || existing.status === status)) {
     return { changed: false, checkout, access: null, followUps: [], payment: existing, note: 'payment_already_recorded' }
@@ -454,7 +459,7 @@ export async function applyMandatePayment(store: BillingStore, checkoutId: strin
       cfPaymentId: payment.cfPaymentId,
       paymentType: payment.paymentType,
       amountMinor,
-      currency: 'INR',
+      currency,
       status,
       rawStatus: payment.status.slice(0, 60),
       failureReason: status === 'failed' ? (payment.failureReason ?? 'payment_failed').slice(0, 500) : null,
@@ -472,10 +477,13 @@ export async function applyMandatePayment(store: BillingStore, checkoutId: strin
     fromStatus: existing?.status ?? null,
     toStatus: status,
     amountMinor: record.amountMinor,
-    currency: 'INR',
+    currency: record.currency,
     provider: 'cashfree',
     providerReference: payment.cfPaymentId ?? payment.paymentId,
-    details: { ...subjectAudit(checkout.subject), checkoutId: checkout.id, paymentType: payment.paymentType, reason: record.failureReason },
+    details: {
+      ...subjectAudit(checkout.subject), checkoutId: checkout.id, paymentType: payment.paymentType, reason: record.failureReason,
+      ...(currencyMismatch ? { currencyMismatch: true, checkoutCurrency: checkout.currency } : {}),
+    },
   })
 
   if (payment.paymentType === 'AUTH') {

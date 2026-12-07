@@ -8,7 +8,7 @@ import { DEFAULT_BLOCKED_EMAIL_DOMAINS, DEFAULT_RESERVED_WORDS, nameWords, norma
  * content). Pure, safe to import from client and server code.
  */
 
-export const SITE_SETTING_KEYS = ['grievance_officer', 'about_page', 'social_handles', 'signup_protection', 'partial_discount_coupons'] as const
+export const SITE_SETTING_KEYS = ['grievance_officer', 'about_page', 'social_handles', 'signup_protection', 'partial_discount_coupons', 'usd_plan_prices'] as const
 export type SiteSettingKey = (typeof SITE_SETTING_KEYS)[number]
 
 const optionalText = (max: number, message: string) => z.string().trim().max(max, { error: message })
@@ -167,12 +167,20 @@ export type SignupProtection = z.infer<typeof signupProtectionSchema>
 export const partialDiscountCouponsSchema = z.object({ enabledForMembers: z.boolean() })
 export type PartialDiscountCoupons = z.infer<typeof partialDiscountCouponsSchema>
 
+/**
+ * Owner (6 Dec): "USD prices for members outside India" (Admin › Billing), off by default. Members outside India see
+ * and pay plan prices in USD only while this AND the Cashfree international flag are on (billing/plan-currency.ts).
+ */
+export const usdPlanPricesSchema = z.object({ enabledAbroad: z.boolean() })
+export type UsdPlanPrices = z.infer<typeof usdPlanPricesSchema>
+
 export const SITE_SETTING_SCHEMAS = {
   grievance_officer: grievanceOfficerSchema,
   about_page: aboutPageSchema,
   social_handles: socialHandlesSchema,
   signup_protection: signupProtectionSchema,
   partial_discount_coupons: partialDiscountCouponsSchema,
+  usd_plan_prices: usdPlanPricesSchema,
 } as const satisfies Record<SiteSettingKey, z.ZodType>
 
 export type SiteSettingValue<K extends SiteSettingKey> = z.infer<(typeof SITE_SETTING_SCHEMAS)[K]>
@@ -190,6 +198,8 @@ export const SITE_SETTING_DEFAULTS: { [K in SiteSettingKey]: SiteSettingValue<K>
   },
   // Off until the owner switches it on after the supervised live test.
   partial_discount_coupons: { enabledForMembers: false },
+  // Off until the owner switches it on, after Cashfree confirms USD and international cards.
+  usd_plan_prices: { enabledAbroad: false },
 }
 
 /** A stored value read through its schema; anything that no longer validates reads as the default. */

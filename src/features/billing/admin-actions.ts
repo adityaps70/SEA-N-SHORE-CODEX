@@ -6,7 +6,9 @@ import { withTransaction } from '@/lib/db/client'
 import { requirePlatformAdministratorUser } from '@/features/admin/access'
 import { formatMoney, parsePriceToMinor } from '@/features/payments/currency'
 import { formatBillingDate } from './billing-view'
+import { planCurrencyContext } from './plan-currency-context'
 import { revalidatePlanPrices } from './plan-price-cache'
+import { siteSettingsRepository } from '@/features/site-settings/repository'
 import { addDays, BILLING_INTERVALS, INTERVAL_LABELS, PLAN_LABELS } from './plans'
 import { trialService } from './trial-service'
 import { TrialNotRunningError } from './trials'
@@ -29,39 +31,81 @@ const priceSchema = z.object({
   plan: z.enum(['creator_pro', 'organization_pro']),
   interval: z.enum(BILLING_INTERVALS),
   amount: z.string().trim().min(1).max(20),
+  /** Owner (6 Dec): INR (default) or the USD price for members outside India. */
+  currency: z.enum(['INR', 'USD']).default('INR'),
 })
+
+const PRICE_HELP: Record<'INR' | 'USD', string> = {
+  INR: 'Enter the new price in rupees, for example 1000 or 999.50.',
+  USD: 'Enter the new price in US dollars, for example 12 or 11.99.',
+}
+const PRICE_RANGE: Record<'INR' | 'USD', string> = {
+  INR: 'Prices must be between ₹1.00 and ₹10,00,000.00.',
+  USD: 'Prices must be between $1.00 and $1,000,000.00.',
+}
 
 /**
  * New price for new subscribers. Creates a new plan_prices row (and later a new Cashfree
- * plan); everyone already subscribed keeps paying the price they signed up for.
+ * plan); everyone already subscribed keeps paying the price they signed up for. Owner (6 Dec): the USD price of a plan
+ * and interval is its own row; setting it never touches the INR price (and the reverse).
  */
-export async function updatePlanPriceAction(input: { plan: string; interval: string; amount: string }): Promise<AdminBillingResult> {
+export async function updatePlanPriceAction(input: { plan: string; interval: string; amount: string; currency?: string }): Promise<AdminBillingResult> {
   const admin = await requireAdmin()
   if (!admin) return { ok: false, error: 'Only Sea N Shore administrators can change prices.' }
   const parsed = priceSchema.safeParse(input)
-  if (!parsed.success) return { ok: false, error: 'Enter the new price in rupees, for example 1000 or 999.50.' }
-  const amountMinor = parsePriceToMinor(parsed.data.amount, 'INR')
-  if (amountMinor === null || Number.isNaN(amountMinor)) return { ok: false, error: 'Enter the new price in rupees, for example 1000 or 999.50.' }
-  if (amountMinor < 100 || amountMinor > 100000000) return { ok: false, error: 'Prices must be between ₹1.00 and ₹10,00,000.00.' }
+  const currency = parsed.success ? parsed.data.currency : input.currency === 'USD' ? 'USD' : 'INR'
+  if (!parsed.success) return { ok: false, error: PRICE_HELP[currency] }
+  const amountMinor = parsePriceToMinor(parsed.data.amount, currency)
+  if (amountMinor === null || Number.isNaN(amountMinor)) return { ok: false, error: PRICE_HELP[currency] }
+  if (amountMinor < 100 || amountMinor > 100000000) return { ok: false, error: PRICE_RANGE[currency] }
   try {
     const price = await withTransaction((tx) => replacePlanPrice(tx, {
       plan: parsed.data.plan,
       interval: parsed.data.interval,
       amountMinor,
       adminId: admin.id,
+      currency,
     }))
     for (const path of ADMIN_PATHS) revalidatePath(path)
     // The public landing and /pricing pages read prices from a shared cache (Round 14, 3.8).
     revalidatePlanPrices()
+    const who = currency === 'USD' ? 'new subscribers outside India (once USD prices are on)' : 'new subscribers'
     return {
       ok: true,
-      message: `${PLAN_LABELS[price.planCode]} ${INTERVAL_LABELS[price.interval].adjective.toLowerCase()} is now ${formatMoney(price.amountMinor, 'INR')} for new subscribers. Existing subscribers keep their current price.`,
+      message: `${PLAN_LABELS[price.planCode]} ${INTERVAL_LABELS[price.interval].adjective.toLowerCase()} is now ${formatMoney(price.amountMinor, price.currency)} for ${who}. Existing subscribers keep their current price.`,
     }
   } catch (error) {
     if (error instanceof PlanPriceError && error.code === 'price_unchanged') return { ok: false, error: 'That is already the current price. Nothing was changed.' }
-    if (error instanceof PlanPriceError) return { ok: false, error: 'Prices must be between ₹1.00 and ₹10,00,000.00.' }
+    if (error instanceof PlanPriceError) return { ok: false, error: PRICE_RANGE[currency] }
     console.error('admin_plan_price_failed', { message: error instanceof Error ? error.message : null })
     return { ok: false, error: 'The price could not be saved. Nothing was changed. Please try again.' }
+  }
+}
+
+/**
+ * Owner (6 Dec): Admin › Billing › "USD prices for members outside India" (off by default). Saved in site settings with
+ * the administrator and an audit entry (site_setting.updated, previous and new value). Members outside India see USD
+ * only while this, the Cashfree international flag and this year's LUT are all in place, and only for a plan with a
+ * USD price for every interval it sells in rupees. Existing subscribers never change currency.
+ */
+export async function setUsdPlanPricesAction(input: { enabled: boolean }): Promise<AdminBillingResult> {
+  const admin = await requireAdmin()
+  if (!admin) return { ok: false, error: 'Only Sea N Shore administrators can change this setting.' }
+  const parsed = z.object({ enabled: z.boolean() }).safeParse(input)
+  if (!parsed.success) return { ok: false, error: 'Choose on or off, then try again.' }
+  try {
+    const saved = await siteSettingsRepository.set('usd_plan_prices', { enabledAbroad: parsed.data.enabled }, admin.id)
+    planCurrencyContext.forgetSwitch()
+    for (const path of [...ADMIN_PATHS, '/pricing', '/']) revalidatePath(path)
+    return {
+      ok: true,
+      message: saved.enabledAbroad
+        ? 'USD prices are switched on. Members outside India see them once Cashfree international payments and this year’s LUT are in place (other servers pick this up within a minute).'
+        : 'USD prices are off. Everyone sees and pays rupee prices; existing USD subscriptions keep their currency.',
+    }
+  } catch (error) {
+    console.error('admin_usd_switch_failed', { message: error instanceof Error ? error.message : null })
+    return { ok: false, error: 'We couldn’t save the setting just now. Nothing was changed. Please try again.' }
   }
 }
 

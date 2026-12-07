@@ -11,6 +11,7 @@ import {
 } from '@/features/billing/plans'
 import type { PlanPrice } from '@/features/billing/subscription-types'
 import { formatMoney } from '@/features/payments/currency'
+import type { PaymentCurrency } from '@/features/payments/types'
 
 /**
  * The three Sea N Shore plans as cards. Shared by the signed-in /plans page and the
@@ -74,13 +75,20 @@ function FeatureList({ items, compact = false }: { items: string[]; compact?: bo
 }
 
 /** Public intervals always; `day` only for an admin-only test price shown to an administrator. */
-export type PlanPriceSummary = Record<PublicBillingInterval, number | null> & { day?: number | null }
+export type PlanPriceSummary = Record<PublicBillingInterval, number | null> & {
+  day?: number | null
+  /** Owner (6 Dec): the currency of these amounts (INR when absent; USD for members outside India once switched on). */
+  currency?: PaymentCurrency
+}
 
 /** The active price of each billing interval for `plan` (null where none is active). */
 export function summarizePlanPrices(prices: PlanPrice[], plan: PaidPlanCode): PlanPriceSummary {
+  // Owner (6 Dec): the list passed in holds one currency per plan (pricesInCurrencies); the summary says which.
+  const live = prices.filter((price) => price.planCode === plan && price.active !== false && !price.adminOnly)
+  const currency: PaymentCurrency = live[0]?.currency === 'USD' ? 'USD' : 'INR'
   const find = (interval: BillingInterval) =>
-    prices.find((price) => price.planCode === plan && price.interval === interval && price.active !== false && !price.adminOnly)?.amountMinor ?? null
-  return Object.fromEntries(BILLING_INTERVALS.map((interval) => [interval, find(interval)])) as PlanPriceSummary
+    live.find((price) => price.interval === interval && price.currency === currency)?.amountMinor ?? null
+  return { ...Object.fromEntries(BILLING_INTERVALS.map((interval) => [interval, find(interval)])), currency } as PlanPriceSummary
 }
 
 /** True when no interval has a price (the prices could not be loaded). */
@@ -96,7 +104,8 @@ export function longerIntervalLines(prices: PlanPriceSummary) {
   return BILLING_INTERVALS.filter((interval) => interval !== 'month' && prices[interval] !== null).map((interval) => {
     const amount = prices[interval] as number
     const saving = prices.month !== null ? intervalSaving(prices.month, amount, interval) : null
-    const text = `${prices.month !== null ? 'or ' : ''}${formatMoney(amount, 'INR')} / ${INTERVAL_LABELS[interval].noun}${saving ? ` — save ${formatMoney(saving.savingMinor, 'INR')}` : ''}`
+    const currency = prices.currency ?? 'INR'
+    const text = `${prices.month !== null ? 'or ' : ''}${formatMoney(amount, currency)} / ${INTERVAL_LABELS[interval].noun}${saving ? ` — save ${formatMoney(saving.savingMinor, currency)}` : ''}`
     return { interval, amount, saving, text }
   })
 }
@@ -127,7 +136,7 @@ function PriceBlock({ plan, prices, dark = false, unavailableText, compact = fal
       <TrialBadge plan={plan} dark={dark} />
       {prices.month !== null ? (
         <p className={`mt-2 text-3xl font-bold ${compact ? 'max-md:text-2xl' : ''} ${dark ? 'text-white' : 'text-navy-950'}`}>
-          {formatMoney(prices.month, 'INR')}<span className={`text-base font-semibold ${dark ? 'text-white/70' : 'text-muted'}`}> / month</span>
+          {formatMoney(prices.month, prices.currency ?? 'INR')}<span className={`text-base font-semibold ${dark ? 'text-white/70' : 'text-muted'}`}> / month</span>
         </p>
       ) : null}
       {longer.map((line) => (
@@ -135,6 +144,9 @@ function PriceBlock({ plan, prices, dark = false, unavailableText, compact = fal
           {line.text}
         </p>
       ))}
+      {prices.currency === 'USD' ? (
+        <p className={`mt-1 text-xs font-semibold ${dark ? 'text-white/80' : 'text-navy-900'}`}>Prices in US dollars (USD), charged to your card in USD.</p>
+      ) : null}
       <p className={`mt-1 text-xs ${dark ? 'text-white/60' : 'text-muted'}`}>Start with a free trial, no payment details needed.</p>
       <p className={`mt-1 text-xs ${dark ? 'text-white/60' : 'text-muted'}`}>Renews automatically. Cancel auto-renew any time.</p>
     </div>

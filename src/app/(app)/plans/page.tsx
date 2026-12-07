@@ -6,6 +6,7 @@ import { requireAwsUser } from '@/features/auth/aws-queries'
 import { loadOrganizationProPath } from '@/features/billing/organization-pro-data'
 import { ORGANIZATION_PRO_CHOOSER_HREF, organizationProCallToAction } from '@/features/billing/organization-pro-path'
 import { PLAN_ACTION_CLASS, PLAN_DARK_ACTION_CLASS, PlanCards } from '@/features/billing/components/plan-cards'
+import { planCurrencyContext } from '@/features/billing/plan-currency-context'
 import { subscriptionRepository } from '@/features/billing/subscription-repository'
 import type { PlanPrice } from '@/features/billing/subscription-types'
 
@@ -24,7 +25,7 @@ const VERIFICATION_NOTE = 'A paid plan unlocks the commercial capability. Sea N 
 
 export default async function PlansPage() {
   const user = await requireAwsUser()
-  const [prices, organizationAction] = await Promise.all([
+  const [allPrices, organizationAction] = await Promise.all([
     subscriptionRepository.listActivePrices().catch((error: unknown) => {
       console.error('plans_prices_unavailable', { message: error instanceof Error ? error.message : null })
       return [] as PlanPrice[]
@@ -37,6 +38,8 @@ export default async function PlansPage() {
         return FALLBACK_ORGANIZATION_ACTION
       }),
   ])
+  // Owner (6 Dec): the member's profile country decides (never their location); INR until USD is switched on.
+  const { prices } = await planCurrencyContext.pricesForViewer({ viewerId: user.id, headers: null, prices: allPrices })
 
   return (
     <div className="mx-auto w-full max-w-page-wide space-y-8 px-4 py-8 max-md:space-y-4 max-md:px-0 max-md:pt-0 sm:px-6 lg:px-8">

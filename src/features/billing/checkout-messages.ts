@@ -40,7 +40,7 @@ export type PreviewPlanCouponResult =
  * The first real charge of a mandate whose first charge is scheduled for later: "₹999" on "1 Mar 2027". Plan coupons,
  * Part B: a discounted first payment with `discounted`, and `on` null when it is taken straight after approval.
  */
-export type FirstChargeNotice = { amountLabel: string; on: string | null; discounted?: boolean }
+export type FirstChargeNotice = { amountLabel: string; on: string | null; discounted?: boolean; /** Owner (6 Dec): a USD mandate shows a $1 check. */ currency?: 'INR' | 'USD' }
 
 /**
  * Owner (30 Nov): a mandate with a scheduled first charge is set up with a refundable ₹1 authorization
@@ -49,8 +49,14 @@ export type FirstChargeNotice = { amountLabel: string; on: string | null; discou
  */
 export function authorizationNotice(notice: FirstChargeNotice) {
   const when = notice.on ? `on ${notice.on}` : 'about a day after you approve auto-pay'
-  const base = `You’ll see ₹1 in Cashfree. It’s a refundable check to set up auto-pay. ${notice.amountLabel} is charged ${when}.`
+  const check = mandateCheckLabel(notice.currency ?? 'INR')
+  const base = `You’ll see ${check} in Cashfree. It’s a refundable check to set up auto-pay. ${notice.amountLabel} is charged ${when}${notice.currency === 'USD' ? ' in US dollars (USD)' : ''}.`
   return notice.discounted ? `${base} We email you before each discounted payment.` : base
+}
+
+/** Owner (6 Dec): the refundable mandate check as members see it: "₹1", or "$1" on a USD (card) mandate. */
+export function mandateCheckLabel(currency: 'INR' | 'USD') {
+  return currency === 'USD' ? '$1' : '₹1'
 }
 
 /** "Start again" on an unfinished setup: what happened to the old one. */

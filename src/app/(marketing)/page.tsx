@@ -8,6 +8,7 @@ import { configuredSocialLinks } from '@/components/navigation/social-links'
 import { BUSINESS } from '@/config/business'
 import { getVerifiedUser } from '@/features/auth/queries'
 import { summarizePlanPrices } from '@/features/billing/components/plan-cards'
+import { planCurrencyContext, requestHeadersOrNull } from '@/features/billing/plan-currency-context'
 import { loadPublicPlanPrices } from '@/features/billing/public-prices'
 import { getCognitoEnvironment } from '@/lib/env'
 import { DISPLAY_MODE_COOKIE, isStandaloneCookie } from '@/lib/pwa/display-mode'
@@ -72,7 +73,9 @@ function organizationJsonLd() {
 }
 
 export default async function Home() {
-  const [viewer, { prices }] = await Promise.all([resolveViewer(), loadPublicPlanPrices()])
+  const [viewer, { prices: allPrices }] = await Promise.all([resolveViewer(), loadPublicPlanPrices()])
+  // Owner (6 Dec): plan prices in the viewer's currency (INR until USD is switched on; never throws).
+  const { prices } = await planCurrencyContext.pricesForViewer({ viewerId: viewer?.id ?? null, headers: await requestHeadersOrNull(), prices: allPrices })
   const signedIn = Boolean(viewer)
   // Round I (I3): the Home Screen app starts at "/". A member who is still signed in opens on their feed.
   if (signedIn && isStandaloneCookie((await cookies()).get(DISPLAY_MODE_COOKIE)?.value)) redirect('/home')

@@ -1,6 +1,6 @@
 import { AlertTriangle, CheckCircle2, Clock3, Crown, Building2, ReceiptText, XCircle } from 'lucide-react'
 import type { BillingHistoryRow, PlanBillingView } from '../billing-view'
-import { authorizationNotice, type CheckPlanCheckoutResult, type PlanCheckoutTarget } from '../checkout-messages'
+import { authorizationNotice, mandateCheckLabel, type CheckPlanCheckoutResult, type PlanCheckoutTarget } from '../checkout-messages'
 import { BILLING_INTERVALS } from '../plans'
 import { CancelAutoRenewButton } from './cancel-auto-renew'
 import type { PlanPriceSummary } from './plan-cards'
@@ -69,7 +69,7 @@ export function PlanBillingPanel({ view, target, eyebrow, description, highlight
   noticeCheckoutId?: string | null
 }) {
   const Icon = view.plan === 'creator_pro' ? Crown : Building2
-  const prices = Object.fromEntries(BILLING_INTERVALS.map((interval) => [interval, view.prices[interval]?.amountMinor ?? null])) as PlanPriceSummary
+  const prices = { ...Object.fromEntries(BILLING_INTERVALS.map((interval) => [interval, view.prices[interval]?.amountMinor ?? null])), currency: view.currency } as PlanPriceSummary
   const trialing = view.state === 'trialing'
   const common = {
     target,
@@ -158,7 +158,7 @@ export function PlanBillingPanel({ view, target, eyebrow, description, highlight
             <PlanChangeButton
               {...common}
               label="Turn auto-renew back on"
-              intro={`Approve a new auto-pay mandate. Nothing is charged before ${actions.chooseStartsOn ?? 'your current period ends'} except a refundable ₹1 check to set up auto-pay; after that your plan renews automatically.`}
+              intro={`Approve a new auto-pay mandate. Nothing is charged before ${actions.chooseStartsOn ?? 'your current period ends'} except a refundable ${mandateCheckLabel(view.currency)} check to set up auto-pay; after that your plan renews automatically.`}
               startsOn={actions.chooseStartsOn}
               defaultInterval={current?.interval ?? 'month'}
             />
@@ -170,7 +170,7 @@ export function PlanBillingPanel({ view, target, eyebrow, description, highlight
               intro={`Your monthly plan runs until ${actions.chooseStartsOn ?? 'the end of this month'}. Approve a yearly mandate now and the yearly plan${view.yearlySavingLabel ? ` (${view.yearlySavingLabel.toLowerCase()})` : ''} starts on that date. Monthly auto-renew stops as soon as the yearly mandate is approved.${current?.discount ? ' Your coupon’s discount ends with the switch: the yearly plan is charged at its full price.' : ''}`}
               onlyInterval="year"
               startsOn={actions.chooseStartsOn}
-              submitLabel={prices.year !== null ? `Switch to yearly · ${formatMoney(prices.year, 'INR')} per year` : 'Switch to yearly'}
+              submitLabel={prices.year !== null ? `Switch to yearly · ${formatMoney(prices.year, view.currency)} per year` : 'Switch to yearly'}
             />
           ) : null}
           {actions.updatePaymentMethod ? (
@@ -205,7 +205,7 @@ export function PlanBillingPanel({ view, target, eyebrow, description, highlight
             {view.state === 'manual' ? 'Set up auto-renew' : trialing ? 'Choose a plan' : view.trial.canStart && !blockedMessage ? 'Or choose a paid plan now' : `Get ${view.planLabel}`}
           </h3>
           {trialing ? (
-            <p className="mt-1 text-sm leading-6 text-muted">Approve auto-pay now and keep {view.planLabel} without a break. The first payment is scheduled for {view.trial.endsOn ?? 'the day the trial ends'}; nothing is taken before then except a refundable ₹1 check to set up auto-pay.</p>
+            <p className="mt-1 text-sm leading-6 text-muted">Approve auto-pay now and keep {view.planLabel} without a break. The first payment is scheduled for {view.trial.endsOn ?? 'the day the trial ends'}; nothing is taken before then except a refundable {mandateCheckLabel(view.currency)} check to set up auto-pay.</p>
           ) : null}
           <div className="mt-3">
             <PlanCheckout {...common} defaultInterval="year" startsOn={view.state === 'manual' || trialing ? actions.chooseStartsOn : null} allowCoupon />

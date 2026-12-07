@@ -8,6 +8,7 @@ import {
   BILLING_NOT_CONFIGURED_MESSAGE,
   BILLING_NOT_CONFIGURED_TITLE,
   authorizationNotice,
+  mandateCheckLabel,
   type CheckPlanCheckoutResult,
   type FirstChargeNotice,
   type PlanCheckoutTarget,
@@ -17,6 +18,7 @@ import type { PlanPriceSummary } from './plan-cards'
 import { openSubscriptionCheckout, type SubscriptionRedirectTarget } from './subscription-sdk'
 import { buttonClass } from '@/components/ui/interactive-styles'
 import { formatMoney } from '@/features/payments/currency'
+import { chargedInLabel } from '../plan-currency'
 
 /**
  * Choose monthly, half-yearly or yearly, then approve an auto-pay mandate in Cashfree's window.
@@ -70,6 +72,10 @@ export function PlanCheckout(props: PlanCheckoutProps) {
   const router = useRouter()
   const [, startTransition] = useTransition()
   const fieldId = useId()
+  // Owner (6 Dec): the currency of the prices offered (decided on the server); a USD plan is card only, with a $1 check.
+  const currency = props.prices.currency ?? 'INR'
+  const usd = currency === 'USD'
+  const mandateCheck = mandateCheckLabel(currency)
   const available: BillingInterval[] = props.onlyInterval
     ? [props.onlyInterval]
     : BILLING_INTERVALS.filter((interval) => props.prices[interval] !== null)
@@ -144,7 +150,7 @@ export function PlanCheckout(props: PlanCheckoutProps) {
   if (!props.configured) {
     if (props.trialEndsOn) return <PaidPlansOpenSoon trialEndsOn={props.trialEndsOn} />
     const priceLines = BILLING_INTERVALS.filter((option) => props.prices[option] !== null)
-      .map((option) => `${formatMoney(props.prices[option] as number, 'INR')} ${INTERVAL_LABELS[option].per}`)
+      .map((option) => `${formatMoney(props.prices[option] as number, currency)} ${INTERVAL_LABELS[option].per}`)
     return (
       <div className="space-y-2 rounded-2xl border border-mist-200 bg-mist-50/60 p-4">
         <p className="text-sm font-bold text-navy-950">{BILLING_NOT_CONFIGURED_TITLE}</p>
@@ -268,7 +274,7 @@ export function PlanCheckout(props: PlanCheckoutProps) {
   }
 
   const amount = props.prices[interval] ?? null
-  const priceText = amount !== null ? `${formatMoney(amount, 'INR')} ${INTERVAL_LABELS[interval].per}` : null
+  const priceText = amount !== null ? `${formatMoney(amount, currency)} ${INTERVAL_LABELS[interval].per}` : null
 
   if (phase === 'done' && status) {
     const tone = status.state === 'active'
@@ -442,7 +448,7 @@ export function PlanCheckout(props: PlanCheckoutProps) {
                     ) : null}
                   </span>
                   <span className="mt-1 text-lg font-bold text-navy-950">
-                    {formatMoney(optionAmount, 'INR')} <span className="text-sm font-semibold text-muted">{INTERVAL_LABELS[option].per}</span>
+                    {formatMoney(optionAmount, currency)} <span className="text-sm font-semibold text-muted">{INTERVAL_LABELS[option].per}</span>
                   </span>
                   {option === 'year' && props.yearlySavingLabel ? (
                     <span className="mt-0.5 text-xs font-semibold text-teal-800">{props.yearlySavingLabel}</span>
@@ -509,14 +515,19 @@ export function PlanCheckout(props: PlanCheckoutProps) {
           </button>
           <p className="text-xs leading-5 text-muted">
             {coupon?.discount
-              ? 'Cashfree takes a refundable ₹1 check today to set up auto-pay. Each payment is then taken automatically at the price above, and we email you before each discounted payment. Cancel auto-renew any time; your plan stays active until the end of the period you paid for.'
+              ? `Cashfree takes a refundable ${mandateCheck} check today to set up auto-pay. Each payment is then taken automatically at the price above, and we email you before each discounted payment. Cancel auto-renew any time; your plan stays active until the end of the period you paid for.`
               : coupon
-              ? 'Cashfree takes a refundable ₹1 check today to set up auto-pay. Nothing more is taken before your free time ends, and you can cancel auto-renew any time before then.'
+              ? `Cashfree takes a refundable ${mandateCheck} check today to set up auto-pay. Nothing more is taken before your free time ends, and you can cancel auto-renew any time before then.`
               : props.startsOn
-              ? `Your ${INTERVAL_LABELS[interval].adjective.toLowerCase()} plan starts on ${props.startsOn}, when your current period ends, and renews automatically. Nothing is charged before then except a refundable ₹1 check that Cashfree uses to set up auto-pay.`
-              : `You approve a secure auto-pay mandate with UPI AutoPay, a card or your bank account through our payment partner, Cashfree.${amount !== null ? ` ${formatMoney(amount, 'INR')} is charged every ${INTERVAL_LABELS[interval].noun} until you cancel.` : ''} Cancel auto-renew any time; your plan stays active until the end of the period you paid for.`}
+              ? `Your ${INTERVAL_LABELS[interval].adjective.toLowerCase()} plan starts on ${props.startsOn}, when your current period ends, and renews automatically. Nothing is charged before then except a refundable ${mandateCheck} check that Cashfree uses to set up auto-pay.`
+              : `${usd ? 'You approve a secure auto-pay mandate on your card' : 'You approve a secure auto-pay mandate with UPI AutoPay, a card or your bank account'} through our payment partner, Cashfree.${amount !== null ? ` ${formatMoney(amount, currency)} is charged every ${INTERVAL_LABELS[interval].noun} until you cancel.` : ''} Cancel auto-renew any time; your plan stays active until the end of the period you paid for.`}
           </p>
-          {amount !== null && amount > 1500000 ? (
+          {usd ? (
+            <p className="text-xs font-semibold leading-5 text-navy-900" data-testid="charged-in">
+              {chargedInLabel(currency)}. Pay with a credit or debit card; your bank may add its own foreign-transaction fee.
+            </p>
+          ) : null}
+          {!usd && amount !== null && amount > 1500000 ? (
             <p className="flex items-start gap-2 text-xs leading-5 text-navy-700">
               <Info aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
               Payments above ₹15,000 may need your approval in your UPI app each time. A card or bank account mandate renews without that step.
@@ -539,7 +550,7 @@ export function savingLabel(prices: PlanPriceSummary, interval: BillingInterval)
   const amount = prices[interval] ?? null
   if (prices.month === null || amount === null) return null
   const saving = intervalSaving(prices.month, amount, interval)
-  return saving ? `Save ${formatMoney(saving.savingMinor, 'INR')} every ${INTERVAL_LABELS[interval].noun}` : null
+  return saving ? `Save ${formatMoney(saving.savingMinor, prices.currency ?? 'INR')} every ${INTERVAL_LABELS[interval].noun}` : null
 }
 
 /** "₹99 per month, ₹999 per year or …": a short list joined with "or". */

@@ -9,6 +9,11 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/features/billing/subscription-repository', () => ({ subscriptionRepository: { listActivePrices: mocks.listActivePrices } }))
 vi.mock('@/features/auth/queries', () => ({ getVerifiedUser: mocks.getVerifiedUser }))
+vi.mock('@/features/billing/plan-currency-context', () => ({
+  // Owner (6 Dec): USD prices are off in these tests; the page shows the rupee prices it is given.
+  planCurrencyContext: { pricesForViewer: async ({ prices }: { prices: unknown[] }) => ({ prices, currencies: { creator_pro: 'INR', organization_pro: 'INR' } }) },
+  requestHeadersOrNull: async () => null,
+}))
 // Round 14 (3.8): prices go through Next's data cache, which only exists inside a Next server.
 // Pass straight through so every render reads the mocked repository (cache: plan-price-cache.test.ts).
 vi.mock('next/cache', () => ({
