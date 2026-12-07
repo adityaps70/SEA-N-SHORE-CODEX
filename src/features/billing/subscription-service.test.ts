@@ -65,7 +65,9 @@ function setup(options: { configured?: boolean; phone?: string | null; email?: s
   }
   const checkoutsOf = () => [...memory.checkouts.values()]
   const noticesSent = new Set<string>()
+  const setupSent = new Set<string>()
   const mailer = vi.fn(async (input: { to: string; subject: string; text: string; html: string; idempotencyKey: string }) => Boolean(input.to))
+  const setupMailer = vi.fn(async (input: { to: string; subject: string; text: string; html: string; idempotencyKey: string; category?: string }) => Boolean(input.to))
   const repository = {
     // The real query's rule: an admin-only test price only with includeAdminOnly.
     getActivePrice: vi.fn(async (plan: string, interval: string, options: { includeAdminOnly?: boolean } = {}) =>
@@ -111,6 +113,21 @@ function setup(options: { configured?: boolean; phone?: string | null; email?: s
       return true
     }),
     listChargeNoticeRecipients: vi.fn(async () => [{ profileId, email: 'meera@example.com' }]),
+    // Owner (7 Dec): the "auto-pay is set up" email; the real query's rule (subscription-repository.ts listSetupEmailsDue).
+    listSetupEmailsDue: vi.fn(async (at: Date) => checkoutsOf()
+      .filter((row) => ['active', 'on_hold'].includes(row.status) && row.activatedAt && !setupSent.has(row.id)
+        && Date.parse(row.activatedAt) > at.getTime() - 7 * 86_400_000)
+      .map((checkout) => {
+        const charges = [...memory.payments.values()].filter((payment) => payment.checkoutId === checkout.id && payment.paymentType === 'CHARGE')
+        const first = (status: string, pick: (payment: (typeof charges)[number]) => string | null) => charges
+          .filter((payment) => payment.status === status).map(pick).filter((value): value is string => Boolean(value)).sort()[0] ?? null
+        return { checkout, firstScheduledFor: first('pending', (payment) => payment.scheduledFor), firstPaidAt: first('success', (payment) => payment.paidAt ?? payment.createdAt) }
+      })),
+    markSetupEmailSent: vi.fn(async (checkoutId: string) => {
+      if (setupSent.has(checkoutId)) return false
+      setupSent.add(checkoutId)
+      return true
+    }),
   }
   let ids = 0
   const log = vi.fn()
@@ -121,6 +138,7 @@ function setup(options: { configured?: boolean; phone?: string | null; email?: s
     trialSweep,
     coupons: couponGate.gate,
     chargeNotices: async () => (options.mailer === null ? null : mailer),
+    setupEmails: async () => (options.mailer === null ? null : setupMailer),
     // Owner (2 Dec): the admin switch; the Part B member tests below run with it on, and its own tests set it.
     partialDiscountsForMembers: async () => options.partialDiscountsForMembers ?? true,
     loadConfig: async () => (options.configured === false ? null : config),
@@ -139,7 +157,7 @@ function setup(options: { configured?: boolean; phone?: string | null; email?: s
     newId: () => `0f7e5b1c-1111-4111-8111-${String(++ids).padStart(12, '0')}`,
     log,
   })
-  return { service, memory, client, repository, prices, log, syncVisibility, trialSweep, couponGate, mailer, noticesSent }
+  return { service, memory, client, repository, prices, log, syncVisibility, trialSweep, couponGate, mailer, setupMailer, noticesSent }
 }
 
 function signed(body: unknown, secret = config.clientSecret) {
@@ -788,6 +806,17 @@ describe('plan coupons, Part B: a percentage off the first payments, charged by 
     }))
     expect(memory.checkouts.get(started.checkoutId)).toMatchObject({ paidThroughAt: '2026-11-02T06:30:00.000Z', nextChargeAt: '2026-11-02T06:30:00.000Z' })
     expect([...memory.payments.values()]).toEqual([expect.objectContaining({ amountMinor: 8000, status: 'success' })])
+
+    // Owner (7 Dec): the "auto-pay is set up" email, once, with the date the job raised the first payment for.
+    expect(context.setupMailer).toHaveBeenCalledTimes(1)
+    const setupEmail = call(context.setupMailer)
+    expect(setupEmail).toMatchObject({ to: 'meera@example.com', subject: 'Creator Pro: auto-pay is set up', category: 'billing_setup_email' })
+    expect(setupEmail.idempotencyKey).toBe(`billing-setup-email/${started.checkoutId}/0`)
+    expect(setupEmail.text).toContain([
+      '1. Cashfree took ₹1 to check your auto-pay. It’s refunded in 3–5 working days.',
+      '2. Your UPI app shows up to ₹100 per month (the full price). We only take ₹80 for the first 3 payments and email you before each one.',
+      '3. Your first real payment of ₹80 is taken on 2 Oct 2026.',
+    ].join('\n'))
   })
 
   it('charges payments 1..N at the discounted price and the full price from N+1, and says which one is the last', async () => {
@@ -1280,5 +1309,50 @@ describe('plan coupons, Part B: a percentage off the first payments, charged by 
       await context.service.runSweep()
       expect(call(context.client.raiseCharge)).toMatchObject({ paymentId: `sc${hex(checkout.id)}3`, amountMinor: 8000 })
     })
+  })
+})
+
+describe('the "auto-pay is set up" email (owner 7 Dec)', () => {
+  const actor = { id: profileId, email: 'meera@example.com' }
+  const hex = (id: string) => id.replace(/-/g, '')
+  const call = (fn: unknown, index = 0) => (fn as ReturnType<typeof vi.fn>).mock.calls[index]![0]
+  it('goes out once after approval, with Cashfree’s date for the first payment of a plan charged straight away', async () => {
+    const context = setup()
+    const { service } = context
+    const started = await service.startCheckout({ subject, actor, interval: 'month' })
+    expect(context.setupMailer).not.toHaveBeenCalled()
+    await service.handleWebhook(signed(statusWebhook(`snss_${hex(started.checkoutId)}`, 'ACTIVE')))
+    expect(await service.runSweep()).toMatchObject({ setupEmails: 1, failures: 0 })
+    expect(await service.runSweep()).toMatchObject({ setupEmails: 0, failures: 0 })
+    expect(context.setupMailer).toHaveBeenCalledTimes(1)
+    const email = call(context.setupMailer)
+    expect(email.subject).toBe('Creator Pro: auto-pay is set up')
+    // No ₹1 check is asked for on a plan charged straight away; Cashfree's next_schedule_date is the first payment.
+    expect(email.text).not.toContain('Cashfree took ₹1')
+    expect(email.text).toContain('Your auto-pay for Creator Pro (monthly) is set up.')
+    expect(email.text).toContain('1. Your UPI app shows an auto-pay limit of up to ₹100 per month. That’s the most that can ever be taken, not a charge.')
+    expect(email.text).toContain('2. Your first payment of ₹100 is taken on 3 Oct 2026.')
+    expect(email.html).toContain('<li style="margin:0 0 6px">Your first payment of ₹100 is taken on 3 Oct 2026.</li>')
+    expect(context.log).toHaveBeenCalledWith('billing_setup_email_sent', { checkoutId: started.checkoutId, recipients: 1, skipped: 0 })
+    expect(JSON.stringify(context.log.mock.calls)).not.toContain('meera@example.com')
+  })
+
+  it('is kept for the next run while email is unavailable, and never sent for a mandate approved over 7 days ago', async () => {
+    const context = setup({ mailer: null })
+    const { service, memory } = context
+    const started = await service.startCheckout({ subject, actor, interval: 'month' })
+    await service.handleWebhook(signed(statusWebhook(`snss_${hex(started.checkoutId)}`, 'ACTIVE')))
+    expect(await service.runSweep()).toMatchObject({ setupEmails: 0 })
+    expect(context.log).toHaveBeenCalledWith('billing_setup_email_mailer_unavailable', { pending: 1 })
+    expect(context.repository.markSetupEmailSent).not.toHaveBeenCalled()
+
+    const old = setup()
+    const oldStart = await old.service.startCheckout({ subject, actor, interval: 'month' })
+    await old.service.handleWebhook(signed(statusWebhook(`snss_${hex(oldStart.checkoutId)}`, 'ACTIVE')))
+    const row = old.memory.checkouts.get(oldStart.checkoutId)!
+    old.memory.checkouts.set(row.id, { ...row, activatedAt: new Date(NOW.getTime() - 8 * 86_400_000).toISOString() })
+    expect(await old.service.runSweep()).toMatchObject({ setupEmails: 0 })
+    expect(old.setupMailer).not.toHaveBeenCalled()
+    expect(memory.checkouts.size).toBe(1)
   })
 })

@@ -167,6 +167,35 @@ describe('plan coupon discounts in the database (migration 0115)', () => {
     expect(after.map((payment) => payment.id)).toEqual([stale])
   })
 
+  it('Owner (7 Dec): lists each approved mandate once for its "auto-pay is set up" email (migration 0119), with its first payment', async () => {
+    const plain = await checkoutFor(member, null)
+    const discounted = await checkoutFor(member, { amountMinor: 8000, payments: 3 })
+    await paymentFor(discounted, { cycle: 1, status: 'pending', amountMinor: 8000, scheduledFor: '2026-12-03T08:00:00.000Z' })
+    const paid = await checkoutFor(member, null)
+    const taken = await paymentFor(paid, { cycle: 1, status: 'success', amountMinor: 10000, rawStatus: 'SUCCESS' })
+    await db.query(`update public.subscription_payments set paid_at = $2::timestamptz where id = $1::uuid`, [taken, '2026-12-02T05:00:00.000Z'])
+    const cancelled = await checkoutFor(member, null, 'cancelled')
+    const old = await checkoutFor(member, null)
+    await db.query(`update public.subscription_checkouts set activated_at = $2::timestamptz where id = $1::uuid`, [old, '2026-11-24T06:00:00.000Z'])
+
+    const ours = new Set([plain, discounted, paid, cancelled, old])
+    const listed = (await repository().listSetupEmailsDue(NOW, 200)).filter((row) => ours.has(row.checkout.id))
+    expect(Object.fromEntries(listed.map((row) => [row.checkout.id, { firstScheduledFor: row.firstScheduledFor, firstPaidAt: row.firstPaidAt }]))).toEqual({
+      [plain]: { firstScheduledFor: null, firstPaidAt: null },
+      [discounted]: { firstScheduledFor: '2026-12-03T08:00:00.000Z', firstPaidAt: null },
+      [paid]: { firstScheduledFor: null, firstPaidAt: '2026-12-02T05:00:00.000Z' },
+    })
+    await expect(repository().markSetupEmailSent(plain, NOW)).resolves.toBe(true)
+    await expect(repository().markSetupEmailSent(plain, NOW)).resolves.toBe(false)
+    const after = (await repository().listSetupEmailsDue(NOW, 200)).map((row) => row.checkout.id)
+    expect(after).not.toContain(plain)
+    expect(after).toContain(discounted)
+
+    // A new mandate starts empty: the column has no default left after the migration.
+    const [column] = await db.query(`select column_default from information_schema.columns where table_schema = 'public' and table_name = 'subscription_checkouts' and column_name = 'setup_email_sent_at'`)
+    expect(column).toEqual({ column_default: null })
+  })
+
   it('sends the notice to the member, or the organization’s owner, at a verified address', async () => {
     await expect(repository().listChargeNoticeRecipients({ kind: 'profile', profileId: member })).resolves.toEqual([{ profileId: member, email: 'buyer@sea-n-shore.dev' }])
     await expect(repository().listChargeNoticeRecipients({ kind: 'company', companyId: company })).resolves.toEqual([{ profileId: owner, email: 'owner@sea-n-shore.dev' }])

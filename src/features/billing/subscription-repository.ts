@@ -6,6 +6,12 @@ import { isBillingInterval, isPublicBillingInterval, type BillingInterval, type 
 import { mapAccess, mapCheckout, mapPayment, mapPlanPrice, mapTrial } from './subscription-store'
 import type { AccessRecord, CheckoutRecord, PaymentRecord, PlanPrice, TrialRecord } from './subscription-types'
 
+/** A timestamp column (a Date from pg, or text) as an ISO string; null when empty or not a time. */
+function isoOrNull(value: unknown) {
+  const date = value instanceof Date ? value : typeof value === 'string' ? new Date(value) : null
+  return date && !Number.isNaN(date.getTime()) ? date.toISOString() : null
+}
+
 type Row = QueryResultRow & Record<string, unknown>
 type Query = (text: string, values?: readonly unknown[]) => Promise<Row[]>
 
@@ -363,6 +369,41 @@ export function createSubscriptionRepository(input: { query?: Query } = {}) {
     return rows.map(mapPayment)
   }
 
+  /**
+   * Owner (7 Dec): approved mandates whose "auto-pay is set up" email has not gone out yet (setup_email_sent_at,
+   * migration 0119), with the first charge the job raised (Part B) and the first payment Cashfree already took. Only
+   * mandates approved in the last 7 days: an older one is never told late.
+   */
+  async function listSetupEmailsDue(now: Date, limit = 50): Promise<Array<{ checkout: CheckoutRecord; firstScheduledFor: string | null; firstPaidAt: string | null }>> {
+    const rows = await queryRows(
+      `select checkout.*,
+         (select min(charge.scheduled_for) from public.subscription_payments charge
+           where charge.checkout_id = checkout.id and charge.payment_type = 'CHARGE' and charge.status = 'pending') as first_scheduled_for,
+         (select min(coalesce(paid.paid_at, paid.created_at)) from public.subscription_payments paid
+           where paid.checkout_id = checkout.id and paid.payment_type = 'CHARGE' and paid.status = 'success') as first_paid_at
+       from public.subscription_checkouts checkout
+       where checkout.status in ('active', 'on_hold')
+         and checkout.activated_at is not null
+         and checkout.setup_email_sent_at is null
+         and checkout.activated_at > $1::timestamptz - interval '7 days'
+       order by checkout.activated_at asc
+       limit $2::int`,
+      [now.toISOString(), Math.min(Math.max(limit, 1), 200)],
+    )
+    return rows.map((row) => ({ checkout: mapCheckout(row), firstScheduledFor: isoOrNull(row.first_scheduled_for), firstPaidAt: isoOrNull(row.first_paid_at) }))
+  }
+
+  /** The "auto-pay is set up" email for this mandate went out (once: a second call changes nothing). */
+  async function markSetupEmailSent(checkoutId: string, at: Date) {
+    const rows = await queryRows(
+      `update public.subscription_checkouts set setup_email_sent_at = $2::timestamptz, updated_at = now()
+       where id = $1::uuid and setup_email_sent_at is null
+       returning id`,
+      [checkoutId, at.toISOString()],
+    )
+    return rows.length > 0
+  }
+
   /** Part B: the advance notice for this charge went out (once: a second call changes nothing). */
   async function markChargeNoticeSent(paymentId: string, at: Date) {
     const rows = await queryRows(
@@ -482,6 +523,8 @@ export function createSubscriptionRepository(input: { query?: Query } = {}) {
     listChargeNoticesDue,
     listStrandedCharges,
     markChargeNoticeSent,
+    listSetupEmailsDue,
+    markSetupEmailSent,
     listChargeNoticeRecipients,
     countPaidCycles,
     listSubscriptionsForAdmin,

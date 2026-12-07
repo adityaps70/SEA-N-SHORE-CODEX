@@ -35,7 +35,7 @@ vi.mock('./subscription-service', async (importOriginal) => {
 
 import { cancelAutoRenewAction, checkPlanCheckoutAction, previewPlanCouponAction, reopenPlanCheckoutAction, restartPlanCheckoutAction, startPlanCheckoutAction } from './actions'
 import { AlreadySubscribedError, BillingGatewayError, BillingNotConfiguredError, ContactDetailsRequiredError, CouponRefusedError, NothingToCancelError, PlanPriceUnavailableError } from './subscription-service'
-import { authorizationNotice } from './checkout-messages'
+import { autoPaySetupLines } from './checkout-messages'
 
 const companyId = '55555555-5555-4555-8555-555555555555'
 const checkoutId = '0f7e5b1c-1111-4111-8111-111111111111'
@@ -202,7 +202,7 @@ describe('an unfinished auto-pay setup (owner 30 Nov)', () => {
   it('"Reopen Cashfree window" returns the saved session of the member’s own unfinished setup only', async () => {
     mocks.getCheckout.mockResolvedValue(checkoutRecord({ sessionId: 'sub_session_9', environment: 'sandbox', startsAt: '2027-01-31T18:30:00.000Z', amountMinor: 9900 }))
     await expect(reopenPlanCheckoutAction(checkoutId)).resolves.toEqual({
-      ok: true, checkoutId, subscriptionSessionId: 'sub_session_9', mode: 'sandbox', firstCharge: { amountLabel: '₹99', on: '1 Feb 2027' },
+      ok: true, checkoutId, subscriptionSessionId: 'sub_session_9', mode: 'sandbox', firstCharge: { amountLabel: '₹99', on: '1 Feb 2027', limitLabel: '₹99', per: 'per month' },
     })
     mocks.getCheckout.mockResolvedValue(checkoutRecord({ sessionId: 'sub_session_9', environment: 'sandbox', status: 'cancelled' }))
     await expect(reopenPlanCheckoutAction(checkoutId)).resolves.toMatchObject({ ok: false })
@@ -220,7 +220,7 @@ describe('plan coupons (owner 30 Nov)', () => {
     await expect(previewPlanCouponAction({ target: { kind: 'personal' }, interval: 'month', code: 'welcome3' })).resolves.toEqual({
       ok: true, code: 'WELCOME3', label: '3 extra months free',
       line: '3 extra months free: free until 1 Mar 2027, then ₹99 per month.',
-      firstCharge: { amountLabel: '₹99', on: '1 Mar 2027' },
+      firstCharge: { amountLabel: '₹99', on: '1 Mar 2027', limitLabel: '₹99', per: 'per month' },
     })
     expect(mocks.previewCoupon).toHaveBeenCalledWith({ subject: { kind: 'profile', profileId: mocks.user.id }, interval: 'month', code: 'welcome3' })
   })
@@ -250,7 +250,7 @@ describe('plan coupons (owner 30 Nov)', () => {
     await expect(previewPlanCouponAction({ target: { kind: 'personal' }, interval: 'year', code: 'twenty' })).resolves.toEqual({
       ok: true, code: 'TWENTY', label: '20% off the first 3 yearly payments', discount: true,
       line: '20% off: ₹799 for your first 3 yearly payments, then ₹999 a year.',
-      firstCharge: { amountLabel: '₹799', on: null, discounted: true },
+      firstCharge: { amountLabel: '₹799', on: null, discounted: true, discountPayments: 3, limitLabel: '₹999', per: 'per year' },
     })
     mocks.previewCoupon.mockResolvedValue({ ok: true, firstChargeAt: '2027-02-28T18:30:00.000Z', terms: { ...terms, discount: { ...terms.discount, payments: 1 } } })
     await expect(previewPlanCouponAction({ target: { kind: 'personal' }, interval: 'year', code: 'twenty' })).resolves.toMatchObject({
@@ -266,11 +266,14 @@ describe('plan coupons (owner 30 Nov)', () => {
       chargeMode: 'merchant', couponAmountMinor: 79900, couponPayments: 3,
     })
     const started = await startPlanCheckoutAction({ target: { kind: 'personal' }, interval: 'year', couponCode: 'TWENTY' })
-    expect(started).toMatchObject({ ok: true, firstCharge: { amountLabel: '₹799', on: null, discounted: true } })
-    expect(started.ok && started.firstCharge && authorizationNotice(started.firstCharge))
-      .toBe('You’ll see ₹1 in Cashfree. It’s a refundable check to set up auto-pay. ₹799 is charged about a day after you approve auto-pay. We email you before each discounted payment.')
-    // A plain checkout (no scheduled first charge) still opens Cashfree straight away, as before.
-    expect(authorizationNotice({ amountLabel: '₹99', on: '1 Mar 2027' })).toBe('You’ll see ₹1 in Cashfree. It’s a refundable check to set up auto-pay. ₹99 is charged on 1 Mar 2027.')
+    expect(started).toMatchObject({ ok: true, firstCharge: { amountLabel: '₹799', on: null, discounted: true, discountPayments: 3, limitLabel: '₹999', per: 'per year' } })
+    // Owner (7 Dec): the three lines say the ₹1 check, the full price as the UPI limit, and the discounted first payment.
+    expect(started.ok && started.firstCharge && autoPaySetupLines(started.firstCharge)).toEqual([
+      'Cashfree takes ₹1 now to check your auto-pay. It’s refunded in 3–5 working days.',
+      'Your UPI app will show up to ₹999 per year (the full price). We only take ₹799 for the first 3 payments and email you before each one.',
+      'Your first real payment of ₹799 is taken about a day after you approve auto-pay.',
+      'Paying from a bank account? There’s no ₹1 check. Your bank takes a few working days to approve the auto-pay. We’ll email you once it’s approved, and your first payment is taken after that.',
+    ])
   })
 })
 

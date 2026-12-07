@@ -78,6 +78,11 @@ export type PlanBillingView = {
     startsAt: string | null
     /** Owner (30 Nov): a scheduled first charge (₹1 authorization now): its amount and date, for the notice. */
     firstCharge: FirstChargeNotice | null
+    /**
+     * Owner (7 Dec): what the member sees when approving this mandate (checkout-messages.ts autoPaySetupLines): the
+     * first charge above with the ₹1 check, or, for a plan charged straight away, the full price with no check.
+     */
+    setup: { notice: FirstChargeNotice; authorization: boolean }
   } | null
   /** When the last paid plan ended (for Free after a paid plan). */
   endedOn: string | null
@@ -262,6 +267,7 @@ export function buildPlanBillingView(input: {
     daysLeft: trialEnds ? trialDaysLeft(now, trialEnds) : null,
   }
   const pendingSource = billing.pendingCheckout
+  const pendingFirst = pendingSource ? pendingFirstCharge(pendingSource) : null
   const pending = pendingSource && (pendingSource.status === 'created' || pendingSource.status === 'pending_approval' || pendingSource.status === 'failed')
     ? {
         checkoutId: pendingSource.id,
@@ -270,11 +276,10 @@ export function buildPlanBillingView(input: {
         priceLabel: discountedPriceLabel(pendingSource, 0),
         startsAt: formatBillingDate(pendingSource.startsAt),
         // Part B: a coupon checkout charged by Sea N Shore always starts with the ₹1 check; its first payment is discounted.
-        firstCharge: hasStoredDiscount(pendingSource)
-          ? { amountLabel: formatMoney(pendingSource.couponAmountMinor, 'INR'), on: formatBillingDate(pendingSource.startsAt), discounted: true }
-          : pendingSource.startsAt && formatBillingDate(pendingSource.startsAt)
-            ? { amountLabel: formatMoney(pendingSource.amountMinor, 'INR'), on: formatBillingDate(pendingSource.startsAt)! }
-            : null,
+        firstCharge: pendingFirst,
+        setup: pendingFirst
+          ? { notice: pendingFirst, authorization: true }
+          : { notice: { amountLabel: formatMoney(pendingSource.amountMinor, 'INR'), on: null, ...mandateLimit(pendingSource) }, authorization: false },
       }
     : null
 
@@ -439,4 +444,21 @@ export function buildPlanBillingView(input: {
       updatePaymentMethod: false,
     },
   }
+}
+
+/** The mandate's limit (the full plan price per period) that the member's UPI app shows. */
+function mandateLimit(checkout: { amountMinor: number; interval: BillingInterval }) {
+  return { limitLabel: formatMoney(checkout.amountMinor, 'INR'), per: INTERVAL_LABELS[checkout.interval].per }
+}
+
+/**
+ * The first charge of an unfinished setup that starts with the ₹1 check: a scheduled one (trial, plan starting later)
+ * or, Part B, a coupon charged by Sea N Shore (its first payment discounted). Null for a plan charged straight away.
+ */
+function pendingFirstCharge(checkout: CheckoutRecord): FirstChargeNotice | null {
+  const on = formatBillingDate(checkout.startsAt)
+  if (hasStoredDiscount(checkout)) {
+    return { amountLabel: formatMoney(checkout.couponAmountMinor, 'INR'), on, discounted: true, discountPayments: checkout.couponPayments, ...mandateLimit(checkout) }
+  }
+  return on ? { amountLabel: formatMoney(checkout.amountMinor, 'INR'), on, ...mandateLimit(checkout) } : null
 }
