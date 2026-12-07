@@ -1355,4 +1355,23 @@ describe('the "auto-pay is set up" email (owner 7 Dec)', () => {
     expect(old.setupMailer).not.toHaveBeenCalled()
     expect(memory.checkouts.size).toBe(1)
   })
+
+  it('before migration 0119 is applied: the job logs one failure and still raises the charge', async () => {
+    // Owner (7 Dec): if the app were deployed before 0119, listSetupEmailsDue fails on the missing column. The rest of
+    // the hourly run (reconcile, charges, notices) must still happen; the email simply waits for the column.
+    const context = setup({ chargeMode: 'merchant' })
+    const { service, memory, client, repository } = context
+    const checkout: CheckoutRecord = memory.seedCheckout({ price: monthly, subject, status: 'active', paidThroughAt: '2026-10-02T06:00:00.000Z', nextChargeAt: '2026-10-02T06:00:00.000Z' })
+    memory.seedAccess({ subject, planCode: 'creator_pro', status: 'active', billingProvider: 'cashfree', providerSubscriptionId: checkout.providerSubscriptionId, periodStartedAt: null, periodEndsAt: '2026-10-05T06:00:00.000Z', cancelAtPeriodEnd: false })
+    const missing = new Error('column checkout.setup_email_sent_at does not exist')
+    ;(repository.listSetupEmailsDue as ReturnType<typeof vi.fn>).mockRejectedValue(missing)
+    await expect(service.runSweep()).resolves.toMatchObject({ chargesRaised: 1, setupEmails: 0, failures: 1 })
+    expect(client.raiseCharge).toHaveBeenCalledTimes(1)
+    expect(context.log).toHaveBeenCalledWith('billing_setup_email_list_failed', { message: missing.message })
+    expect(repository.markSetupEmailSent).not.toHaveBeenCalled()
+    expect(context.setupMailer).not.toHaveBeenCalled()
+    // A second run is the same: no crash, no retry storm, nothing raised twice.
+    await expect(service.runSweep()).resolves.toMatchObject({ chargesRaised: 0, setupEmails: 0, failures: 1 })
+    expect(client.raiseCharge).toHaveBeenCalledTimes(1)
+  })
 })
