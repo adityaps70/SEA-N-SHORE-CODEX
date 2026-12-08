@@ -1,0 +1,151 @@
+# Architecture status
+
+**Goal: cut the AWS bill while handling more users at once.**
+
+Every architecture step updates this file in the same pull request, or the rearm commit that follows its run.
+Include it in any handover. The plan was not written down before 8 Dec 2026, so it was rebuilt from the
+history of `feat/aws-native-phase-0-1`. Anything the history does not prove is marked **to verify**.
+
+How to read it:
+- **Applied live**: the guarded run finished and its guard went back to `plan`.
+- **Built, not applied**: merged to feat but not yet run against AWS.
+- **Not started**: planned only.
+- **Arm**: whether going live needs an arm PR, which the owner merges and approves in `staging-apply`.
+
+Run numbers are GitHub Actions runs, taken from the rearm commits on feat.
+
+Last updated: 8 Dec 2026.
+
+## Summary
+
+| Item | Goal | Status | Arm |
+| --- | --- | --- | --- |
+| Round DB cost trim (approved 11 Nov) | Smaller AWS bill | Applied live, run 43063495552 | Done (`cost-trim-infra`) |
+| Round DB queries (11–12 Nov) | Less database work per page | Applied live (deploys and two migrations, below) | Done |
+| Aurora 2 → 4 ACU + hourly extra-capacity check (approved 12 Nov) | More users at once, extra cost watched | Applied live, run 43172373348 | Done (`aurora-capacity-infra`) |
+| Round ARCH Phase 1: signed-in load test | Measure how many members at once | Built and used. Last full run stopped at step 2 of 7 (Aurora CPU) | Each run is an arm (`load-test`) |
+| Round ARCH broadcast fix → Phase 5 (8–10 Nov) | Realtime pushes only to the people who need them | Applied live (app and infra, below) | Done |
+| Round CAP (13–14 Nov) | Fewer requests and database reads per member | Applied live (below) | Done |
+| Round P3 capacity and media (25 Oct – 7 Nov) | Page cache, scaling, media costs, capacity report | Applied live, run numbers **to verify** | Done; the report runner arms again per report |
+| Private-reports lifecycle (17 Nov) | Old private reports expire on their own | Applied live, run 44263156985 | Done (`private-reports-lifecycle`) |
+| Lambda Node.js 22 → 24 (January) | Stay on a supported runtime | Not started | Yes, the infra runners that own each Lambda |
+| Retire the pinned social worker image (8 Dec) | A rollback or recreate can't run September code | Not started | Yes (see below) |
+
+## Round DB
+
+### Cost trim (owner-approved 11 Nov)
+- **What:**
+  - Container Insights off;
+  - alarms;
+  - ECR keeps 10 + 10 images;
+  - 14-day log retention for the welcome Lambda;
+  - AWS Infrastructure CI runs on pull requests.
+- **Built:** commit `96208643`. Runner `scripts/aws/cost-trim-infra.sh`, guard `scripts/aws/cost-trim-infra-action.txt`.
+- **Applied live:** arm `ad50385f`, run 43063495552, back to `plan` in `613a0111`.
+- **Saving in rupees:** **to verify** against the AWS bill.
+
+### Fewer queries per page (11–12 Nov)
+- **Deploy A** (`a0b249d4`): fewer queries per signed-in page. Deploy run 43036267467.
+- **Indexes migration:** the claims `lower(email)` index, built concurrently. Run 43046153298.
+- **Deploy B** (`4ee2c116`): final-reminder summary rewrite. Deploy run 43048243159.
+- **App role time limits** (`a2f75e49`): statements stop at 10 s, an idle transaction at 60 s. Migration run 43076690870.
+- **Deploy C** (`52304d44` and others): newest-comments preview, and relationship reads that touch only the rows between the viewer and those members. Deploy run 43085332832.
+- **People you may know fixes 1 and 2** (`c3a78687`, owner-approved 12 Nov). Deploy run 43190997813.
+- **Option A** (`345767e4`): feed candidates and "People similar to", with the same results for a fraction of the work. Deploy run 43257625224.
+
+### Aurora capacity 2 → 4 ACU, with the hourly extra-capacity check (owner-approved 12 Nov)
+- **What:**
+  - the Aurora Serverless v2 maximum goes from 2 to 4 ACU (`infra/aws/app/aws-native-variables.tf`, `aurora_max_acu`);
+  - capacity above 2 ACU is paid per use;
+  - an hourly check (`infra/aws/app/aurora-capacity.tf`) emails at about ₹700 a month of extra capacity.
+- **Built:** commit `5517294e`. Runner `scripts/aws/aurora-capacity-infra.sh`.
+- **Applied live:** arm `4f1ca9d1`, run 43172373348, back to `plan` in `a1bc0879`.
+- **To verify:**
+  - that the live maximum is still 4 ACU;
+  - whether the extra-capacity email has ever fired.
+
+## Round ARCH
+
+### Phase 1: signed-in load test
+- **What:** the load test signs in as test accounts, which it creates before each run and deletes after (`a23b95b4`).
+  - It reached 1,000 accounts on 16 runners in `dcd5a53e`.
+  - Cognito sends no email or SMS to test accounts.
+- **Runs:**
+  - 11 Nov daytime: run 43004926175.
+  - 12 Nov re-test at 4 ACU: run 43208529584.
+  - 18 Nov smoke, 10 members: run 44328902760. Traffic was fine, but the sign-out clean-up task failed.
+  - 18 Nov daytime, 25 → 1,000 members in 7 steps: run 44352035832.
+    - It **stopped in step 2 on Aurora CPU**.
+    - The test accounts were deleted, with 0 left.
+    - The database report for that window was run 44372594496.
+- **Open:**
+  - The goal of handling more users at once is **not yet met** at the step-2 level.
+  - Work after 18 Nov aimed at that limit, and when the next load test runs, are **to verify**.
+
+### Broadcast fix (8 Nov) and Phases 2–5
+- **Broadcast fix:**
+  - Feed hints go only to the author's network or the post's author, never to every connection (`1201db39`).
+  - The realtime fan-out Lambda got its own guarded runner (`1df591c5`).
+  - App deploy run 42462330307; fan-out infra run 42464168378.
+- **Phase 2:**
+  - Public pages for claimed organizations, cached at CloudFront (`6b762246`). Deploy run 42837783799.
+  - The infra part (`64d4f81c`) lets the web task clear those pages from the cache. Its apply run is **to verify**.
+- **Phases 3 and 4:** not found under those names in the history. **To verify.**
+- **Phase 5:**
+  - Socket heartbeat, at most 5 connections, a spread-out reconnect, and feeds that poll only while the socket is down (`b79d3098`).
+  - Unread counts are pushed, so the bell polls only while the socket is down.
+  - Reserved Lambda concurrency.
+  - Migration 0098 can be reverted with a guarded `revert-once`.
+  - App deploy run 42620196697; realtime infra run 42643134252; before-and-after report run 42772659254.
+
+## Round CAP (13–14 Nov)
+- **Step 1** (`a56a1c29`): the report's EXPLAIN step runs only on request, and the digest zone list is read once a day.
+- **Step 2** (`1479b639`): prefetch on busy lists happens only when the member shows intent, the connected feed polls less often, and the online peak is recorded.
+- Steps 1 and 2 went out together in deploy run 43424568840.
+- **Item 2** (`67641276`): one auth and access read per Server Action call. Deploy run 43473064128.
+- **Item 3:** a short shared cache for data that is the same for every viewer. Deploy run 43575344907.
+- **Item 4:** impressions batched every 15–30 s. Deploy run 43580400406.
+- **Item 1:** engagement counters kept on write. Migration run 43584440282, deploy run 43586589104.
+
+## Round P3: capacity and media (25 Oct – 7 Nov)
+- **CloudFront page cache** for signed-out pages: edge recovery apply. Rearm `2431f3e8`.
+- **Scaling and budget:** web tasks scale on requests (at most 8), with alarms and a MediaConvert budget. Web resilience apply; rearm `1414be11`.
+- **Capacity and media report:** read-only. It reports the Lambda quota, the public IPv4 list and whether `pg_stat_statements` is ready. Report at `750dd760`, rearm `f967289e`. The same runner (`capacity-media-report`) has since produced every read-only capacity and database report.
+- **Course videos:** deploy 3 added MediaConvert renditions, an HLS player and 360p Data saver (`5ed6fa23`). Rearm `b6fc74d0`.
+- **Signed-out load tests:** 3–7 Nov.
+- **Run numbers** for the 25–26 Oct applies: **to verify** (those rearm commits don't name them).
+
+## Private-reports lifecycle (17 Nov)
+- **What:** an S3 lifecycle rule for the `private-reports/` prefix (`41ae6f46`). Runner `scripts/aws/private-reports-lifecycle.sh`.
+- **Applied live:** arm PR #521 (`40d2a508`), run 44263156985, back to `plan` in `3cf9ade9`.
+- **How long a report is kept:** **to verify** in the rule.
+
+## Lambda Node.js 22 → 24 (aim: January)
+- **Status:** not started.
+- **Lambdas on `nodejs22.x`:**
+  - `infra/aws/app/auth.tf`;
+  - `aurora-app-role.tf`;
+  - `realtime.tf` (3);
+  - `cognito-email-sender.tf`;
+  - `aurora-capacity.tf`.
+- **Arm:** yes, through the runner that owns each Lambda.
+- **AWS end-of-support date for Node.js 22 on Lambda:** **to verify**.
+
+## Retire the pinned social worker image (decided 8 Dec, not started)
+- **Problem:**
+  - Each staging deploy now runs the outbox and notification workers on the app image.
+  - `scripts/aws/social-events-image-tag.txt` still pins `social-fa01f372…` from September.
+  - Terraform's worker services ignore task-definition changes, so the pin only feeds the revision Terraform manages.
+  - A rollback to that revision, or a recreated service, would run September code, including the hourly billing job.
+- **Decision:** the workers' baseline should follow the deployed app image.
+- **Plan:**
+  - The deploy records the image tag it put live.
+  - `scripts/aws/worker-drift-plan.sh` and `scripts/aws/realtime-fanout-infra.sh` read that tag instead of the pin.
+  - The social parity audit compares the workers with the web service's image.
+  - The pin and the separate social image workflow are retired.
+- **Arm:** yes. The worker drift plan and fan-out runner applies, then a deploy.
+- **When:** after billing Round 2, migration 0119 and the next deploy.
+
+## Recent CI-only changes (no AWS change)
+- **25-minute wait (8 Dec, #691):** every exact-head wait for AWS Infrastructure CI allows 25 minutes instead of 15.
+- **Manual-only audits (8 Dec, #693):** "AWS Independence Readiness" and "AWS Social Event Parity Audit" now run only when started by hand. The readiness audit expects the 14-day Aurora backups. The social parity check is now out of date (see the item above).
