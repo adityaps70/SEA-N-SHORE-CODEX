@@ -1,12 +1,9 @@
 name: AWS Social Event Parity Audit
 
+# Manual only (owner, 8 Dec): a point-in-time audit from September. It expects the workers on the separate
+# social-<sha> image (scripts/aws/social-events-image-tag.txt); the staging deploy now runs them on the app image, so
+# a push that only touched this file (#691) ran it and it failed. Run it by hand once refreshed.
 on:
-  push:
-    branches:
-      - feat/aws-native-phase-0-1
-    paths:
-      - scripts/aws/audit-social-event-parity.sh
-      - .github/workflows/aws-social-event-parity.yml
   workflow_dispatch:
 
 permissions:

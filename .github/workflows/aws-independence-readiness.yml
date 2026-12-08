@@ -1,14 +1,9 @@
 name: AWS Independence Readiness
 
+# Manual only (owner, 8 Dec): a point-in-time audit from the October migration. Its expectations (Aurora backup
+# retention 7 days, Cognito default email) predate the live setup (14 days in infra/aws/app/database.tf), so a push
+# that only touched this file (#691) ran it and it failed as it has since 5 Oct. Run it by hand once refreshed.
 on:
-  push:
-    branches:
-      - feat/aws-native-phase-0-1
-    paths:
-      - scripts/aws/audit-independence-readiness.sh
-      - scripts/migration/**
-      - docs/migration/**
-      - .github/workflows/aws-independence-readiness.yml
   workflow_dispatch:
 
 permissions:
