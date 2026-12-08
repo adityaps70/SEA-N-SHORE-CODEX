@@ -1,12 +1,8 @@
 name: AWS Social Event Parity Audit
 
+# Manual only (8 Dec): a September audit of the social worker image pin, which the live workers no longer run. It ran
+# on every push that touched its own file, so a bulk workflow edit (#691) fired it as a false alarm.
 on:
-  push:
-    branches:
-      - feat/aws-native-phase-0-1
-    paths:
-      - scripts/aws/audit-social-event-parity.sh
-      - .github/workflows/aws-social-event-parity.yml
   workflow_dispatch:
 
 permissions:

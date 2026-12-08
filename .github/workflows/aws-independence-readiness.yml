@@ -1,14 +1,8 @@
 name: AWS Independence Readiness
 
+# Manual only (8 Dec): a live read-only audit. It ran on every push that touched its own file or the migration docs,
+# so a bulk workflow edit (#691) fired it as a false alarm. Run it from the Actions tab when needed.
 on:
-  push:
-    branches:
-      - feat/aws-native-phase-0-1
-    paths:
-      - scripts/aws/audit-independence-readiness.sh
-      - scripts/migration/**
-      - docs/migration/**
-      - .github/workflows/aws-independence-readiness.yml
   workflow_dispatch:
 
 permissions:

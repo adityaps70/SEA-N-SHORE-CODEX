@@ -305,6 +305,8 @@ jobs:
         run: node scripts/aws/staging-data-cleanup.test.mjs
       - name: Verify social event parity runtime audit contract
         run: node --test scripts/aws/audit-social-event-parity.test.mjs
+      - name: Verify the live readiness and social parity audits run only by hand
+        run: node --test scripts/aws/manual-live-audits.test.mjs
       - name: Verify Aurora migration semantic audit contract
         run: node --test scripts/aws/audit-aurora-migration-parity.test.mjs
       - name: Verify Aurora identity parity audit contract
