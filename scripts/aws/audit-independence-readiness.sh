@@ -18,7 +18,8 @@ echo "=== AURORA READINESS ==="
 aws rds describe-db-clusters --region "$AWS_REGION" --db-cluster-identifier "$CLUSTER_ID" --query 'DBClusters[0].{Identifier:DBClusterIdentifier,Status:Status,BackupRetentionPeriod:BackupRetentionPeriod,StorageEncrypted:StorageEncrypted,DeletionProtection:DeletionProtection,LatestRestorableTime:LatestRestorableTime}' --output json | tee /tmp/aurora-readiness.json
 jq -e '.Status == "available" and .StorageEncrypted == true and .DeletionProtection == true' /tmp/aurora-readiness.json >/dev/null
 LIVE_RETENTION="$(jq -r '.BackupRetentionPeriod' /tmp/aurora-readiness.json)"
-test "$LIVE_RETENTION" -eq 7
+# Terraform (infra/aws/app/database.tf) keeps 14 days since the Phase 3 reliability change; 7 was the old value.
+test "$LIVE_RETENTION" -eq 14
 echo "LIVE_AURORA_BACKUP_RETENTION_DAYS=$LIVE_RETENTION"
 
 echo "=== S3 READINESS ==="
