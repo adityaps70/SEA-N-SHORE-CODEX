@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   listSitemapJobs: vi.fn(),
   listSearchIndexableProfiles: vi.fn(),
   listPublicSitemapOrganizations: vi.fn(),
+  listGuides: vi.fn(),
 }))
 
 vi.mock('@/features/learning/public-course-repository', () => ({
@@ -15,6 +16,8 @@ vi.mock('@/features/profiles/repository', () => ({ listSearchIndexableProfiles: 
 vi.mock('@/features/organizations/workspace-repository', () => ({
   organizationWorkspaceRepository: { listPublicSitemapOrganizations: mocks.listPublicSitemapOrganizations },
 }))
+
+vi.mock('@/features/guides/repository', () => ({ guidesRepository: { listSitemap: mocks.listGuides } }))
 
 import robots from './robots'
 import { GET as sitemapIndex } from './sitemap.xml/route'
@@ -35,6 +38,7 @@ describe('sitemap.xml and robots.txt', () => {
     mocks.listSitemapJobs.mockResolvedValue([])
     mocks.listSearchIndexableProfiles.mockResolvedValue([])
     mocks.listPublicSitemapOrganizations.mockResolvedValue([])
+    mocks.listGuides.mockResolvedValue([])
   })
 
   it('lists the public pages and every public course', async () => {
@@ -56,7 +60,7 @@ describe('sitemap.xml and robots.txt', () => {
   })
 
   it('splits by page type: pages, courses, jobs, public profiles and public organizations', async () => {
-    expect(await generateSitemaps()).toEqual([{ id: 'pages' }, { id: 'courses' }, { id: 'jobs' }, { id: 'people' }, { id: 'organizations' }])
+    expect(await generateSitemaps()).toEqual([{ id: 'pages' }, { id: 'courses' }, { id: 'jobs' }, { id: 'people' }, { id: 'organizations' }, { id: 'guides' }])
     mocks.listSitemapJobs.mockResolvedValue([{ id: 'job-1', updatedAt: '2026-10-10T00:00:00.000Z' }])
 
     const jobs = await sitemap({ id: Promise.resolve('jobs') })
@@ -106,6 +110,17 @@ describe('sitemap.xml and robots.txt', () => {
     expect(urls.some((url) => /\/organizations\/[^/]+\//.test(url))).toBe(false)
   })
 
+  it('lists published guides and the guides page (SEO round 1, item 8)', async () => {
+    mocks.listGuides.mockResolvedValue([{ slug: 'how-to-renew-your-coc', updatedAt: '2026-12-01T00:00:00.000Z' }])
+    expect(await sitemap({ id: Promise.resolve('guides') })).toEqual([
+      { url: 'https://seanshore.in/guides/how-to-renew-your-coc', lastModified: '2026-12-01T00:00:00.000Z', changeFrequency: 'monthly', priority: 0.7 },
+    ])
+    expect(mocks.listGuides).toHaveBeenCalledWith(50_000)
+    expect((await sitemap({ id: Promise.resolve('pages') })).map((entry) => entry.url)).toContain('https://seanshore.in/guides')
+    mocks.listGuides.mockRejectedValue(new Error('relation "public.guides" does not exist'))
+    expect(await sitemap({ id: Promise.resolve('guides') })).toEqual([])
+  })
+
   it('keeps the other sitemaps when one lookup fails', async () => {
     mocks.listSitemapJobs.mockRejectedValue(new Error('db down'))
     mocks.listSearchIndexableProfiles.mockRejectedValue(new Error('db down'))
@@ -121,7 +136,7 @@ describe('sitemap.xml and robots.txt', () => {
     expect(response.headers.get('Content-Type')).toContain('application/xml')
     const xml = await response.text()
     expect(xml).toContain('<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">')
-    for (const id of ['pages', 'courses', 'jobs', 'people', 'organizations']) {
+    for (const id of ['pages', 'courses', 'jobs', 'people', 'organizations', 'guides']) {
       expect(xml).toContain(`<loc>https://seanshore.in/sitemaps/sitemap/${id}.xml</loc>`)
     }
   })
@@ -136,6 +151,7 @@ describe('sitemap.xml and robots.txt', () => {
         'https://seanshore.in/sitemaps/sitemap/jobs.xml',
         'https://seanshore.in/sitemaps/sitemap/people.xml',
         'https://seanshore.in/sitemaps/sitemap/organizations.xml',
+        'https://seanshore.in/sitemaps/sitemap/guides.xml',
       ],
     })
     const disallow = (robots().rules as { disallow: string[] }).disallow
