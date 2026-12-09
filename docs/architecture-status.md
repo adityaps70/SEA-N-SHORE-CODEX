@@ -30,7 +30,7 @@ Last updated: 9 Dec 2026.
 | Private-reports lifecycle (17 Nov) | Old private reports expire on their own | Applied live, run 44263156985 | Done (`private-reports-lifecycle`) |
 | Lambda Node.js 22 → 24 (January) | Stay on a supported runtime | Not started | Yes, the infra runners that own each Lambda |
 | Retire the pinned social worker image (8 Dec) | A rollback or recreate can't run September code | Not started | Yes (see below) |
-| Faster signed-out public pages (SEO audit, 9 Dec) | Real mobile visitors get the main content sooner | Planned, waiting for the owner's go | Yes: a deploy, then an edge apply (see below) |
+| Faster signed-out public pages (SEO audit, 9 Dec) | Real mobile visitors get the main content sooner | Steps 1–3 approved 9 Dec, being built; not live | Yes: a deploy, then an edge apply (see below) |
 
 ## Round DB
 
@@ -147,7 +147,7 @@ Last updated: 9 Dec 2026.
 - **Arm:** yes. The worker drift plan and fan-out runner applies, then a deploy.
 - **When:** after billing Round 2, migration 0119 and the next deploy.
 
-## Faster signed-out public pages (SEO audit, 9 Dec; planned, nothing armed)
+## Faster signed-out public pages (SEO audit, 9 Dec; steps 1–3 approved, nothing armed)
 - **Finding (owner, from Google PageSpeed / CrUX):**
   - Real mobile visitors wait 3.5 s for the home page's main content (LCP).
   - Time to first byte (TTFB) is 1.5 s.
@@ -182,16 +182,22 @@ Last updated: 9 Dec 2026.
     - No hero photo preload on phones.
     - A bundle check, then keep signed-in-only code (realtime, notifications and similar) and below-the-fold widgets out of the first load on signed-out pages.
   - **Step 4, later:** make a miss cheaper. Every page renders per request because of the CSP nonce, and shared layouts read the session.
-- **Security trade-off (owner decision):**
+- **Security trade-off:**
   - A cached page shares one CSP nonce with every signed-out visitor for as long as it is stored. Today that is up to 5 minutes, or 15 for organization pages.
   - A longer stale time stretches that. It only matters if a cached page has an HTML injection bug.
+- **Owner's decisions (9 Dec):**
+  - Steps 1–3 are approved.
+  - The stale window is 1 hour, for signed-out public pages only; signed-in pages stay uncached.
+  - This session makes the landing changes. The SEO session stays on metadata, headings and structured data.
+  - Origin Shield waits until its monthly cost has been shown.
+  - Order: the payment 1 retry, then 0119, then the deploy, at least 1 hour from any Round 2 charge.
 - **Expected effect (estimates):**
   - TTFB at p75: from 1.5 s to about 0.5–0.8 s.
   - LCP at p75: from 3.5 s to about 2.0–2.5 s.
   - These depend on how many signed-out visits become hits.
   - CrUX is a 28-day average, so the field numbers move over about 4 weeks. PageSpeed lab numbers move at once.
 - **Cost:** steps 1–3 add nothing; invalidations stay within the 1,000 free paths a month. Origin Shield is the only item with a monthly cost.
-- **Split with the SEO session:** the "Sea N Shore SEO" session does page-level SEO and touches no infra or billing. The hero headline and photo changes in step 3 are in the landing page files, so the two sessions must agree on who changes them.
+- **Split with the SEO session:** the "Sea N Shore SEO" session does page-level SEO and touches no infra or billing.
 
 ## Recent CI-only changes (no AWS change)
 - **25-minute wait (8 Dec, #691):** every exact-head wait for AWS Infrastructure CI allows 25 minutes instead of 15.
