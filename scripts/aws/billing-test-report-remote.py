@@ -21,6 +21,10 @@ Owner (7 Dec): one more line type, not limited to the window, answers when Cashf
 mandate charged straight away (a periodic plan with no trial, no plan starting later and no coupon): for every such
 mandate ever approved, the method, the amount of the approval check Cashfree took, and the whole hours from approval
 (activated_at) to the first successful payment, grouped and counted.
+
+Owner (9 Dec): that line covers only mandates Cashfree charges by itself (mode=auto), so it never describes a Round 2
+mandate, whose charges the app raises (mode=merchant). Each BILL_SETUP line now carries the mandate's charge mode and the
+payment method stored for it (upi, card, enach, pnach or none), so the method of the mandate under test is in the report.
 """
 import datetime as dt
 import decimal
@@ -85,9 +89,10 @@ def statements(start, end):
     return {
         "setups": (
             "select c.provider_environment as env, c.plan_code as plan, c.billing_interval as every, "
-            "(c.coupon_free_until is not null) as coupon, c.status, coalesce(c.provider_status, 'none') as cashfree, "
+            "(c.coupon_free_until is not null) as coupon, coalesce(c.charge_mode, 'auto') as mode, "
+            "coalesce(c.payment_method, 'none') as method, c.status, coalesce(c.provider_status, 'none') as cashfree, "
             "count(*)::int as n from public.subscription_checkouts c "
-            f"where {window} group by 1, 2, 3, 4, 5, 6 order by 1, 2, 3, 4, 5, 6"
+            f"where {window} group by 1, 2, 3, 4, 5, 6, 7, 8 order by 1, 2, 3, 4, 5, 6, 7, 8"
         ),
         "state": (
             f"select count(*) filter (where coalesce(c.provider_status, 'none') not in ({closed}))::int "
@@ -202,7 +207,8 @@ def setup_line(row):
         raise ValueError("not a flag")
     env = row.get("env") if row.get("env") in ENVIRONMENTS else "other"
     return (f"BILL_SETUP {env} {label(row.get('plan'), LOWER_LABEL)} {label(row.get('every'), LOWER_LABEL)} "
-            f"coupon={'true' if coupon else 'false'} {label(row.get('status'), LOWER_LABEL)} "
+            f"coupon={'true' if coupon else 'false'} mode={label(row.get('mode'), LOWER_LABEL)} "
+            f"method={label(row.get('method'), LOWER_LABEL)} {label(row.get('status'), LOWER_LABEL)} "
             f"cashfree={label(row.get('cashfree'), UPPER_LABEL)} n={count(row.get('n'))}")
 
 
@@ -320,7 +326,7 @@ def first_charge_line(row):
     auth, hours = row.get("auth_paise"), row.get("first_charge_hours")
     if hours is not None and (isinstance(hours, bool) or not isinstance(hours, int)):
         raise ValueError("not whole hours")
-    return (f"BILL_FIRST_CHARGE {env} method={label(row.get('method'), LOWER_LABEL)} "
+    return (f"BILL_FIRST_CHARGE {env} mode=auto method={label(row.get('method'), LOWER_LABEL)} "
             f"auth_rupees={'none' if auth is None else rupees(auth)} "
             f"hours_after_approval={'none' if hours is None else hours} n={count(row.get('n'))}")
 
