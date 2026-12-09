@@ -171,6 +171,13 @@ describe('/organizations/[slug] for visitors (Round ARCH, Phase 2)', () => {
     expect(mocks.getPublicBySlug).toHaveBeenCalledWith('harbour-minds')
   })
 
+  it('shows the head office address it gives search engines (SEO round 1, 2b)', async () => {
+    mocks.getPublicBySlug.mockResolvedValue({ ...workspace, details: { ...workspace.details, headOffice: { street: '12 Marine Drive', locality: 'Manila', country: 'PH' } } })
+    const { container } = render(await OrganizationPage({ params }))
+    expect(screen.getByText('12 Marine Drive, Manila, Philippines')).toBeInTheDocument()
+    expect(container.querySelector('script[type="application/ld+json"]')?.textContent).toContain('"streetAddress":"12 Marine Drive"')
+  })
+
   it('has no member actions, contact person, people names, posts or events', async () => {
     const { container } = render(await OrganizationPage({ params }))
     const html = container.innerHTML

@@ -1,5 +1,7 @@
 'use server'
 
+import { optionalCountryCodeSchema } from '@/features/countries/catalog'
+import { HEAD_OFFICE_LIMITS, parseHeadOffice, type HeadOfficeAddress } from './head-office'
 import { randomUUID } from 'node:crypto'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
@@ -64,6 +66,19 @@ const brandingSchema = z.object({
       : [],
     z.array(z.string().min(1).max(160)).max(20),
   ),
+})
+
+// SEO round 1 (2b): the head office postal address; every part optional, the country from the list.
+const headOfficeText = (max: number, label: string) => z.preprocess(
+  (value) => typeof value === 'string' && value.trim() ? value.trim().replace(/\s+/g, ' ') : undefined,
+  z.string().max(max, `Keep the ${label} to ${max} characters or fewer.`).optional(),
+)
+const headOfficeSchema = z.object({
+  headOfficeStreet: headOfficeText(HEAD_OFFICE_LIMITS.street, 'street address'),
+  headOfficeLocality: headOfficeText(HEAD_OFFICE_LIMITS.locality, 'town or city'),
+  headOfficeRegion: headOfficeText(HEAD_OFFICE_LIMITS.region, 'state or region'),
+  headOfficePostalCode: headOfficeText(HEAD_OFFICE_LIMITS.postalCode, 'postal code'),
+  headOfficeCountry: optionalCountryCodeSchema,
 })
 
 const supportSchema = z.object({
@@ -280,6 +295,31 @@ export async function updateOrganizationBranding(
       pageDetails = details.data
     }
 
+    // The head office address is only changed when the form sends its fields.
+    let headOffice: HeadOfficeAddress | null | undefined
+    if (formData.has('headOfficeCountry')) {
+      const address = headOfficeSchema.safeParse({
+        headOfficeStreet: formData.get('headOfficeStreet'),
+        headOfficeLocality: formData.get('headOfficeLocality'),
+        headOfficeRegion: formData.get('headOfficeRegion'),
+        headOfficePostalCode: formData.get('headOfficePostalCode'),
+        headOfficeCountry: formData.get('headOfficeCountry'),
+      })
+      if (!address.success) {
+        return {
+          error: 'Please correct the highlighted organization information.',
+          fieldErrors: plainFieldErrors(address.error),
+        }
+      }
+      headOffice = parseHeadOffice({
+        street: address.data.headOfficeStreet,
+        locality: address.data.headOfficeLocality,
+        region: address.data.headOfficeRegion,
+        postalCode: address.data.headOfficePostalCode,
+        country: address.data.headOfficeCountry,
+      })
+    }
+
     const removeCover = formData.get('removeCover') === 'on'
 
     try {
@@ -290,6 +330,7 @@ export async function updateOrganizationBranding(
         vesselTypes: parsed.data.vesselTypes,
         officeLocations: parsed.data.officeLocations,
         ...(pageDetails ?? {}),
+        ...(headOffice !== undefined ? { headOffice } : {}),
         supportDetails,
       })
       if (removeCover && workspace.coverPath) {

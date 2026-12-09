@@ -1,3 +1,4 @@
+import { formatHeadOffice } from '@/features/organizations/head-office'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { UserWebsiteLink } from '@/components/ui/user-website-link'
@@ -61,6 +62,8 @@ export async function PublicOrganizationPage({ params }: { params: Promise<{ slu
   const hasSupport = Boolean(wellbeing && (details.servicesOffered?.length || details.languages?.length || typeof details.helpline24x7 === 'boolean' || details.accreditation))
   const tagline = organizationTagline(workspace)
   const headquarters = workspace.officeLocations[0] ?? null
+  // SEO round 1 (2b): shown because the organization's structured data carries it.
+  const headOffice = formatHeadOffice(workspace.details.headOffice)
   const size = companySizeLabel(workspace.companySize)
   const typeLabel = workspace.companyType ?? 'Organization'
   const metaParts = [typeLabel, headquarters, followerCount.ok ? followerLabel(followerCount.value) : null, size]
@@ -122,6 +125,7 @@ export async function PublicOrganizationPage({ params }: { params: Promise<{ slu
               <Fact label="Industry">{typeLabel}</Fact>
               {size ? <Fact label="Company size">{size}</Fact> : null}
               {headquarters ? <Fact label="Headquarters">{headquarters}</Fact> : null}
+              {headOffice ? <Fact label="Head office address">{headOffice}</Fact> : null}
               {workspace.officeLocations.length > 1 ? <Fact label="Locations">{workspace.officeLocations.join(' · ')}</Fact> : null}
               {workspace.specialties.length ? <Fact label="Specialities">{workspace.specialties.join(', ')}</Fact> : null}
               {workspace.verified ? (

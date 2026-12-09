@@ -1,3 +1,4 @@
+import { parseHeadOffice, type HeadOfficeAddress } from '@/features/organizations/head-office'
 import type { QueryResultRow } from 'pg'
 import { candidateCredentialsSql } from './candidate-credentials-sql'
 import { query as databaseQuery } from '@/lib/db/client'
@@ -30,6 +31,8 @@ type JobRow = QueryResultRow & {
   company_slug: string | null
   company_logo_path: string | null
   company_location?: string | null
+  company_head_office?: unknown
+  company_country?: string | null
   company_type?: string | null
   company_verified: boolean | null
   recruiter_verified: boolean | null
@@ -160,6 +163,7 @@ function mapJob(row: JobRow): JobListing {
     companySlug: row.company_slug ?? null,
     companyLogoPath: row.company_logo_path ?? null,
     companyLocation: row.company_location ?? null,
+    companyAddress: companyAddress(row.company_head_office, row.company_country),
     companyType: row.company_type ?? null,
     companyVerified: Boolean(row.company_verified),
     recruiterVerified: Boolean(row.recruiter_verified),
@@ -238,6 +242,14 @@ function mapApplication(row: ApplicationRow): JobApplication {
   }
 }
 
+/** SEO round 1 (2b): the head office, with the organization's country when the address names none. */
+function companyAddress(headOffice: unknown, country: string | null | undefined): HeadOfficeAddress | null {
+  const address = parseHeadOffice(headOffice) ?? {}
+  const fallback = parseHeadOffice({ country })?.country
+  const merged = address.country || !fallback ? address : { ...address, country: fallback }
+  return Object.keys(merged).length ? merged : null
+}
+
 const JOB_COLUMNS = `
     j.id,
     j.title,
@@ -246,6 +258,8 @@ const JOB_COLUMNS = `
     c.slug as company_slug,
     c.logo_path as company_logo_path,
     c.office_locations[1] as company_location,
+    c.organization_details -> 'headOffice' as company_head_office,
+    c.country as company_country,
     c.company_type,
     coalesce(c.is_verified, false) as company_verified,
     case

@@ -1,3 +1,4 @@
+import type { HeadOfficeAddress } from '@/features/organizations/head-office'
 import type { JobDiscoveryMode } from './catalog'
 import type { Persona } from '@/features/profiles/persona'
 
@@ -146,6 +147,11 @@ export type JobListing = {
   companyLogoPath?: string | null
   /** First office location on the organization page, when the job is posted by an organization. */
   companyLocation?: string | null
+  /**
+   * SEO round 1 (2b): the organization's head office address and its country (ISO code; the head office's own country,
+   * else the country Sea N Shore set for the organization). Only used in the JobPosting structured data.
+   */
+  companyAddress?: HeadOfficeAddress | null
   companyType?: string | null
   companyVerified: boolean
   recruiterVerified: boolean
