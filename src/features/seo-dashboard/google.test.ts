@@ -1,0 +1,77 @@
+import { generateKeyPairSync, createVerify } from 'node:crypto'
+import { describe, expect, it, vi } from 'vitest'
+import { createGoogleClient, GoogleApiError, runPageSpeed, serviceAccountAssertion } from './google-client'
+import { defaultSearchConsoleProperty, googleSeoConfig, parseServiceAccount } from './google-config'
+
+const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+const PEM = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+const KEY_JSON = JSON.stringify({ type: 'service_account', client_email: 'seo-reader@example-project.iam.gserviceaccount.com', private_key: PEM, token_uri: 'https://oauth2.googleapis.com/token' })
+
+function json(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+}
+
+describe('Google connection settings (SEO round 1, item 10)', () => {
+  it('reads a service account key and refuses anything else', () => {
+    expect(parseServiceAccount(KEY_JSON)).toMatchObject({ clientEmail: 'seo-reader@example-project.iam.gserviceaccount.com', tokenUri: 'https://oauth2.googleapis.com/token' })
+    for (const bad of [undefined, '', 'not json', JSON.stringify({ type: 'authorized_user' }), JSON.stringify({ type: 'service_account', client_email: 'x', private_key: 'nope' })]) {
+      expect(parseServiceAccount(bad)).toBeNull()
+    }
+  })
+
+  it('uses the site’s domain property unless one is set', () => {
+    expect(defaultSearchConsoleProperty('https://www.example.com')).toBe('sc-domain:example.com')
+    expect(googleSeoConfig({ GOOGLE_SEO_SERVICE_ACCOUNT_JSON: KEY_JSON, GOOGLE_SEARCH_CONSOLE_PROPERTY: 'https://example.com/' })).toMatchObject({ property: 'https://example.com/', pageSpeedKey: null })
+    expect(googleSeoConfig({})).toBeNull()
+  })
+})
+
+describe('Google client', () => {
+  it('signs a read-only token request that Google can verify', () => {
+    const account = parseServiceAccount(KEY_JSON)!
+    const jwt = serviceAccountAssertion(account, 'https://www.googleapis.com/auth/webmasters.readonly', 1_765_000_000)
+    const [header, claims, signature] = jwt.split('.')
+    const verifier = createVerify('RSA-SHA256')
+    verifier.update(`${header}.${claims}`)
+    expect(verifier.verify(publicKey, Buffer.from(signature!, 'base64url'))).toBe(true)
+    expect(JSON.parse(Buffer.from(claims!, 'base64url').toString())).toEqual({
+      iss: account.clientEmail, scope: 'https://www.googleapis.com/auth/webmasters.readonly', aud: account.tokenUri, iat: 1_765_000_000, exp: 1_765_003_600,
+    })
+  })
+
+  it('gets one token for an hour and asks Search Console for final numbers', async () => {
+    const fetcher = vi.fn<typeof fetch>(async (url) => {
+      if (String(url).includes('oauth2')) return json({ access_token: 'token-1', expires_in: 3600 })
+      return json({ rows: [{ keys: ['2026-12-07'], clicks: 3, impressions: 40, position: 9.1 }] })
+    })
+    const client = createGoogleClient({ account: parseServiceAccount(KEY_JSON)!, fetch: fetcher, now: () => 1_765_000_000_000 })
+    const rows = await client.searchAnalytics('sc-domain:example.com', { startDate: '2026-12-01', endDate: '2026-12-07', dimensions: ['date'] })
+    await client.searchAnalytics('sc-domain:example.com', { startDate: '2026-12-01', endDate: '2026-12-07', dimensions: ['query'] })
+    expect(rows).toEqual([{ keys: ['2026-12-07'], clicks: 3, impressions: 40, position: 9.1 }])
+    expect(fetcher.mock.calls.filter(([url]) => String(url).includes('oauth2'))).toHaveLength(1)
+    const [url, init] = fetcher.mock.calls[1]!
+    expect(url).toBe('https://searchconsole.googleapis.com/webmasters/v3/sites/sc-domain%3Aexample.com/searchAnalytics/query')
+    expect(init?.headers).toMatchObject({ Authorization: 'Bearer token-1' })
+    expect(JSON.parse(String(init?.body))).toMatchObject({ type: 'web', dataState: 'final', dimensions: ['date'] })
+  })
+
+  it('reports a refusal as a short code', async () => {
+    const fetcher = vi.fn<typeof fetch>(async (url) => (String(url).includes('oauth2')
+      ? json({ access_token: 'token-1' })
+      : json({ error: { status: 'PERMISSION_DENIED', message: 'User does not have sufficient permission' } }, 403)))
+    const client = createGoogleClient({ account: parseServiceAccount(KEY_JSON)!, fetch: fetcher })
+    const error = await client.inspectUrl('sc-domain:example.com', 'https://example.com/jobs').catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(GoogleApiError)
+    expect(error).toMatchObject({ api: 'url_inspection', status: 403, reason: 'PERMISSION_DENIED', refused: true, message: 'google_url_inspection_403' })
+  })
+
+  it('reads the page-speed score, LCP, layout shift and field INP', async () => {
+    const fetcher = vi.fn<typeof fetch>(async () => json({
+      lighthouseResult: { categories: { performance: { score: 0.734 } }, audits: { 'largest-contentful-paint': { numericValue: 2512.4 }, 'cumulative-layout-shift': { numericValue: 0.01234 }, 'total-blocking-time': { numericValue: 180.2 } } },
+      loadingExperience: { metrics: { INTERACTION_TO_NEXT_PAINT: { percentile: 170 } } },
+    }))
+    expect(await runPageSpeed({ url: 'https://example.com/', strategy: 'mobile', key: 'k', fetch: fetcher })).toEqual({ performance: 73, lcpMs: 2512, cls: 0.012, tbtMs: 180, inpMs: 170 })
+    const url = new URL(String(fetcher.mock.calls[0]![0]))
+    expect(Object.fromEntries(url.searchParams)).toEqual({ url: 'https://example.com/', strategy: 'mobile', category: 'performance', key: 'k' })
+  })
+})

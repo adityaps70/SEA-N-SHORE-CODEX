@@ -2,6 +2,7 @@ import { notFound } from 'next/navigation'
 import {
   Activity,
   BadgeCheck,
+  ChartColumn,
   BookOpen,
   Building2,
   CalendarDays,
@@ -70,6 +71,7 @@ const sections: Section[] = [
   { href: '/admin/deleted-content', label: 'Deleted content', icon: Trash2 },
   { href: '/admin/media', label: 'Video posters', icon: Film },
   { href: '/admin/guides', label: 'Guides', icon: BookOpen },
+  { href: '/admin/seo', label: 'SEO', icon: ChartColumn },
   { href: '/admin/settings', label: 'Site settings', icon: Settings },
   { href: '/admin/audit', label: 'Audit log', icon: Activity },
 ]
