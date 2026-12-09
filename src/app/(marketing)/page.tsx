@@ -61,6 +61,7 @@ function isGoogleSignInEnabled() {
 
 function organizationJsonLd() {
   const site = process.env.NEXT_PUBLIC_SITE_URL?.trim().replace(/\/+$/, '')
+  const linkedin = configuredSocialLinks().find((link) => link.key === 'linkedin')?.href
   return {
     '@context': 'https://schema.org',
     '@type': 'Organization',
@@ -69,7 +70,16 @@ function organizationJsonLd() {
     email: BUSINESS.email,
     telephone: BUSINESS.phone.tel,
     ...(site ? { url: site, logo: `${site}${BRAND_ASSETS.stacked.src}` } : {}),
-    sameAs: configuredSocialLinks().map((link) => link.href),
+    // Owner (9 Dec): LinkedIn is the parent company's page, so it describes the parent, not Sea N Shore itself. The
+    // footer and phone menu still list it with the other social links.
+    sameAs: configuredSocialLinks()
+      .filter((link) => link.key !== 'linkedin')
+      .map((link) => link.href),
+    parentOrganization: {
+      '@type': 'Organization',
+      name: BUSINESS.legalName,
+      ...(linkedin ? { sameAs: linkedin } : {}),
+    },
   }
 }
 

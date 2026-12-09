@@ -299,6 +299,13 @@ describe('public landing page', () => {
     const blocks = [...container.querySelectorAll('script[type="application/ld+json"]')].map((script) => JSON.parse(script.textContent ?? '{}'))
     expect(blocks.map((block) => block['@type'])).toEqual(['Organization', 'FAQPage'])
     expect(blocks[1].mainEntity.length).toBeGreaterThanOrEqual(8)
+    // LinkedIn is the parent company's page: it sits on parentOrganization, not in Sea N Shore's own sameAs.
+    expect(blocks[0].sameAs).toEqual(['https://www.instagram.com/seaandshore.in', 'https://www.facebook.com/seaandshore.in', 'https://x.com/inseaandshore'])
+    expect(blocks[0].parentOrganization).toEqual({
+      '@type': 'Organization',
+      name: 'Beaufort Marine Services LLP',
+      sameAs: 'https://www.linkedin.com/company/beaufort-marine-services',
+    })
   })
 
   it('gives the h1 one clean sentence, with the rotating word as decoration outside it (Round H, H5)', async () => {
