@@ -26,6 +26,8 @@ import { createProductionAccountSecurityEmailWorker } from '../../src/features/a
 import { createMediaTranscodeSweep } from '../../src/features/learning/media-transcode-worker'
 import { createSignupSpikeCheck } from '../../src/features/admin/signup-spike'
 import { SITE_VISIT_CLEANUP_MS, runSiteVisitCleanup } from '../../src/features/site-visits/visit-cleanup'
+import { SEO_SYNC_CHECK_MS, runSeoSyncIfDue } from '../../src/features/seo-dashboard/sync'
+import { inspectionAddresses, pageSpeedAddresses } from '../../src/features/seo-dashboard/addresses'
 
 const busName = process.env.SOCIAL_EVENT_BUS_NAME
 if (!busName) throw new Error('SOCIAL_EVENT_BUS_NAME is required')
@@ -38,6 +40,9 @@ const DELETED_POST_RETENTION_SWEEP_MS = 60 * 60 * 1000
 let nextRetentionSweepAt = 0
 // SEO round 1 (9): anonymous visit counting keeps day keys two days and visit rows about a year.
 let nextSiteVisitCleanupAt = 0
+// SEO round 1 (10): Google Search Console and PageSpeed refresh for Admin › SEO (checked hourly, runs when due).
+let nextSeoSyncAt = 0
+let seoSyncRunning = false
 const NEWSLETTER_SWEEP_MS = 60 * 1000
 const LEGACY_INVITE_SWEEP_MS = 60 * 1000
 let nextNewsletterSweepAt = 0
@@ -386,6 +391,24 @@ async function runSiteVisitCleanupIfDue() {
   }
 }
 
+// Not awaited: inspecting a few hundred addresses takes minutes, and the outbox loop must keep publishing meanwhile.
+function runSeoSyncCheckIfDue() {
+  const now = Date.now()
+  if (seoSyncRunning || now < nextSeoSyncAt) return
+  nextSeoSyncAt = now + SEO_SYNC_CHECK_MS
+  seoSyncRunning = true
+  void runSeoSyncIfDue({ addresses: inspectionAddresses, pageSpeedAddresses })
+    .then((result) => {
+      if (result.ran.length) console.info('[seo_sync]', { ran: result.ran })
+    })
+    .catch((error) => {
+      console.error('[seo_sync_error]', error instanceof Error ? error.message : 'unknown_error')
+    })
+    .finally(() => {
+      seoSyncRunning = false
+    })
+}
+
 async function runSiteHealthProbeIfDue() {
   const now = Date.now()
   if (now < nextSiteHealthProbeAt) return
@@ -516,6 +539,7 @@ async function main() {
       await runOrganizationReviewEmailSweepIfDue()
       await runSiteHealthProbeIfDue()
       await runSiteVisitCleanupIfDue()
+      runSeoSyncCheckIfDue()
       await runNotificationEmailSweepIfDue()
       await runAccountSecurityEmailSweepIfDue()
       await runMediaTranscodeSweepIfDue()
