@@ -59,7 +59,7 @@ export function guideCoverMime(path: string): GuideCoverMime | null {
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
 
 /**
- * Related links as an admin pastes them, one per line: a job address or id ("https://seanshore.in/jobs/<id>",
+ * Related links as an admin pastes them, one per line: a job address or id ("https://<site>/jobs/<id>",
  * "/jobs/<id>", "<id>") and a course address or slug ("…/learn/courses/<slug>", "<slug>"). Unknown lines are returned
  * so the form can say which ones it could not read.
  */

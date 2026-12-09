@@ -44,7 +44,7 @@ export default async function GuidePage({ params }: Props) {
   const updated = formatGuideDate(guide.updatedAt)
 
   return (
-    <article className="mx-auto w-full max-w-3xl px-4 py-8 sm:px-6 lg:py-12">
+    <article className="mx-auto w-full max-w-page-narrow px-4 py-8 sm:px-6 lg:py-12">
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(guideJsonLd(guide, origin, coverSrc)) }} />
       <nav aria-label="Breadcrumb" className="text-sm">
         <Link href={GUIDES_INDEX_PATH} className="font-semibold text-ocean-700 hover:underline">← All guides</Link>
