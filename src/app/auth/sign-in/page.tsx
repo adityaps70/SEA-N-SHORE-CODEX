@@ -12,7 +12,8 @@ import { LEGACY_CLAIM_EMAIL_COOKIE } from "@/features/auth/legacy-claim";
 import { SignInNotice } from "@/features/account-security/components/sign-in-notice";
 import { continueIfSignedIn } from "@/features/auth/queries";
 
-export const metadata: Metadata = { title: 'Sign in' }
+// SEO round 1: kept out of search results. robots.txt lets crawlers fetch this page so they can read this.
+export const metadata: Metadata = { title: 'Sign in', robots: { index: false, follow: true } }
 
 export default async function SignInPage({
   searchParams,
