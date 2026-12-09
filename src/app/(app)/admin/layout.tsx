@@ -2,6 +2,7 @@ import { notFound } from 'next/navigation'
 import {
   Activity,
   BadgeCheck,
+  BookOpen,
   Building2,
   CalendarDays,
   CreditCard,
@@ -68,6 +69,7 @@ const sections: Section[] = [
   { href: '/admin/ranking/health', label: 'Ranking health', icon: Activity },
   { href: '/admin/deleted-content', label: 'Deleted content', icon: Trash2 },
   { href: '/admin/media', label: 'Video posters', icon: Film },
+  { href: '/admin/guides', label: 'Guides', icon: BookOpen },
   { href: '/admin/settings', label: 'Site settings', icon: Settings },
   { href: '/admin/audit', label: 'Audit log', icon: Activity },
 ]

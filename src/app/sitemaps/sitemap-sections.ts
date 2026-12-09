@@ -1,4 +1,6 @@
 import type { MetadataRoute } from 'next'
+import { guidePath } from '@/features/guides/guide-policy'
+import { guidesRepository } from '@/features/guides/repository'
 import { listSitemapJobs } from '@/features/jobs/repository'
 import { siteOrigin } from '@/features/learning/course-seo'
 import { publicCourseRepository } from '@/features/learning/public-course-repository'
@@ -13,6 +15,8 @@ const PUBLIC_PAGES: Array<{ path: string; changeFrequency: 'daily' | 'weekly' | 
   { path: '/learn', changeFrequency: 'daily', priority: 0.9 },
   // Round H (H5): the jobs list opens for signed-out visitors (each live job is in the jobs sitemap).
   { path: '/jobs', changeFrequency: 'daily', priority: 0.9 },
+  // SEO round 1 (8): the guides list (each published guide is in the guides sitemap).
+  { path: '/guides', changeFrequency: 'weekly', priority: 0.7 },
   { path: '/pricing', changeFrequency: 'monthly', priority: 0.7 },
   { path: '/about', changeFrequency: 'monthly', priority: 0.6 },
   { path: '/help', changeFrequency: 'monthly', priority: 0.5 },
@@ -75,6 +79,16 @@ export async function sitemapSectionEntries(section: string): Promise<MetadataRo
         ...(organization.updatedAt ? { lastModified: organization.updatedAt } : {}),
         changeFrequency: 'weekly' as const,
         priority: 0.6,
+      }))
+    }
+    case 'guides': {
+      // SEO round 1 (8): published guides only; drafts are never listed.
+      const guides = await guidesRepository.listSitemap(SITEMAP_MAX_URLS).catch(() => [])
+      return guides.slice(0, SITEMAP_MAX_URLS).map((guide) => ({
+        url: `${origin}${guidePath(encodeURIComponent(guide.slug))}`,
+        lastModified: guide.updatedAt,
+        changeFrequency: 'monthly' as const,
+        priority: 0.7,
       }))
     }
     default:

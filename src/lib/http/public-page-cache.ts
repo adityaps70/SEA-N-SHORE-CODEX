@@ -24,12 +24,15 @@ export const ORGANIZATION_PAGE_CACHE_CONTROL = 'public, max-age=0, s-maxage=300,
 /** /organizations/<slug>: one slug segment (lowercase letters, digits, hyphens), never the register page. */
 export const PUBLIC_ORGANIZATION_PAGE_PATH = /^\/organizations\/(?!register$)[a-z0-9][a-z0-9-]*$/
 
-/** Landing, the jobs list, a job, a course page, privacy and terms. */
+/** Landing, the jobs list, a job, a course page, the guides list and a guide, privacy and terms. */
 const PUBLIC_PAGE_PATHS = [
   /^\/$/,
   /^\/jobs$/,
   /^\/jobs\/[^/]+$/,
   /^\/learn\/courses\/[^/]+$/,
+  // SEO round 1 (8): the guides list and each guide.
+  /^\/guides$/,
+  /^\/guides\/[^/]+$/,
   /^\/privacy$/,
   /^\/terms$/,
 ]

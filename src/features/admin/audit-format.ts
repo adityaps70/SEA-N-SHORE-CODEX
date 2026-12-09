@@ -53,6 +53,8 @@ const TARGET_LABELS: Record<string, string> = {
   site_setting: 'Site setting',
   // Round I (I2): Admin › Communities › Categories.
   community_category: 'Community category',
+  // SEO round 1 (8): Admin › Guides.
+  guide: 'Guide',
 }
 
 export function auditTargetLabel(targetType: string) {
@@ -69,6 +71,7 @@ export function auditTargetHref(targetType: string, targetId: string) {
   if (targetType === 'support_ticket') return `/admin/support/${targetId}`
   if (targetType === 'site_setting') return '/admin/settings'
   if (targetType === 'community_category') return '/admin/communities/categories'
+  if (targetType === 'guide') return `/admin/guides/${targetId}`
   return null
 }
 
