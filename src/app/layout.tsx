@@ -5,6 +5,7 @@ import { connection } from 'next/server'
 import { BRAND_ICONS } from '@/components/brand/brand-assets'
 import { DisplayModeMarker } from '@/components/pwa/display-mode-marker'
 import { AppUpdateBar } from '@/features/app-update/app-update-bar'
+import { PageViewBeacon } from '@/features/site-visits/components/page-view-beacon'
 import { RoleCatalogSync } from '@/features/roles/components/role-catalog-sync'
 import { addedRolesForPage } from '@/features/roles/catalog-runtime'
 import { CONTENT_SECURITY_POLICY_HEADER } from '@/lib/security/content-security-policy'
@@ -121,6 +122,8 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
         {children}
         <DisplayModeMarker />
         <AppUpdateBar />
+        {/* SEO round 1 (9): anonymous page-visit counting on our own server (no cookies, no IP addresses kept). */}
+        <PageViewBeacon />
       </body>
     </html>
   )
