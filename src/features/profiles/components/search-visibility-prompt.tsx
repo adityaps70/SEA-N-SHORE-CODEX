@@ -3,6 +3,8 @@
 import Link from 'next/link'
 import { useState, useSyncExternalStore, useTransition } from 'react'
 import { Search } from 'lucide-react'
+import { primaryButtonClass } from '@/components/ui/interactive-styles'
+import { cn } from '@/lib/cn'
 import { setPrivacyPreference } from '../privacy-actions'
 
 /**
@@ -73,7 +75,7 @@ export function SearchVisibilityPrompt() {
                 public profile. Contact details follow your own privacy settings. It&apos;s your choice, and you can change it any time.
               </p>
               <div className="mt-3 flex flex-wrap gap-2">
-                <button type="button" onClick={turnOn} disabled={pending} className="min-h-11 rounded-full bg-ocean-700 px-4 text-sm font-semibold text-white hover:bg-ocean-800 disabled:opacity-60">
+                <button type="button" onClick={turnOn} disabled={pending} className={cn(primaryButtonClass, 'min-h-11 px-4')}>
                   {pending ? 'Saving…' : 'Show my profile on search engines'}
                 </button>
                 <button type="button" onClick={notNow} disabled={pending} className="min-h-11 rounded-full px-4 text-sm font-semibold text-navy-900 hover:bg-white">
