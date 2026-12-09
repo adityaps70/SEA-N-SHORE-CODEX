@@ -493,6 +493,20 @@ function OnboardingFields({
             </select>
             {contactVisibilityError ? <span id="contactVisibility-description" className="text-red-700">{contactVisibilityError}</span> : null}
           </label>
+
+          {/* SEO round 1 (7): off unless the member ticks it; Settings › Privacy changes it later. */}
+          <label className="flex items-start gap-3 text-sm text-navy-900 sm:max-w-xl">
+            <input
+              type="checkbox"
+              name="allowSearchIndexing"
+              defaultChecked={values?.allowSearchIndexing ?? false}
+              className="mt-0.5 size-5 shrink-0 accent-ocean-700"
+            />
+            <span>
+              <span className="block font-medium">Show my profile on search engines like Google</span>
+              <span className="mt-0.5 block text-muted">Helps recruiters and colleagues find you. Off by default; you can change it any time in Settings › Privacy.</span>
+            </span>
+          </label>
         </fieldset>
       ) : null}
 

@@ -1,5 +1,6 @@
 'use server'
 
+import { privacyPreferences } from './privacy-preferences'
 import { actionScope } from '@/lib/server/action-scope'
 import { isTestRunAccount, reservedNameFieldErrors, reservedWords } from '@/features/auth/name-rules-server'
 import { reservedWordIn } from '@/features/auth/signup-rules'
@@ -46,6 +47,8 @@ export type OnboardingFormValues = {
   headline?: string
   summary?: string
   contactVisibility?: 'private' | 'members' | 'public'
+  /** SEO round 1 (7): "Show my profile on search engines like Google", kept on a failed submit. */
+  allowSearchIndexing?: boolean
   skills?: string
   rank?: string
   currentCompany?: string
@@ -118,6 +121,7 @@ function readBoundedText(formData: FormData, name: string, maximum: number) {
 function captureSafeValues(formData: FormData): OnboardingFormValues {
   const values: OnboardingFormValues = {
     shoreCareerPreference: ['on', 'true'].includes(String(formData.get('shoreCareerPreference') ?? '')),
+    allowSearchIndexing: formData.get('allowSearchIndexing') === 'on',
   }
   const profileType = PROFILE_TYPES.find((value) => value === formData.get('profileType'))
   const persona = PERSONAS.find((value) => value === formData.get('persona'))
@@ -240,6 +244,12 @@ export async function completeOnboarding(
     return failureState(previousState, formData, {
       error: 'We could not save your profile. Your entries are still here; please try again.',
     })
+  }
+
+  // SEO round 1 (7): only a member who ticked "Show my profile on search engines" turns it on; the default stays off.
+  // A failed save does not stop onboarding: Settings › Privacy and the profile page offer it again.
+  if (formData.get('allowSearchIndexing') === 'on') {
+    await privacyPreferences.set(user.id, 'allowSearchIndexing', true).catch(() => undefined)
   }
 
   // Round G (G2): a new member gets People you may know straight away, not after the nightly run.

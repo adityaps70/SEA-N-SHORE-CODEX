@@ -34,6 +34,7 @@ import { siteOrigin } from '@/features/learning/course-seo'
 import { authHrefWithReturn } from '@/lib/auth/return-path'
 import { jsonLd } from '@/lib/seo/meta'
 import { buttonClass } from '@/components/ui/interactive-styles'
+import { SearchVisibilityPrompt } from '@/features/profiles/components/search-visibility-prompt'
 import { cn } from '@/lib/cn'
 
 // Round H (H5): one read per request for metadata and the page; a failed read counts as "not allowed".
@@ -113,6 +114,9 @@ export default async function PublicProfilePage({ params }: { params: Promise<{ 
             <ProfileNetworkStats summary={networkSummary} slug={profile.slug} fullName={profile.fullName} />
           ) : undefined}
         />
+
+        {/* SEO round 1 (7): the owner, while their profile is hidden from search engines, is asked once (their choice). */}
+        {viewer && !viewingSomeoneElse && !allowIndexing ? <SearchVisibilityPrompt /> : null}
 
         <ProfileAbout profile={profile} />
         <MaritimeProfileCard profile={profile} />

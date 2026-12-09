@@ -8,6 +8,9 @@ const usernameMocks = vi.hoisted(() => ({
   suggest: vi.fn(async () => 'asha.singh'),
   removeDgProfile: vi.fn(async () => false),
 }))
+const privacyMocks = vi.hoisted(() => ({
+  set: vi.fn(async () => undefined),
+}))
 const organizationMocks = vi.hoisted(() => ({
   getListableOrganization: vi.fn(async (): Promise<unknown> => null),
 }))
@@ -57,6 +60,10 @@ vi.mock('./aws-queries', () => ({
     contactVisibility: 'members',
     onboardingCompletedAt: '2026-09-01T00:00:00.000Z',
   })),
+}))
+vi.mock('./privacy-preferences', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./privacy-preferences')>()),
+  privacyPreferences: { set: privacyMocks.set },
 }))
 vi.mock('./onboarding-service', () => ({
   completeOnboardingWithAurora: vi.fn(async () => true),
@@ -167,6 +174,23 @@ describe('profile onboarding action', () => {
       rank: 'Master',
       vesselTypes: ['Oil Tanker'],
     }))
+  })
+
+  it('turns "show my profile on search engines" on only when the member ticked it (SEO round 1, 7)', async () => {
+    await expect(completeOnboarding({}, validForm())).rejects.toThrow('NEXT_REDIRECT:/home')
+    expect(privacyMocks.set).not.toHaveBeenCalled()
+
+    const ticked = validForm()
+    ticked.set('allowSearchIndexing', 'on')
+    await expect(completeOnboarding({}, ticked)).rejects.toThrow('NEXT_REDIRECT:/home')
+    expect(privacyMocks.set).toHaveBeenCalledWith(viewerId, 'allowSearchIndexing', true)
+  })
+
+  it('still finishes onboarding when saving the search choice fails', async () => {
+    privacyMocks.set.mockRejectedValueOnce(new Error('database unavailable'))
+    const ticked = validForm()
+    ticked.set('allowSearchIndexing', 'on')
+    await expect(completeOnboarding({}, ticked)).rejects.toThrow('NEXT_REDIRECT:/home')
   })
 
   it('returns the username collision message', async () => {
