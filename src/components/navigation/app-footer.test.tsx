@@ -25,11 +25,13 @@ function expectSocialIcons(root: HTMLElement) {
   const social = within(root).getByRole('list', { name: 'Sea N Shore on social media' })
   const links = within(social).getAllByRole('link')
   expect(links.map((link) => link.getAttribute('aria-label'))).toEqual([
+    'LinkedIn (opens in a new tab)',
     'Instagram (opens in a new tab)',
     'Facebook (opens in a new tab)',
     'X (opens in a new tab)',
   ])
   expect(links.map((link) => link.getAttribute('href'))).toEqual([
+    'https://www.linkedin.com/company/beaufort-marine-services',
     'https://www.instagram.com/seaandshore.in',
     'https://www.facebook.com/seaandshore.in',
     'https://x.com/inseaandshore',

@@ -110,7 +110,7 @@ describe('phone side drawer', () => {
     expect(within(tools).getAllByRole('link').map((link) => link.textContent)).toEqual(['Hiring', 'Teach on Sea N Shore'])
     expect(within(drawer).queryByRole('link', { name: /^Manage/ })).not.toBeInTheDocument()
     const social = within(drawer).getByRole('list', { name: 'Sea N Shore on social media' })
-    expect(within(social).getAllByRole('link').map((link) => link.getAttribute('aria-label'))).toEqual(['Instagram (opens in a new tab)', 'Facebook (opens in a new tab)', 'X (opens in a new tab)'])
+    expect(within(social).getAllByRole('link').map((link) => link.getAttribute('aria-label'))).toEqual(['LinkedIn (opens in a new tab)', 'Instagram (opens in a new tab)', 'Facebook (opens in a new tab)', 'X (opens in a new tab)'])
     const instagram = within(drawer).getByRole('link', { name: 'Instagram (opens in a new tab)' })
     expect(instagram).toHaveAttribute('href', 'https://www.instagram.com/seaandshore.in')
     expect(instagram).toHaveAttribute('target', '_blank')

@@ -12,15 +12,17 @@ import { loadPublicPlanPrices } from '@/features/billing/public-prices'
 import { getCognitoEnvironment } from '@/lib/env'
 import { DISPLAY_MODE_COOKIE, isStandaloneCookie } from '@/lib/pwa/display-mode'
 
+/** SEO round 1 (3), owner's choice C: the brand plus "sea and shore" and maritime jobs in the title (under 60 characters). */
+const TITLE = 'Sea N Shore | Sea and Shore Maritime Jobs & Network'
 const DESCRIPTION =
-  'Sea N Shore is the professional network for seafarers and shore professionals: Maritime Passport, jobs with Maritime Match, courses, events and verified company pages.'
+  'Sea N Shore (Sea and Shore) is the maritime network for seafarers and shore staff: sea and shore jobs, courses, events and verified maritime companies.'
 
 export const metadata: Metadata = {
-  title: { absolute: 'Sea N Shore — the maritime professional network' },
+  title: { absolute: TITLE },
   description: DESCRIPTION,
   alternates: { canonical: '/' },
   openGraph: {
-    title: 'Sea N Shore — the maritime professional network',
+    title: TITLE,
     description: DESCRIPTION,
     url: '/',
     siteName: 'Sea N Shore',

@@ -8,8 +8,8 @@ import { BUSINESS } from '@/config/business'
  * Use full https:// URLs, e.g. 'https://www.linkedin.com/company/<handle>'.
  */
 export const SOCIAL_LINKS = {
-  // LinkedIn page address not confirmed yet — add it here when known.
-  linkedin: '',
+  // Owner (9 Dec): the parent company's LinkedIn page; Sea N Shore posts from it.
+  linkedin: 'https://www.linkedin.com/company/beaufort-marine-services',
   instagram: 'https://www.instagram.com/seaandshore.in',
   youtube: '',
   facebook: 'https://www.facebook.com/seaandshore.in',
