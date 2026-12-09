@@ -259,7 +259,7 @@ describe('public landing page', () => {
     expect(hrefs).not.toContain('/settings#your-data')
     expect(within(footer).getByRole('link', { name: 'info@beaufortmarine.in' })).toHaveAttribute('href', 'mailto:info@beaufortmarine.in')
     const social = within(footer).getByRole('list', { name: 'Sea N Shore on social media' })
-    expect(within(social).getAllByRole('link').map((link) => link.getAttribute('aria-label'))).toEqual(['Instagram (opens in a new tab)', 'Facebook (opens in a new tab)', 'X (opens in a new tab)'])
+    expect(within(social).getAllByRole('link').map((link) => link.getAttribute('aria-label'))).toEqual(['LinkedIn (opens in a new tab)', 'Instagram (opens in a new tab)', 'Facebook (opens in a new tab)', 'X (opens in a new tab)'])
     const instagram = within(footer).getByRole('link', { name: 'Instagram (opens in a new tab)' })
     expect(instagram).toHaveAttribute('href', 'https://www.instagram.com/seaandshore.in')
     expect(instagram).toHaveAttribute('target', '_blank')
@@ -299,6 +299,13 @@ describe('public landing page', () => {
     const blocks = [...container.querySelectorAll('script[type="application/ld+json"]')].map((script) => JSON.parse(script.textContent ?? '{}'))
     expect(blocks.map((block) => block['@type'])).toEqual(['Organization', 'FAQPage'])
     expect(blocks[1].mainEntity.length).toBeGreaterThanOrEqual(8)
+    // LinkedIn is the parent company's page: it sits on parentOrganization, not in Sea N Shore's own sameAs.
+    expect(blocks[0].sameAs).toEqual(['https://www.instagram.com/seaandshore.in', 'https://www.facebook.com/seaandshore.in', 'https://x.com/inseaandshore'])
+    expect(blocks[0].parentOrganization).toEqual({
+      '@type': 'Organization',
+      name: 'Beaufort Marine Services LLP',
+      sameAs: 'https://www.linkedin.com/company/beaufort-marine-services',
+    })
   })
 
   it('gives the h1 one clean sentence, with the rotating word as decoration outside it (Round H, H5)', async () => {
@@ -319,8 +326,10 @@ describe('public landing page', () => {
   })
 
   it('has page metadata for search and sharing', () => {
-    expect(metadata.title).toEqual({ absolute: 'Sea N Shore — the maritime professional network' })
-    expect(metadata.description).toContain('Maritime Passport')
+    // SEO round 1 (3): owner's choice C.
+    expect(metadata.title).toEqual({ absolute: 'Sea N Shore | Sea and Shore Maritime Jobs & Network' })
+    expect(metadata.description).toContain('Sea and Shore')
+    expect(String(metadata.description).length).toBeLessThanOrEqual(160)
   })
 })
 

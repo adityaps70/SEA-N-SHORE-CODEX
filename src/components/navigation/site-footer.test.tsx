@@ -30,7 +30,7 @@ describe('SiteFooter', () => {
 
     const social = screen.getByRole('list', { name: 'Sea N Shore on social media' })
     const socialLinks = within(social).getAllByRole('link')
-    expect(socialLinks.map((link) => link.getAttribute('aria-label'))).toEqual(['Instagram (opens in a new tab)', 'Facebook (opens in a new tab)', 'X (opens in a new tab)'])
+    expect(socialLinks.map((link) => link.getAttribute('aria-label'))).toEqual(['LinkedIn (opens in a new tab)', 'Instagram (opens in a new tab)', 'Facebook (opens in a new tab)', 'X (opens in a new tab)'])
     for (const link of socialLinks) {
       expect(link).toHaveAttribute('target', '_blank')
       expect(link).toHaveAttribute('rel', 'noopener noreferrer')

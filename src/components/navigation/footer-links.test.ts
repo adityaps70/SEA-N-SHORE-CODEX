@@ -77,8 +77,9 @@ describe('footer links', () => {
   })
 
   it('renders only the configured official social profiles, never empty or invalid ones', () => {
-    expect(SOCIAL_LINKS.linkedin).toBe('')
+    expect(SOCIAL_LINKS.youtube).toBe('')
     expect(configuredSocialLinks()).toEqual([
+      { key: 'linkedin', href: 'https://www.linkedin.com/company/beaufort-marine-services', label: 'LinkedIn' },
       { key: 'instagram', href: 'https://www.instagram.com/seaandshore.in', label: 'Instagram' },
       { key: 'facebook', href: 'https://www.facebook.com/seaandshore.in', label: 'Facebook' },
       { key: 'x', href: 'https://x.com/inseaandshore', label: 'X' },
