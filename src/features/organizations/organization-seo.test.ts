@@ -44,4 +44,9 @@ describe('organization search metadata', () => {
     })
     expect(organizationAddress('Singapore')).toEqual({ '@type': 'PostalAddress', addressLocality: 'Singapore' })
   })
+
+  it('uses the head office address when the organization filled it in (SEO round 1, 2b)', () => {
+    const data = organizationJsonLd({ ...organization, details: { headOffice: { street: '12 Marine Drive', locality: 'Mumbai', postalCode: '400001', country: 'IN' } } }, 'https://seanshore.example')
+    expect(data.address).toEqual({ '@type': 'PostalAddress', streetAddress: '12 Marine Drive', addressLocality: 'Mumbai', postalCode: '400001', addressCountry: 'IN' })
+  })
 })

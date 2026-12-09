@@ -213,7 +213,14 @@ function isCity(name: string, country: string) {
   return cityCountryCode(name) === country && !NOT_A_PLACE.has(placeKey(name))
 }
 
-type PostalAddress = { '@type': 'PostalAddress'; addressLocality?: string; addressCountry: string }
+type PostalAddress = {
+  '@type': 'PostalAddress'
+  streetAddress?: string
+  addressLocality?: string
+  addressRegion?: string
+  postalCode?: string
+  addressCountry: string
+}
 
 /**
  * Free text → a PostalAddress whose addressCountry is always an ISO code, or null when no country can be named.
@@ -245,6 +252,37 @@ export function postalAddress(location: string): PostalAddress | null {
   return { '@type': 'PostalAddress', ...(locality ? { addressLocality: locality } : {}), addressCountry: country }
 }
 
+/**
+ * SEO round 1 (2b): the employer's office for Google. The head office address the organization filled in (street,
+ * town, region, postal code) with its country, else the organization's country set by Sea N Shore; the free-text
+ * first office location fills in a missing town and is the whole answer when there is no structured address.
+ */
+export function officeAddress(job: Pick<JobListing, 'companyAddress' | 'companyLocation'>): PostalAddress | null {
+  const parsed = job.companyLocation ? postalAddress(job.companyLocation) : null
+  const structured = job.companyAddress
+  const country = structured?.country ?? parsed?.addressCountry
+  if (!country) return null
+  const firstPart = job.companyLocation?.split(',')[0]?.trim() ?? ''
+  const freeTextTown = parsed
+    ? parsed.addressCountry === country ? parsed.addressLocality : undefined
+    : firstPart && !REMOTE.test(firstPart) && !WORLDWIDE.test(firstPart) ? plainText(firstPart) : undefined
+  const fields = {
+    streetAddress: structured?.street,
+    addressLocality: structured?.locality ?? freeTextTown,
+    addressRegion: structured?.region,
+    postalCode: structured?.postalCode,
+  }
+  return {
+    '@type': 'PostalAddress',
+    ...Object.fromEntries(Object.entries(fields).filter(([, value]) => value)),
+    addressCountry: country,
+  }
+}
+
+function sameTown(a: PostalAddress, b: PostalAddress) {
+  return a.addressCountry === b.addressCountry && Boolean(a.addressLocality) && a.addressLocality?.toLowerCase() === b.addressLocality?.toLowerCase()
+}
+
 function countryRequirements(job: JobListing) {
   const codes = [...new Set([...job.regions, job.location ?? ''].map((region) => region.trim()).filter(Boolean).flatMap((region) => {
     const code = countryCode(region) ?? postalAddress(region)?.addressCountry
@@ -261,7 +299,7 @@ function countryRequirements(job: JobListing) {
 function locationFields(job: JobListing): Record<string, unknown> | null {
   const location = job.location?.trim() ?? ''
   const remote = REMOTE.test(location)
-  const office = job.companyLocation ? postalAddress(job.companyLocation) : null
+  const office = officeAddress(job)
   const place = (address: PostalAddress) => ({ '@type': 'Place', address })
   if (remote) {
     const countries = countryRequirements(job)
@@ -270,7 +308,8 @@ function locationFields(job: JobListing): Record<string, unknown> | null {
     return office ? { jobLocationType: 'TELECOMMUTE', jobLocation: place(office) } : null
   }
   const address = location && !WORLDWIDE.test(location) ? postalAddress(location) : null
-  if (address) return { jobLocation: place(address) }
+  // A job in the office's own town takes the office's street, region and postal code too.
+  if (address) return { jobLocation: place(office && sameTown(office, address) ? office : address) }
   // A "Worldwide" or onboard sea job, and a job that names no place, is listed at the employer's office.
   if (office) return { jobLocation: place(office) }
   const countries = countryRequirements(job)

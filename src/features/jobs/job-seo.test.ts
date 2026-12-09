@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cityCountryCode, countryCode, isJobId, jobLastDay, jobMetaDescription, jobMetadata, jobPostingJsonLd, jobsIndexMetadata, postalAddress } from './job-seo'
+import { cityCountryCode, countryCode, officeAddress, isJobId, jobLastDay, jobMetaDescription, jobMetadata, jobPostingJsonLd, jobsIndexMetadata, postalAddress } from './job-seo'
 import type { JobListing } from './types'
 
 const ORIGIN = 'https://seanshore.example'
@@ -334,5 +334,33 @@ describe('JobPosting for Google Jobs (SEO round 1, 2a)', () => {
   it.each(SAMPLES.map((sample) => [sample.title!, sample] as const))('%s passes the Google Jobs checks', (_title, sample) => {
     const data = posting({ ...base, ...sample })
     expectValidJobPosting(data)
+  })
+})
+
+describe('JobPosting office address (SEO round 1, 2b)', () => {
+  const headOffice = { street: '12 Marine Drive', locality: 'Mumbai', region: 'Maharashtra', postalCode: '400001', country: 'IN' }
+
+  it('gives a worldwide sea job the full head office address', () => {
+    const data = posting({ ...base, domain: 'sea', location: 'Worldwide', companyAddress: headOffice })
+    expectValidJobPosting(data)
+    expect(data.jobLocation).toEqual({ '@type': 'Place', address: {
+      '@type': 'PostalAddress', streetAddress: '12 Marine Drive', addressLocality: 'Mumbai', addressRegion: 'Maharashtra', postalCode: '400001', addressCountry: 'IN',
+    } })
+  })
+
+  it('uses the office street and postal code for a job in the office town, and the job place elsewhere', () => {
+    expect(posting({ ...base, location: 'Mumbai, India', companyAddress: headOffice }).jobLocation).toMatchObject({ address: { streetAddress: '12 Marine Drive', postalCode: '400001' } })
+    expect(posting({ ...base, location: 'Chennai', companyAddress: headOffice }).jobLocation)
+      .toEqual({ '@type': 'Place', address: { '@type': 'PostalAddress', addressLocality: 'Chennai', addressCountry: 'IN' } })
+  })
+
+  it('takes the country Sea N Shore set for the organization when its office text names none', () => {
+    expect(officeAddress({ companyLocation: 'Andheri East', companyAddress: { country: 'IN' } }))
+      .toEqual({ '@type': 'PostalAddress', addressLocality: 'Andheri East', addressCountry: 'IN' })
+    expect(officeAddress({ companyLocation: 'Worldwide', companyAddress: { country: 'SG' } }))
+      .toEqual({ '@type': 'PostalAddress', addressCountry: 'SG' })
+    expect(officeAddress({ companyLocation: 'Andheri East', companyAddress: null })).toBeNull()
+    // A free-text office in another country than the structured one does not lend its town.
+    expect(officeAddress({ companyLocation: 'Dubai, UAE', companyAddress: { country: 'IN' } })).toEqual({ '@type': 'PostalAddress', addressCountry: 'IN' })
   })
 })

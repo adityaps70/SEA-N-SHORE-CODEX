@@ -1,3 +1,4 @@
+import type { HeadOfficeAddress } from './head-office'
 import type { QueryResultRow } from 'pg'
 import { query as databaseQuery, withTransaction as databaseTransaction, type DatabaseQueryClient } from '@/lib/db/client'
 import type { OrganizationAccessRole } from '@/features/access/policy'
@@ -167,6 +168,11 @@ export type OrganizationBrandingInput = {
   tagline?: string | null
   companySize?: CompanySize | null
   specialties?: string[]
+  /**
+   * SEO round 1 (2b): the head office address to store in organization_details.headOffice. Null removes it;
+   * undefined (a form without the address fields) keeps what is stored.
+   */
+  headOffice?: HeadOfficeAddress | null
   /** Wellbeing details to merge into organization_details; omitted for other types. */
   supportDetails?: {
     servicesOffered: string[]
@@ -517,13 +523,18 @@ export function createOrganizationWorkspaceRepository(input: {
   async function updateBranding(companyId: string, input: OrganizationBrandingInput) {
     // Only the wellbeing keys are replaced; other stored details (accreditation,
     // licences, fleet size) stay as verified.
-    const supportDetails = input.supportDetails
-      ? JSON.stringify({
-          servicesOffered: input.supportDetails.servicesOffered,
-          languages: input.supportDetails.languages,
-          helpline24x7: input.supportDetails.helpline24x7,
-        })
-      : null
+    // The head office is merged the same way: null is stripped after the merge, which removes a cleared address.
+    const detailsPatch = {
+      ...(input.supportDetails
+        ? {
+            servicesOffered: input.supportDetails.servicesOffered,
+            languages: input.supportDetails.languages,
+            helpline24x7: input.supportDetails.helpline24x7,
+          }
+        : {}),
+      ...(input.headOffice !== undefined ? { headOffice: input.headOffice } : {}),
+    }
+    const supportDetails = Object.keys(detailsPatch).length ? JSON.stringify(detailsPatch) : null
     const rows = await queryRows(
       `update public.companies
        set website = $2,

@@ -1,3 +1,4 @@
+import type { HeadOfficeAddress } from './head-office'
 export const ORGANIZATION_APPLICATION_STATUSES = [
   'pending',
   'changes_requested',
@@ -77,6 +78,8 @@ export type OrganizationDetails = {
   languages?: string[]
   helpline24x7?: boolean
   accreditation?: string
+  /** SEO round 1 (2b): head office postal address (see head-office.ts). */
+  headOffice?: HeadOfficeAddress
 }
 
 export type OrganizationCompanySummary = {

@@ -1,6 +1,7 @@
 import type { Metadata } from 'next'
 import { indexableMetadata, metaDescription } from '@/lib/seo/meta'
 import { organizationLogoUrl } from './organization-page-profile'
+import type { HeadOfficeAddress } from './head-office'
 import type { OrganizationWorkspace } from './workspace-repository'
 
 /**
@@ -10,7 +11,7 @@ import type { OrganizationWorkspace } from './workspace-repository'
 type OrganizationSeoInput = Pick<
   OrganizationWorkspace,
   'id' | 'slug' | 'name' | 'logoPath' | 'website' | 'description' | 'tagline' | 'officeLocations'
-> & Partial<Pick<OrganizationWorkspace, 'verified'>>
+> & Partial<Pick<OrganizationWorkspace, 'verified' | 'details'>>
 
 export function organizationPath(slug: string) {
   return `/organizations/${slug}`
@@ -40,6 +41,19 @@ export function organizationAddress(location: string | null | undefined) {
   }
 }
 
+/** SEO round 1 (2b): the head office address the organization filled in, when it names at least a town or country. */
+export function headOfficePostalAddress(headOffice: HeadOfficeAddress | null | undefined) {
+  if (!headOffice || (!headOffice.locality && !headOffice.country)) return null
+  const fields = {
+    streetAddress: headOffice.street,
+    addressLocality: headOffice.locality,
+    addressRegion: headOffice.region,
+    postalCode: headOffice.postalCode,
+    addressCountry: headOffice.country,
+  }
+  return { '@type': 'PostalAddress', ...Object.fromEntries(Object.entries(fields).filter(([, value]) => value)) }
+}
+
 function webAddress(value: string | null | undefined) {
   if (!value) return null
   try {
@@ -53,7 +67,7 @@ function webAddress(value: string | null | undefined) {
 export function organizationJsonLd(organization: OrganizationSeoInput, origin: string) {
   const logo = organizationLogoUrl(organization)
   const website = webAddress(organization.website)
-  const address = organizationAddress(organization.officeLocations[0])
+  const address = headOfficePostalAddress(organization.details?.headOffice) ?? organizationAddress(organization.officeLocations[0])
   const description = organizationMetaDescription(organization)
   return {
     '@context': 'https://schema.org',
