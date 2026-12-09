@@ -141,6 +141,8 @@ vi.mock('@/features/profiles/components/profile-passport-overview', () => ({
   ProfilePassportOverview: () => <section><h2>My Maritime Passport</h2></section>,
 }))
 
+vi.mock('@/features/profiles/privacy-actions', () => ({ setPrivacyPreference: vi.fn(async () => ({ ok: true, value: true })) }))
+
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.getProfileOrganizations.mockResolvedValue([])
@@ -257,6 +259,35 @@ describe('Public Profile page', () => {
     expect(mocks.getPeopleSimilarTo).toHaveBeenCalledWith('22222222-2222-4222-8222-222222222222')
     const similar = screen.getByRole('heading', { name: /^People similar to / })
     expect(similar.closest('aside')).toHaveTextContent('Member Four')
+  })
+
+  describe('search engine prompt (SEO round 1, 7)', () => {
+    const owner = { id: '22222222-2222-4222-8222-222222222222', cognitoSub: 'owner-sub', email: 'owner@example.com' }
+
+    it('asks the owner to show their profile on search engines while it is hidden', async () => {
+      mocks.getVerifiedUser.mockResolvedValue(owner)
+      render(await PublicProfilePage({ params: Promise.resolve({ slug: 'captain-public' }) }))
+      expect(screen.getByRole('heading', { name: 'Let recruiters find you on Google?' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Show my profile on search engines' })).toBeInTheDocument()
+    })
+
+    it('does not ask once it is on, nor other members or visitors', async () => {
+      mocks.getVerifiedUser.mockResolvedValue(owner)
+      mocks.allowsSearchIndexing.mockResolvedValue(true)
+      const { unmount } = render(await PublicProfilePage({ params: Promise.resolve({ slug: 'captain-public' }) }))
+      expect(screen.queryByRole('heading', { name: 'Let recruiters find you on Google?' })).not.toBeInTheDocument()
+      unmount()
+
+      mocks.allowsSearchIndexing.mockResolvedValue(false)
+      mocks.getVerifiedUser.mockResolvedValue({ id: '11111111-1111-4111-8111-111111111111', cognitoSub: 'viewer-sub', email: 'viewer@example.com' })
+      const other = render(await PublicProfilePage({ params: Promise.resolve({ slug: 'captain-public' }) }))
+      expect(screen.queryByRole('heading', { name: 'Let recruiters find you on Google?' })).not.toBeInTheDocument()
+      other.unmount()
+
+      mocks.getVerifiedUser.mockResolvedValue(null)
+      render(await PublicProfilePage({ params: Promise.resolve({ slug: 'captain-public' }) }))
+      expect(screen.queryByRole('heading', { name: 'Let recruiters find you on Google?' })).not.toBeInTheDocument()
+    })
   })
 
   it('keeps posts public while omitting personalized recommendations and messaging for a signed-out viewer', async () => {
