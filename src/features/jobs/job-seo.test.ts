@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { countryCode, isJobId, jobLastDay, jobMetadata, jobPostingJsonLd, jobsIndexMetadata, postalAddress } from './job-seo'
+import { countryCode, isJobId, jobLastDay, jobMetaDescription, jobMetadata, jobPostingJsonLd, jobsIndexMetadata, postalAddress } from './job-seo'
 import type { JobListing } from './types'
 
 const ORIGIN = 'https://seanshore.example'
@@ -160,7 +160,7 @@ describe('job page metadata (round H, H5)', () => {
     const metadata = jobMetadata(base, '2026-10-17')
     expect(metadata.title).toBe('Marine Superintendent at Harbour Line Shipping')
     expect(metadata.alternates?.canonical).toBe(`/jobs/${base.id}`)
-    expect(metadata.description).toBe('Fleet support for a modern tanker fleet')
+    expect(metadata.description).toBe('Marine Superintendent job at Harbour Line Shipping, Mumbai, India. Salary $90,000–120,000/year. Joining 15 Dec 2026. Apply on Sea N Shore.')
     expect(metadata.robots).toBeUndefined()
   })
 
@@ -192,5 +192,69 @@ describe('job page metadata (round H, H5)', () => {
     expect(isJobId(base.id)).toBe(true)
     expect(isJobId('saved')).toBe(false)
     expect(isJobId(`${base.id}x`)).toBe(false)
+  })
+})
+
+describe('job meta description (SEO round 1)', () => {
+  const seaJob: JobListing = {
+    ...base,
+    title: 'Chief Officer – LNG fleet',
+    rank: 'Chief Officer',
+    domain: 'sea',
+    location: 'Singapore',
+    vesselTypes: ['LNG Carrier', 'Oil Tanker'],
+    salaryMin: 9000,
+    salaryMax: 11000,
+    salaryPeriod: 'month',
+    joiningFrom: '2027-01-15',
+    joiningUntil: '2027-02-10',
+  }
+
+  it('reads role, vessel types, company, place, pay and joining dates', () => {
+    expect(jobMetaDescription(seaJob)).toBe(
+      'Chief Officer job on LNG Carrier / Oil Tanker at Harbour Line Shipping, Singapore. Salary $9,000–11,000/month. Joining 15 Jan 2027–10 Feb 2027.',
+    )
+  })
+
+  it('leaves out what the job does not give', () => {
+    expect(jobMetaDescription({ ...seaJob, vesselTypes: [], location: null, salaryMin: null, salaryMax: null, joiningUntil: null })).toBe(
+      'Chief Officer job at Harbour Line Shipping. Joining 15 Jan 2027. Apply on Sea N Shore.',
+    )
+    expect(jobMetaDescription({ ...seaJob, rank: null, joiningFrom: null, joiningUntil: '2027-02-10', salaryCurrency: 'INR', salaryPeriod: 'year', salaryMin: 3_900_000, salaryMax: 5_000_000 })).toContain(
+      'Salary ₹39–50 LPA. Joining by 10 Feb 2027.',
+    )
+  })
+
+  it('says Urgent when there is room and uses the title when the job has no rank', () => {
+    expect(jobMetaDescription({ ...base, rank: null, title: 'Port Captain', urgent: true })).toBe(
+      'Urgent: Port Captain job at Harbour Line Shipping, Mumbai, India. Salary $90,000–120,000/year. Joining 15 Dec 2026. Apply on Sea N Shore.',
+    )
+  })
+
+  it('stays within 160 characters, dropping the least useful facts first', () => {
+    const long = { ...seaJob, urgent: true, companyName: 'Very Long Name Ship Management & Crewing Services Private Limited', location: 'Kakinada, Andhra Pradesh, India' }
+    const text = jobMetaDescription(long)
+    expect(text.length).toBeLessThanOrEqual(160)
+    expect(text).toContain('Chief Officer job on LNG Carrier at Very Long Name Ship Management')
+    expect(text).toContain('Salary $9,000–11,000/month.')
+    expect(text).not.toContain('Apply on Sea N Shore')
+    expect(text).not.toContain('Oil Tanker')
+
+    const huge = jobMetaDescription({ ...long, rank: 'Chief Officer '.repeat(20).trim() })
+    expect(huge.length).toBeLessThanOrEqual(160)
+    expect(huge.endsWith('…')).toBe(true)
+  })
+
+  it('gives different jobs at the same company different descriptions', () => {
+    expect(jobMetaDescription(seaJob)).not.toBe(jobMetaDescription({ ...seaJob, rank: 'Second Engineer' }))
+  })
+
+  it('removes Markdown and emoji from the facts', () => {
+    expect(jobMetaDescription({ ...seaJob, rank: '**Chief Officer** 🚢', vesselTypes: ['LNG Carrier'] })).toMatch(/^Chief Officer job on LNG Carrier at/)
+  })
+
+  it('falls back to the summary when the job gives only a title', () => {
+    expect(jobMetaDescription({ ...seaJob, vesselTypes: [], location: null, salaryMin: null, salaryMax: null, joiningFrom: null, joiningUntil: null }))
+      .toBe('Fleet support for a modern tanker fleet')
   })
 })
