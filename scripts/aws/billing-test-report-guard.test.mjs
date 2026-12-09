@@ -125,8 +125,8 @@ test('SQL: six reads, every one read-only, windowed (setups, state, payments, ch
     const selectList = statement.match(/^\s*select\s+([\s\S]*?)\s+from\s/i)[1]
     assert.doesNotMatch(selectList, FORBIDDEN_OUTPUT, `${name} selects an identifier or contact detail`)
   }
-  assert.match(sql.setups, /^select c\.provider_environment as env, c\.plan_code as plan, c\.billing_interval as every, \(c\.coupon_free_until is not null\) as coupon, c\.status, coalesce\(c\.provider_status, 'none'\) as cashfree, count\(\*\)::int as n from public\.subscription_checkouts c where /)
-  assert.match(sql.setups, /group by 1, 2, 3, 4, 5, 6 order by 1, 2, 3, 4, 5, 6$/)
+  assert.match(sql.setups, /^select c\.provider_environment as env, c\.plan_code as plan, c\.billing_interval as every, \(c\.coupon_free_until is not null\) as coupon, coalesce\(c\.charge_mode, 'auto'\) as mode, coalesce\(c\.payment_method, 'none'\) as method, c\.status, coalesce\(c\.provider_status, 'none'\) as cashfree, count\(\*\)::int as n from public\.subscription_checkouts c where /)
+  assert.match(sql.setups, /group by 1, 2, 3, 4, 5, 6, 7, 8 order by 1, 2, 3, 4, 5, 6, 7, 8$/)
   assert.ok(sql.state.includes("coalesce(c.provider_status, 'none') not in ('CANCELLED', 'CUSTOMER_CANCELLED', 'COMPLETED', 'EXPIRED', 'LINK_EXPIRED', 'CARD_EXPIRED'))::int as not_closed_at_cashfree"))
   assert.ok(sql.state.includes("c.status in ('created', 'pending_approval', 'active', 'on_hold', 'paused'))::int as open_here"))
   assert.ok(sql.state.includes("c.status in ('active', 'on_hold') and c.next_charge_at > now())::int as future_charge"))
@@ -163,9 +163,9 @@ test('the six line types, from fake rows; unknown labels print as "other"; anyth
   python(`
 answers = {
     "setups": [
-        {"env": "production", "plan": "creator_pro", "every": "month", "coupon": False, "status": "cancelled", "cashfree": "CUSTOMER_CANCELLED", "n": 2},
-        {"env": "production", "plan": "organization_pro", "every": "year", "coupon": True, "status": "ended", "cashfree": "none", "n": 1},
-        {"env": "sandbox", "plan": "creator_pro", "every": "month", "coupon": False, "status": "active", "cashfree": "cf_sub_123 asha@example.com", "n": 1},
+        {"env": "production", "plan": "creator_pro", "every": "month", "coupon": False, "mode": "merchant", "method": "upi", "status": "cancelled", "cashfree": "CUSTOMER_CANCELLED", "n": 2},
+        {"env": "production", "plan": "organization_pro", "every": "year", "coupon": True, "mode": "auto", "method": "none", "status": "ended", "cashfree": "none", "n": 1},
+        {"env": "sandbox", "plan": "creator_pro", "every": "month", "coupon": False, "mode": "merchant", "method": "asha@example.com", "status": "active", "cashfree": "cf_sub_123 asha@example.com", "n": 1},
     ],
     "state": [{"not_closed_at_cashfree": 1, "open_here": 1, "future_charge": 0}],
     "payments": [
@@ -190,9 +190,9 @@ lines = r.report_lines("2026-12-02T15:00:00Z", "2026-12-03T15:00:00Z", answers)
 assert lines == [
     "BILLING_TEST_REPORT read-only, counts only (no ids, names, emails, phones or Cashfree ids)",
     "BILL_WINDOW 2026-12-02T15:00:00Z 2026-12-03T15:00:00Z",
-    "BILL_SETUP production creator_pro month coupon=false cancelled cashfree=CUSTOMER_CANCELLED n=2",
-    "BILL_SETUP production organization_pro year coupon=true ended cashfree=none n=1",
-    "BILL_SETUP sandbox creator_pro month coupon=false active cashfree=other n=1",
+    "BILL_SETUP production creator_pro month coupon=false mode=merchant method=upi cancelled cashfree=CUSTOMER_CANCELLED n=2",
+    "BILL_SETUP production organization_pro year coupon=true mode=auto method=none ended cashfree=none n=1",
+    "BILL_SETUP sandbox creator_pro month coupon=false mode=merchant method=other active cashfree=other n=1",
     "BILL_STATE not_closed_at_cashfree=1 open_here=1 future_charge=0",
     "BILL_PAYMENT AUTH success rupees=1.00 n=2",
     "BILL_PAYMENT CHARGE success rupees=499.00 n=1",
@@ -203,9 +203,9 @@ assert lines == [
     "BILL_CHARGE failed rupees=5.00 scheduled=none notice=not_sent cashfree=other n=1",
     "BILL_ALL_SCHEDULED production n=14",
     "BILL_ALL_SCHEDULED other n=1",
-    "BILL_FIRST_CHARGE production method=upi auth_rupees=10.00 hours_after_approval=26 n=2",
-    "BILL_FIRST_CHARGE production method=enach auth_rupees=none hours_after_approval=none n=1",
-    "BILL_FIRST_CHARGE sandbox method=other auth_rupees=1.00 hours_after_approval=0 n=1",
+    "BILL_FIRST_CHARGE production mode=auto method=upi auth_rupees=10.00 hours_after_approval=26 n=2",
+    "BILL_FIRST_CHARGE production mode=auto method=enach auth_rupees=none hours_after_approval=none n=1",
+    "BILL_FIRST_CHARGE sandbox mode=auto method=other auth_rupees=1.00 hours_after_approval=0 n=1",
     "BILLING_TEST_REPORT_COMPLETE=true",
 ], lines
 empty = r.report_lines("2026-12-02T15:00:00Z", "2026-12-03T15:00:00Z",
@@ -280,7 +280,7 @@ sys.stderr.write("unexpected call\n"); sys.exit(1)
 
 const ANSWERS = {
   migration: [{ n: 1 }],
-  setups: [{ env: 'production', plan: 'creator_pro', every: 'month', coupon: true, status: 'cancelled', cashfree: 'CANCELLED', n: 1 }],
+  setups: [{ env: 'production', plan: 'creator_pro', every: 'month', coupon: true, mode: 'merchant', method: 'card', status: 'cancelled', cashfree: 'CANCELLED', n: 1 }],
   state: [{ not_closed_at_cashfree: 0, open_here: 0, future_charge: 0 }],
   payments: [{ kind: 'AUTH', status: 'success', paise: 100, n: 1 }],
   charges: [{ status: 'pending', paise: 500, scheduled_for: '2026-12-04T18:10Z', notice: true, raw: 'PENDING', n: 1 }],
@@ -324,12 +324,12 @@ test('end to end against a fake: one rolled-back READ ONLY transaction, nothing 
   assert.deepEqual(result.stdout.trim().split('\n'), [
     'BILLING_TEST_REPORT read-only, counts only (no ids, names, emails, phones or Cashfree ids)',
     'BILL_WINDOW 2026-12-03T15:00:00Z 2026-12-10T15:00:00Z',
-    'BILL_SETUP production creator_pro month coupon=true cancelled cashfree=CANCELLED n=1',
+    'BILL_SETUP production creator_pro month coupon=true mode=merchant method=card cancelled cashfree=CANCELLED n=1',
     'BILL_STATE not_closed_at_cashfree=0 open_here=0 future_charge=0',
     'BILL_PAYMENT AUTH success rupees=1.00 n=1',
     'BILL_CHARGE pending rupees=5.00 scheduled=2026-12-04T18:10Z notice=sent cashfree=PENDING n=1',
     'BILL_ALL_SCHEDULED production n=3',
-    'BILL_FIRST_CHARGE production method=upi auth_rupees=10.00 hours_after_approval=25 n=1',
+    'BILL_FIRST_CHARGE production mode=auto method=upi auth_rupees=10.00 hours_after_approval=25 n=1',
     'BILL_LOG_CASHFREE cashfree_subscriptions_request_failed POST /subscriptions/pay http=400 code=payment_schedule_date_invalid type=invalid_request_error message="payment_schedule_date : should be after 2026-12-06T10:20:00Z for <x> <x>" first=2026-12-05T08:20Z last=2026-12-05T09:20Z n=2',
     'BILL_LOG_EVENT billing_charge_raise_failed first=2026-12-05T08:20Z last=2026-12-05T09:20Z n=2',
     'BILL_LOG_EVENT billing_sweep first=2026-12-05T08:20Z last=2026-12-05T08:20Z n=1',
