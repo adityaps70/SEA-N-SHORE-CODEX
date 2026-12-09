@@ -74,13 +74,13 @@ export function MatchPanelPreview() {
       </div>
       <div className="mb">
         <div>
-          <h5>What matches</h5>
+          <h3>What matches</h3>
           <p><CircleCheck size={16} aria-hidden="true" />Chief Officer rank</p>
           <p><CircleCheck size={16} aria-hidden="true" />Offshore vessel experience</p>
           <p><CircleCheck size={16} aria-hidden="true" />Available for immediate joining</p>
         </div>
         <div>
-          <h5>Check before applying</h5>
+          <h3>Check before applying</h3>
           <p className="w"><TriangleAlert size={16} aria-hidden="true" />6 months on AHTS required</p>
           <p className="w"><TriangleAlert size={16} aria-hidden="true" />National Master CoC</p>
         </div>

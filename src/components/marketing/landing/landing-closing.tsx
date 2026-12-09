@@ -283,13 +283,13 @@ export function LandingFooter() {
         </nav>
         {LANDING_FOOTER_GROUPS.map((group) => (
           <nav key={group.title} aria-label={group.title} className="fnav">
-            <h4>{group.title}</h4>
+            <h2>{group.title}</h2>
             <ul>{group.links.map((link) => <FooterLink key={link.href} {...link} />)}</ul>
           </nav>
         ))}
         {social.length ? (
           <div className="fsocial">
-            <h4>Follow</h4>
+            <h2>Follow</h2>
             <FooterSocialIcons linkClassName="ficon" size={22} />
           </div>
         ) : null}

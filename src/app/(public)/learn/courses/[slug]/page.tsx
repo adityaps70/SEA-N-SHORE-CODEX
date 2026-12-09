@@ -406,7 +406,7 @@ export default async function PublishedCoursePage({ params, searchParams }: Publ
 
   return (
     <MainLandmark className="mx-auto w-full max-w-page-wide px-4 py-6 max-md:flex max-md:flex-col max-md:px-0 max-md:py-0 sm:px-6 lg:px-8">
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLdScript(courseJsonLd(course, overview.publisher, reviews)) }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLdScript(courseJsonLd(course, overview.publisher, reviews, overview.durationSeconds)) }} />
       <MobilePageBar
         backHref="/learn"
         className="max-md:order-first"
@@ -445,9 +445,11 @@ export default async function PublishedCoursePage({ params, searchParams }: Publ
               </span>
             </div>
 
-            <h1 className="mt-5 max-w-4xl text-page-title font-bold">
+            {/* SEO round 1: the phone header holds the page's one <h1> (Google reads the phone layout); this wide-screen
+                title is the same heading for assistive technology, without a second <h1> in the HTML. */}
+            <div role="heading" aria-level={1} className="mt-5 max-w-4xl text-page-title font-bold">
               {course.title}
-            </h1>
+            </div>
             {course.subtitle ? (
               <p className="mt-4 max-w-3xl text-base font-medium leading-7 text-white/78 sm:text-lg">{course.subtitle}</p>
             ) : null}

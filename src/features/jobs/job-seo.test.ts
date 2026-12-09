@@ -189,16 +189,18 @@ describe('job page metadata (round H, H5)', () => {
     expect(open.openGraph?.images).toEqual([expect.stringMatching(new RegExp(`^/api/jobs/${base.id}/og-image\\?v=[0-9a-z]+$`))])
     expect(open.twitter).toMatchObject({ card: 'summary_large_image' })
     const closed = jobMetadata(job, '2026-12-01')
-    expect(closed.openGraph?.images).toBeUndefined()
-    expect(closed.twitter).toMatchObject({ card: 'summary' })
+    // A closed job shares the Sea N Shore image instead (SEO round 1: every indexable page has a share image).
+    expect(closed.openGraph?.images).toEqual([{ url: '/brand/og-image.png', width: 1200, height: 630, alt: 'Sea N Shore' }])
+    expect(closed.twitter).toMatchObject({ card: 'summary_large_image', images: ['/brand/og-image.png'] })
     expect(jobMetadata({ ...base }, '2026-10-17').openGraph?.images).toEqual(open.openGraph?.images)
     const edited = jobMetadata({ ...base, title: 'Chief Engineer' }, '2026-10-17')
     expect(edited.openGraph?.images).not.toEqual(open.openGraph?.images)
   })
 
-  it('gives /jobs a canonical address and a description of at most 160 characters', () => {
+  it('gives /jobs a canonical address, a share image and a description of at most 160 characters', () => {
     const metadata = jobsIndexMetadata()
     expect(metadata.alternates?.canonical).toBe('/jobs')
+    expect(metadata.openGraph?.images).toEqual([{ url: '/brand/og-image.png', width: 1200, height: 630, alt: 'Sea N Shore' }])
     expect(String(metadata.description).length).toBeLessThanOrEqual(160)
   })
 
