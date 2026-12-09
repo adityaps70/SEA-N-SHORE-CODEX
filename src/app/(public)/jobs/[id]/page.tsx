@@ -93,10 +93,11 @@ export default async function JobDetailPage({ params, searchParams }: { params: 
     ? null
     : <p className="rounded-xl bg-amber-50 px-3 py-2.5 text-sm font-semibold text-amber-900">{closedReason === 'joining_passed' ? 'The joining date for this job has passed. It no longer takes applications.' : `Applications for this job closed on ${formatDate(job.applyUntil)}.`}</p>
 
+  const jobPosting = jobPostingJsonLd(job, siteOrigin())
   return (
     <section className="mx-auto w-full max-w-page-wide pb-0 pt-0 md:pb-8 md:pt-5">
       {/* Round H (H5): schema.org JobPosting for search engines (validThrough is in the past once closed). */}
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(jobPostingJsonLd(job, siteOrigin())) }} />
+      {jobPosting ? <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(jobPosting) }} /> : null}
       <MobilePageBar
         backHref="/jobs"
         right={<JobDetailMoreMenu jobId={job.id} jobTitle={job.title} companyName={job.companyName} companyHref={companyHref} reportHref={signInHref} />}

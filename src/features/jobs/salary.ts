@@ -11,7 +11,7 @@ const PERIOD_SUFFIX = { day: '/day', month: '/month', year: '/year' } as const
 const CURRENCY_ALIASES: Record<string, string> = { RS: 'INR', 'RS.': 'INR', RUPEES: 'INR', '₹': 'INR', $: 'USD', 'US$': 'USD' }
 
 /** The ISO code to format with: blank → USD (as before), a known alias, a valid code; null when unknown. */
-function salaryCurrency(raw: string | null): string | null {
+export function salaryCurrency(raw: string | null): string | null {
   const text = (raw ?? '').trim().toUpperCase()
   if (!text) return 'USD'
   const code = CURRENCY_ALIASES[text] ?? text

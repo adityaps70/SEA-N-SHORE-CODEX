@@ -2,7 +2,7 @@ import type { Metadata } from 'next'
 import { organizationLogoUrl } from '@/features/organizations/organization-page-profile'
 import { META_DESCRIPTION_MAX, indexableMetadata, metaDescription, plainText } from '@/lib/seo/meta'
 import { jobClosedReason } from './job-lifecycle'
-import { formatSalaryRange } from './salary'
+import { formatSalaryRange, salaryCurrency } from './salary'
 import type { JobListing } from './types'
 
 /**
@@ -141,14 +141,42 @@ export function jobLastDay(job: Pick<JobListing, 'applyUntil' | 'joiningFrom' | 
 }
 
 const REMOTE = /\b(?:remote|work from home|wfh|telecommute|anywhere)\b/i
-const WORLDWIDE = /^(?:worldwide|world wide|global|various|international|onboard|on board|at sea)$/i
-const COUNTRY_ALIASES: Record<string, string> = { uae: 'AE', usa: 'US', us: 'US', uk: 'GB', 'great britain': 'GB', england: 'GB', scotland: 'GB', 'south korea': 'KR', korea: 'KR', russia: 'RU', vietnam: 'VN', holland: 'NL' }
+const WORLDWIDE = /^(?:worldwide|world wide|world-wide|global|various|international|multiple locations|onboard|on board|on-board|at sea|offshore)$/i
+const COUNTRY_ALIASES: Record<string, string> = {
+  uae: 'AE', 'u.a.e': 'AE', 'u.a.e.': 'AE', 'united arab emirates': 'AE', usa: 'US', 'u.s.a': 'US', 'u.s.a.': 'US', us: 'US', 'united states of america': 'US',
+  uk: 'GB', 'u.k': 'GB', 'u.k.': 'GB', 'great britain': 'GB', england: 'GB', scotland: 'GB', wales: 'GB', ksa: 'SA', 'south korea': 'KR', korea: 'KR',
+  russia: 'RU', vietnam: 'VN', holland: 'NL', 'the netherlands': 'NL', turkey: 'TR', 'czech republic': 'CZ', 'hong kong': 'HK', macau: 'MO',
+}
+
+/**
+ * SEO round 1 (2a): ports and maritime cities that job and office locations often name without a country
+ * ("Mumbai", "Dubai - Jebel Ali"), so the JobPosting can still give Google an addressCountry.
+ */
+const CITY_COUNTRIES: Record<string, string> = {
+  mumbai: 'IN', 'navi mumbai': 'IN', bombay: 'IN', chennai: 'IN', madras: 'IN', kochi: 'IN', cochin: 'IN', kolkata: 'IN', calcutta: 'IN',
+  delhi: 'IN', 'new delhi': 'IN', 'delhi ncr': 'IN', gurgaon: 'IN', gurugram: 'IN', noida: 'IN', pune: 'IN', bengaluru: 'IN', bangalore: 'IN',
+  hyderabad: 'IN', goa: 'IN', visakhapatnam: 'IN', vizag: 'IN', kakinada: 'IN', kandla: 'IN', mundra: 'IN', paradip: 'IN', haldia: 'IN',
+  tuticorin: 'IN', thoothukudi: 'IN', mangalore: 'IN', mangaluru: 'IN', ahmedabad: 'IN', vadodara: 'IN', jamnagar: 'IN', surat: 'IN',
+  dubai: 'AE', 'abu dhabi': 'AE', sharjah: 'AE', fujairah: 'AE', 'jebel ali': 'AE', 'ras al khaimah': 'AE', ajman: 'AE',
+  doha: 'QA', muscat: 'OM', sohar: 'OM', manama: 'BH', 'kuwait city': 'KW', riyadh: 'SA', jeddah: 'SA', dammam: 'SA', 'al khobar': 'SA', jubail: 'SA',
+  aramco: 'SA', 'saudi aramco': 'SA', singapore: 'SG', 'hong kong': 'HK', shanghai: 'CN', ningbo: 'CN', qingdao: 'CN', busan: 'KR', tokyo: 'JP',
+  manila: 'PH', colombo: 'LK', dhaka: 'BD', chittagong: 'BD', karachi: 'PK', 'kuala lumpur': 'MY', 'port klang': 'MY', jakarta: 'ID',
+  rotterdam: 'NL', amsterdam: 'NL', antwerp: 'BE', hamburg: 'DE', bremen: 'DE', london: 'GB', aberdeen: 'GB', glasgow: 'GB', piraeus: 'GR',
+  athens: 'GR', limassol: 'CY', valletta: 'MT', genoa: 'IT', oslo: 'NO', bergen: 'NO', stavanger: 'NO', copenhagen: 'DK', gothenburg: 'SE',
+  houston: 'US', 'new york': 'US', 'fort lauderdale': 'US', miami: 'US', 'new orleans': 'US', vancouver: 'CA', sydney: 'AU', perth: 'AU',
+  'cape town': 'ZA', durban: 'ZA', lagos: 'NG', mombasa: 'KE', 'port louis': 'MU', istanbul: 'TR',
+}
 
 let countryCodes: Map<string, string> | null = null
 
-/** English country name (or common short form) → ISO 3166-1 alpha-2 code, from the runtime's region names. */
+function placeKey(name: string) {
+  const key = name.trim().toLowerCase().replace(/\s+/g, ' ')
+  return COUNTRY_ALIASES[key] ? key : key.replace(/^the /, '')
+}
+
+/** English country name (or common short form, or an ISO code) → ISO 3166-1 alpha-2 code, from the runtime's region names. */
 export function countryCode(name: string): string | null {
-  const key = name.trim().toLowerCase()
+  const key = placeKey(name)
   if (!key) return null
   if (COUNTRY_ALIASES[key]) return COUNTRY_ALIASES[key]
   if (!countryCodes) {
@@ -166,59 +194,113 @@ export function countryCode(name: string): string | null {
       }
     }
   }
-  return countryCodes.get(key) ?? null
+  const byName = countryCodes.get(key)
+  if (byName) return byName
+  // A two-letter code in capitals ("IN", "AE") is accepted when it names a country; "in" or "at" in a phrase is not.
+  const code = name.trim()
+  return /^[A-Z]{2}$/.test(code) && [...countryCodes.values()].includes(code) ? code : null
 }
 
-type PostalAddress = { '@type': 'PostalAddress'; addressLocality?: string; addressCountry?: string }
+/** Names that point to one country but are not a place to put in an address. */
+const NOT_A_PLACE = new Set(['aramco', 'saudi aramco'])
 
-/** "Mumbai, India" → locality Mumbai, country IN. A single unknown place is a locality. */
+/** The country of a known port or maritime city ("Mumbai" → IN), or null. */
+export function cityCountryCode(name: string): string | null {
+  return CITY_COUNTRIES[placeKey(name)] ?? null
+}
+
+function isCity(name: string, country: string) {
+  return cityCountryCode(name) === country && !NOT_A_PLACE.has(placeKey(name))
+}
+
+type PostalAddress = { '@type': 'PostalAddress'; addressLocality?: string; addressCountry: string }
+
+/**
+ * Free text → a PostalAddress whose addressCountry is always an ISO code, or null when no country can be named.
+ * "Mumbai, India" → Mumbai, IN; "Saudi Arabia / ARAMCO" → SA; "Dubai - UAE" → Dubai, AE; "Mumbai (Andheri)" →
+ * Mumbai, IN; "Rotterdam" → Rotterdam, NL. Commas separate locality from country; "/", "|", ";", " - " and
+ * brackets separate alternatives or notes, which are only used to find the country.
+ */
 export function postalAddress(location: string): PostalAddress | null {
-  const parts = location.split(',').map((part) => part.trim()).filter(Boolean)
-  if (!parts.length) return null
-  const last = parts[parts.length - 1]!
-  const code = countryCode(last)
-  if (code) {
-    const locality = parts.slice(0, -1).join(', ')
-    return { '@type': 'PostalAddress', ...(locality ? { addressLocality: locality } : {}), addressCountry: code }
+  const commaParts = location.replace(/[()[\]]/g, ',').split(',').map((part) => part.trim()).filter(Boolean)
+  if (!commaParts.length) return null
+  const tokens = (part: string) => part.split(/\s*[/|;]\s*|\s+[-–—]\s+/).map((token) => token.trim()).filter(Boolean)
+
+  // The country: the right-most part (or a piece of it) that is a country name or code. The parts before it are
+  // the locality; in the same part, only a known city counts ("Dubai - UAE"), not a note ("Saudi Arabia / ARAMCO").
+  for (let index = commaParts.length - 1; index >= 0; index -= 1) {
+    const pieces = tokens(commaParts[index]!)
+    const country = pieces.map(countryCode).find(Boolean)
+    if (!country) continue
+    const sameCountryCities = pieces.filter((piece) => !countryCode(piece) && isCity(piece, country))
+    const locality = [...commaParts.slice(0, index), ...sameCountryCities].join(', ')
+    return { '@type': 'PostalAddress', ...(locality ? { addressLocality: locality } : {}), addressCountry: country }
   }
-  if (parts.length > 1) return { '@type': 'PostalAddress', addressLocality: parts.slice(0, -1).join(', '), addressCountry: last }
-  return { '@type': 'PostalAddress', addressLocality: last }
+
+  // No country named: a known port or city gives one.
+  const pieces = commaParts.flatMap(tokens)
+  const country = pieces.map(cityCountryCode).find(Boolean)
+  if (!country) return null
+  const locality = pieces.filter((piece) => isCity(piece, country)).join(', ')
+  return { '@type': 'PostalAddress', ...(locality ? { addressLocality: locality } : {}), addressCountry: country }
 }
 
-function locationFields(job: JobListing): Record<string, unknown> {
+function countryRequirements(job: JobListing) {
+  const codes = [...new Set([...job.regions, job.location ?? ''].map((region) => region.trim()).filter(Boolean).flatMap((region) => {
+    const code = countryCode(region) ?? postalAddress(region)?.addressCountry
+    return code ? [code] : []
+  }))]
+  const names = new Intl.DisplayNames(['en'], { type: 'region' })
+  return codes.map((code) => ({ '@type': 'Country', name: names.of(code) ?? code }))
+}
+
+/**
+ * Where the job is, for Google: a Place with an ISO country, or remote work with the countries applicants may be
+ * in. Null when neither can be named (Google rejects a JobPosting with neither, so the page then sends none).
+ */
+function locationFields(job: JobListing): Record<string, unknown> | null {
   const location = job.location?.trim() ?? ''
   const remote = REMOTE.test(location)
-  const address = !remote && !WORLDWIDE.test(location) && location ? postalAddress(location) : null
-  if (address) return { jobLocation: { '@type': 'Place', address } }
-  // Round H (H5): Google keeps TELECOMMUTE for fully remote work. A "Worldwide" or onboard sea job (and a job that
-  // names no place) is listed at the employer's office; only an explicitly remote job, or one with no office to
-  // name, is a remote role.
-  const office = !remote && job.companyLocation ? postalAddress(job.companyLocation) : null
-  if (office) return { jobLocation: { '@type': 'Place', address: office } }
-  const countries = [...new Set(job.regions.map((region) => region.trim()).filter((region) => countryCode(region)))]
-  return {
-    jobLocationType: 'TELECOMMUTE',
-    ...(countries.length ? { applicantLocationRequirements: countries.map((name) => ({ '@type': 'Country', name })) } : {}),
+  const office = job.companyLocation ? postalAddress(job.companyLocation) : null
+  const place = (address: PostalAddress) => ({ '@type': 'Place', address })
+  if (remote) {
+    const countries = countryRequirements(job)
+    // Google keeps TELECOMMUTE for fully remote work, and then needs the countries applicants may work from.
+    if (countries.length) return { jobLocationType: 'TELECOMMUTE', applicantLocationRequirements: countries }
+    return office ? { jobLocationType: 'TELECOMMUTE', jobLocation: place(office) } : null
   }
+  const address = location && !WORLDWIDE.test(location) ? postalAddress(location) : null
+  if (address) return { jobLocation: place(address) }
+  // A "Worldwide" or onboard sea job, and a job that names no place, is listed at the employer's office.
+  if (office) return { jobLocation: place(office) }
+  const countries = countryRequirements(job)
+  return countries.length ? { jobLocationType: 'TELECOMMUTE', applicantLocationRequirements: countries } : null
 }
 
 const SALARY_UNITS = { day: 'DAY', month: 'MONTH', year: 'YEAR' } as const
 
+/** Google needs a valid ISO currency and a number; an amount in an unknown currency is left out. */
 function baseSalary(job: JobListing) {
-  if (job.salaryMin === null && job.salaryMax === null) return null
+  const amounts = [job.salaryMin, job.salaryMax].filter((value): value is number => value !== null && Number.isFinite(value) && value > 0)
+  const currency = salaryCurrency(job.salaryCurrency)
+  if (!amounts.length || !currency) return null
   const unitText = job.salaryPeriod ? SALARY_UNITS[job.salaryPeriod] : undefined
-  const amount = job.salaryMin !== null && job.salaryMax !== null && job.salaryMin !== job.salaryMax
-    ? { minValue: Math.min(job.salaryMin, job.salaryMax), maxValue: Math.max(job.salaryMin, job.salaryMax) }
-    : { value: job.salaryMin ?? job.salaryMax }
+  const [low, high] = [Math.min(...amounts), Math.max(...amounts)]
+  const amount = low !== high ? { minValue: low, maxValue: high } : { value: low }
   return {
     '@type': 'MonetaryAmount',
-    currency: job.salaryCurrency ?? 'USD',
+    currency,
     value: { '@type': 'QuantitativeValue', ...amount, ...(unitText ? { unitText } : {}) },
   }
 }
 
-/** schema.org JobPosting for a job page. `origin` is the public site origin (absolute URLs). */
-export function jobPostingJsonLd(job: JobListing, origin: string): Record<string, unknown> {
+/**
+ * schema.org JobPosting for a job page. `origin` is the public site origin (absolute URLs). Null when the job names
+ * no place, office or country (Google would reject it).
+ */
+export function jobPostingJsonLd(job: JobListing, origin: string): Record<string, unknown> | null {
+  const location = locationFields(job)
+  if (!location) return null
   const description = [job.summary, job.description, job.requirements].map(plainText).filter(Boolean)
   const lastDay = jobLastDay(job)
   // Round H (H5): only a verified organization's logo is public (see /api/company-logo).
@@ -238,7 +320,7 @@ export function jobPostingJsonLd(job: JobListing, origin: string): Record<string
       ...(job.companyId && job.companySlug ? { sameAs: `${origin}/organizations/${job.companySlug}` } : {}),
       ...(logo ? { logo: `${origin}${logo}` } : {}),
     },
-    ...locationFields(job),
+    ...location,
     ...(salary ? { baseSalary: salary } : {}),
     ...(job.easyApply ? { directApply: true } : {}),
     identifier: { '@type': 'PropertyValue', name: 'Sea N Shore', value: job.id },
