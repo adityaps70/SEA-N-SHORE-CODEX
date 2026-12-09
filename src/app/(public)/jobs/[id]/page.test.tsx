@@ -192,7 +192,8 @@ describe('job detail page signed out (round H, H5)', () => {
     expect(open.alternates?.canonical).toBe(`/jobs/${job.id}`)
     expect(open.robots).toBeUndefined()
     expect(open.title).toBe(`${job.title} at ${job.companyName}`)
-    expect(String(open.description)).toBe('AHTS vessel in the Arabian Gulf.')
+    expect(String(open.description)).toMatch(/^Urgent: Chief Officer job on AHTS at /)
+    expect(String(open.description).length).toBeLessThanOrEqual(160)
 
     const expired = { ...job, applyUntil: '2026-01-31' }
     mocks.getSignedOutJobDetailState.mockResolvedValue({ job: expired, alreadyApplied: false, isSaved: false, match: null, gateMatch: null, profileReady: false })

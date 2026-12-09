@@ -1,7 +1,8 @@
 import type { Metadata } from 'next'
 import { organizationLogoUrl } from '@/features/organizations/organization-page-profile'
-import { indexableMetadata, metaDescription, plainText } from '@/lib/seo/meta'
+import { META_DESCRIPTION_MAX, indexableMetadata, metaDescription, plainText } from '@/lib/seo/meta'
 import { jobClosedReason } from './job-lifecycle'
+import { formatSalaryRange } from './salary'
 import type { JobListing } from './types'
 
 /**
@@ -35,8 +36,74 @@ export function jobsIndexMetadata(): Metadata {
   return indexableMetadata({ title: JOBS_INDEX_TITLE, description: metaDescription(JOBS_INDEX_DESCRIPTION), path: JOBS_INDEX_PATH })
 }
 
-export function jobMetaDescription(job: Pick<JobListing, 'summary' | 'description'>) {
-  return metaDescription(job.summary, job.description)
+type JobDescriptionFields = Pick<
+  JobListing,
+  'title' | 'rank' | 'companyName' | 'location' | 'vesselTypes' | 'urgent' | 'joiningFrom' | 'joiningUntil' | 'salaryMin' | 'salaryMax' | 'salaryCurrency' | 'salaryPeriod' | 'summary' | 'description'
+>
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+/** "2026-12-15" → "15 Dec 2026"; anything else → null. */
+function shortDate(value: string | null) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value ?? '')
+  const month = match ? MONTHS[Number(match[2]) - 1] : undefined
+  return match && month ? `${Number(match[3])} ${month} ${match[1]}` : null
+}
+
+function joiningText(job: Pick<JobListing, 'joiningFrom' | 'joiningUntil'>) {
+  const from = shortDate(job.joiningFrom)
+  const until = shortDate(job.joiningUntil)
+  if (from && until && from !== until) return `Joining ${from}–${until}.`
+  if (from) return `Joining ${from}.`
+  return until ? `Joining by ${until}.` : null
+}
+
+/**
+ * SEO round 1: the job page's search snippet, built from the job's own facts so every job reads differently:
+ * "Chief Officer job on LNG Carrier / Oil Tanker at Harbour Line, Singapore. Salary $9,000–11,000/month.
+ * Joining 15 Jan 2027. Apply on Sea N Shore." At most 160 characters: when the facts do not fit, the least
+ * useful ones go first (the closing call to action, the second vessel type, "Urgent", the place), then the text
+ * is cut at a word. A job with no facts beyond its title falls back to its summary or description.
+ */
+export function jobMetaDescription(job: JobDescriptionFields) {
+  const role = plainText(job.rank) || plainText(job.title)
+  const company = plainText(job.companyName)
+  const vessels = job.vesselTypes.map(plainText).filter(Boolean)
+  const location = plainText(job.location)
+  const salary = formatSalaryRange(job)
+  const joining = joiningText(job)
+  if (!role || (!vessels.length && !location && !salary && !joining)) {
+    const fallback = metaDescription(job.summary, job.description)
+    if (fallback || !role) return fallback
+  }
+
+  const build = (options: { cta: boolean; vesselCount: number; urgent: boolean; location: boolean }) => {
+    const shown = vessels.slice(0, options.vesselCount)
+    const lead = [
+      options.urgent && job.urgent ? 'Urgent: ' : '',
+      `${role} job`,
+      shown.length ? ` on ${shown.join(' / ')}` : '',
+      company ? ` at ${company}` : '',
+      options.location && location ? `, ${location}` : '',
+      '.',
+    ].join('')
+    return [lead.replace(/\.\.$/, '.'), salary ? `Salary ${salary}.` : null, joining, options.cta ? 'Apply on Sea N Shore.' : null]
+      .filter(Boolean)
+      .join(' ')
+  }
+
+  const attempts = [
+    { cta: true, vesselCount: 2, urgent: true, location: true },
+    { cta: false, vesselCount: 2, urgent: true, location: true },
+    { cta: false, vesselCount: 1, urgent: true, location: true },
+    { cta: false, vesselCount: 1, urgent: false, location: true },
+    { cta: false, vesselCount: 1, urgent: false, location: false },
+  ]
+  for (const attempt of attempts) {
+    const text = build(attempt)
+    if (text.length <= META_DESCRIPTION_MAX) return text
+  }
+  return metaDescription(build(attempts[attempts.length - 1]!))
 }
 
 /** Title, description and canonical for a job page; noindex once the job no longer takes applications. */
