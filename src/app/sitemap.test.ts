@@ -128,7 +128,7 @@ describe('sitemap.xml and robots.txt', () => {
 
   it('keeps crawlers out of sign-in, APIs and member areas, and points them at the sitemaps', () => {
     expect(robots()).toEqual({
-      rules: expect.objectContaining({ userAgent: '*', allow: '/', disallow: expect.arrayContaining(['/api/', '/auth/', '/admin', '/learn/my-learning', '/learn/courses/*/learn']) }),
+      rules: expect.objectContaining({ userAgent: '*', allow: ['/', '/auth/sign-in'], disallow: expect.arrayContaining(['/api/', '/auth/', '/admin', '/learn/my-learning', '/learn/courses/*/learn']) }),
       sitemap: [
         'https://seanshore.in/sitemap.xml',
         'https://seanshore.in/sitemaps/sitemap/pages.xml',
@@ -144,5 +144,24 @@ describe('sitemap.xml and robots.txt', () => {
     expect(disallow.some((rule) => rule.startsWith('/jobs') || rule.startsWith('/people'))).toBe(false)
     // Previews must stay fetchable so crawlers see their noindex.
     expect(disallow.some((rule) => rule.includes('preview'))).toBe(false)
+  })
+
+  it('lets crawlers fetch the sign-in page (to read its noindex) but no other /auth/ page (SEO round 1)', async () => {
+    const rules = robots().rules as { allow: string[]; disallow: string[] }
+    // Google applies the most specific (longest) matching rule.
+    const allowed = (path: string) => {
+      const match = (rule: string) => path.startsWith(rule)
+      const allow = rules.allow.filter(match).sort((a, b) => b.length - a.length)[0] ?? ''
+      const block = rules.disallow.filter(match).sort((a, b) => b.length - a.length)[0] ?? ''
+      return allow.length >= block.length
+    }
+    expect(allowed('/auth/sign-in')).toBe(true)
+    expect(allowed('/auth/sign-in?next=%2Fjobs')).toBe(true)
+    for (const path of ['/auth/sign-up', '/auth/forgot-password', '/auth/mfa', '/auth/google', '/auth/phone', '/api/health', '/admin']) {
+      expect(allowed(path)).toBe(false)
+    }
+    expect(allowed('/jobs')).toBe(true)
+    const { metadata } = await import('./auth/sign-in/page')
+    expect(metadata.robots).toEqual({ index: false, follow: true })
   })
 })
