@@ -1,5 +1,5 @@
 import { sitemapSectionEntries } from '@/app/sitemaps/sitemap-sections'
-import { siteOrigin } from '@/lib/site-url'
+import { siteOrigin } from '@/features/learning/course-seo'
 
 /**
  * SEO round 1 (10): the addresses the worker asks Google about. Index status: every address in the public sitemaps

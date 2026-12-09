@@ -1,4 +1,4 @@
-import { siteOrigin } from '@/lib/site-url'
+import { siteOrigin } from '@/features/learning/course-seo'
 
 /**
  * SEO round 1 (10): how the worker reaches Google. Nothing here is needed for the site to run: until the service
