@@ -6,6 +6,8 @@ const mocks = vi.hoisted(() => ({
   listSearchIndexableProfiles: vi.fn(),
   listPublicSitemapOrganizations: vi.fn(),
   listGuides: vi.fn(),
+  listEvents: vi.fn(),
+  listCommunities: vi.fn(),
 }))
 
 vi.mock('@/features/learning/public-course-repository', () => ({
@@ -18,6 +20,8 @@ vi.mock('@/features/organizations/workspace-repository', () => ({
 }))
 
 vi.mock('@/features/guides/repository', () => ({ guidesRepository: { listSitemap: mocks.listGuides } }))
+vi.mock('@/features/community/repository', () => ({ communityRepository: { listPublicSitemapGroups: mocks.listCommunities } }))
+vi.mock('@/features/events/calendar-repository', () => ({ calendarEventRepository: { listPublicEventsForSitemap: mocks.listEvents } }))
 
 import robots from './robots'
 import { GET as sitemapIndex } from './sitemap.xml/route'
@@ -39,6 +43,8 @@ describe('sitemap.xml and robots.txt', () => {
     mocks.listSearchIndexableProfiles.mockResolvedValue([])
     mocks.listPublicSitemapOrganizations.mockResolvedValue([])
     mocks.listGuides.mockResolvedValue([])
+    mocks.listEvents.mockResolvedValue([])
+    mocks.listCommunities.mockResolvedValue([])
   })
 
   it('lists the public pages and every public course', async () => {
@@ -60,7 +66,7 @@ describe('sitemap.xml and robots.txt', () => {
   })
 
   it('splits by page type: pages, courses, jobs, public profiles and public organizations', async () => {
-    expect(await generateSitemaps()).toEqual([{ id: 'pages' }, { id: 'courses' }, { id: 'jobs' }, { id: 'people' }, { id: 'organizations' }, { id: 'guides' }])
+    expect(await generateSitemaps()).toEqual([{ id: 'pages' }, { id: 'courses' }, { id: 'jobs' }, { id: 'people' }, { id: 'organizations' }, { id: 'guides' }, { id: 'events' }, { id: 'communities' }])
     mocks.listSitemapJobs.mockResolvedValue([{ id: 'job-1', updatedAt: '2026-10-10T00:00:00.000Z' }])
 
     const jobs = await sitemap({ id: Promise.resolve('jobs') })
@@ -85,7 +91,7 @@ describe('sitemap.xml and robots.txt', () => {
     expect(mocks.listSearchIndexableProfiles).toHaveBeenCalledWith(50_000)
   })
 
-  it('leaves out event and community pages while they need sign-in', async () => {
+  it('leaves out events and communities the public-page rules do not return', async () => {
     const urls = (await allEntries()).map((entry) => entry.url)
     expect(urls.some((url) => /\/(events|community)(\/|$)/.test(url))).toBe(false)
     // Round ARCH (Phase 2): no organization reaches the sitemap unless the public-page rule returns it.
@@ -121,6 +127,27 @@ describe('sitemap.xml and robots.txt', () => {
     expect(await sitemap({ id: Promise.resolve('guides') })).toEqual([])
   })
 
+  it('lists upcoming public events (SEO round 1, item 6)', async () => {
+    mocks.listEvents.mockResolvedValue([{ id: '22222222-2222-4222-8222-222222222222', updatedAt: '2026-12-01T00:00:00.000Z' }])
+    expect(await sitemap({ id: Promise.resolve('events') })).toEqual([
+      { url: 'https://seanshore.in/events/22222222-2222-4222-8222-222222222222', lastModified: '2026-12-01T00:00:00.000Z', changeFrequency: 'daily', priority: 0.6 },
+    ])
+    expect(mocks.listEvents).toHaveBeenCalledWith(50_000)
+    mocks.listEvents.mockRejectedValue(new Error('db down'))
+    expect(await sitemap({ id: Promise.resolve('events') })).toEqual([])
+  })
+
+  it('lists public communities (SEO round 1, item 6b)', async () => {
+    mocks.listCommunities.mockResolvedValue([{ slug: 'sire-readiness', updatedAt: '2026-12-01T00:00:00.000Z' }, { slug: 'deck-cadets', updatedAt: null }])
+    expect(await sitemap({ id: Promise.resolve('communities') })).toEqual([
+      { url: 'https://seanshore.in/community/sire-readiness', lastModified: '2026-12-01T00:00:00.000Z', changeFrequency: 'weekly', priority: 0.5 },
+      { url: 'https://seanshore.in/community/deck-cadets', changeFrequency: 'weekly', priority: 0.5 },
+    ])
+    expect(mocks.listCommunities).toHaveBeenCalledWith(50_000)
+    mocks.listCommunities.mockRejectedValue(new Error('db down'))
+    expect(await sitemap({ id: Promise.resolve('communities') })).toEqual([])
+  })
+
   it('keeps the other sitemaps when one lookup fails', async () => {
     mocks.listSitemapJobs.mockRejectedValue(new Error('db down'))
     mocks.listSearchIndexableProfiles.mockRejectedValue(new Error('db down'))
@@ -136,7 +163,7 @@ describe('sitemap.xml and robots.txt', () => {
     expect(response.headers.get('Content-Type')).toContain('application/xml')
     const xml = await response.text()
     expect(xml).toContain('<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">')
-    for (const id of ['pages', 'courses', 'jobs', 'people', 'organizations', 'guides']) {
+    for (const id of ['pages', 'courses', 'jobs', 'people', 'organizations', 'guides', 'events', 'communities']) {
       expect(xml).toContain(`<loc>https://seanshore.in/sitemaps/sitemap/${id}.xml</loc>`)
     }
   })
@@ -152,6 +179,8 @@ describe('sitemap.xml and robots.txt', () => {
         'https://seanshore.in/sitemaps/sitemap/people.xml',
         'https://seanshore.in/sitemaps/sitemap/organizations.xml',
         'https://seanshore.in/sitemaps/sitemap/guides.xml',
+        'https://seanshore.in/sitemaps/sitemap/events.xml',
+        'https://seanshore.in/sitemaps/sitemap/communities.xml',
       ],
     })
     const disallow = (robots().rules as { disallow: string[] }).disallow

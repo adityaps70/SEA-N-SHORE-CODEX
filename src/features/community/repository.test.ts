@@ -381,3 +381,35 @@ describe('community repository: administration and moderation', () => {
     expect(values).toEqual(['asha'])
   })
 })
+
+describe('community repository: public about pages (SEO round 1, 6b)', () => {
+  it('opens only public, live, non-load-test communities, with nothing about a viewer', async () => {
+    const { query, calls } = fakeQuery([groupRow({ viewer_role: 'owner', viewer_status: 'active' })])
+    const group = await createCommunityRepository({ query }).getPublicBySlug('marine-engineers')
+    const [sql, values] = calls()[0]!
+    expect(values).toEqual([null, 'marine-engineers'])
+    expect(sql).toContain("g.visibility = 'public'")
+    expect(sql).toContain('g.archived_at is null')
+    expect(sql).toContain('not g.is_load_test')
+    expect(group).toMatchObject({ slug: 'marine-engineers', name: 'Marine Engineers', memberCount: 12, rules: 'Be kind.' })
+    for (const key of ['viewerMembership', 'createdBy', 'archived', 'recentPostCount']) expect(group).not.toHaveProperty(key)
+    // No people: members, moderators and posts are never read.
+    expect(calls()).toHaveLength(1)
+    expect(sql).not.toContain('public.posts p')
+  })
+
+  it('is not found for private, archived or missing communities', async () => {
+    const { query } = fakeQuery([])
+    expect(await createCommunityRepository({ query }).getPublicBySlug('private-group')).toBeNull()
+  })
+
+  it('lists the same communities for the sitemap', async () => {
+    const { query, calls } = fakeQuery([{ slug: 'marine-engineers', updated_at: new Date('2026-12-01T00:00:00.000Z') }])
+    expect(await createCommunityRepository({ query }).listPublicSitemapGroups(5)).toEqual([{ slug: 'marine-engineers', updatedAt: '2026-12-01T00:00:00.000Z' }])
+    const [sql, values] = calls()[0]!
+    expect(sql).toContain("g.visibility = 'public'")
+    expect(sql).toContain('g.archived_at is null')
+    expect(sql).toContain('not g.is_load_test')
+    expect(values).toEqual([5])
+  })
+})

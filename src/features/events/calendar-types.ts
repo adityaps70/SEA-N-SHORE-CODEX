@@ -95,6 +95,20 @@ export type CalendarEvent = Omit<CalendarEventInput, 'status'> & {
   updatedAt: string
 }
 
+/**
+ * SEO round 1 (6): an event as a signed-out visitor sees it (calendarEventRepository.getPublicEvent):
+ * nothing about a viewer, never the joining link, and no personal host unless they let search engines
+ * show their profile (hostNamed false: publisherName and publisherSlug are null).
+ */
+export type PublicCalendarEvent = Omit<
+  CalendarEvent,
+  | 'hostUserId' | 'hostName' | 'hostSlug' | 'meetingUrl' | 'companyId' | 'bannerStoragePath'
+  | 'viewerIsAttending' | 'viewerHasPaid' | 'viewerIsHost' | 'hiddenForPlan' | 'publisherName'
+> & {
+  publisherName: string | null
+  hostNamed: boolean
+}
+
 export type CalendarActionResult =
   | { ok: true }
   | { ok: false; error: string; fieldErrors?: CalendarFieldErrors }

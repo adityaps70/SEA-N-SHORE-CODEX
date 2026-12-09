@@ -309,4 +309,51 @@ describe('calendar event repository', () => {
     expect(String(db.query.mock.calls[0]?.[0])).toContain('e.company_id')
   })
 
+  describe('public event page (SEO round 1, 6)', () => {
+    it('reads as a signed-out visitor: no viewer, no drafts, listed events only, never the joining link', async () => {
+      db.query
+        .mockResolvedValueOnce([{ ...row, meeting_url: 'https://meet.example/secret', viewer_is_host: null }])
+        .mockResolvedValueOnce([{ allowed: true }])
+      const event = await calendarEventRepository.getPublicEvent(eventId)
+      const [sql, values] = db.query.mock.calls[0] as [string, unknown[]]
+      expect(values).toEqual([null, eventId])
+      const where = sql.replace(/\s+/g, ' ').split('left join public.companies c on c.id = e.company_id')[1] ?? ''
+      expect(where).toContain("e.status <> 'draft'")
+      expect(where).toContain('e.removed_at is null and')
+      expect(where).toContain('e.hidden_for_plan_at is null')
+      expect(event).toMatchObject({ id: eventId, publisherName: 'Capt. Host', publisherSlug: 'capt-host', hostNamed: true })
+      for (const key of ['meetingUrl', 'hostUserId', 'hostName', 'hostSlug', 'viewerIsHost', 'viewerIsAttending', 'viewerHasPaid', 'companyId']) {
+        expect(event).not.toHaveProperty(key)
+      }
+      expect(db.query.mock.calls[1]?.[1]).toEqual([hostId])
+    })
+
+    it('leaves a member host unnamed unless they let search engines show their profile', async () => {
+      db.query.mockResolvedValueOnce([row]).mockResolvedValueOnce([{ allowed: false }])
+      expect(await calendarEventRepository.getPublicEvent(eventId)).toMatchObject({ hostNamed: false, publisherName: null, publisherSlug: null, publisherVerified: false })
+      db.query.mockResolvedValueOnce([row]).mockRejectedValueOnce(new Error('down'))
+      expect(await calendarEventRepository.getPublicEvent(eventId)).toMatchObject({ hostNamed: false, publisherName: null })
+    })
+
+    it('always names an organization host, without a preference read', async () => {
+      db.query.mockResolvedValueOnce([{ ...row, company_id: companyId, publisher_name: 'Harbour Line', publisher_slug: 'harbour-line', publisher_verified: true }])
+      expect(await calendarEventRepository.getPublicEvent(eventId)).toMatchObject({ hostNamed: true, publisherName: 'Harbour Line', publisherVerified: true })
+      expect(db.query).toHaveBeenCalledTimes(1)
+    })
+
+    it('is not found for drafts, hidden or missing events', async () => {
+      db.query.mockResolvedValueOnce([])
+      expect(await calendarEventRepository.getPublicEvent(eventId)).toBeNull()
+    })
+
+    it('lists upcoming listed published events for the sitemap', async () => {
+      db.query.mockResolvedValueOnce([{ id: eventId, updated_at: new Date('2026-12-01T00:00:00.000Z') }])
+      expect(await calendarEventRepository.listPublicEventsForSitemap(10)).toEqual([{ id: eventId, updatedAt: '2026-12-01T00:00:00.000Z' }])
+      const [sql, values] = db.query.mock.calls[0] as [string, unknown[]]
+      expect(sql).toContain("e.status = 'published'")
+      expect(sql).toContain('e.end_at > now()')
+      expect(sql).toContain('e.removed_at is null')
+      expect(values).toEqual([10])
+    })
+  })
 })

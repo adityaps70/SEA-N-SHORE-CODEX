@@ -25,7 +25,7 @@ import { ReportContentButton } from '@/features/moderation/components/report-con
 import { jsonLd } from '@/lib/seo/meta'
 import { cdnImageSrcSet } from '@/lib/media-cdn/cdn-url'
 
-function dateTime(value: string, timeZone: string) {
+export function dateTime(value: string, timeZone: string) {
   try {
     return new Intl.DateTimeFormat('en', { dateStyle: 'full', timeStyle: 'short', timeZone }).format(new Date(value))
   } catch {
@@ -33,7 +33,7 @@ function dateTime(value: string, timeZone: string) {
   }
 }
 
-function dateRange(start: string, end: string, timeZone: string) {
+export function dateRange(start: string, end: string, timeZone: string) {
   const options: Intl.DateTimeFormatOptions = { dateStyle: 'full', timeStyle: 'short' }
   for (const zone of [timeZone, undefined]) {
     try {
@@ -45,7 +45,7 @@ function dateRange(start: string, end: string, timeZone: string) {
   return `${dateTime(start, timeZone)} – ${dateTime(end, timeZone)}`
 }
 
-function titleCase(value: string) {
+export function titleCase(value: string) {
   return value.replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase())
 }
 
@@ -66,7 +66,11 @@ function googleCalendarUrl(input: { title: string; summary: string; startAt: str
 
 const loadEvent = cache((eventId: string, userId: string) => calendarEventRepository.getEvent(eventId, userId))
 
-export async function generateMetadata({ params }: { params: Promise<{ eventId: string }> }): Promise<Metadata> {
+/**
+ * SEO round 1 (6): the full event page for signed-in members, unchanged (registration, payment, attendance,
+ * joining link for hosts and attendees). Signed-out visitors get public-page.tsx; ./page.tsx picks.
+ */
+export async function signedInEventMetadata({ params }: { params: Promise<{ eventId: string }> }): Promise<Metadata> {
   const user = await requireAwsUser()
   const { eventId } = await params
   const event = await loadEvent(eventId, user.id)
@@ -75,7 +79,7 @@ export async function generateMetadata({ params }: { params: Promise<{ eventId: 
   return event.status === 'draft' ? { title: event.title } : eventMetadata(event)
 }
 
-export default async function EventDetailPage({ params }: { params: Promise<{ eventId: string }> }) {
+export async function SignedInEventPage({ params }: { params: Promise<{ eventId: string }> }) {
   const user = await requireAwsUser()
   const { eventId } = await params
   const event = await loadEvent(eventId, user.id)

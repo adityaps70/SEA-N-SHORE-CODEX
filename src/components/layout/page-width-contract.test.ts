@@ -12,6 +12,11 @@ const ROUTE_FILES = /^(page|loading|not-found|error)\.tsx$/
 const PAGE_LEVEL_COMPONENTS = [
   'src/app/(app)/search/search-v2.tsx',
   'src/app/(public)/certificates/[verificationCode]/certificate-verification-view.tsx',
+  // SEO round 1 (6): the member and visitor versions of the event and community pages.
+  'src/app/(public)/community/[slug]/public-page.tsx',
+  'src/app/(public)/community/[slug]/signed-in-page.tsx',
+  'src/app/(public)/events/[eventId]/public-page.tsx',
+  'src/app/(public)/events/[eventId]/signed-in-page.tsx',
   'src/components/legal/legal-page.tsx',
   'src/features/learning/components/lms-skeletons.tsx',
   'src/features/newsletter/components/newsletter-link-page.tsx',
@@ -40,7 +45,7 @@ const ALLOWED: Record<string, string> = {
   'src/app/(app)/plans/page.tsx::max-w-3xl': 'centred intro inside the page-wide box',
   'src/app/(marketing)/pricing/page.tsx::max-w-3xl': 'centred intro and notice inside the page-wide box',
   // Owner (15 Nov): a community's Posts tab uses the home feed's column width inside the page-wide box.
-  'src/app/(app)/community/[slug]/page.tsx::max-w-feed': 'posts column inside the page-wide box (home feed width)',
+  'src/app/(public)/community/[slug]/signed-in-page.tsx::max-w-feed': 'posts column inside the page-wide box (home feed width)',
 }
 
 // An outer box: `mx-auto`, optionally followed by layout-only classes, then a max width. Paragraph measures such as

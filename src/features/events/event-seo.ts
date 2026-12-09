@@ -12,14 +12,24 @@ type EventSeoInput = Pick<
   CalendarEvent,
   | 'id' | 'title' | 'summary' | 'description' | 'status' | 'format' | 'startAt' | 'endAt'
   | 'locationName' | 'locationAddress' | 'city' | 'country' | 'bannerUrl'
-  | 'publisherType' | 'publisherName' | 'publisherSlug'
+  | 'publisherType' | 'publisherSlug'
   | 'pricing' | 'priceMinor' | 'currency' | 'registrationOpen'
->
+> & {
+  /** SEO round 1 (6): null for a member host who keeps their profile out of search engines (no organizer). */
+  publisherName: string | null
+}
 
 const ATTENDANCE_MODE: Record<CalendarEvent['format'], string> = {
   online: 'https://schema.org/OnlineEventAttendanceMode',
   in_person: 'https://schema.org/OfflineEventAttendanceMode',
   hybrid: 'https://schema.org/MixedEventAttendanceMode',
+}
+
+const EVENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** SEO round 1 (6): event ids are UUIDs; anything else is not found without a database read. */
+export function isEventId(value: string) {
+  return EVENT_ID.test(value)
 }
 
 export function eventPath(eventId: string) {
@@ -30,8 +40,10 @@ export function eventMetaDescription(event: Pick<EventSeoInput, 'summary' | 'des
   return metaDescription(event.summary, event.description)
 }
 
-export function eventMetadata(event: EventSeoInput): Metadata {
-  return indexableMetadata({ title: event.title, description: eventMetaDescription(event), path: eventPath(event.id) })
+export function eventMetadata(event: EventSeoInput & { isPast?: boolean }): Metadata {
+  const metadata = indexableMetadata({ title: event.title, description: eventMetaDescription(event), path: eventPath(event.id) })
+  // SEO round 1 (6): an ended event's page stays readable but asks search engines not to list it.
+  return event.isPast ? { ...metadata, robots: { index: false, follow: true } } : metadata
 }
 
 /** A banner address that stays valid: the stable first-party link, or an older plain https address. */
@@ -90,11 +102,13 @@ export function eventJsonLd(event: EventSeoInput, origin: string) {
     eventStatus: event.status === 'cancelled' ? 'https://schema.org/EventCancelled' : 'https://schema.org/EventScheduled',
     eventAttendanceMode: ATTENDANCE_MODE[event.format],
     location,
-    organizer: {
-      '@type': event.publisherType === 'organization' ? 'Organization' : 'Person',
-      name: event.publisherName,
-      ...(organizerUrl ? { url: organizerUrl } : {}),
-    },
+    ...(event.publisherName ? {
+      organizer: {
+        '@type': event.publisherType === 'organization' ? 'Organization' : 'Person',
+        name: event.publisherName,
+        ...(organizerUrl ? { url: organizerUrl } : {}),
+      },
+    } : {}),
     ...(description ? { description } : {}),
     ...(image ? { image: [image] } : {}),
     ...(offers ? { offers } : {}),

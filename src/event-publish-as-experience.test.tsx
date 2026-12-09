@@ -30,7 +30,7 @@ describe('event publish-as experience', () => {
 
   it('shows the selected publisher on public event surfaces', () => {
     const card = source('src/features/events/components/event-card.tsx')
-    const detail = source('src/app/(app)/events/[eventId]/page.tsx')
+    const detail = source('src/app/(public)/events/[eventId]/signed-in-page.tsx')
 
     expect(card).toContain('event.publisherName')
     expect(detail).toContain('event.publisherName')

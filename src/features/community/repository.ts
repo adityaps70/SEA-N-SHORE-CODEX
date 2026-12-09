@@ -14,6 +14,7 @@ import {
   type GroupSuggestionSignals,
   type GroupVisibility,
   type MembershipStatus,
+  type PublicCommunityGroup,
   type ViewerMembership,
 } from './types'
 
@@ -451,6 +452,60 @@ export function createCommunityRepository(input: { query?: CommunityQuery } = {}
   async function getBySlug(viewerId: string, slug: string) {
     const rows = await queryRows(`${GROUP_SELECT} where g.slug = $2 limit 1`, [viewerId, slug]) as GroupRow[]
     return rows[0] ? mapGroup(rows[0]) : null
+  }
+
+  /**
+   * SEO round 1 (6b): a community's about page for signed-out visitors and search engines. Public, live
+   * communities only (private, archived and load-test ones are not found). Nothing about a viewer, and no
+   * people: members, moderators and posts are never read here.
+   */
+  async function getPublicBySlug(slug: string): Promise<PublicCommunityGroup | null> {
+    const rows = await queryRows(
+      `${GROUP_SELECT}
+       where g.slug = $2
+         and g.visibility = 'public'
+         and g.archived_at is null
+         and not g.is_load_test
+       limit 1`,
+      [null, slug],
+    ) as GroupRow[]
+    const row = rows[0]
+    if (!row) return null
+    // An allowlist: nothing about the viewer, the creator or recent activity.
+    const group = mapGroup(row)
+    return {
+      id: group.id,
+      slug: group.slug,
+      name: group.name,
+      description: group.description,
+      rules: group.rules,
+      coverUrl: group.coverUrl,
+      iconUrl: group.iconUrl,
+      icon: group.icon,
+      visibility: group.visibility,
+      joinPolicy: group.joinPolicy,
+      memberCount: group.memberCount,
+      ownerOrganization: group.ownerOrganization,
+      category: group.category ?? null,
+    }
+  }
+
+  /** SEO round 1 (6b): the communities getPublicBySlug opens, for the sitemap. */
+  async function listPublicSitemapGroups(limit = 50_000): Promise<Array<{ slug: string; updatedAt: string | null }>> {
+    const rows = await queryRows(
+      `select g.slug, g.updated_at
+       from public.community_groups g
+       where g.visibility = 'public'
+         and g.archived_at is null
+         and not g.is_load_test
+       order by g.created_at asc, g.id asc
+       limit $1`,
+      [Math.min(Math.max(Math.trunc(limit), 1), 50_000)],
+    ) as Array<QueryResultRow & { slug: string; updated_at: string | Date | null }>
+    return rows.map((row) => ({
+      slug: row.slug,
+      updatedAt: row.updated_at ? (row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at)) : null,
+    }))
   }
 
   async function getById(viewerId: string, groupId: string) {
@@ -915,6 +970,8 @@ export function createCommunityRepository(input: { query?: CommunityQuery } = {}
     listSuggestedGroups,
     searchGroups,
     getBySlug,
+    getPublicBySlug,
+    listPublicSitemapGroups,
     getById,
     getMembership,
     replaceImagePath,

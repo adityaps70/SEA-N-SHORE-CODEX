@@ -13,23 +13,27 @@ const groupIdSchema = z.string().uuid()
 /**
  * Streams a community banner (`cover`) or photo (`icon`) to signed-in members. Archived groups
  * still serve their images so site admins can look at them; `communityImageUrl` adds a version
- * query so the private cache is busted whenever the stored path changes.
+ * query so the private cache is busted whenever the stored path changes. SEO round 1 (6b): signed-out
+ * visitors get the images of the communities whose about page they may open (public, live, not load-test).
  */
 export async function GET(
   _request: Request,
   context: { params: Promise<{ groupId: string; kind: string }> },
 ): Promise<Response> {
   const viewer = await getVerifiedUser()
-  if (!viewer) return new Response(null, { status: 401 })
 
   const { groupId, kind } = await context.params
   const parsed = groupIdSchema.safeParse(groupId)
-  if (!parsed.success || !isCommunityMediaKind(kind)) return new Response(null, { status: 404 })
+  if (!parsed.success || !isCommunityMediaKind(kind)) return new Response(null, { status: viewer ? 404 : 401 })
 
   const rows = await query<{ cover_path: string | null; icon_path: string | null }>(
-    'select cover_path, icon_path from public.community_groups where id = $1 limit 1',
+    viewer
+      ? 'select cover_path, icon_path from public.community_groups where id = $1 limit 1'
+      : `select cover_path, icon_path from public.community_groups
+         where id = $1 and visibility = 'public' and archived_at is null and not is_load_test limit 1`,
     [parsed.data],
   )
+  if (!viewer && !rows[0]) return new Response(null, { status: 401 })
   const storagePath = (kind === 'cover' ? rows[0]?.cover_path : rows[0]?.icon_path)?.trim()
   if (!storagePath) return new Response(null, { status: 404 })
 

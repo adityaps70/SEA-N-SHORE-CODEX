@@ -23,11 +23,24 @@ describe('GET /api/community-media/[groupId]/[kind]', () => {
     mocks.getMediaObject.mockResolvedValue({ body: new Uint8Array([1, 2, 3]), contentType: 'image/jpeg', contentLength: 3 })
   })
 
-  it('requires a signed-in member', async () => {
+  it('refuses visitors anything but a public, live community (SEO round 1, 6b)', async () => {
     mocks.getVerifiedUser.mockResolvedValue(null)
+    mocks.query.mockResolvedValueOnce([])
     const response = await GET(new Request('https://example.test'), context())
     expect(response.status).toBe(401)
-    expect(mocks.query).not.toHaveBeenCalled()
+    const sql = String(mocks.query.mock.calls[0]?.[0])
+    expect(sql).toContain("visibility = 'public'")
+    expect(sql).toContain('archived_at is null')
+    expect(sql).toContain('not is_load_test')
+    expect(mocks.getMediaObject).not.toHaveBeenCalled()
+    expect((await GET(new Request('https://example.test'), context('cover', 'not-a-uuid'))).status).toBe(401)
+  })
+
+  it('shows visitors the banner and photo of a public community (SEO round 1, 6b)', async () => {
+    mocks.getVerifiedUser.mockResolvedValue(null)
+    const response = await GET(new Request('https://example.test'), context('cover'))
+    expect(response.status).toBe(200)
+    expect(mocks.getMediaObject).toHaveBeenCalledWith({ key: 'communities/g1/cover-abc.jpg', maxBytes: 5 * 1024 * 1024 })
   })
 
   it('streams the stored banner with a private cache header', async () => {

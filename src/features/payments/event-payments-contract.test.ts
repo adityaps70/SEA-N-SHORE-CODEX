@@ -91,7 +91,7 @@ describe('in-platform event payment flow contract', () => {
   })
 
   it('shows paid registration, organiser payouts notice and not-configured states on event pages', () => {
-    const detail = source('src/app/(app)/events/[eventId]/page.tsx')
+    const detail = source('src/app/(public)/events/[eventId]/signed-in-page.tsx')
     expect(detail).toContain('EventCheckoutButton')
     expect(detail).toContain('getPaymentCapabilities')
     expect(detail).toContain('CURRENCY_UNAVAILABLE_BUYER_MESSAGE')

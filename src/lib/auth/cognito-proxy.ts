@@ -65,6 +65,13 @@ const SOFT_AUTH_PATHS = [
   // unclaimed, suspended and rejected organizations as not found when signed out). /organizations, the
   // register page and every sub-page (manage, team, training, claim, branding, analytics) stay signed-in only.
   PUBLIC_ORGANIZATION_PAGE_PATH,
+  // SEO round 1 (6): each event page (UUID) opens read-only for visitors and search engines. The events list,
+  // create, hosting, my events and every event sub-page (edit, registrations, calendar) stay signed-in only.
+  /^\/events\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+  // SEO round 1 (6b): a community page (its slug) opens for visitors as an about page only (the page itself
+  // shows private and archived communities as not found when signed out). /community and /community/new stay
+  // signed-in only.
+  /^\/community\/(?!new$)[a-z0-9]+(?:-[a-z0-9]+)*$/,
 ]
 
 export function isSoftAuthRoute(pathname: string) {
@@ -172,7 +179,7 @@ export function createCognitoProxyHandler(session: RouteSession, options: { allo
 
     if (soft) {
       // Signed out: the page renders read-only, at most 60 views a minute per visitor address (shared by
-      // post and job pages).
+      // post, job, organization and event pages).
       const key = trustedClientIp(request.headers) ?? 'unknown'
       if (!allowSignedOutView(key)) {
         return new NextResponse('Too many requests. Please wait a minute and try again.', {
