@@ -17,7 +17,7 @@ export default function PrivacyPage() {
     <LegalPage
       eyebrow="Privacy"
       title="Privacy on Sea N Shore"
-      updated="2 December 2026"
+      updated="9 December 2026"
       sections={[
         { href: '#how-we-use', label: 'How we use it' },
         { href: '#payments', label: 'Payments' },
@@ -36,6 +36,9 @@ export default function PrivacyPage() {
         <p>
           To stop automated sign-ups, our sign-up form uses Cloudflare Turnstile, which checks your browser in the background. Cloudflare&apos;s handling of that information is described in the{' '}
           <TextLink href="https://www.cloudflare.com/turnstile-privacy-policy/">Cloudflare Turnstile Privacy Addendum</TextLink>.
+        </p>
+        <p>
+          We count anonymous page visits on our own servers to see which pages people find useful. This uses no cookies and no outside analytics service, and we do not store IP addresses.
         </p>
       </LegalSection>
 

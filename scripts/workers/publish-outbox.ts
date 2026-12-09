@@ -25,6 +25,7 @@ import { createNotificationEmailWorker } from '../../src/features/notification-e
 import { createProductionAccountSecurityEmailWorker } from '../../src/features/account-security/security-email-runtime'
 import { createMediaTranscodeSweep } from '../../src/features/learning/media-transcode-worker'
 import { createSignupSpikeCheck } from '../../src/features/admin/signup-spike'
+import { SITE_VISIT_CLEANUP_MS, runSiteVisitCleanup } from '../../src/features/site-visits/visit-cleanup'
 
 const busName = process.env.SOCIAL_EVENT_BUS_NAME
 if (!busName) throw new Error('SOCIAL_EVENT_BUS_NAME is required')
@@ -35,6 +36,8 @@ const publisher = createOutboxPublisher({
 
 const DELETED_POST_RETENTION_SWEEP_MS = 60 * 60 * 1000
 let nextRetentionSweepAt = 0
+// SEO round 1 (9): anonymous visit counting keeps day keys two days and visit rows about a year.
+let nextSiteVisitCleanupAt = 0
 const NEWSLETTER_SWEEP_MS = 60 * 1000
 const LEGACY_INVITE_SWEEP_MS = 60 * 1000
 let nextNewsletterSweepAt = 0
@@ -371,6 +374,18 @@ async function runSessionReminderSweepIfDue() {
   }
 }
 
+async function runSiteVisitCleanupIfDue() {
+  const now = Date.now()
+  if (now < nextSiteVisitCleanupAt) return
+  nextSiteVisitCleanupAt = now + SITE_VISIT_CLEANUP_MS
+  try {
+    const result = await runSiteVisitCleanup()
+    if (result.keys || result.visits) console.info('[site_visit_cleanup]', result)
+  } catch (error) {
+    console.error('[site_visit_cleanup_error]', error instanceof Error ? error.message : 'unknown_error')
+  }
+}
+
 async function runSiteHealthProbeIfDue() {
   const now = Date.now()
   if (now < nextSiteHealthProbeAt) return
@@ -500,6 +515,7 @@ async function main() {
       await runSupportEmailSweepIfDue()
       await runOrganizationReviewEmailSweepIfDue()
       await runSiteHealthProbeIfDue()
+      await runSiteVisitCleanupIfDue()
       await runNotificationEmailSweepIfDue()
       await runAccountSecurityEmailSweepIfDue()
       await runMediaTranscodeSweepIfDue()
