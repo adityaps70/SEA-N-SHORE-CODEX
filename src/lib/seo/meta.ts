@@ -1,4 +1,5 @@
 import type { Metadata } from 'next'
+import { BRAND_ICONS } from '@/components/brand/brand-assets'
 
 /**
  * Round H (H5): shared search metadata helpers.
@@ -44,15 +45,22 @@ export function canonicalPath(path: string) {
   return clean || '/'
 }
 
-/** Metadata pieces every indexable page shares: canonical address and the same description for share cards. */
+/**
+ * SEO round 1: the Sea N Shore share image (1200×630). A page that sets its own openGraph replaces the root
+ * layout's whole openGraph, image included, so indexable pages without an image of their own use this one.
+ */
+export const DEFAULT_SHARE_IMAGE = { url: BRAND_ICONS.ogImage, width: 1200, height: 630, alt: 'Sea N Shore' }
+
+/** Metadata pieces every indexable page shares: canonical address, share image and the same description for share cards. */
 export function indexableMetadata(input: { title: string; description: string; path: string; images?: string[] }): Metadata {
   const canonical = canonicalPath(input.path)
+  const own = Boolean(input.images?.length)
   return {
     title: input.title,
     description: input.description,
     alternates: { canonical },
-    openGraph: { title: input.title, description: input.description, url: canonical, ...(input.images?.length ? { images: input.images } : {}) },
-    twitter: { card: input.images?.length ? 'summary_large_image' : 'summary', title: input.title, description: input.description },
+    openGraph: { title: input.title, description: input.description, url: canonical, images: own ? input.images : [DEFAULT_SHARE_IMAGE] },
+    twitter: { card: 'summary_large_image', title: input.title, description: input.description, images: own ? input.images : [DEFAULT_SHARE_IMAGE.url] },
   }
 }
 

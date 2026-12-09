@@ -19,6 +19,9 @@ describe('organization search metadata', () => {
     expect(metadata.title).toBe('Example Ship Management')
     expect(metadata.alternates).toEqual({ canonical: '/organizations/example-ship-management' })
     expect(metadata.description).toBe('Ship manager for tankers and bulk carriers. Crewing offices in two ports.')
+    // SEO round 1: link previews and search show the Sea N Shore share image (company covers need sign-in).
+    expect(metadata.openGraph?.images).toEqual([{ url: '/brand/og-image.png', width: 1200, height: 630, alt: 'Sea N Shore' }])
+    expect(metadata.twitter).toMatchObject({ card: 'summary_large_image' })
   })
 
   it('builds Organization data with an absolute logo, the website as sameAs and the head office', () => {
