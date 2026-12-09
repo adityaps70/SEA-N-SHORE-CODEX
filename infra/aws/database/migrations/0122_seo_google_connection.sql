@@ -8,7 +8,7 @@
 -- the permission Google reports for the property, and a short error code from the last use. "Disconnect" revokes the
 -- token at Google and deletes the row.
 --
--- Numbered 0121: 0117 and 0118 are reserved for other sessions; 0120 (SEO round 1) is the latest on the branch. Needs
+-- Numbered 0122: 0117 (USD) and 0118 are reserved, 0119 and 0120 are used, and 0121 belongs to another session. Needs
 -- 0001 (public.profiles). The app role gets access through the default privileges of 0066.
 --
 -- Additive and safe to run more than once. Until it is applied the Connect button explains that the table is missing

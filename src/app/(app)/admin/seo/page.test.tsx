@@ -112,10 +112,10 @@ describe('Admin › SEO › Google connection (SEO round 1, item 10 fallback)', 
     expect(container.innerHTML).not.toMatch(/sealed|refresh_token|g1\./)
   })
 
-  it('explains why Connect is off before migration 0121 or before the server is set up', async () => {
+  it('explains why Connect is off before migration 0122 or before the server is set up', async () => {
     mocks.google.mockResolvedValue({ configured: true, tableReady: false, connection: null })
     render(await AdminSeoPage({ searchParams: Promise.resolve({}) }))
-    expect(screen.getByText(/migration 0121\) is not applied yet/)).toBeTruthy()
+    expect(screen.getByText(/migration 0122\) is not applied yet/)).toBeTruthy()
     expect((screen.getByRole('button', { name: 'Connect Google account' }) as HTMLButtonElement).disabled).toBe(true)
     cleanup()
     mocks.google.mockResolvedValue({ configured: false, tableReady: true, connection: null })

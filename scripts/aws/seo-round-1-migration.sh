@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Applies the seo round one migrations (0120) to the staging Aurora cluster through the RDS Data API.
+# Applies the seo round one migrations (0120, 0122) to the staging Aurora cluster through the RDS Data API.
 # Each file is split on "-- statement-breakpoint", checked against the additive-only rules (plus any statement listed
 # word for word in APPROVED below), and applied in its own transaction under an advisory lock. Every file is
 # idempotent; a ledger row records each applied file.
@@ -26,11 +26,13 @@ DATABASE_NAME="sea_n_shore"
 ACTION_FILE="scripts/aws/seo-round-1-migration-action.txt"
 MIGRATIONS=(
   "infra/aws/database/migrations/0120_seo_round_1.sql"
+  "infra/aws/database/migrations/0122_seo_google_connection.sql"
 )
 # Files the plan run previews in a rolled-back transaction. Leave out a file whose new enum values a later file in
 # the same preview uses (Postgres refuses a new enum value inside the transaction that added it).
 PREVIEW_MIGRATIONS=(
   "infra/aws/database/migrations/0120_seo_round_1.sql"
+  "infra/aws/database/migrations/0122_seo_google_connection.sql"
 )
 # Files that each hold one CREATE INDEX CONCURRENTLY (the concurrent-index step above). Never previewed.
 CONCURRENT_INDEX_MIGRATIONS=(

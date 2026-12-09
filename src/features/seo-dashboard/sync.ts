@@ -55,7 +55,7 @@ async function searchConsoleSources(input: {
   const sources: TokenSource[] = []
   if (input.config.account) sources.push(serviceAccountSource(input.config.account, { fetch: input.fetch }))
   if (!input.oauth) return { sources, connected: false }
-  // Before migration 0121 (or on a read failure) there is simply no connected account.
+  // Before migration 0122 (or on a read failure) there is simply no connected account.
   const connection = await input.repository.googleConnection().catch(() => null)
   if (!connection) return { sources, connected: false }
   const refreshToken = unsealRefreshToken(input.oauth.tokenKey, connection.sealedRefreshToken)

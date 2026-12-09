@@ -5,7 +5,7 @@ import { GoogleApiError, SEARCH_CONSOLE_SCOPE } from './google-client'
 /**
  * SEO round 1 (10, fallback): "Connect Google account" on Admin › SEO. When Search Console will not accept the
  * service account, a Search Console owner signs in once with Google (read-only Search Console scope, offline access).
- * The refresh token Google returns is sealed (AES-256-GCM) before it is stored (migration 0121) and is never logged,
+ * The refresh token Google returns is sealed (AES-256-GCM) before it is stored (migration 0122) and is never logged,
  * shown or kept anywhere unsealed. The worker uses the service account when it works and this sign-in otherwise.
  *
  * Secrets (SSM, never in the repository), on the web task (connect, disconnect) and the worker (refresh):

@@ -52,7 +52,7 @@ export type IndexingReport = {
 export type PageSpeedResult = { url: string; strategy: 'mobile' | 'desktop'; checkedOn: string; performance: number | null; lcpMs: number | null; cls: number | null; inpMs: number | null; tbtMs: number | null }
 export type SeoSyncState = { kind: SeoSyncKind; lastRunAt: string | null; lastOkAt: string | null; lastError: string | null }
 
-/** The connected Google account (migration 0121). The refresh token stays sealed here; only the worker and Disconnect open it. */
+/** The connected Google account (migration 0122). The refresh token stays sealed here; only the worker and Disconnect open it. */
 export type GoogleConnection = {
   sealedRefreshToken: string
   property: string
@@ -306,7 +306,7 @@ export function createSeoDashboardRepository(input: { query?: Query } = {}) {
     })
   }
 
-  /** The connected Google account, or null. Throws SeoTablesUnavailableError before migration 0121. */
+  /** The connected Google account, or null. Throws SeoTablesUnavailableError before migration 0122. */
   async function googleConnection(): Promise<GoogleConnection | null> {
     return run(async () => {
       const rows = await queryRows(

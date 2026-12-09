@@ -4,6 +4,7 @@ import { guardAction } from './guard-value.mjs'
 
 const migrations = [
   '0120_seo_round_1',
+  '0122_seo_google_connection',
 ]
 // Files that each hold exactly one CREATE INDEX CONCURRENTLY, run outside a transaction by the concurrent-index step.
 const concurrentIndexes = [

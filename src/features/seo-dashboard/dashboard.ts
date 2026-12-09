@@ -72,7 +72,7 @@ export function syncNotices(states: readonly SeoSyncState[]): string[] {
 export type GoogleConnectionStatus = {
   /** The OAuth client and sealing key are set on this server (else Connect explains what Architecture must add). */
   configured: boolean
-  /** False before migration 0121. */
+  /** False before migration 0122. */
   tableReady: boolean
   connection: {
     property: string

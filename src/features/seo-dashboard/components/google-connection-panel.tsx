@@ -21,7 +21,7 @@ export const GOOGLE_OUTCOME_MESSAGES: Record<string, { tone: 'success' | 'warnin
   no_refresh_token: { tone: 'warning', text: 'Google did not give long-term access. Click Connect again and allow access on Google’s screen.' },
   scope_missing: { tone: 'warning', text: 'Search Console access was not allowed on Google’s screen. Click Connect again and tick it.' },
   no_access: { tone: 'warning', text: 'That Google account cannot see the Search Console property. Sign in with an account that owns it (or is a Full user).' },
-  table_missing: { tone: 'warning', text: 'The database update for the Google connection (migration 0121) is not applied yet. Nothing was saved.' },
+  table_missing: { tone: 'warning', text: 'The database update for the Google connection (migration 0122) is not applied yet. Nothing was saved.' },
   forbidden: { tone: 'warning', text: 'Only platform administrators can connect Google.' },
   failed: { tone: 'warning', text: 'Connecting Google failed. Nothing was saved. Try again in a few minutes.' },
 }
@@ -60,7 +60,7 @@ export function GoogleConnectionPanel({ status, outcome }: { status: GoogleConne
       ) : null}
 
       {!status.tableReady ? (
-        <p className="text-sm text-amber-900">The database update for this (migration 0121) is not applied yet, so an account cannot be connected.</p>
+        <p className="text-sm text-amber-900">The database update for this (migration 0122) is not applied yet, so an account cannot be connected.</p>
       ) : !status.configured ? (
         <p className="text-sm text-amber-900">The Google sign-in client is not set up on the server yet, so an account cannot be connected.</p>
       ) : null}
