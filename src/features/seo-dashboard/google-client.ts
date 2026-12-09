@@ -3,7 +3,8 @@ import type { GoogleServiceAccount } from './google-config'
 
 /**
  * SEO round 1 (10): the three Google APIs the dashboard reads, called with plain fetch (no Google SDK). The service
- * account signs a short JWT for a one-hour access token (read-only Search Console scope).
+ * account signs a short JWT for a one-hour access token (read-only Search Console scope); when Search Console refuses
+ * it, the administrator's connected Google account is used instead (google-connection.ts).
  */
 export const SEARCH_CONSOLE_SCOPE = 'https://www.googleapis.com/auth/webmasters.readonly'
 
@@ -18,7 +19,18 @@ export class GoogleApiError extends Error {
   get refused() {
     return this.status === 401 || this.status === 403
   }
+
+  /**
+   * This credential cannot be used: refused by the API, or no access token (a bad key, or a connected account whose
+   * sign-in was revoked: Google answers 400 invalid_grant). The client then tries the next credential.
+   */
+  get credentialRefused() {
+    return this.refused || (this.api === 'token' && this.status === 400)
+  }
 }
+
+/** One way to get a Search Console access token: the service account, or the administrator's connected Google account. */
+export type TokenSource = { kind: 'service_account' | 'connected_account'; accessToken: () => Promise<string> }
 
 function base64url(value: string | Buffer) {
   return Buffer.from(value).toString('base64').replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_')
@@ -42,34 +54,93 @@ async function reasonFrom(response: Response) {
   }
 }
 
-export function createGoogleClient(input: { account: GoogleServiceAccount; fetch?: Fetch; now?: () => number }) {
-  const fetcher = input.fetch ?? fetch
-  const now = input.now ?? Date.now
+/** Access tokens from the service account key (a signed JWT swapped for a one-hour token, cached). */
+export function serviceAccountSource(account: GoogleServiceAccount, options: { fetch?: Fetch; now?: () => number } = {}): TokenSource {
+  const fetcher = options.fetch ?? fetch
+  const now = options.now ?? Date.now
   let token: { value: string; expiresAt: number } | null = null
+  return {
+    kind: 'service_account',
+    async accessToken() {
+      if (token && token.expiresAt > now() + 60_000) return token.value
+      const assertion = serviceAccountAssertion(account, SEARCH_CONSOLE_SCOPE, Math.floor(now() / 1000))
+      const response = await fetcher(account.tokenUri, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion }).toString(),
+      })
+      if (!response.ok) throw new GoogleApiError('token', response.status, await reasonFrom(response))
+      const body = await response.json() as { access_token?: string; expires_in?: number }
+      if (!body.access_token) throw new GoogleApiError('token', 500, 'no_token')
+      token = { value: body.access_token, expiresAt: now() + (body.expires_in ?? 3600) * 1000 }
+      return token.value
+    },
+  }
+}
+
+/** Access tokens from any refresh function (the connected account), cached until a minute before they expire. */
+export function refreshingSource(
+  kind: TokenSource['kind'],
+  refresh: () => Promise<{ accessToken: string; expiresIn: number }>,
+  options: { now?: () => number } = {},
+): TokenSource {
+  const now = options.now ?? Date.now
+  let token: { value: string; expiresAt: number } | null = null
+  return {
+    kind,
+    async accessToken() {
+      if (token && token.expiresAt > now() + 60_000) return token.value
+      const fresh = await refresh()
+      token = { value: fresh.accessToken, expiresAt: now() + fresh.expiresIn * 1000 }
+      return token.value
+    },
+  }
+}
+
+/**
+ * Search Console calls with the first credential that works: `sources` in order (the service account first). When one
+ * is refused, the client moves to the next for the rest of this run; the last one's error is the one reported.
+ */
+export function createGoogleClient(input: { account?: GoogleServiceAccount; sources?: TokenSource[]; fetch?: Fetch; now?: () => number }) {
+  const fetcher = input.fetch ?? fetch
+  const sources = input.sources ?? (input.account ? [serviceAccountSource(input.account, { fetch: input.fetch, now: input.now })] : [])
+  let current = 0
 
   async function accessToken() {
-    if (token && token.expiresAt > now() + 60_000) return token.value
-    const assertion = serviceAccountAssertion(input.account, SEARCH_CONSOLE_SCOPE, Math.floor(now() / 1000))
-    const response = await fetcher(input.account.tokenUri, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion }).toString(),
-    })
-    if (!response.ok) throw new GoogleApiError('token', response.status, await reasonFrom(response))
-    const body = await response.json() as { access_token?: string; expires_in?: number }
-    if (!body.access_token) throw new GoogleApiError('token', 500, 'no_token')
-    token = { value: body.access_token, expiresAt: now() + (body.expires_in ?? 3600) * 1000 }
-    return token.value
+    const source = sources[current]
+    if (!source) throw new GoogleApiError('token', 500, 'no_credentials')
+    return source.accessToken()
+  }
+
+  /** Which credential the client is using now (after any fallback), or null when it has none. */
+  function activeSource() {
+    return sources[current]?.kind ?? null
+  }
+
+  async function withCredential<T>(work: (token: string) => Promise<T>): Promise<T> {
+    for (;;) {
+      try {
+        return await work(await accessToken())
+      } catch (error) {
+        if (error instanceof GoogleApiError && error.credentialRefused && current < sources.length - 1) {
+          current += 1
+          continue
+        }
+        throw error
+      }
+    }
   }
 
   async function postJson<T>(api: GoogleApiError['api'], url: string, body: unknown): Promise<T> {
-    const response = await fetcher(url, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${await accessToken()}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
+    return withCredential(async (token) => {
+      const response = await fetcher(url, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      if (!response.ok) throw new GoogleApiError(api, response.status, await reasonFrom(response))
+      return await response.json() as T
     })
-    if (!response.ok) throw new GoogleApiError(api, response.status, await reasonFrom(response))
-    return await response.json() as T
   }
 
   /** Search performance rows (Search Console data is about two days behind). */
@@ -95,7 +166,7 @@ export function createGoogleClient(input: { account: GoogleServiceAccount; fetch
     )
   }
 
-  return { accessToken, searchAnalytics, inspectUrl }
+  return { accessToken, activeSource, searchAnalytics, inspectUrl }
 }
 
 export type UrlInspectionResult = {

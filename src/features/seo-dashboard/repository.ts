@@ -52,6 +52,18 @@ export type IndexingReport = {
 export type PageSpeedResult = { url: string; strategy: 'mobile' | 'desktop'; checkedOn: string; performance: number | null; lcpMs: number | null; cls: number | null; inpMs: number | null; tbtMs: number | null }
 export type SeoSyncState = { kind: SeoSyncKind; lastRunAt: string | null; lastOkAt: string | null; lastError: string | null }
 
+/** The connected Google account (migration 0121). The refresh token stays sealed here; only the worker and Disconnect open it. */
+export type GoogleConnection = {
+  sealedRefreshToken: string
+  property: string
+  permissionLevel: string | null
+  connectedBy: string | null
+  connectedByName: string | null
+  connectedAt: string
+  lastUsedAt: string | null
+  lastError: string | null
+}
+
 export class SeoTablesUnavailableError extends Error {
   constructor() {
     super('seo_tables_missing')
@@ -294,7 +306,79 @@ export function createSeoDashboardRepository(input: { query?: Query } = {}) {
     })
   }
 
-  return { saveSearchRows, searchReport, addressesToInspect, saveInspection, indexingReport, savePageSpeed, pageSpeedLatest, syncStates, recordSync }
+  /** The connected Google account, or null. Throws SeoTablesUnavailableError before migration 0121. */
+  async function googleConnection(): Promise<GoogleConnection | null> {
+    return run(async () => {
+      const rows = await queryRows(
+        `select c.sealed_refresh_token, c.property, c.permission_level, c.connected_by, p.full_name as connected_by_name,
+                c.connected_at, c.last_used_at, c.last_error
+         from public.seo_google_connections c
+         left join public.profiles p on p.id = c.connected_by
+         where c.id = 1`,
+      )
+      const row = rows[0]
+      if (!row) return null
+      return {
+        sealedRefreshToken: String(row.sealed_refresh_token),
+        property: String(row.property),
+        permissionLevel: row.permission_level ?? null,
+        connectedBy: row.connected_by ?? null,
+        connectedByName: row.connected_by_name ?? null,
+        connectedAt: iso(row.connected_at) ?? new Date(0).toISOString(),
+        lastUsedAt: iso(row.last_used_at),
+        lastError: row.last_error ?? null,
+      }
+    })
+  }
+
+  /** Saves (or replaces) the one connected account. `sealedRefreshToken` must already be sealed. */
+  async function saveGoogleConnection(input: { sealedRefreshToken: string; property: string; permissionLevel: string | null; connectedBy: string }) {
+    return run(async () => {
+      await queryRows(
+        `insert into public.seo_google_connections (id, sealed_refresh_token, property, permission_level, connected_by, connected_at, last_used_at, last_error)
+         values (1, $1, $2, $3, $4, now(), null, null)
+         on conflict (id) do update set
+           sealed_refresh_token = excluded.sealed_refresh_token,
+           property = excluded.property,
+           permission_level = excluded.permission_level,
+           connected_by = excluded.connected_by,
+           connected_at = now(),
+           last_used_at = null,
+           last_error = null`,
+        [input.sealedRefreshToken, input.property.slice(0, 300), input.permissionLevel, input.connectedBy],
+      )
+    })
+  }
+
+  async function deleteGoogleConnection() {
+    return run(async () => {
+      const rows = await queryRows(`delete from public.seo_google_connections where id = 1 returning id`)
+      return rows.length > 0
+    })
+  }
+
+  /** After the worker used the connected account: when, and a short error code if it failed (null when it worked). */
+  async function recordGoogleConnectionUse(error: string | null) {
+    return run(async () => {
+      await queryRows(
+        `update public.seo_google_connections set last_used_at = now(), last_error = $1 where id = 1`,
+        [error ? error.slice(0, 200) : null],
+      )
+    })
+  }
+
+  async function audit(adminId: string, action: 'seo.google_connected' | 'seo.google_disconnected', metadata: Record<string, string | null>) {
+    await queryRows(
+      `insert into public.audit_events (actor_id, action, target_type, target_id, metadata)
+       values ($1, $2, 'seo_google_connection', '1', $3::jsonb)`,
+      [adminId, action, JSON.stringify(metadata)],
+    )
+  }
+
+  return {
+    saveSearchRows, searchReport, addressesToInspect, saveInspection, indexingReport, savePageSpeed, pageSpeedLatest, syncStates, recordSync,
+    googleConnection, saveGoogleConnection, deleteGoogleConnection, recordGoogleConnectionUse, audit,
+  }
 }
 
 export const seoDashboardRepository = createSeoDashboardRepository()
