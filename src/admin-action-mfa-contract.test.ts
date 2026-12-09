@@ -75,6 +75,8 @@ const ADMIN_ACTION_MODULES: Array<[path: string, exports: string[]]> = [
   ['src/features/support/admin-actions.ts', ['replyToTicketAsAdmin', 'closeTicketAsAdmin', 'reopenTicketAsAdmin']],
   // SEO round 1 (8): Admin › Guides.
   ['src/features/guides/admin-actions.ts', ['saveGuideAction', 'setGuideStatusAction', 'deleteGuideAction', 'createGuideCoverUploadAction']],
+  // SEO round 1 (10, fallback): Admin › SEO › Disconnect Google account (Connect is an admin-only route).
+  ['src/features/seo-dashboard/google-actions.ts', ['disconnectGoogleAccountAction']],
   ['src/features/site-settings/admin-actions.ts', ['saveGrievanceOfficerAction', 'saveAboutPageAction', 'saveSocialHandlesAction', 'saveSignupProtectionAction', 'createSiteImageUploadAction']],
   // Round H: administrators hide or restore a course owner's reply to a review (the owner's own actions are not admin).
   ['src/features/learning/course-review-reply-actions.ts', ['setCourseReviewReplyStatus']],

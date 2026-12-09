@@ -6,6 +6,7 @@ on:
       - feat/aws-native-phase-0-1
     paths:
       - infra/aws/database/migrations/0120_seo_round_1.sql
+      - infra/aws/database/migrations/0122_seo_google_connection.sql
       - scripts/aws/seo-round-1-migration.sh
       - scripts/aws/seo-round-1-migration-action.txt
       - scripts/aws/seo-round-1-migration.test.mjs
@@ -13,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       requested_action:
-        description: "Plan only or apply the seo round one migrations (0120)"
+        description: "Plan only or apply the seo round one migrations (0120, 0122)"
         required: true
         type: choice
         options:
@@ -101,7 +102,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GUARD_FILE: scripts/aws/seo-round-1-migration-action.txt
-          RUNNER_FILES: "infra/aws/database/migrations/0120_seo_round_1.sql scripts/aws/seo-round-1-migration.sh scripts/aws/seo-round-1-migration.test.mjs"
+          RUNNER_FILES: "infra/aws/database/migrations/0120_seo_round_1.sql infra/aws/database/migrations/0122_seo_google_connection.sql scripts/aws/seo-round-1-migration.sh scripts/aws/seo-round-1-migration.test.mjs"
         shell: bash
         run: |
           set -euo pipefail

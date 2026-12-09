@@ -1,13 +1,19 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ load: vi.fn(), access: vi.fn(async () => ({ kind: 'platform', user: { id: 'admin-1' } })) }))
+const mocks = vi.hoisted(() => ({
+  load: vi.fn(),
+  google: vi.fn(),
+  access: vi.fn(async () => ({ kind: 'platform', user: { id: 'admin-1' } })),
+}))
 
 vi.mock('@/features/admin/admin-access', () => ({ requireAdminAccess: mocks.access }))
 vi.mock('@/features/seo-dashboard/dashboard', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/features/seo-dashboard/dashboard')>(),
   loadSeoDashboard: mocks.load,
+  loadGoogleConnectionStatus: mocks.google,
 }))
+vi.mock('@/features/seo-dashboard/google-actions', () => ({ disconnectGoogleAccountAction: vi.fn() }))
 
 import { sampleIndexingReport, samplePageSpeed, sampleSearchReport, sampleVisitReport } from '@/features/seo-dashboard/sample-data'
 import AdminSeoPage from './page'
@@ -30,6 +36,7 @@ function dashboard(overrides: Record<string, unknown> = {}) {
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.load.mockResolvedValue(dashboard())
+  mocks.google.mockResolvedValue({ configured: true, tableReady: true, connection: null })
 })
 afterEach(cleanup)
 
@@ -78,3 +85,43 @@ describe('Admin › SEO labels', () => {
     expect(screen.getByText('Accepted with warnings, 1 problem')).toBeVisible()
   })
 })
+
+describe('Admin › SEO › Google connection (SEO round 1, item 10 fallback)', () => {
+  it('offers Connect Google account when nothing is connected', async () => {
+    render(await AdminSeoPage({ searchParams: Promise.resolve({}) }))
+    const panel = screen.getByRole('region', { name: 'Google connection' })
+    expect(within(panel).getByText('Service account only')).toBeTruthy()
+    expect(within(panel).getByRole('link', { name: 'Connect Google account' }).getAttribute('href')).toBe('/api/admin/seo/google/start')
+    expect(within(panel).queryByRole('button', { name: 'Disconnect' })).toBeNull()
+  })
+
+  it('shows who connected it and when, offers Disconnect, and never shows a token', async () => {
+    mocks.google.mockResolvedValue({
+      configured: true,
+      tableReady: true,
+      connection: { property: 'sc-domain:example.com', permissionLevel: 'siteOwner', connectedByName: 'Admin One', connectedAt: '2026-12-09T06:30:00.000Z', lastUsedAt: null, lastError: null },
+    })
+    const { container } = render(await AdminSeoPage({ searchParams: Promise.resolve({ google: 'connected' }) }))
+    const panel = screen.getByRole('region', { name: 'Google connection' })
+    expect(within(panel).getByText('Google account connected', { selector: 'span' })).toBeTruthy()
+    expect(within(panel).getByText('Owner')).toBeTruthy()
+    expect(within(panel).getByText(/by Admin One/)).toBeTruthy()
+    expect(within(panel).getByRole('status').textContent).toContain('Google account connected.')
+    expect(within(panel).getByRole('button', { name: 'Disconnect' })).toBeTruthy()
+    expect(within(panel).getByRole('link', { name: 'Connect a different Google account' })).toBeTruthy()
+    expect(container.innerHTML).not.toMatch(/sealed|refresh_token|g1\./)
+  })
+
+  it('explains why Connect is off before migration 0122 or before the server is set up', async () => {
+    mocks.google.mockResolvedValue({ configured: true, tableReady: false, connection: null })
+    render(await AdminSeoPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.getByText(/migration 0122\) is not applied yet/)).toBeTruthy()
+    expect((screen.getByRole('button', { name: 'Connect Google account' }) as HTMLButtonElement).disabled).toBe(true)
+    cleanup()
+    mocks.google.mockResolvedValue({ configured: false, tableReady: true, connection: null })
+    render(await AdminSeoPage({ searchParams: Promise.resolve({ google: 'no_access' }) }))
+    expect(screen.getByText(/sign-in client is not set up on the server yet, so/)).toBeTruthy()
+    expect(screen.getByRole('status').textContent).toContain('cannot see the Search Console property')
+  })
+})
+

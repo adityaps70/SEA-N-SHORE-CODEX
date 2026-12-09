@@ -22,7 +22,8 @@ describe('Google connection settings (SEO round 1, item 10)', () => {
   it('uses the site’s domain property unless one is set', () => {
     expect(defaultSearchConsoleProperty('https://www.example.com')).toBe('sc-domain:example.com')
     expect(googleSeoConfig({ GOOGLE_SEO_SERVICE_ACCOUNT_JSON: KEY_JSON, GOOGLE_SEARCH_CONSOLE_PROPERTY: 'https://example.com/' })).toMatchObject({ property: 'https://example.com/', pageSpeedKey: null })
-    expect(googleSeoConfig({})).toBeNull()
+    // Fallback (10): no service account key is still a config (the connected account or page speed may run).
+    expect(googleSeoConfig({ GOOGLE_SEARCH_CONSOLE_PROPERTY: 'sc-domain:example.com' })).toEqual({ account: null, property: 'sc-domain:example.com', pageSpeedKey: null })
   })
 })
 
