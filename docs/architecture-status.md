@@ -14,7 +14,7 @@ How to read it:
 
 Run numbers are GitHub Actions runs, taken from the rearm commits on feat.
 
-Last updated: 8 Dec 2026.
+Last updated: 9 Dec 2026.
 
 ## Summary
 
@@ -26,10 +26,11 @@ Last updated: 8 Dec 2026.
 | Round ARCH Phase 1: signed-in load test | Measure how many members at once | Built and used. Last full run stopped at step 2 of 7 (Aurora CPU) | Each run is an arm (`load-test`) |
 | Round ARCH broadcast fix → Phase 5 (8–10 Nov) | Realtime pushes only to the people who need them | Applied live (app and infra, below) | Done |
 | Round CAP (13–14 Nov) | Fewer requests and database reads per member | Applied live (below) | Done |
-| Round P3 capacity and media (25 Oct – 7 Nov) | Page cache, scaling, media costs, capacity report | Applied live, run numbers **to verify** | Done; the report runner arms again per report |
+| Round P3 capacity and media (25 Oct – 7 Nov) | Page cache, scaling, media costs, capacity report | Applied live (page cache seen working on 9 Dec), run numbers **to verify** | Done; the report runner arms again per report |
 | Private-reports lifecycle (17 Nov) | Old private reports expire on their own | Applied live, run 44263156985 | Done (`private-reports-lifecycle`) |
 | Lambda Node.js 22 → 24 (January) | Stay on a supported runtime | Not started | Yes, the infra runners that own each Lambda |
 | Retire the pinned social worker image (8 Dec) | A rollback or recreate can't run September code | Not started | Yes (see below) |
+| Faster signed-out public pages (SEO audit, 9 Dec) | Real mobile visitors get the main content sooner | Planned, waiting for the owner's go | Yes: a deploy, then an edge apply (see below) |
 
 ## Round DB
 
@@ -145,6 +146,52 @@ Last updated: 8 Dec 2026.
   - The pin and the separate social image workflow are retired.
 - **Arm:** yes. The worker drift plan and fan-out runner applies, then a deploy.
 - **When:** after billing Round 2, migration 0119 and the next deploy.
+
+## Faster signed-out public pages (SEO audit, 9 Dec; planned, nothing armed)
+- **Finding (owner, from Google PageSpeed / CrUX):**
+  - Real mobile visitors wait 3.5 s for the home page's main content (LCP).
+  - Time to first byte (TTFB) is 1.5 s.
+- **What is already live (checked 9 Dec):**
+  - The Round P3 page cache works for real browser page loads.
+    - The proxy marks signed-out loads of `/`, `/jobs`, a job, a course, `/privacy` and `/terms` as `public, s-maxage=60, stale-while-revalidate=240`.
+    - Organization pages get `s-maxage=300, stale-while-revalidate=600` and are cleared on every edit.
+  - A cache hit answered in 0.07–0.11 s from a test machine. A miss took 0.3–1.4 s.
+  - A request that doesn't look like a browser page load (no `Sec-Fetch-Dest: document` or `Accept: text/html`, e.g. curl) gets `private, no-store` by design. That is what the audit saw.
+- **Why real visitors still miss:**
+  1. **Short cache life:** after 60 s fresh plus 240 s stale, the copy is gone. With today's traffic, most visitors arrive after that and wait for a full render.
+  2. **Every query string is its own copy:** links from ads and social sites (`utm_*`, `fbclid`, `gclid`) never hit. The app does not read these on the server; analytics in the browser still sees the full address.
+  3. **Each CloudFront location keeps its own copy:** the same page missed twice before it hit.
+  4. **`/learn` is never cached.** It is not on the list.
+  5. **Signed-in visitors are never cached.** That stays as it is.
+- **Content (LCP) after the first byte:**
+  - On a phone, the home page's largest element is the headline. It fades in, so it counts as painted only after its entrance animation.
+  - The hero photo is hidden below 768 px but still preloaded on phones (about 58 KB).
+  - Every public page loads about 1.1 MB of JavaScript (about 350 KB compressed). About 79% of it is unused when the page loads (Chrome coverage).
+- **Plan:**
+  - **Step 1, app (deploy arm):**
+    - Keep pages fresh for 60 s, but let CloudFront serve the stored copy while it refreshes for much longer (e.g. 1 hour; the owner chooses the length).
+    - Add `/learn`.
+    - Clear `/jobs`, the job, `/learn` and the course from CloudFront when a job or course is published, edited, closed or removed, using the organization-page clearing that already exists.
+    - After each deploy, clear the public pages so no stored page points at the old build's files.
+  - **Step 2, edge (arm on the runner that owns the page cache policy, `scripts/aws/edge-recovery.sh`):**
+    - Raise the page policy's 300 s maximum if CloudFront needs it for the longer stale time (**to verify**).
+    - Drop tracking parameters from page requests in the existing viewer-request function.
+    - Optional: CloudFront Origin Shield, so all locations share one copy. This adds a monthly cost and needs the owner's OK on the number.
+  - **Step 3, app (same deploy as step 1, or the next one):**
+    - No entrance animation on the hero headline.
+    - No hero photo preload on phones.
+    - A bundle check, then keep signed-in-only code (realtime, notifications and similar) and below-the-fold widgets out of the first load on signed-out pages.
+  - **Step 4, later:** make a miss cheaper. Every page renders per request because of the CSP nonce, and shared layouts read the session.
+- **Security trade-off (owner decision):**
+  - A cached page shares one CSP nonce with every signed-out visitor for as long as it is stored. Today that is up to 5 minutes, or 15 for organization pages.
+  - A longer stale time stretches that. It only matters if a cached page has an HTML injection bug.
+- **Expected effect (estimates):**
+  - TTFB at p75: from 1.5 s to about 0.5–0.8 s.
+  - LCP at p75: from 3.5 s to about 2.0–2.5 s.
+  - These depend on how many signed-out visits become hits.
+  - CrUX is a 28-day average, so the field numbers move over about 4 weeks. PageSpeed lab numbers move at once.
+- **Cost:** steps 1–3 add nothing; invalidations stay within the 1,000 free paths a month. Origin Shield is the only item with a monthly cost.
+- **Split with the SEO session:** the "Sea N Shore SEO" session does page-level SEO and touches no infra or billing. The hero headline and photo changes in step 3 are in the landing page files, so the two sessions must agree on who changes them.
 
 ## Recent CI-only changes (no AWS change)
 - **25-minute wait (8 Dec, #691):** every exact-head wait for AWS Infrastructure CI allows 25 minutes instead of 15.
