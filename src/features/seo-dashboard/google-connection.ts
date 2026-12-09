@@ -30,6 +30,9 @@ export const GOOGLE_OAUTH_STATE_MAX_AGE_SECONDS = 600
 
 type Fetch = typeof fetch
 
+/** Marks a refresh error from the connected Google account, so the dashboard says which sign-in needs attention. */
+export const CONNECTED_SUFFIX = '@connected'
+
 export function deriveTokenKey(secret: string | null | undefined): Buffer | null {
   const value = secret?.trim()
   if (!value || value.length < MIN_KEY_LENGTH) return null

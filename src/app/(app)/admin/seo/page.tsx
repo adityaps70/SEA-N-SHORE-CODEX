@@ -3,7 +3,8 @@ import { AdminFilterBar, AdminPageHeader, AdminPanel } from '@/features/admin/co
 import { requireAdminAccess } from '@/features/admin/admin-access'
 import { DailyColumns } from '@/features/seo-dashboard/components/daily-columns'
 import { changeFrom, countryName, MeterList, NUMBER, pathOf, SeoSection, StatTile } from '@/features/seo-dashboard/components/seo-ui'
-import { loadSeoDashboard, parseRange, SEO_RANGES } from '@/features/seo-dashboard/dashboard'
+import { GoogleConnectionPanel } from '@/features/seo-dashboard/components/google-connection-panel'
+import { loadGoogleConnectionStatus, loadSeoDashboard, parseRange, SEO_RANGES } from '@/features/seo-dashboard/dashboard'
 
 export const metadata: Metadata = { title: 'SEO · Admin' }
 export const dynamic = 'force-dynamic'
@@ -26,12 +27,12 @@ function seconds(ms: number | null) {
  * Google's index status for our pages (with Google Jobs checks) and page speed. Google data is refreshed daily by the
  * worker; until Google is connected (and migration 0120 applied) the sections show sample data, marked as such.
  */
-export default async function AdminSeoPage({ searchParams }: { searchParams: Promise<{ range?: string; visitors?: string }> }) {
+export default async function AdminSeoPage({ searchParams }: { searchParams: Promise<{ range?: string; visitors?: string; google?: string }> }) {
   await requireAdminAccess('platform')
   const params = await searchParams
   const range = parseRange(params.range)
   const signedOutOnly = params.visitors === 'signed-out'
-  const dashboard = await loadSeoDashboard({ range, signedOutOnly })
+  const [dashboard, google] = await Promise.all([loadSeoDashboard({ range, signedOutOnly }), loadGoogleConnectionStatus()])
   const { visits, search, indexing, pageSpeed } = dashboard
   const href = (next: { range?: number; visitors?: string }) => {
     const query = new URLSearchParams()
@@ -71,6 +72,9 @@ export default async function AdminSeoPage({ searchParams }: { searchParams: Pro
       {dashboard.notices.map((notice) => (
         <p key={notice} role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">{notice}</p>
       ))}
+
+      {/* SEO round 1 (10, fallback): the service account, or a connected Google account when Search Console refuses it. */}
+      <GoogleConnectionPanel status={google} outcome={typeof params.google === 'string' ? params.google : undefined} />
 
       <SeoSection id="seo-visits" title="Visits" sample={visits.sample}
         description={`Counted on our own server: no cookies, no IP addresses kept. A visitor is counted once a day. ${signedOutOnly ? 'Showing signed-out visitors only (new people, often from search).' : 'Includes signed-in members.'}`}>

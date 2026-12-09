@@ -3,6 +3,7 @@ import { visitDay } from '@/features/site-visits/visit-policy'
 import {
   seoDashboardRepository, SeoTablesUnavailableError, type IndexingReport, type PageSpeedResult, type SearchReport, type SeoSyncState,
 } from './repository'
+import { CONNECTED_SUFFIX, googleOAuthConfig } from './google-connection'
 import { sampleIndexingReport, samplePageSpeed, sampleSearchReport, sampleVisitReport } from './sample-data'
 
 /**
@@ -41,14 +42,23 @@ export function parseRange(value: unknown): SeoRange {
 export function syncNotices(states: readonly SeoSyncState[]): string[] {
   const notices: string[] = []
   for (const state of states) {
-    const error = state.lastError
-    if (!error) continue
+    const raw = state.lastError
+    if (!raw) continue
+    // SEO round 1 (10, fallback): "@connected" marks an error from the administrator's connected Google account.
+    const connected = raw.endsWith(CONNECTED_SUFFIX)
+    const error = connected ? raw.slice(0, -CONNECTED_SUFFIX.length) : raw
     if (state.kind === 'inspection' && /^google_url_inspection_40[13]$/.test(error)) {
-      notices.push('Google refused the index checks (URL Inspection). In Search Console › Settings › Users and permissions, set the service account to Full, then wait for the next daily refresh.')
+      notices.push(connected
+        ? 'Google refused the index checks (URL Inspection) for the connected Google account. It needs Owner or Full permission on the Search Console property.'
+        : 'Google refused the index checks (URL Inspection). In Search Console › Settings › Users and permissions, set the service account to Full, then wait for the next daily refresh.')
     } else if (/^google_token_/.test(error)) {
-      notices.push('Google did not accept the service account key. Check the key saved in AWS (SSM) and that its Google Cloud project has the Search Console API switched on.')
+      notices.push(connected
+        ? 'Google no longer accepts the connected Google account (the sign-in was removed or expired). Use "Connect Google account" again.'
+        : 'Google did not accept the service account key. Check the key saved in AWS (SSM) and that its Google Cloud project has the Search Console API switched on.')
     } else if (/^google_search_analytics_40[13]$/.test(error)) {
-      notices.push('Google refused the search numbers. Add the service account as a user of the Search Console property.')
+      notices.push(connected
+        ? 'Google refused the search numbers for the connected Google account. Connect an account that can see the Search Console property.'
+        : 'Google refused the search numbers. Add the service account as a user of the Search Console property, or use "Connect Google account".')
     } else if (/_429$/.test(error)) {
       notices.push(`Google's daily limit was reached for ${state.kind === 'pagespeed' ? 'page speed' : state.kind === 'inspection' ? 'index checks' : 'search numbers'}; the next refresh tries again.`)
     } else {
@@ -56,6 +66,44 @@ export function syncNotices(states: readonly SeoSyncState[]): string[] {
     }
   }
   return notices
+}
+
+/** What the "Google connection" panel shows. Never the token: only whether one is saved, by whom and when. */
+export type GoogleConnectionStatus = {
+  /** The OAuth client and sealing key are set on this server (else Connect explains what Architecture must add). */
+  configured: boolean
+  /** False before migration 0121. */
+  tableReady: boolean
+  connection: {
+    property: string
+    permissionLevel: string | null
+    connectedByName: string | null
+    connectedAt: string
+    lastUsedAt: string | null
+    lastError: string | null
+  } | null
+}
+
+export async function loadGoogleConnectionStatus(configured = Boolean(googleOAuthConfig())): Promise<GoogleConnectionStatus> {
+  try {
+    const connection = await seoDashboardRepository.googleConnection()
+    if (!connection) return { configured, tableReady: true, connection: null }
+    return {
+      configured,
+      tableReady: true,
+      connection: {
+        property: connection.property,
+        permissionLevel: connection.permissionLevel,
+        connectedByName: connection.connectedByName,
+        connectedAt: connection.connectedAt,
+        lastUsedAt: connection.lastUsedAt,
+        lastError: connection.lastError,
+      },
+    }
+  } catch (error) {
+    if (error instanceof SeoTablesUnavailableError) return { configured, tableReady: false, connection: null }
+    throw error
+  }
 }
 
 export async function loadSeoDashboard(input: { range: SeoRange; signedOutOnly: boolean; now?: Date }): Promise<SeoDashboard> {

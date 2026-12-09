@@ -1,5 +1,8 @@
-import { createGoogleClient, GoogleApiError, runPageSpeed, type UrlInspectionResult } from './google-client'
+import {
+  createGoogleClient, GoogleApiError, refreshingSource, runPageSpeed, serviceAccountSource, type TokenSource, type UrlInspectionResult,
+} from './google-client'
 import { googleSeoConfig, type GoogleSeoConfig } from './google-config'
+import { CONNECTED_SUFFIX, googleOAuthConfig, refreshAccessToken, unsealRefreshToken, type GoogleOAuthConfig } from './google-connection'
 import { seoDashboardRepository, SeoTablesUnavailableError, type SearchDimension, type SearchRow, type SeoSyncKind, type UrlInspection } from './repository'
 
 /**
@@ -36,6 +39,34 @@ function dateOnly(time: number) {
 function errorCode(error: unknown) {
   if (error instanceof GoogleApiError) return `google_${error.api}_${error.status}`
   return (error as { code?: string } | null)?.code ? `db_${(error as { code: string }).code}` : 'unknown_error'
+}
+
+
+/**
+ * The Search Console credentials, in the order they are tried: the service account (when its key is set), then the
+ * administrator's connected Google account (when connected and its sealed token opens with this server's key).
+ */
+async function searchConsoleSources(input: {
+  config: GoogleSeoConfig
+  oauth: GoogleOAuthConfig | null
+  repository: Repository
+  fetch?: typeof fetch
+}): Promise<{ sources: TokenSource[]; connected: boolean }> {
+  const sources: TokenSource[] = []
+  if (input.config.account) sources.push(serviceAccountSource(input.config.account, { fetch: input.fetch }))
+  if (!input.oauth) return { sources, connected: false }
+  // Before migration 0121 (or on a read failure) there is simply no connected account.
+  const connection = await input.repository.googleConnection().catch(() => null)
+  if (!connection) return { sources, connected: false }
+  const refreshToken = unsealRefreshToken(input.oauth.tokenKey, connection.sealedRefreshToken)
+  if (!refreshToken) {
+    // Sealed under another key (GOOGLE_SEO_TOKEN_KEY changed): the administrator connects again.
+    await input.repository.recordGoogleConnectionUse('token_unreadable').catch(() => undefined)
+    return { sources, connected: false }
+  }
+  const oauth = input.oauth
+  sources.push(refreshingSource('connected_account', () => refreshAccessToken({ config: oauth, refreshToken, fetch: input.fetch })))
+  return { sources, connected: true }
 }
 
 export async function syncSearch(input: { client: Client; property: string; repository: Repository; now: number }) {
@@ -111,6 +142,7 @@ export async function runSeoSyncIfDue(input: {
   addresses: () => Promise<string[]>
   pageSpeedAddresses: () => Promise<string[]>
   config?: GoogleSeoConfig | null
+  oauth?: GoogleOAuthConfig | null
   repository?: Repository
   client?: Client
   now?: number
@@ -120,7 +152,6 @@ export async function runSeoSyncIfDue(input: {
   if (!config) return { ran: [] as SeoSyncKind[], skipped: 'not_connected' as const }
   const repository = input.repository ?? seoDashboardRepository
   const now = input.now ?? Date.now()
-  const client = input.client ?? createGoogleClient({ account: config.account, fetch: input.fetch })
   let states: Map<SeoSyncKind, { lastRunAt: string | null }>
   try {
     states = new Map((await repository.syncStates()).map((state) => [state.kind, state]))
@@ -128,28 +159,44 @@ export async function runSeoSyncIfDue(input: {
     if (error instanceof SeoTablesUnavailableError) return { ran: [] as SeoSyncKind[], skipped: 'tables_missing' as const }
     throw error
   }
+
+  const oauth = input.oauth === undefined ? googleOAuthConfig() : input.oauth
+  const { sources, connected } = input.client
+    ? { sources: [] as TokenSource[], connected: false }
+    : await searchConsoleSources({ config, oauth, repository, fetch: input.fetch })
+  const client = input.client ?? createGoogleClient({ sources, fetch: input.fetch })
+  const canReadSearchConsole = Boolean(input.client) || sources.length > 0
+  // Page speed needs no Search Console access; it runs once anything Google-related is set up.
+  if (!canReadSearchConsole && !config.pageSpeedKey) return { ran: [] as SeoSyncKind[], skipped: 'not_connected' as const }
+
   const due = (kind: SeoSyncKind, every: number) => {
     const last = states.get(kind)?.lastRunAt
     return !last || now - Date.parse(last) >= every
   }
+  const usingConnected = () => client.activeSource?.() === 'connected_account'
 
   const ran: SeoSyncKind[] = []
-  const attempt = async (kind: SeoSyncKind, work: () => Promise<unknown>) => {
+  const attempt = async (kind: SeoSyncKind, work: () => Promise<unknown>, searchConsole: boolean) => {
     ran.push(kind)
+    let error: string | null = null
     try {
       await work()
-      await repository.recordSync(kind, null)
-    } catch (error) {
-      await repository.recordSync(kind, errorCode(error)).catch(() => undefined)
+    } catch (caught) {
+      error = errorCode(caught)
     }
+    const viaConnected = searchConsole && usingConnected()
+    await repository.recordSync(kind, error && viaConnected ? `${error}${CONNECTED_SUFFIX}` : error).catch(() => undefined)
+    if (viaConnected && connected) await repository.recordGoogleConnectionUse(error).catch(() => undefined)
   }
 
-  if (due('search', SEARCH_EVERY_MS)) await attempt('search', () => syncSearch({ client, property: config.property, repository, now }))
-  if (due('inspection', INSPECTION_EVERY_MS)) {
-    await attempt('inspection', async () => syncInspections({ client, property: config.property, repository, addresses: await input.addresses() }))
+  if (canReadSearchConsole && due('search', SEARCH_EVERY_MS)) {
+    await attempt('search', () => syncSearch({ client, property: config.property, repository, now }), true)
+  }
+  if (canReadSearchConsole && due('inspection', INSPECTION_EVERY_MS)) {
+    await attempt('inspection', async () => syncInspections({ client, property: config.property, repository, addresses: await input.addresses() }), true)
   }
   if (due('pagespeed', PAGESPEED_EVERY_MS)) {
-    await attempt('pagespeed', async () => syncPageSpeed({ addresses: await input.pageSpeedAddresses(), key: config.pageSpeedKey, repository, now, fetch: input.fetch }))
+    await attempt('pagespeed', async () => syncPageSpeed({ addresses: await input.pageSpeedAddresses(), key: config.pageSpeedKey, repository, now, fetch: input.fetch }), false)
   }
   return { ran, skipped: null }
 }
