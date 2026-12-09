@@ -6,7 +6,7 @@ import type { GuideStatus } from './guide-policy'
 import type { Guide, GuideInput, GuideRelatedCourse, GuideRelatedJob, GuideSummary } from './types'
 
 /**
- * SEO round 1 (8): guides (migration 0120_guides.sql). Until the migration is applied the table does not exist: the
+ * SEO round 1 (8): guides (migration 0120_seo_round_1.sql). Until the migration is applied the table does not exist: the
  * public pages and the sitemap then show no guides, and the admin pages say the guides table is not ready.
  */
 type Query = (text: string, values?: readonly unknown[]) => Promise<QueryResultRow[]>

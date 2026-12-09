@@ -1,6 +1,6 @@
 /**
  * SEO round 1 (8): rules for guides (admin-written articles at /guides/<slug>). The database checks the same limits
- * (migration 0120_guides.sql).
+ * (migration 0120_seo_round_1.sql).
  */
 export const GUIDE_LIMITS = {
   slug: 100,
