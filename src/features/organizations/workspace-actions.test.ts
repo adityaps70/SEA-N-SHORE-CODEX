@@ -140,3 +140,33 @@ describe('updateOrganizationBranding page details', () => {
     expect(mocks.updateCoverPath).not.toHaveBeenCalled()
   })
 })
+
+describe('updateOrganizationBranding head office address (SEO round 1, 2b)', () => {
+  it('saves the address with an ISO country, tidying spaces', async () => {
+    const result = await updateOrganizationBranding({}, form({
+      headOfficeStreet: ' 12  Marine Drive ', headOfficeLocality: 'Mumbai', headOfficeRegion: 'Maharashtra', headOfficePostalCode: '400001', headOfficeCountry: 'in',
+    }))
+    expect(result.success).toBe(true)
+    expect(mocks.updateBranding.mock.calls[0]?.[1]).toMatchObject({
+      headOffice: { street: '12 Marine Drive', locality: 'Mumbai', region: 'Maharashtra', postalCode: '400001', country: 'IN' },
+    })
+  })
+
+  it('removes the address when every field is cleared', async () => {
+    await updateOrganizationBranding({}, form({ headOfficeStreet: ' ', headOfficeLocality: '', headOfficeRegion: '', headOfficePostalCode: '', headOfficeCountry: '' }))
+    expect(mocks.updateBranding.mock.calls[0]?.[1]).toHaveProperty('headOffice', null)
+  })
+
+  it('keeps the stored address when a form without the address fields is sent', async () => {
+    await updateOrganizationBranding({}, form({}))
+    expect(mocks.updateBranding.mock.calls[0]?.[1]).not.toHaveProperty('headOffice')
+  })
+
+  it('explains an unknown country or an over-long field', async () => {
+    const result = await updateOrganizationBranding({}, form({ headOfficeCountry: 'XX', headOfficePostalCode: '9'.repeat(21) }))
+    expect(result.success).not.toBe(true)
+    expect(result.fieldErrors?.headOfficeCountry?.[0]).toBe('Choose a country from the list.')
+    expect(result.fieldErrors?.headOfficePostalCode?.[0]).toBe('Keep the postal code to 20 characters or fewer.')
+    expect(mocks.updateBranding).not.toHaveBeenCalled()
+  })
+})

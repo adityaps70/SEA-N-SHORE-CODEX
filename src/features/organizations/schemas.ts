@@ -11,6 +11,7 @@ import {
   type OrganizationTypeCode,
   type OrganizationTypeField,
 } from './organization-types'
+import { parseHeadOffice } from './head-office'
 import type { OrganizationDetails } from './types'
 
 const optionalText = (maximum: number) => z.preprocess(
@@ -237,5 +238,7 @@ export function parseOrganizationDetails(value: unknown): OrganizationDetails {
   if (Array.isArray(record.languages)) details.languages = record.languages.filter((entry): entry is string => typeof entry === 'string')
   if (typeof record.helpline24x7 === 'boolean') details.helpline24x7 = record.helpline24x7
   if (typeof record.accreditation === 'string' && record.accreditation.trim()) details.accreditation = record.accreditation
+  const headOffice = parseHeadOffice(record.headOffice)
+  if (headOffice) details.headOffice = headOffice
   return details
 }

@@ -19,6 +19,8 @@ import {
   organizationLogoUrl,
 } from '../organization-page-profile'
 import { pluralize } from '@/lib/format'
+import { CountrySelect } from '@/features/countries/components/country-select'
+import { HEAD_OFFICE_LIMITS } from '../head-office'
 
 const initialState: OrganizationBrandingActionState = {}
 const IMAGE_TYPES = new Set<string>(BRANDING_IMAGE_TYPES)
@@ -63,6 +65,7 @@ export function OrganizationBrandingForm({ workspace }: { workspace: Organizatio
   const hintClass = 'mt-1 block text-xs font-normal text-muted'
   const fileClass = 'block w-full cursor-pointer text-sm text-muted file:mr-3 file:cursor-pointer file:rounded-lg file:border-0 file:bg-navy-950 file:px-3 file:py-2 file:text-xs file:font-bold file:text-white hover:file:bg-navy-900'
   const error = (name: string) => state.fieldErrors?.[name]?.[0]
+  const headOffice = workspace.details.headOffice
   // Keep maritime fields for types that use them, or when older data is already stored.
   const showOperations = organizationTypeHasField(workspace.organizationType, 'fleetSummary') || Boolean(workspace.fleetSummary)
   const showVesselTypes = organizationTypeHasField(workspace.organizationType, 'vesselTypes') || workspace.vesselTypes.length > 0
@@ -152,6 +155,11 @@ export function OrganizationBrandingForm({ workspace }: { workspace: Organizatio
           fleetSummary: 'Operations summary',
           vesselTypes: 'Vessel types',
           officeLocations: 'Office locations',
+          headOfficeStreet: 'Head office street address',
+          headOfficeLocality: 'Head office town or city',
+          headOfficeRegion: 'Head office state or region',
+          headOfficePostalCode: 'Head office postal code',
+          headOfficeCountry: 'Head office country',
           servicesOffered: 'Services offered',
           languages: 'Languages',
           helpline24x7: '24/7 helpline',
@@ -248,6 +256,37 @@ export function OrganizationBrandingForm({ workspace }: { workspace: Organizatio
             <span className={hintClass}>Separate with commas. The first location is shown as your headquarters.</span>
             {error('officeLocations') ? <span className="mt-1 block text-xs text-red-700">{error('officeLocations')}</span> : null}
           </label>
+
+          {/* SEO round 1 (2b): the head office postal address search engines show for the organization and its jobs. */}
+          <fieldset className="grid gap-4 rounded-2xl border border-mist-100 p-4 sm:col-span-2 sm:grid-cols-2">
+            <legend className="px-1 text-sm font-semibold text-navy-950">Head office address (optional)</legend>
+            <p className={hintClass + ' sm:col-span-2 -mt-1'}>Google uses it to place your jobs in Google Jobs and on maps. It is public, like your office locations.</p>
+            <label className={labelClass + ' sm:col-span-2'}>
+              Street address
+              <input name="headOfficeStreet" maxLength={HEAD_OFFICE_LIMITS.street} autoComplete="street-address" defaultValue={headOffice?.street ?? ''} className={inputClass} placeholder="Building, street" />
+              {error('headOfficeStreet') ? <span className="mt-1 block text-xs text-red-700">{error('headOfficeStreet')}</span> : null}
+            </label>
+            <label className={labelClass}>
+              Town or city
+              <input name="headOfficeLocality" maxLength={HEAD_OFFICE_LIMITS.locality} autoComplete="address-level2" defaultValue={headOffice?.locality ?? ''} className={inputClass} placeholder="Mumbai" />
+              {error('headOfficeLocality') ? <span className="mt-1 block text-xs text-red-700">{error('headOfficeLocality')}</span> : null}
+            </label>
+            <label className={labelClass}>
+              State or region
+              <input name="headOfficeRegion" maxLength={HEAD_OFFICE_LIMITS.region} autoComplete="address-level1" defaultValue={headOffice?.region ?? ''} className={inputClass} placeholder="Maharashtra" />
+              {error('headOfficeRegion') ? <span className="mt-1 block text-xs text-red-700">{error('headOfficeRegion')}</span> : null}
+            </label>
+            <label className={labelClass}>
+              Postal code
+              <input name="headOfficePostalCode" maxLength={HEAD_OFFICE_LIMITS.postalCode} autoComplete="postal-code" defaultValue={headOffice?.postalCode ?? ''} className={inputClass} placeholder="400001" />
+              {error('headOfficePostalCode') ? <span className="mt-1 block text-xs text-red-700">{error('headOfficePostalCode')}</span> : null}
+            </label>
+            <label className={labelClass} htmlFor="headOfficeCountry">
+              Country
+              <CountrySelect id="headOfficeCountry" name="headOfficeCountry" defaultValue={headOffice?.country ?? null} className={inputClass} invalid={Boolean(error('headOfficeCountry'))} errorId="headOfficeCountry-error" />
+              {error('headOfficeCountry') ? <span id="headOfficeCountry-error" className="mt-1 block text-xs text-red-700">{error('headOfficeCountry')}</span> : null}
+            </label>
+          </fieldset>
 
           <label className={labelClass + ' sm:col-span-2'}>
             Specialities
