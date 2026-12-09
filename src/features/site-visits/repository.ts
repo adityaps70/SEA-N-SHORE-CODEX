@@ -109,7 +109,7 @@ export function createSiteVisitsRepository(input: { query?: Query } = {}) {
       const where = `v.day between $1::date and $2::date${options.signedOutOnly ? ' and not v.member' : ''}`
       const values = [from, to]
       const grouped = (column: string, extra = '', limit = 20) => queryRows(
-        `select ${column} as label, count(*)::int as visitors, sum(v.views)::int as views
+        `select ${column} as label, count(distinct (v.day, v.visitor))::int as visitors, sum(v.views)::int as views
          from public.site_visits v
          where ${where}${extra}
          group by 1
