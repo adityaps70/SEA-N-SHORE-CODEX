@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { countryCode, isJobId, jobLastDay, jobMetadata, jobPostingJsonLd, jobsIndexMetadata, postalAddress } from './job-seo'
+import { cityCountryCode, countryCode, isJobId, jobLastDay, jobMetadata, jobPostingJsonLd, jobsIndexMetadata, postalAddress } from './job-seo'
 import type { JobListing } from './types'
 
 const ORIGIN = 'https://seanshore.example'
@@ -40,6 +40,13 @@ const base: JobListing = {
   easyApply: true,
 }
 
+/** The JobPosting for a job that names a place (never null). */
+function posting(job: JobListing, origin = ORIGIN) {
+  const data = jobPostingJsonLd(job, origin)
+  expect(data).not.toBeNull()
+  return data!
+}
+
 /**
  * The schema.org JobPosting fields Google requires for a job rich result, and the shapes of the
  * optional ones this page sets.
@@ -57,14 +64,23 @@ function expectValidJobPosting(data: Record<string, unknown>) {
   expect(typeof organization.name).toBe('string')
   if (organization.sameAs) expect(String(organization.sameAs)).toMatch(/^https:\/\//)
   if (organization.logo) expect(String(organization.logo)).toMatch(/^https:\/\//)
-  if (data.jobLocationType === undefined) {
+  // Google: an on-site job needs jobLocation with an ISO addressCountry; a remote one needs the countries
+  // applicants may work from (or an office jobLocation as well).
+  if (data.jobLocation !== undefined) {
     const place = data.jobLocation as { '@type': string; address: Record<string, unknown> }
     expect(place['@type']).toBe('Place')
     expect(place.address['@type']).toBe('PostalAddress')
-    expect(place.address.addressLocality ?? place.address.addressCountry).toBeTruthy()
-  } else {
+    expect(place.address.addressCountry).toMatch(/^[A-Z]{2}$/)
+  }
+  if (data.jobLocationType !== undefined) {
     expect(data.jobLocationType).toBe('TELECOMMUTE')
-    expect(data.jobLocation).toBeUndefined()
+    if (data.jobLocation === undefined) {
+      const countries = data.applicantLocationRequirements as Array<Record<string, unknown>>
+      expect(countries.length).toBeGreaterThan(0)
+      for (const country of countries) expect(country).toMatchObject({ '@type': 'Country', name: expect.any(String) })
+    }
+  } else {
+    expect(data.jobLocation).toBeDefined()
   }
   if (data.validThrough) expect(String(data.validThrough)).toMatch(/^\d{4}-\d{2}-\d{2}T23:59:59Z$/)
   if (data.employmentType) expect(['FULL_TIME', 'PART_TIME', 'CONTRACTOR', 'TEMPORARY', 'INTERN', 'VOLUNTEER', 'PER_DIEM', 'OTHER']).toContain(data.employmentType)
@@ -80,7 +96,7 @@ function expectValidJobPosting(data: Record<string, unknown>) {
 
 describe('JobPosting structured data (round H, H5)', () => {
   it('describes a shore job with salary range, office place, logo and Easy Apply', () => {
-    const data = jobPostingJsonLd(base, ORIGIN)
+    const data = posting(base, ORIGIN)
     expectValidJobPosting(data)
     expect(data).toMatchObject({
       title: 'Marine Superintendent',
@@ -100,12 +116,12 @@ describe('JobPosting structured data (round H, H5)', () => {
   })
 
   it('uses plain text for the description (no Markdown, emoji or raw line breaks inside a section)', () => {
-    const { description } = jobPostingJsonLd(base, ORIGIN)
+    const { description } = posting(base, ORIGIN)
     expect(description).toBe('Fleet support for a modern tanker fleet\n\nLead vetting readiness. Attend vessels Coach crews\n\nMaster or Chief Engineer licence.')
   })
 
   it('lists a worldwide sea job as TEMPORARY at the employer\'s office, not as remote work (Google keeps TELECOMMUTE for remote jobs)', () => {
-    const data = jobPostingJsonLd({ ...base, domain: 'sea', location: 'Worldwide', regions: ['Worldwide', 'Singapore', 'Middle East'], salaryMin: 250, salaryMax: null, salaryPeriod: 'day', easyApply: false, companyLogoPath: null, companySlug: null, companyId: null }, ORIGIN)
+    const data = posting({ ...base, domain: 'sea', location: 'Worldwide', regions: ['Worldwide', 'Singapore', 'Middle East'], salaryMin: 250, salaryMax: null, salaryPeriod: 'day', easyApply: false, companyLogoPath: null, companySlug: null, companyId: null }, ORIGIN)
     expectValidJobPosting(data)
     expect(data.employmentType).toBe('TEMPORARY')
     expect(data.jobLocationType).toBeUndefined()
@@ -115,41 +131,39 @@ describe('JobPosting structured data (round H, H5)', () => {
     expect(data.hiringOrganization).toEqual({ '@type': 'Organization', name: 'Harbour Line Shipping' })
 
     // With no office to name, a worldwide job falls back to a remote role with country requirements from its regions.
-    const noOffice = jobPostingJsonLd({ ...base, domain: 'sea', location: 'Worldwide', companyLocation: null, regions: ['Worldwide', 'Singapore', 'Middle East'] }, ORIGIN)
+    const noOffice = posting({ ...base, domain: 'sea', location: 'Worldwide', companyLocation: null, regions: ['Worldwide', 'Singapore', 'Middle East'] }, ORIGIN)
     expectValidJobPosting(noOffice)
     expect(noOffice.jobLocationType).toBe('TELECOMMUTE')
     expect(noOffice.applicantLocationRequirements).toEqual([{ '@type': 'Country', name: 'Singapore' }])
   })
 
   it('treats a remote job as TELECOMMUTE, falls back to the office when the job names no place, and leaves out absent salary', () => {
-    const remote = jobPostingJsonLd({ ...base, location: 'Remote (India)', regions: ['India'], salaryMin: null, salaryMax: null }, ORIGIN)
+    const remote = posting({ ...base, location: 'Remote (India)', regions: ['India'], salaryMin: null, salaryMax: null }, ORIGIN)
     expectValidJobPosting(remote)
     expect(remote.jobLocationType).toBe('TELECOMMUTE')
     expect(remote.applicantLocationRequirements).toEqual([{ '@type': 'Country', name: 'India' }])
     expect(remote.baseSalary).toBeUndefined()
 
-    const office = jobPostingJsonLd({ ...base, location: null }, ORIGIN)
+    const office = posting({ ...base, location: null }, ORIGIN)
     expectValidJobPosting(office)
     expect(office.jobLocation).toEqual({ '@type': 'Place', address: { '@type': 'PostalAddress', addressLocality: 'Mumbai', addressCountry: 'IN' } })
 
-    const nowhere = jobPostingJsonLd({ ...base, location: null, companyLocation: null, regions: [] }, ORIGIN)
-    expectValidJobPosting(nowhere)
-    expect(nowhere.jobLocationType).toBe('TELECOMMUTE')
-    expect(nowhere.applicantLocationRequirements).toBeUndefined()
+    // SEO round 1: with no place, office or country at all, the page sends no JobPosting (Google would reject it).
+    expect(jobPostingJsonLd({ ...base, location: null, companyLocation: null, regions: [] }, ORIGIN)).toBeNull()
   })
 
   it('ends validThrough on the earlier of the apply-by date and the joining window', () => {
     expect(jobLastDay({ applyUntil: '2026-11-30', joiningFrom: '2026-11-10', joiningUntil: null })).toBe('2026-11-10')
     expect(jobLastDay({ applyUntil: null, joiningFrom: '2026-11-10', joiningUntil: '2026-11-20' })).toBe('2026-11-20')
     expect(jobLastDay({ applyUntil: null, joiningFrom: null, joiningUntil: null })).toBeNull()
-    expect(jobPostingJsonLd({ ...base, applyUntil: null, joiningFrom: null }, ORIGIN).validThrough).toBeUndefined()
+    expect(posting({ ...base, applyUntil: null, joiningFrom: null }, ORIGIN).validThrough).toBeUndefined()
   })
 
   it('parses locations into a postal address', () => {
     expect(postalAddress('Dubai, UAE')).toEqual({ '@type': 'PostalAddress', addressLocality: 'Dubai', addressCountry: 'AE' })
     expect(postalAddress('Netherlands')).toEqual({ '@type': 'PostalAddress', addressCountry: 'NL' })
-    expect(postalAddress('Delhi, Kochi, Chennai')).toEqual({ '@type': 'PostalAddress', addressLocality: 'Delhi, Kochi', addressCountry: 'Chennai' })
-    expect(postalAddress('Rotterdam')).toEqual({ '@type': 'PostalAddress', addressLocality: 'Rotterdam' })
+    expect(postalAddress('Delhi, Kochi, Chennai')).toEqual({ '@type': 'PostalAddress', addressLocality: 'Delhi, Kochi, Chennai', addressCountry: 'IN' })
+    expect(postalAddress('Rotterdam')).toEqual({ '@type': 'PostalAddress', addressLocality: 'Rotterdam', addressCountry: 'NL' })
     expect(countryCode('greece')).toBe('GR')
     expect(countryCode('Middle East')).toBeNull()
   })
@@ -192,5 +206,69 @@ describe('job page metadata (round H, H5)', () => {
     expect(isJobId(base.id)).toBe(true)
     expect(isJobId('saved')).toBe(false)
     expect(isJobId(`${base.id}x`)).toBe(false)
+  })
+})
+
+describe('JobPosting for Google Jobs (SEO round 1, 2a)', () => {
+  it.each([
+    ['Saudi Arabia / ARAMCO', { addressCountry: 'SA' }],
+    ['Dubai - UAE', { addressLocality: 'Dubai', addressCountry: 'AE' }],
+    ['Mumbai (Andheri)', { addressLocality: 'Mumbai', addressCountry: 'IN' }],
+    ['Andheri East, Mumbai, India', { addressLocality: 'Andheri East, Mumbai', addressCountry: 'IN' }],
+    ['Singapore', { addressCountry: 'SG' }],
+    ['Kakinada | Andhra Pradesh | India', { addressLocality: 'Kakinada', addressCountry: 'IN' }],
+    ['Piraeus, Greece', { addressLocality: 'Piraeus', addressCountry: 'GR' }],
+    ['Houston, USA', { addressLocality: 'Houston', addressCountry: 'US' }],
+    ['Jebel Ali', { addressLocality: 'Jebel Ali', addressCountry: 'AE' }],
+    ['Kochi, IN', { addressLocality: 'Kochi', addressCountry: 'IN' }],
+    ['The Netherlands', { addressCountry: 'NL' }],
+  ])('reads a country from "%s"', (location, expected) => {
+    expect(postalAddress(location)).toEqual({ '@type': 'PostalAddress', ...expected })
+  })
+
+  it('never sends a non-ISO country, and names none it cannot tell', () => {
+    expect(postalAddress('Middle East')).toBeNull()
+    expect(postalAddress('Some Unknown Town')).toBeNull()
+    expect(postalAddress('Far East, Gulf region')).toBeNull()
+    expect(countryCode('at')).toBeNull()
+    expect(countryCode('IN')).toBe('IN')
+    expect(cityCountryCode('ARAMCO')).toBe('SA')
+    expect(postalAddress('ARAMCO')).toEqual({ '@type': 'PostalAddress', addressCountry: 'SA' })
+  })
+
+  it('uses the office when the job place has no country, and the regions for a remote job', () => {
+    const unknownPlace = posting({ ...base, location: 'Middle East' })
+    expect(unknownPlace.jobLocation).toEqual({ '@type': 'Place', address: { '@type': 'PostalAddress', addressLocality: 'Mumbai', addressCountry: 'IN' } })
+
+    const remote = posting({ ...base, location: 'Remote', regions: ['UAE', 'Philippines', 'Gulf'] })
+    expect(remote).toMatchObject({ jobLocationType: 'TELECOMMUTE', applicantLocationRequirements: [{ '@type': 'Country', name: 'United Arab Emirates' }, { '@type': 'Country', name: 'Philippines' }] })
+    expect(remote.jobLocation).toBeUndefined()
+
+    // A remote job with no country but an office: remote work tied to that office.
+    const remoteOffice = posting({ ...base, location: 'Remote', regions: [] })
+    expect(remoteOffice).toMatchObject({ jobLocationType: 'TELECOMMUTE', jobLocation: { '@type': 'Place', address: { addressCountry: 'IN' } } })
+  })
+
+  it('sends pay only with a valid currency and a positive amount', () => {
+    expect(posting({ ...base, salaryCurrency: 'Rs.', salaryMin: 50000, salaryMax: 50000, salaryPeriod: 'month' }).baseSalary)
+      .toEqual({ '@type': 'MonetaryAmount', currency: 'INR', value: { '@type': 'QuantitativeValue', value: 50000, unitText: 'MONTH' } })
+    expect(posting({ ...base, salaryCurrency: null }).baseSalary).toMatchObject({ currency: 'USD' })
+    expect(posting({ ...base, salaryCurrency: 'Peanuts' }).baseSalary).toBeUndefined()
+    expect(posting({ ...base, salaryMin: 0, salaryMax: null }).baseSalary).toBeUndefined()
+    expect(posting({ ...base, salaryMin: null, salaryMax: 8000 }).baseSalary).toMatchObject({ value: { value: 8000 } })
+  })
+
+  // Real-looking jobs as members post them; each must pass the checks Google's Rich Results test applies.
+  const SAMPLES: Array<Partial<JobListing>> = [
+    { domain: 'sea', title: 'Chief Officer', location: 'Saudi Arabia / ARAMCO', companyLocation: null, regions: [], salaryCurrency: 'USD', salaryMin: 9000, salaryMax: 11000, salaryPeriod: 'month' },
+    { domain: 'sea', title: '2nd Engineer – LNG', location: 'Worldwide', companyLocation: 'Andheri East, Mumbai', salaryCurrency: '$', salaryMin: 8000, salaryMax: null },
+    { domain: 'sea', title: 'AB – Offshore', location: 'Onboard', companyLocation: null, regions: ['India', 'Philippines'], applyUntil: null, joiningFrom: '2027-01-05' },
+    { domain: 'shore', title: 'Crewing Executive', location: 'Kochi', companyLocation: 'Kochi, Kerala, India', salaryCurrency: 'INR', salaryMin: 400000, salaryMax: 600000, salaryPeriod: 'year' },
+    { domain: 'shore', title: 'Technical Superintendent', location: 'Dubai - UAE', companyLocation: 'Dubai', salaryCurrency: 'AED', salaryMin: 25000, salaryMax: 30000, salaryPeriod: 'month' },
+    { domain: 'shore', title: 'Marine Data Analyst', location: 'Remote (India)', companyLocation: null, regions: [] },
+  ]
+  it.each(SAMPLES.map((sample) => [sample.title!, sample] as const))('%s passes the Google Jobs checks', (_title, sample) => {
+    const data = posting({ ...base, ...sample })
+    expectValidJobPosting(data)
   })
 })
