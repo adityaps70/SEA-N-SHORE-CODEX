@@ -17,7 +17,7 @@ const requiredFiles = [
   'src/app/(app)/events/new/page.tsx',
   'src/app/(app)/events/my/page.tsx',
   'src/app/(app)/events/hosting/page.tsx',
-  'src/app/(app)/events/[eventId]/page.tsx',
+  'src/app/(public)/events/[eventId]/signed-in-page.tsx',
   'src/app/(app)/events/[eventId]/edit/page.tsx',
 ]
 

@@ -56,7 +56,7 @@ vi.mock('@/features/moderation/components/report-content-button', () => ({
   ReportContentButton: ({ targetType, targetId }: { targetType: string; targetId: string }) => <div role="dialog" aria-label={`Report ${targetType} ${targetId}`} />,
 }))
 
-import CommunityGroupPage from './page'
+import { SignedInCommunityPage as CommunityGroupPage } from './signed-in-page'
 
 function group(overrides: Partial<CommunityGroup> = {}): CommunityGroup {
   return {

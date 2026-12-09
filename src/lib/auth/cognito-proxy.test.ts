@@ -167,7 +167,16 @@ describe('Cognito protected route proxy', () => {
     '/activities',
     '/admin',
     '/community',
+    '/community/new',
+    '/community/sire-readiness/anything-new',
     '/events',
+    '/events/my',
+    '/events/hosting',
+    '/events/create',
+    '/events/not-an-event-id',
+    '/events/11111111-1111-4111-8111-111111111111/edit',
+    '/events/11111111-1111-4111-8111-111111111111/registrations',
+    '/events/11111111-1111-4111-8111-111111111111/calendar',
     '/hashtags/sire',
     '/help/requests',
     '/help/requests/11111111-1111-4111-8111-111111111111',
@@ -204,7 +213,14 @@ describe('Cognito protected route proxy', () => {
     expect(response.status).toBe(307)
   })
 
-  it.each(['/jobs', '/jobs/11111111-1111-4111-8111-111111111111'])('%s opens signed out, after trying to refresh a member session (round H, H5)', async (path) => {
+  it.each([
+    '/jobs',
+    '/jobs/11111111-1111-4111-8111-111111111111',
+    // SEO round 1 (6): an event page opens read-only for visitors.
+    '/events/11111111-1111-4111-8111-111111111111',
+    // SEO round 1 (6b): a community's about page opens for visitors.
+    '/community/sire-readiness',
+  ])('%s opens signed out, after trying to refresh a member session (round H, H5)', async (path) => {
     const getVerifiedPrincipal = vi.fn(async () => null)
     const refreshSession = vi.fn(async () => false)
     const handler = createCognitoProxyHandler({ getVerifiedPrincipal, refreshSession }, { allowSignedOutView: () => true })

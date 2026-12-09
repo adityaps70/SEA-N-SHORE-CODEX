@@ -25,7 +25,8 @@ const BUSY_LINK_FILES = [
   // Request cuts (owner-approved 18 Nov): community lists and pages, job and course detail pages and the learning
   // components linked from them prefetched every link in view; they now prefetch on intent too.
   'src/app/(app)/community/page.tsx',
-  'src/app/(app)/community/[slug]/page.tsx',
+  'src/app/(public)/community/[slug]/signed-in-page.tsx',
+  'src/app/(public)/community/[slug]/public-page.tsx',
   'src/features/community/components/group-card.tsx',
   'src/features/community/components/community-discover.tsx',
   'src/features/community/components/category-facet.tsx',

@@ -38,7 +38,11 @@ import { getOwnProfile } from '@/features/profiles/queries'
 import { createMediaImageSrc } from '@/lib/images/media-image-src'
 import { pluralize } from '@/lib/format'
 
-export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
+/**
+ * SEO round 1 (6b): the full community page for signed-in members, unchanged (posts, members, moderators,
+ * join requests and moderation). Signed-out visitors get the about-only public-page.tsx; ./page.tsx picks.
+ */
+export async function signedInCommunityMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
   const { slug } = await params
   const user = await requireAwsUser().catch(() => null)
   const group = user ? await communityRepository.getBySlug(user.id, slug).catch(() => null) : null
@@ -74,7 +78,7 @@ function JoinToSee({ what, group }: { what: string; group: { name: string; id: s
   )
 }
 
-export default async function CommunityGroupPage({ params, searchParams }: { params: Promise<{ slug: string }>; searchParams?: SearchParams }) {
+export async function SignedInCommunityPage({ params, searchParams }: { params: Promise<{ slug: string }>; searchParams?: SearchParams }) {
   const { slug } = await params
   const search = (await searchParams) ?? {}
   const user = await requireAwsUser()

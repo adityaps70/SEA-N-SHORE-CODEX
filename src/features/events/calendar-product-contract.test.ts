@@ -82,7 +82,7 @@ describe('complete maritime Events product contract', () => {
 
   it('turns event discovery into a complete attendee journey', () => {
     const card = source('src/features/events/components/event-card.tsx')
-    const detail = source('src/app/(app)/events/[eventId]/page.tsx')
+    const detail = source('src/app/(public)/events/[eventId]/signed-in-page.tsx')
     const attendance = source('src/features/events/components/attendance-control.tsx')
     const sharePath = 'src/features/events/components/event-share-button.tsx'
 

@@ -12,6 +12,7 @@ import type {
   CalendarEventInput,
   CalendarEventStatus,
   CalendarSpeakerDetail,
+  PublicCalendarEvent,
 } from './calendar-types'
 
 type CalendarEventRow = QueryResultRow & {
@@ -260,7 +261,7 @@ function mapEvent(row: CalendarEventRow): CalendarEvent {
     attendeeCount: Number(row.attendee_count ?? 0),
     viewerIsAttending: row.viewer_is_attending,
     viewerHasPaid: Boolean(row.viewer_has_paid),
-    viewerIsHost: row.viewer_is_host,
+    viewerIsHost: row.viewer_is_host === true,
     hiddenForPlan: row.hidden_for_plan === true,
     registrationOpen: row.registration_open,
     isPast: row.is_past,
@@ -311,7 +312,8 @@ function normalizedFilters(filters: CalendarEventFilters | string = '') {
   }
 }
 
-async function rowsForViewer(viewerId: string, whereSql: string, values: readonly unknown[]) {
+/** viewerId null: a signed-out visitor (no host, attendee, ticket or joining-link access). */
+async function rowsForViewer(viewerId: string | null, whereSql: string, values: readonly unknown[]) {
   const rows = await query<CalendarEventRow>(`${EVENT_SELECT}\n${whereSql}`, [viewerId, ...values])
   return Promise.all(rows.map(async (row) => {
     const event = mapEvent(row)
@@ -519,6 +521,98 @@ async function getEvent(eventId: string, viewerId: string) {
   return rows[0] ?? null
 }
 
+/**
+ * SEO round 1 (6): an event page for signed-out visitors and search engines. Published and cancelled events
+ * that members may see listed (not removed with the owner's account, the owner's plan has not ended); drafts
+ * are not found. It reads nothing about a viewer and never the joining link. A member hosting in their own
+ * name is named only when they let search engines show their profile; otherwise the host is left unnamed.
+ */
+async function getPublicEvent(eventId: string): Promise<PublicCalendarEvent | null> {
+  const rows = await rowsForViewer(null, `
+    where e.id = $2::uuid
+      and e.status <> 'draft'
+      and ${EVENT_OPEN_SQL}
+    limit 1
+  `, [eventId])
+  const event = rows[0]
+  if (!event) return null
+  const hostNamed = event.publisherType === 'organization' || await hostAllowsSearch(event.hostUserId)
+  return publicEvent(event, hostNamed)
+}
+
+async function hostAllowsSearch(profileId: string) {
+  const rows = await query<{ allowed: boolean } & QueryResultRow>(`
+    select coalesce(mp.allow_search_indexing, false) as allowed
+    from public.profiles p
+    left join public.member_preferences mp on mp.profile_id = p.id
+    where p.id = $1::uuid and p.account_status = 'active' and p.slug is not null
+    limit 1
+  `, [profileId]).catch(() => [])
+  return rows[0]?.allowed === true
+}
+
+/**
+ * Only what the host published for everyone: nothing about viewers, attendees' access or the joining link,
+ * and (unless named) not the personal host. An allowlist, so a field added to CalendarEvent later stays private.
+ */
+export function publicEvent(event: CalendarEvent, hostNamed: boolean): PublicCalendarEvent {
+  return {
+    id: event.id,
+    title: event.title,
+    summary: event.summary,
+    description: event.description,
+    category: event.category,
+    eventType: event.eventType,
+    format: event.format,
+    status: event.status,
+    startAt: event.startAt,
+    endAt: event.endAt,
+    timezone: event.timezone,
+    locationName: event.locationName,
+    locationAddress: event.locationAddress,
+    city: event.city,
+    country: event.country,
+    topics: event.topics,
+    agenda: event.agenda,
+    speakers: event.speakers,
+    speakerDetails: event.speakerDetails,
+    capacity: event.capacity,
+    bannerUrl: event.bannerUrl,
+    registrationMode: event.registrationMode,
+    registrationClosesAt: event.registrationClosesAt,
+    pricing: event.pricing,
+    priceMinor: event.priceMinor,
+    currency: event.currency,
+    attendeeCount: event.attendeeCount,
+    registrationOpen: event.registrationOpen,
+    isPast: event.isPast,
+    createdAt: event.createdAt,
+    updatedAt: event.updatedAt,
+    publisherType: event.publisherType,
+    publisherName: hostNamed ? event.publisherName : null,
+    publisherSlug: hostNamed ? event.publisherSlug : null,
+    publisherVerified: hostNamed ? event.publisherVerified : false,
+    hostNamed,
+  }
+}
+
+/**
+ * SEO round 1 (6): events for the sitemap: published, listed (as getPublicEvent) and not yet ended.
+ * Ended events leave the sitemap and their pages carry noindex.
+ */
+async function listPublicEventsForSitemap(limit = 50_000) {
+  const rows = await query<{ id: string; updated_at: string | Date } & QueryResultRow>(`
+    select e.id, e.updated_at
+    from public.events e
+    where e.status = 'published'
+      and e.end_at > now()
+      and ${EVENT_OPEN_SQL}
+    order by e.start_at asc, e.id asc
+    limit $1
+  `, [Math.min(Math.max(Math.trunc(limit), 1), 50_000)])
+  return rows.map((row) => ({ id: row.id, updatedAt: iso(row.updated_at) }))
+}
+
 async function getManagedEventPublisher(userId: string, eventId: string) {
   const rows = await query<EventPublisherScopeRow>(`
     select e.company_id
@@ -665,6 +759,8 @@ export const calendarEventRepository = {
   listHostedEvents,
   listPastEvents,
   getEvent,
+  getPublicEvent,
+  listPublicEventsForSitemap,
   getManagedEventPublisher,
   createEvent,
   updateEvent,

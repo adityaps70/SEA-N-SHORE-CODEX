@@ -23,7 +23,7 @@ vi.mock('@/features/payments/event-payment-actions', () => ({ startEventCheckout
 vi.mock('@/features/moderation/actions', () => ({ reportContent: vi.fn() }))
 vi.mock('@/features/billing/components/plan-hidden-banner', () => ({ PlanHiddenBanner: () => <p>Hidden for plan</p> }))
 
-import EventDetailPage from './page'
+import { SignedInEventPage as EventDetailPage } from './signed-in-page'
 
 const baseEvent = {
   id: 'e1',

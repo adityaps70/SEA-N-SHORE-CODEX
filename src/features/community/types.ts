@@ -134,6 +134,12 @@ export type CommunityGroup = {
   recentPostCount?: number
 }
 
+/**
+ * SEO round 1 (6b): a public community as a signed-out visitor sees it (communityRepository.getPublicBySlug):
+ * the about page only. Nothing about a viewer, and no members, moderators or posts.
+ */
+export type PublicCommunityGroup = Omit<CommunityGroup, 'viewerMembership' | 'createdBy' | 'archived' | 'recentPostCount'>
+
 export type GroupMember = {
   profileId: string
   slug: string | null

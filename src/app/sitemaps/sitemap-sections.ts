@@ -1,4 +1,8 @@
 import type { MetadataRoute } from 'next'
+import { communityRepository } from '@/features/community/repository'
+import { groupHref } from '@/features/community/types'
+import { calendarEventRepository } from '@/features/events/calendar-repository'
+import { eventPath } from '@/features/events/event-seo'
 import { guidePath } from '@/features/guides/guide-policy'
 import { guidesRepository } from '@/features/guides/repository'
 import { listSitemapJobs } from '@/features/jobs/repository'
@@ -89,6 +93,26 @@ export async function sitemapSectionEntries(section: string): Promise<MetadataRo
         lastModified: guide.updatedAt,
         changeFrequency: 'monthly' as const,
         priority: 0.7,
+      }))
+    }
+    case 'events': {
+      // SEO round 1 (6): published, listed events that have not ended (ended pages carry noindex).
+      const events = await calendarEventRepository.listPublicEventsForSitemap(SITEMAP_MAX_URLS).catch(() => [])
+      return events.slice(0, SITEMAP_MAX_URLS).map((event) => ({
+        url: `${origin}${eventPath(encodeURIComponent(event.id))}`,
+        lastModified: event.updatedAt,
+        changeFrequency: 'daily' as const,
+        priority: 0.6,
+      }))
+    }
+    case 'communities': {
+      // SEO round 1 (6b): public, live communities (their about page; posts and members stay signed-in only).
+      const groups = await communityRepository.listPublicSitemapGroups(SITEMAP_MAX_URLS).catch(() => [])
+      return groups.slice(0, SITEMAP_MAX_URLS).map((group) => ({
+        url: `${origin}${groupHref(encodeURIComponent(group.slug))}`,
+        ...(group.updatedAt ? { lastModified: group.updatedAt } : {}),
+        changeFrequency: 'weekly' as const,
+        priority: 0.5,
       }))
     }
     default:
