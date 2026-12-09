@@ -81,13 +81,28 @@ const LEVELS: Record<MarketplaceCourse['level'], string> = {
   all_levels: 'All levels',
 }
 
+/**
+ * SEO round 1: course length as an ISO 8601 duration for CourseInstance.courseWorkload ("PT5H30M"), rounded up to a
+ * whole minute. Null when the course has no timed lessons (a live cohort, say).
+ */
+export function courseWorkload(durationSeconds: number) {
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return null
+  const minutes = Math.ceil(durationSeconds / 60)
+  const hours = Math.floor(minutes / 60)
+  const rest = minutes % 60
+  return `PT${hours ? `${hours}H` : ''}${rest ? `${rest}M` : ''}`
+}
+
 /** schema.org Course, so search engines can show the course as a course. */
 export function courseJsonLd(
   course: MarketplaceCourse,
   provider: { kind: 'person' | 'organization'; slug: string } | null,
   /** Learning round C: approved reviews only; aggregateRating is left out when there are none. */
   rating: { averageRating: number | null; reviewCount: number } | null = null,
+  /** SEO round 1: total length of the course's lessons, for courseWorkload (left out when unknown). */
+  durationSeconds = 0,
 ) {
+  const workload = courseWorkload(durationSeconds)
   const origin = siteOrigin()
   const url = `${origin}${coursePath(course.slug)}`
   const cover = courseCoverPath(course.thumbnailPath)
@@ -121,6 +136,7 @@ export function courseJsonLd(
       '@type': 'CourseInstance',
       // Recorded and live-cohort courses both run online here; hybrid mixes online and in person.
       courseMode: course.courseFormat === 'hybrid' ? 'Blended' : 'Online',
+      ...(workload ? { courseWorkload: workload } : {}),
     },
     ...(rating && rating.reviewCount > 0 && rating.averageRating !== null
       ? {

@@ -133,7 +133,10 @@ describe('/learn/courses/[slug]', () => {
     expect(mocks.getLearnerEnrollment).toHaveBeenCalledWith('learner-1', freeCourse.id)
     expect(screen.getByRole('link', { name: 'Explore courses' })).toHaveAttribute('href', '/learn')
     const hero = desktopHero()
-    expect(within(hero).getByRole('heading', { name: freeCourse.title })).toBeInTheDocument()
+    expect(within(hero).getByRole('heading', { name: freeCourse.title, level: 1 })).toBeInTheDocument()
+    // SEO round 1: one <h1> in the HTML (the phone header's); the wide-screen title is a level-1 heading by role.
+    expect(document.querySelectorAll('h1')).toHaveLength(1)
+    expect(document.querySelector('h1')).toHaveTextContent(freeCourse.title)
     expect(within(hero).getByText(freeCourse.subtitle!)).toBeInTheDocument()
     expect(within(hero).getByText(freeCourse.description)).toBeInTheDocument()
     expect(within(hero).getByText('Capt. Maya Singh')).toBeInTheDocument()

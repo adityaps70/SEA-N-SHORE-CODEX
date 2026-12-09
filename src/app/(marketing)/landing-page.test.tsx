@@ -88,7 +88,20 @@ describe('public landing page', () => {
       'Free to join. Pay only when you publish or hire.',
       'Frequently asked questions',
       'Your next contract, course or crew starts here.',
+      // SEO round 1: footer column titles are h2 (the footer is its own landmark), not h4.
+      'Product',
+      'Company',
+      'Help & legal',
+      'Follow',
     ])
+
+    // SEO round 1: no heading skips a level (h1 → h2 → h3), the order search and accessibility audits check.
+    const levels = [...document.querySelectorAll('h1, h2, h3, h4, h5, h6')].map((heading) => Number(heading.tagName[1]))
+    expect(levels[0]).toBe(1)
+    levels.forEach((level, index) => {
+      if (index > 0) expect(level).toBeLessThanOrEqual(levels[index - 1]! + 1)
+    })
+    expect(document.querySelectorAll('h1')).toHaveLength(1)
   })
 
   it('offers sign-in like LinkedIn, pointing at the real auth routes', async () => {
