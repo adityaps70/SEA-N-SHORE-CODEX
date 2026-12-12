@@ -314,15 +314,15 @@ export function createSeoDashboardRepository(input: { query?: Query } = {}) {
     })
   }
 
-  /** Records a refresh (an "@previous" error still counts as a refresh: the main numbers were saved); `error` is a short code such as "google_url_inspection_403", never a message from Google. */
+  /** Records a refresh (an "@previous" or "@partial:" error still counts as a refresh: numbers were saved); `error` is a short code such as "google_url_inspection_403", never a message from Google. */
   async function recordSync(kind: SeoSyncKind, error: string | null) {
     return run(async () => {
       await queryRows(
         `insert into public.seo_sync_runs (kind, last_run_at, last_ok_at, last_error)
-         values ($1, now(), case when $2::text is null or $2::text like '%@previous%' then now() end, $2)
+         values ($1, now(), case when $2::text is null or $2::text like '%@previous%' or $2::text like '%@partial:%' then now() end, $2)
          on conflict (kind) do update set
            last_run_at = now(),
-           last_ok_at = case when $2::text is null or $2::text like '%@previous%' then now() else public.seo_sync_runs.last_ok_at end,
+           last_ok_at = case when $2::text is null or $2::text like '%@previous%' or $2::text like '%@partial:%' then now() else public.seo_sync_runs.last_ok_at end,
            last_error = $2`,
         [kind, error ? error.slice(0, 200) : null],
       )

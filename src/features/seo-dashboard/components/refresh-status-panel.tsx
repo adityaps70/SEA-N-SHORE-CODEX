@@ -29,6 +29,7 @@ export function RefreshStatusPanel({ rows, properties }: {
               {row.requested ? <AdminChip tone="info">Requested, runs within 10 minutes</AdminChip>
                 : !row.lastRunAt ? <AdminChip tone="neutral">Not run yet</AdminChip>
                 : row.failed ? <AdminChip tone="warning">Last run failed</AdminChip>
+                : row.partial ? <AdminChip tone="warning">Partly worked</AdminChip>
                 : <AdminChip tone="success">Worked</AdminChip>}
               {row.lastRunAt ? <span>Last run {WHEN.format(new Date(row.lastRunAt))}</span> : null}
               {row.lastOkAt && row.lastOkAt !== row.lastRunAt ? <span>· last worked {WHEN.format(new Date(row.lastOkAt))}</span> : null}
