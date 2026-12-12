@@ -4,22 +4,27 @@ import test from 'node:test'
 
 const templateUrl = new URL('../../infra/aws/app/cloudfront/canonical-host-redirect.js.tftpl', import.meta.url)
 
-const CANONICAL_HOST = 'seanshore.in'
 const EDGE_HOST = 'd3prih0q6jofyr.cloudfront.net'
-const ALIAS_HOSTS = ['seanshore.net']
+// Phase 1 of the domain move (seanshore.in canonical, seanshore.net beside it): also the rollback configuration of
+// Phase 2. The tests below without a config use it.
+const PHASE_1 = { canonical: 'seanshore.in', aliases: ['seanshore.net'], redirects: [] }
+// Phase 2 (owner-approved 12 Dec): seanshore.net canonical; seanshore.in stays on the distribution and its pages
+// redirect to seanshore.net, except /api/* on its apex (edge.tf: site_alias_hosts, site_redirect_hosts).
+const PHASE_2 = { canonical: 'seanshore.net', aliases: ['seanshore.in'], redirects: ['seanshore.in'] }
 
-async function loadHandler({ redirectEdgeHost }) {
+async function loadHandler({ redirectEdgeHost, config = PHASE_1 }) {
   const template = await readFile(templateUrl, 'utf8')
   const placeholders = template.match(/\$\{[^}]+\}/g) ?? []
   assert.deepEqual(
     [...new Set(placeholders)].sort(),
-    ['${alias_hosts}', '${canonical_host}', '${edge_host}', '${redirect_edge_host}'],
+    ['${alias_hosts}', '${canonical_host}', '${edge_host}', '${redirect_edge_host}', '${redirect_hosts}'],
     'the template must expose exactly the placeholders edge.tf renders',
   )
   const code = template
-    .replaceAll('${canonical_host}', CANONICAL_HOST)
-    // edge.tf renders jsonencode(local.site_alias_hosts).
-    .replaceAll('${alias_hosts}', JSON.stringify(ALIAS_HOSTS))
+    .replaceAll('${canonical_host}', config.canonical)
+    // edge.tf renders jsonencode(local.site_alias_hosts) and jsonencode(local.site_redirect_hosts).
+    .replaceAll('${alias_hosts}', JSON.stringify(config.aliases))
+    .replaceAll('${redirect_hosts}', JSON.stringify(config.redirects))
     .replaceAll('${edge_host}', EDGE_HOST)
     .replaceAll('${redirect_edge_host}', String(redirectEdgeHost))
   // CloudFront Functions expose a global `handler`; evaluate the rendered script the same way.
@@ -160,3 +165,53 @@ test('seanshore.net passes through and is named in x-sns-viewer-host, whatever t
     assert.equal(handler(other), other.request, host)
   }
 })
+
+test('Phase 2: seanshore.in pages (www too) go to the same path and query on seanshore.net, in one hop', async () => {
+  for (const redirectEdgeHost of [true, false]) {
+    const handler = await loadHandler({ redirectEdgeHost, config: PHASE_2 })
+    const page = handler(event('seanshore.in', '/jobs', { search: { value: 'Chief Engineer' }, page: { value: '2' } }))
+    assert.equal(page.statusCode, 301)
+    assert.equal(page.headers.location.value, 'https://seanshore.net/jobs?search=Chief%20Engineer&page=2')
+    assert.equal(page.headers['cache-control'].value, 'public, max-age=3600')
+    assert.equal(handler(event('seanshore.in', '/')).headers.location.value, 'https://seanshore.net/')
+    assert.equal(handler(event('SEANSHORE.IN:443', '/help')).headers.location.value, 'https://seanshore.net/help')
+    assert.equal(handler(event('seanshore.in', '/sitemap.xml')).headers.location.value, 'https://seanshore.net/sitemap.xml')
+    assert.equal(handler(event('seanshore.in', '/apis')).headers.location.value, 'https://seanshore.net/apis')
+    // www.seanshore.in goes straight to seanshore.net, never through seanshore.in; every path, /api included.
+    assert.equal(handler(event('www.seanshore.in', '/jobs')).headers.location.value, 'https://seanshore.net/jobs')
+    assert.equal(handler(event('www.seanshore.in', '/api/health/live')).headers.location.value, 'https://seanshore.net/api/health/live')
+  }
+})
+
+test('Phase 2: /api/* on seanshore.in still answers there (payment webhooks), named in x-sns-viewer-host', async () => {
+  const handler = await loadHandler({ redirectEdgeHost: true, config: PHASE_2 })
+  for (const uri of ['/api', '/api/billing/cashfree/webhook', '/api/payments/razorpay/webhook', '/api/health/live']) {
+    const request = handler(event('seanshore.in', uri))
+    assert.equal(request.statusCode, undefined, uri)
+    assert.equal(request.uri, uri)
+    assert.equal(request.headers['x-sns-viewer-host'].value, 'seanshore.in')
+  }
+  const faked = event('seanshore.in', '/api/billing/cashfree/webhook')
+  faked.request.headers['x-sns-viewer-host'] = { value: 'seanshore.net' }
+  assert.equal(handler(faked).headers['x-sns-viewer-host'].value, 'seanshore.in')
+})
+
+test('Phase 2: seanshore.net is the main site; www.seanshore.net and cloudfront.net go to it', async () => {
+  const handler = await loadHandler({ redirectEdgeHost: true, config: PHASE_2 })
+  const page = handler(event('seanshore.net', '/jobs'))
+  assert.equal(page.statusCode, undefined)
+  assert.equal(page.headers['x-sns-viewer-host'].value, 'seanshore.net')
+  assert.equal(handler(event('www.seanshore.net', '/help', { a: { value: '1' } })).headers.location.value, 'https://seanshore.net/help?a=1')
+  assert.equal(handler(event(EDGE_HOST, '/help')).headers.location.value, 'https://seanshore.net/help')
+  assert.equal(handler(event(EDGE_HOST, '/api/payments/cashfree/webhook')).statusCode, undefined)
+  // Unknown hosts are left alone.
+  assert.equal(handler(event('example.com', '/')).statusCode, undefined)
+})
+
+test('Phase 1 (the rollback): nothing redirects to seanshore.net and seanshore.in serves every page', async () => {
+  const handler = await loadHandler({ redirectEdgeHost: true })
+  assert.equal(handler(event('seanshore.in', '/jobs')).statusCode, undefined)
+  assert.equal(handler(event('www.seanshore.in', '/jobs')).headers.location.value, 'https://seanshore.in/jobs')
+  assert.equal(handler(event('seanshore.net', '/jobs')).statusCode, undefined)
+})
+

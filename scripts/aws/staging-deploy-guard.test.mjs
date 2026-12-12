@@ -41,7 +41,8 @@ test('staging deploy builds with the exact canonical and CloudFront Server Actio
   assert.match(workflow, /Resolve public site URL/)
   assert.match(workflow, /scripts\/aws\/public-site-url\.txt/)
   assert.match(workflow, /echo "NEXT_PUBLIC_SITE_URL=\$SITE" >> "\$GITHUB_ENV"/)
-  assert.ok(['https://seanshore.in', 'https://d3prih0q6jofyr.cloudfront.net'].includes(siteUrl), `Unexpected public site URL: ${siteUrl}`)
+  // Domain move Phase 2 (owner, 12 Dec): seanshore.net; seanshore.in only as the rollback.
+  assert.ok(['https://seanshore.net', 'https://seanshore.in', 'https://d3prih0q6jofyr.cloudfront.net'].includes(siteUrl), `Unexpected public site URL: ${siteUrl}`)
 })
 
 test('staging deploy verifies exact completed service revision and its immutable task-definition image without ListTasks permission', () => {

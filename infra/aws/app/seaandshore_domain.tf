@@ -21,7 +21,7 @@ locals {
   seaandshore_domain       = "seaandshore.in"
   seaandshore_legacy_ip    = "216.10.253.21"
   seaandshore_legacy_ttl   = 21600
-  seaandshore_redirect_url = "https://${local.canonical_site_host}"
+  seaandshore_redirect_url = "https://${local.old_domains_redirect_host}"
 }
 
 resource "aws_route53_zone" "seaandshore" {
@@ -219,7 +219,7 @@ resource "aws_cloudfront_function" "legacy_domain_redirect" {
   publish = true
 
   code = templatefile("${path.module}/cloudfront/legacy-domain-redirect.js.tftpl", {
-    canonical_host = local.canonical_site_host
+    canonical_host = local.old_domains_redirect_host
   })
 }
 
@@ -231,7 +231,7 @@ resource "aws_cloudfront_distribution" "seaandshore_redirect" {
 
   # The viewer-request function answers every request; CloudFront still requires an origin.
   origin {
-    domain_name = local.canonical_site_host
+    domain_name = local.old_domains_redirect_host
     origin_id   = "seanshore-canonical"
 
     custom_origin_config {

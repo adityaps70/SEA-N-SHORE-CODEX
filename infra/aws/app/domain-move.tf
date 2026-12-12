@@ -140,7 +140,7 @@ resource "aws_cloudfront_distribution" "console_redirect" {
 
   # The viewer-request function answers every request; CloudFront still requires an origin.
   origin {
-    domain_name         = local.canonical_site_host
+    domain_name         = local.old_domains_redirect_host
     origin_id           = "unused-origin"
     connection_attempts = 3
     connection_timeout  = 10
