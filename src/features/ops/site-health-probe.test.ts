@@ -23,6 +23,6 @@ describe('site health probe', () => {
 
   it('uses the public site address', () => {
     expect(siteHealthBaseUrl({ NEXT_PUBLIC_SITE_URL: 'https://seanshore.in/' })).toBe('https://seanshore.in')
-    expect(siteHealthBaseUrl({})).toBe('https://seanshore.in')
+    expect(siteHealthBaseUrl({})).toBe('https://seanshore.net')
   })
 })
