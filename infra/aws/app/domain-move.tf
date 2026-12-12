@@ -222,9 +222,10 @@ resource "aws_route53_record" "seanshore_google_site_verification" {
 
 # Phase 2 (owner-approved 12 Dec): Search Console verification for seanshore.net, needed for its Domain property and the
 # Change of Address from seanshore.in. Created only by switch-once, and only once the owner's value is set here
-# (google-site-verification=<token>); empty creates nothing.
+# (google-site-verification=<token>); empty creates nothing. Value from the owner, 12 Dec (Domain property pending
+# verification). The switch refuses to run if seanshore.net already has an apex TXT, so no existing value is replaced.
 locals {
-  seanshore_net_google_site_verification = ""
+  seanshore_net_google_site_verification = "google-site-verification=6-xmrZyzFs2OzpZYOBa-OMT7fL-Bfl_d-YvTQJewsW4"
 }
 
 resource "aws_route53_record" "seanshore_net_google_site_verification" {
