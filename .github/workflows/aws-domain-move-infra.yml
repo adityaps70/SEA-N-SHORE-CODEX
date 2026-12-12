@@ -3,7 +3,8 @@ name: AWS Domain Move Infra
 # Domain move (seanshore.net), Phase 1 (owner-approved 18 Nov): imports the console-made domain resources, then creates
 # the new certificates, the seanshore.net email DNS records and the private edge-logs bucket with CloudFront log
 # delivery (infra/aws/app/domain-move.tf, scripts/aws/domain-move-infra.sh). Plan by default; import-once and
-# create-once only from owner-merged arm PRs.
+# create-once only from owner-merged arm PRs. Phase 2 (owner-approved 12 Dec): switch-once makes seanshore.net the main
+# domain in the direction scripts/aws/public-site-url.txt names (also a trigger path, with site-alias-hosts.txt).
 
 on:
   push:
@@ -18,6 +19,8 @@ on:
       - scripts/aws/domain-move-imports.tf.tpl
       - scripts/aws/domain-move-infra.sh
       - scripts/aws/domain-move-infra-action.txt
+      - scripts/aws/public-site-url.txt
+      - scripts/aws/site-alias-hosts.txt
       - scripts/aws/domain-move-infra.test.mjs
       - .github/workflows/aws-domain-move-infra.yml
   workflow_dispatch:
@@ -93,7 +96,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GUARD_FILE: scripts/aws/domain-move-infra-action.txt
-          RUNNER_FILES: "infra/aws/app/domain-move.tf infra/aws/app/cloudfront/console-redirect-domains.js.tftpl infra/aws/app/cloudfront/canonical-host-redirect.js.tftpl infra/aws/app/edge.tf scripts/aws/check-domain-move-plan.py scripts/aws/domain-move-imports.tf.tpl scripts/aws/domain-move-infra.sh scripts/aws/domain-move-infra.test.mjs"
+          RUNNER_FILES: "infra/aws/app/domain-move.tf infra/aws/app/cloudfront/console-redirect-domains.js.tftpl infra/aws/app/cloudfront/canonical-host-redirect.js.tftpl infra/aws/app/edge.tf scripts/aws/check-domain-move-plan.py scripts/aws/domain-move-imports.tf.tpl scripts/aws/domain-move-infra.sh scripts/aws/public-site-url.txt scripts/aws/site-alias-hosts.txt scripts/aws/domain-move-infra.test.mjs"
         shell: bash
         run: |
           set -euo pipefail

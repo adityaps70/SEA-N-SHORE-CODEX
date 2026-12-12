@@ -16,6 +16,14 @@
       alias records (created), #549's logo cache policy (created) and its behavior, and the browser origins in the
       Cognito client and the realtime authorizer, each with exactly the approved values. The media bucket's CORS rule is the staging deploy's and is never changed here. Prints DOMAIN_MOVE_PLAN=SERVE updates=<n>
       creates=<n>, or DOMAIN_MOVE_PLAN=NO_CHANGES once it is applied.
+  check-domain-move-plan.py switch PLAN_JSON CANONICAL_HOST
+      Phase 2 (owner-approved 12 Dec), in either direction: CANONICAL_HOST is the host of scripts/aws/public-site-url.txt.
+      seanshore.net: the viewer function sends every seanshore.in page (www too) to the same path on seanshore.net,
+      except /api/* on seanshore.in (payment webhooks); seanshore.in stays a browser origin. seanshore.in (the rollback):
+      the Phase 1 configuration again. Exits 0 only if the plan changes nothing but the viewer function's code, the
+      browser origins (realtime authorizer, Cognito client), the Cognito email sender's SITE_URL and, once its value is
+      in domain-move.tf, the seanshore.net Search Console TXT record (created), each with exactly the approved values.
+      Prints DOMAIN_MOVE_PLAN=SWITCH canonical=<host> updates=<n> creates=<n>, or DOMAIN_MOVE_PLAN=NO_CHANGES.
 
 Prints addresses and counts only.
 """
@@ -159,23 +167,27 @@ def after(change):
     return (change.get("change") or {}).get("after") or {}
 
 
-def rendered_function_code():
-    """The repository template rendered exactly as edge.tf's templatefile() renders it (cloudfront.net -> apex on)."""
+def rendered_function_code(canonical="seanshore.in", aliases=None, redirects=()):
+    """The repository template rendered exactly as edge.tf's templatefile() renders it (cloudfront.net -> apex on).
+
+    jsonencode() writes ["a","b"] (no spaces); a template without ${redirect_hosts} (Phase 1) is unchanged by it."""
+    aliases = ALIAS_HOSTS if aliases is None else aliases
     return (FUNCTION_TEMPLATE.read_text()
-            .replace("${canonical_host}", "seanshore.in")
-            .replace("${alias_hosts}", json.dumps(ALIAS_HOSTS, separators=(",", ":")))
+            .replace("${canonical_host}", canonical)
+            .replace("${alias_hosts}", json.dumps(list(aliases), separators=(",", ":")))
+            .replace("${redirect_hosts}", json.dumps(list(redirects), separators=(",", ":")))
             .replace("${edge_host}", "d3prih0q6jofyr.cloudfront.net")
             .replace("${redirect_edge_host}", "true"))
 
 
-def check_function_update(change):
+def check_function_update(change, expected_code=None):
     attributes = changed_attributes(change)
     if "code" not in attributes or not set(attributes) <= FUNCTION_UPDATABLE:
         refuse(f"address={FUNCTION_ADDRESS} attributes={','.join(attributes) or '-'}")
     body = after(change)
     if body.get("name") != FUNCTION_NAME or body.get("runtime") != "cloudfront-js-2.0" or body.get("publish") is not True:
         refuse(f"address={FUNCTION_ADDRESS} name, runtime or publish")
-    if body.get("code") != rendered_function_code():
+    if body.get("code") != (rendered_function_code() if expected_code is None else expected_code):
         refuse(f"address={FUNCTION_ADDRESS} code is not the repository template")
 
 
@@ -424,6 +436,104 @@ def check_create(plan, app_id, redirect_id):
     print(f"DOMAIN_MOVE_PLAN=CREATE creates={len(created)} updates={updated}")
 
 
+# switch-once (Phase 2, owner-approved 12 Dec): the two directions, keyed by the canonical host of public-site-url.txt.
+# seanshore.in stays on the distribution and in every browser-origin list after the switch (in-flight sign-ins, open
+# tabs, payment webhooks on /api/*); the viewer function sends its pages to seanshore.net. The old domains
+# (seaandshore.in, .ph/.nl/.si) keep redirecting through seanshore.in until a later step.
+SWITCH_DIRECTIONS = {
+    "seanshore.net": {"aliases": ["seanshore.in"], "redirects": ["seanshore.in"]},
+    "seanshore.in": {"aliases": ["seanshore.net"], "redirects": []},
+}
+EMAIL_SENDER_ADDRESS = "aws_lambda_function.cognito_resend_email_sender"
+AUTHORIZER_ADDRESS = "aws_lambda_function.realtime_authorizer"
+CLIENT_ADDRESS = "aws_cognito_user_pool_client.web"
+NET_VERIFICATION_ADDRESS = "aws_route53_record.seanshore_net_google_site_verification"
+LAMBDA_COMPUTED = {"last_modified", "qualified_arn", "qualified_invoke_arn", "version", "code_sha256", "source_code_size"}
+SWITCH_UPDATES = {
+    FUNCTION_ADDRESS: ({"code"}, {"etag", "live_stage_etag", "status"}),
+    AUTHORIZER_ADDRESS: ({"environment"}, LAMBDA_COMPUTED),
+    EMAIL_SENDER_ADDRESS: ({"environment"}, LAMBDA_COMPUTED),
+    # Callback and sign-out URLs hold the same origins in another order; the provider may still plan the new order.
+    CLIENT_ADDRESS: ({"callback_urls", "logout_urls"}, set()),
+}
+VERIFICATION_PREFIX = "google-site-verification="
+
+
+def lambda_variables(change, side):
+    return (((change.get("change") or {}).get(side) or {}).get("environment") or [{}])[0].get("variables") or {}
+
+
+def check_one_variable(change, name, expected, address):
+    before_vars, after_vars = lambda_variables(change, "before"), lambda_variables(change, "after")
+    if after_vars.get(name) != expected:
+        refuse(f"address={address} {name}")
+    if {k: v for k, v in before_vars.items() if k != name} != {k: v for k, v in after_vars.items() if k != name}:
+        refuse(f"address={address} environment beyond {name}")
+
+
+def check_verification_record(record):
+    values = record.get("records") or []
+    token = values[0][len(VERIFICATION_PREFIX):] if len(values) == 1 and isinstance(values[0], str) and values[0].startswith(VERIFICATION_PREFIX) else ""
+    if (record.get("zone_id") != SEANSHORE_NET_ZONE_ID or record.get("name") != "seanshore.net" or record.get("type") != "TXT"
+            or not (20 <= len(token) <= 100) or not all(ch.isalnum() or ch in "-_" for ch in token)
+            or record.get("alias") not in (None, [])):
+        refuse(f"address={NET_VERIFICATION_ADDRESS} record")
+
+
+def check_switch(plan, canonical):
+    if canonical not in SWITCH_DIRECTIONS:
+        refuse("canonical host")
+    direction = SWITCH_DIRECTIONS[canonical]
+    origins = ["https://" + canonical] + ["https://" + host for host in direction["aliases"]] + ["https://" + EDGE_HOST]
+    changes = managed_changes(plan)
+    by = {c["address"]: c for c in changes}
+    updated, created, unexpected = [], [], []
+    for change in changes:
+        address, actions = change["address"], (change.get("change") or {}).get("actions")
+        if (change.get("change") or {}).get("importing"):
+            refuse(f"address={address} imports in the switch step")
+        if actions == ["no-op"]:
+            continue
+        if actions == ["create"] and address == NET_VERIFICATION_ADDRESS + "[0]":
+            created.append(address)
+            continue
+        known, unknown = split_attributes(change)
+        allowed_known, allowed_unknown = SWITCH_UPDATES.get(address, (set(), set()))
+        if actions != ["update"] or address not in SWITCH_UPDATES or not known or not known <= allowed_known or not unknown <= allowed_unknown:
+            unexpected.append((address, actions, known | unknown))
+            continue
+        updated.append(address)
+    for address, actions, names in unexpected:
+        body = by[address].get("change") or {}
+        paths = sorted(set(differing_paths(body.get("before"), body.get("after"))))
+        print(f"DOMAIN_MOVE_PLAN_DIFF address={address} actions={'+'.join(actions or [])} attributes={','.join(sorted(names)) or '-'}"
+              + (f" paths={','.join(paths[:12])}" if paths and actions == ["update"] else ""))
+    if unexpected:
+        refuse(f"changes={len(unexpected)}")
+    # Every target is in the plan (no-op or changed), so a missing one is never read as "already switched".
+    missing = [a for a in (FUNCTION_ADDRESS, AUTHORIZER_ADDRESS, EMAIL_SENDER_ADDRESS, CLIENT_ADDRESS) if a not in by]
+    if missing:
+        refuse(f"missing from the plan: {len(missing)}")
+    if FUNCTION_ADDRESS in updated:
+        check_function_update(by[FUNCTION_ADDRESS], rendered_function_code(canonical, direction["aliases"], direction["redirects"]))
+    if AUTHORIZER_ADDRESS in updated:
+        check_one_variable(by[AUTHORIZER_ADDRESS], "REALTIME_ALLOWED_ORIGINS", ",".join(origins), AUTHORIZER_ADDRESS)
+    if EMAIL_SENDER_ADDRESS in updated:
+        check_one_variable(by[EMAIL_SENDER_ADDRESS], "SITE_URL", "https://" + canonical, EMAIL_SENDER_ADDRESS)
+    if CLIENT_ADDRESS in updated:
+        client = after(by[CLIENT_ADDRESS])
+        if sorted(client.get("callback_urls") or []) != sorted(o + "/auth/google/callback" for o in origins):
+            refuse("cognito callback urls")
+        if sorted(client.get("logout_urls") or []) != sorted(origins):
+            refuse("cognito logout urls")
+    if created:
+        check_verification_record(after(by[NET_VERIFICATION_ADDRESS + "[0]"]))
+    if not updated and not created:
+        print("DOMAIN_MOVE_PLAN=NO_CHANGES")
+        return
+    print(f"DOMAIN_MOVE_PLAN=SWITCH canonical={canonical} updates={len(updated)} creates={len(created)}")
+
+
 def main(argv):
     if len(argv) == 3 and argv[1] == "import":
         with open(argv[2]) as handle:
@@ -432,6 +542,10 @@ def main(argv):
     if len(argv) == 5 and argv[1] == "serve":
         with open(argv[2]) as handle:
             check_serve(json.load(handle), argv[3], argv[4])
+        return
+    if len(argv) == 4 and argv[1] == "switch":
+        with open(argv[2]) as handle:
+            check_switch(json.load(handle), argv[3])
         return
     if len(argv) == 5 and argv[1] == "create":
         with open(argv[2]) as handle:

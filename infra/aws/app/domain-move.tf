@@ -220,6 +220,22 @@ resource "aws_route53_record" "seanshore_google_site_verification" {
   records = ["google-site-verification=2XCuh2y7maMBH_pp6vDLIewDGWB9Z3QnNO7lZ3BaMO4"]
 }
 
+# Phase 2 (owner-approved 12 Dec): Search Console verification for seanshore.net, needed for its Domain property and the
+# Change of Address from seanshore.in. Created only by switch-once, and only once the owner's value is set here
+# (google-site-verification=<token>); empty creates nothing.
+locals {
+  seanshore_net_google_site_verification = ""
+}
+
+resource "aws_route53_record" "seanshore_net_google_site_verification" {
+  count   = local.seanshore_net_google_site_verification == "" ? 0 : 1
+  zone_id = aws_route53_zone.seanshore_net.zone_id
+  name    = "seanshore.net"
+  type    = "TXT"
+  ttl     = 300
+  records = [local.seanshore_net_google_site_verification]
+}
+
 resource "aws_route53_record" "seanshore_resend_dkim" {
   zone_id = aws_route53_zone.seanshore.zone_id
   name    = "resend._domainkey.mail.seanshore.in"

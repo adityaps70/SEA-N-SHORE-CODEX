@@ -93,9 +93,9 @@ const functionUpdate = (afterOverrides = {}, unknown = { etag: true, live_stage_
 }
 const createArgs = (changes) => ['create', planFile(changes), 'EF1K45UVP11XZ', 'EK1KQZWPWQZNQ']
 
-test('the guard reads plan, import-once, create-once or serve-once with the exact SHA it arms', () => {
+test('the guard reads plan, import-once, create-once, serve-once or switch-once with the exact SHA it arms', () => {
   const action = guardAction(read('./domain-move-infra-action.txt'))
-  assert.ok(['plan', 'import-once', 'create-once', 'serve-once'].includes(action), `Unexpected domain move infra action: ${action}`)
+  assert.ok(['plan', 'import-once', 'create-once', 'serve-once', 'switch-once'].includes(action), `Unexpected domain move infra action: ${action}`)
 })
 
 test('import: exactly the console-made resources, every one a no-op', () => {
@@ -383,8 +383,8 @@ test('serve: exactly the approved edge, DNS and origin changes, with the approve
 })
 
 test('serve: the runner plans it only after the create step, refuses existing records and checks both domains live', () => {
-  assert.match(guardAction(read('./domain-move-infra-action.txt')), /^(plan|import-once|create-once|serve-once)$/)
-  assert.match(script, /case "\$ACTION" in plan\|import-once\|create-once\|serve-once\) ;;/)
+  assert.match(guardAction(read('./domain-move-infra-action.txt')), /^(plan|import-once|create-once|serve-once|switch-once)$/)
+  assert.match(script, /case "\$ACTION" in plan\|import-once\|create-once\|serve-once\|switch-once\) ;;/)
   assert.match(script, /\[\[ "\$IMPORTED" == true && "\$CREATED" == true \]\] && STEP=serve/)
   assert.match(script, /serve-once\) \[\[ "\$STEP" == serve \]\]/)
   const serveTargets = script.slice(script.indexOf('SERVE_TARGETS=('), script.indexOf('\n)\n', script.indexOf('SERVE_TARGETS=(')))
@@ -434,3 +434,134 @@ test('serve: Terraform serves the alias hosts of scripts/aws/site-alias-hosts.tx
   // The previous certificate stays.
   assert.match(read('../../infra/aws/app/seanshore_domain.tf'), /resource "aws_acm_certificate" "seanshore_edge" \{[^]*?prevent_destroy\s+= true/)
 })
+
+// switch-once (Phase 2, owner-approved 12 Dec): seanshore.net becomes the main domain. The direction is the canonical host
+// of scripts/aws/public-site-url.txt, so the rollback (seanshore.in) is the same step after a revert.
+const SWITCH_ORIGINS = {
+  'seanshore.net': ['https://seanshore.net', 'https://seanshore.in', 'https://d3prih0q6jofyr.cloudfront.net'],
+  'seanshore.in': ['https://seanshore.in', 'https://seanshore.net', 'https://d3prih0q6jofyr.cloudfront.net'],
+}
+const switchFunction = (canonical) => read('../../infra/aws/app/cloudfront/canonical-host-redirect.js.tftpl')
+  .replaceAll('${canonical_host}', canonical)
+  .replaceAll('${alias_hosts}', canonical === 'seanshore.net' ? '["seanshore.in"]' : '["seanshore.net"]')
+  .replaceAll('${redirect_hosts}', canonical === 'seanshore.net' ? '["seanshore.in"]' : '[]')
+  .replaceAll('${edge_host}', 'd3prih0q6jofyr.cloudfront.net').replaceAll('${redirect_edge_host}', 'true')
+const VERIFICATION = 'aws_route53_record.seanshore_net_google_site_verification[0]'
+function switchPlan(canonical = 'seanshore.net', overrides = {}) {
+  const pick = (key, value) => (key in overrides ? overrides[key] : value)
+  const from = canonical === 'seanshore.net' ? 'seanshore.in' : 'seanshore.net'
+  const env = (vars) => [{ variables: vars }]
+  const authorizer = (origins) => env({ REALTIME_TICKET_AUDIENCE: 'sea-n-shore', REALTIME_TICKET_SECRET_ARN: 'arn:secret', REALTIME_ALLOWED_ORIGINS: origins.join(',') })
+  const sender = (site) => env({ COGNITO_EMAIL_KMS_KEY_ARN: 'arn:key', RESEND_SECRET_ID: 'sea-n-shore/resend', EMAIL_FROM: 'Sea N Shore <accounts@mail.seanshore.in>', SITE_URL: site })
+  const changes = [
+    { address: FUNCTION, mode: 'managed', change: { actions: ['update'],
+      before: { name: 'sea-n-shore-staging-canonical-host-redirect', runtime: 'cloudfront-js-2.0', publish: true, comment: 'c', code: 'OLDCODE', etag: 'E1', live_stage_etag: 'E1' },
+      after: { name: 'sea-n-shore-staging-canonical-host-redirect', runtime: 'cloudfront-js-2.0', publish: true, comment: 'c', code: pick('code', switchFunction(canonical)), etag: null, live_stage_etag: null },
+      after_unknown: { etag: true, live_stage_etag: true } } },
+    update('aws_lambda_function.realtime_authorizer', { function_name: 'authorizer', environment: authorizer(SWITCH_ORIGINS[from]) },
+      { function_name: 'authorizer', environment: pick('authorizerEnv', authorizer(SWITCH_ORIGINS[canonical])) }, { last_modified: true, qualified_arn: true, version: true }),
+    update('aws_lambda_function.cognito_resend_email_sender', { function_name: 'sender', environment: sender(`https://${from}`) },
+      { function_name: 'sender', environment: pick('senderEnv', sender(`https://${canonical}`)) }, { last_modified: true, qualified_arn: true, version: true }),
+    update('aws_cognito_user_pool_client.web',
+      { name: 'web', callback_urls: SWITCH_ORIGINS[from].map((o) => `${o}/auth/google/callback`), logout_urls: SWITCH_ORIGINS[from] },
+      pick('client', { name: 'web', callback_urls: SWITCH_ORIGINS[canonical].map((o) => `${o}/auth/google/callback`), logout_urls: SWITCH_ORIGINS[canonical] })),
+    noop('aws_cognito_user_pool.main'), noop('aws_kms_key.cognito_email_sender'),
+  ]
+  return [...changes, ...(overrides.extra ?? [])]
+}
+const switchArgs = (changes, canonical = 'seanshore.net') => ['switch', planFile(changes), canonical]
+const verificationCreate = (fields = {}) => ({ address: VERIFICATION, mode: 'managed', change: { actions: ['create'],
+  after: { zone_id: 'Z09758912UIE2T2PK09U', name: 'seanshore.net', type: 'TXT', ttl: 300, records: ['google-site-verification=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-ab'], alias: [], ...fields } } })
+
+test('switch: to seanshore.net, exactly the function, the origins and the email site URL, with the approved values', () => {
+  const ok = run(switchArgs(switchPlan()))
+  assert.equal(ok.status, 0, ok.stdout)
+  assert.match(ok.stdout, /^DOMAIN_MOVE_PLAN=SWITCH canonical=seanshore\.net updates=4 creates=0$/m)
+  const withRecord = run(switchArgs(switchPlan('seanshore.net', { extra: [verificationCreate()] })))
+  assert.equal(withRecord.status, 0, withRecord.stdout)
+  assert.match(withRecord.stdout, /^DOMAIN_MOVE_PLAN=SWITCH canonical=seanshore\.net updates=4 creates=1$/m)
+  // The Cognito client may plan no change at all (same origins, another order).
+  const sameClient = run(switchArgs(switchPlan().map((c) => c.address === 'aws_cognito_user_pool_client.web' ? noop(c.address) : c)))
+  assert.equal(sameClient.status, 0, sameClient.stdout)
+  const done = run(switchArgs(switchPlan().map((c) => noop(c.address))))
+  assert.equal(done.status, 0, done.stdout)
+  assert.match(done.stdout, /^DOMAIN_MOVE_PLAN=NO_CHANGES$/m)
+
+  const refused = (changes, why, canonical = 'seanshore.net') => {
+    const result = run(switchArgs(changes, canonical))
+    assert.notEqual(result.status, 0, why)
+    assert.match(result.stdout, /DOMAIN_MOVE_PLAN_REFUSED/, why)
+  }
+  refused(switchPlan(), 'another canonical host', 'seanshore.com')
+  refused(switchPlan('seanshore.net', { code: switchFunction('seanshore.in') }), 'the Phase 1 function on the way to seanshore.net')
+  refused(switchPlan('seanshore.net', { code: switchFunction('seanshore.net').replace("'https://'", "'http://'") }), 'function code that is not the template')
+  refused(switchPlan('seanshore.net', { authorizerEnv: [{ variables: { REALTIME_TICKET_AUDIENCE: 'sea-n-shore', REALTIME_TICKET_SECRET_ARN: 'arn:secret', REALTIME_ALLOWED_ORIGINS: 'https://seanshore.net' } }] }), 'seanshore.in dropped from the realtime origins')
+  refused(switchPlan('seanshore.net', { authorizerEnv: [{ variables: { REALTIME_TICKET_AUDIENCE: 'other', REALTIME_TICKET_SECRET_ARN: 'arn:secret', REALTIME_ALLOWED_ORIGINS: SWITCH_ORIGINS['seanshore.net'].join(',') } }] }), 'another authorizer variable')
+  refused(switchPlan('seanshore.net', { senderEnv: [{ variables: { COGNITO_EMAIL_KMS_KEY_ARN: 'arn:key', RESEND_SECRET_ID: 'sea-n-shore/resend', EMAIL_FROM: 'Sea N Shore <accounts@mail.seanshore.net>', SITE_URL: 'https://seanshore.net' } }] }), 'the From address changed with it')
+  refused(switchPlan('seanshore.net', { senderEnv: [{ variables: { COGNITO_EMAIL_KMS_KEY_ARN: 'arn:key', RESEND_SECRET_ID: 'sea-n-shore/resend', EMAIL_FROM: 'Sea N Shore <accounts@mail.seanshore.in>', SITE_URL: 'https://seanshore.in' } }] }), 'the email site URL left on seanshore.in')
+  refused(switchPlan('seanshore.net', { client: { name: 'web', callback_urls: ['https://seanshore.net/auth/google/callback'], logout_urls: ['https://seanshore.net'] } }), 'seanshore.in dropped from Cognito')
+  refused(switchPlan('seanshore.net', { extra: [update('aws_cloudfront_distribution.app', { aliases: ['a'] }, { aliases: ['b'] })] }), 'the distribution changed')
+  refused(switchPlan('seanshore.net', { extra: [update('aws_cloudfront_function.legacy_domain_redirect', { code: 'a' }, { code: 'b' })] }), 'the old domains moved in this step')
+  refused(switchPlan('seanshore.net', { extra: [{ address: 'aws_route53_record.site_net_alias["seanshore.net A"]', mode: 'managed', change: { actions: ['delete'] } }] }), 'a seanshore.net record deleted')
+  refused(switchPlan('seanshore.net', { extra: [verificationCreate({ records: ['v=spf1 -all'] })] }), 'another TXT value')
+  refused(switchPlan('seanshore.net', { extra: [verificationCreate({ name: 'www.seanshore.net' })] }), 'the TXT record on another name')
+  refused(switchPlan().filter((c) => c.address !== 'aws_lambda_function.cognito_resend_email_sender'), 'a target missing from the plan')
+  refused(switchPlan().map((c) => c.address === FUNCTION ? { ...c, change: { ...c.change, importing: { id: 'x' } } } : c), 'an import')
+})
+
+test('switch: the rollback to seanshore.in is the same step with the Phase 1 values', () => {
+  const back = run(switchArgs(switchPlan('seanshore.in'), 'seanshore.in'))
+  assert.equal(back.status, 0, back.stdout)
+  assert.match(back.stdout, /^DOMAIN_MOVE_PLAN=SWITCH canonical=seanshore\.in updates=4 creates=0$/m)
+  const wrong = run(switchArgs(switchPlan('seanshore.net'), 'seanshore.in'))
+  assert.notEqual(wrong.status, 0)
+})
+
+test('switch: the runner switches only once serve is in state, in the direction public-site-url.txt names', () => {
+  assert.match(script, /f\.write\(f"SERVED=\{'true' if len\(net_alias\) == 4 else 'false'\}\\n"\)/)
+  assert.match(script, /\[\[ "\$IMPORTED" == true && "\$CREATED" == true && "\$SERVED" == true \]\] && STEP=switch/)
+  assert.ok(script.indexOf('&& STEP=switch') > script.indexOf('&& STEP=serve'))
+  assert.match(script, /switch-once\) \[\[ "\$STEP" == switch \]\]/)
+  assert.match(script, /CANONICAL_HOST="\$\(tr -d '\[:space:\]' < scripts\/aws\/public-site-url\.txt\)"/)
+  assert.match(script, /check-domain-move-plan\.py switch "\$1" "\$CANONICAL_HOST"/)
+  const targets = script.slice(script.indexOf('SWITCH_TARGETS=('), script.indexOf('\n)\n', script.indexOf('SWITCH_TARGETS=(')))
+  assert.deepEqual([...targets.matchAll(/"([^"]+)"/g)].map((m) => m[1]), [
+    'aws_cloudfront_function.canonical_host_redirect', 'aws_lambda_function.realtime_authorizer', 'aws_cognito_user_pool_client.web',
+    'aws_lambda_function.cognito_resend_email_sender', 'aws_route53_record.seanshore_net_google_site_verification',
+  ])
+  // Never the distribution, certificates, DNS of seanshore.in or the old domains' redirects.
+  for (const forbidden of ['aws_cloudfront_distribution', 'aws_acm_certificate', 'legacy_domain_redirect', 'console_redirect', 'seaandshore']) {
+    assert.doesNotMatch(targets, new RegExp(forbidden))
+  }
+  // To seanshore.net only after the app is deployed with that canonical; a Search Console record made elsewhere is never
+  // replaced; both before the apply.
+  const apply = script.indexOf('apply -input=false')
+  const appCheck = script.indexOf('DOMAIN_MOVE_SWITCH_APP_CANONICAL_NET=')
+  assert.ok(appCheck > 0 && appCheck < apply)
+  assert.match(script, /if \[\[ "\$ACTION" == switch-once && "\$CANONICAL_HOST" == seanshore\.net \]\]; then\n  APP_CANONICAL=false/)
+  assert.match(script, /grep -qF '<link rel="canonical" href="https:\/\/seanshore\.net'/)
+  const txtCheck = script.indexOf('DOMAIN_MOVE_NET_APEX_TXT_BEFORE=')
+  assert.ok(txtCheck > 0 && txtCheck < apply)
+})
+
+test('switch: the runner checks the redirects live in the direction it applied', () => {
+  const live = script.slice(script.indexOf('if [[ "$ACTION" == switch-once ]]; then\n  status_and_location()'))
+  assert.ok(live.length < script.length && live.indexOf('DOMAIN_MOVE_INFRA_VERIFIED=true') > 0)
+  assert.ok(script.indexOf('status_and_location()') > script.indexOf('apply -input=false'))
+  // seanshore.in pages (www too) -> the same path on seanshore.net; /api/* on seanshore.in still answers there.
+  assert.match(live, /"301 https:\/\/seanshore\.net\/help\?switch_check=\$STAMP"/)
+  assert.match(live, /"https:\/\/www\.seanshore\.in\/jobs\?switch_check=\$STAMP"\)" == "301 https:\/\/seanshore\.net\/jobs\?switch_check=\$STAMP"/)
+  assert.match(live, /"https:\/\/seanshore\.in\/api\/health\/live\?switch_check=\$STAMP"\)" == "200 " \]\] && IN_API=true/)
+  assert.match(live, /"https:\/\/\$EDGE_HOST\/help\?switch_check=\$STAMP"\)" == "301 https:\/\/seanshore\.net\/help/)
+  assert.match(live, /DOMAIN_MOVE_SWITCH_BACK_CHECK/)
+  // True/false only: never a page body or a header value.
+  assert.doesNotMatch(live, /curl [^\n]*-i |cat |--dump-header/)
+})
+
+test('switch: the seanshore.net Search Console record exists only once its value is set', () => {
+  const record = tf.slice(tf.indexOf('resource "aws_route53_record" "seanshore_net_google_site_verification"'))
+  assert.match(record.slice(0, record.indexOf('\n}\n')), /count\s+= local\.seanshore_net_google_site_verification == "" \? 0 : 1/)
+  assert.match(record, /zone_id = aws_route53_zone\.seanshore_net\.zone_id\n\s+name\s+= "seanshore\.net"\n\s+type\s+= "TXT"/)
+  assert.match(tf, /seanshore_net_google_site_verification = "(|google-site-verification=[A-Za-z0-9_-]{20,100})"\n/)
+})
+

@@ -15,6 +15,13 @@
 #                      alias records, and the browser origins in Cognito and the realtime authorizer; nothing
 #                      else. The media bucket's upload CORS is the staging deploy's (it lists the alias hosts). Refuses if seanshore.net already has A/AAAA records, then checks live
 #                      that both domains answer (seanshore.in unchanged) through the distribution.
+#   switch-once <sha>  Phase 2 (owner-approved 12 Dec), once serve is in state; the direction is the canonical host of
+#                      scripts/aws/public-site-url.txt. seanshore.net: the viewer function sends every seanshore.in page
+#                      (www too) to the same path on seanshore.net, except /api/* on seanshore.in (payment webhooks);
+#                      the browser origins put seanshore.net first and keep seanshore.in; the Cognito email sender's
+#                      SITE_URL; the seanshore.net Search Console TXT record once its value is in domain-move.tf.
+#                      Refuses unless the app is already deployed with the seanshore.net canonical. seanshore.in: the
+#                      rollback, the same targets back to Phase 1. Then checks both directions live.
 #
 # Prints addresses, counts and true/false only (the edge-logs bucket is never listed: logs hold visitor IPs).
 set -euo pipefail
@@ -69,6 +76,16 @@ SERVE_TARGETS=(
   "aws_cognito_user_pool_client.web"
   "aws_lambda_function.realtime_authorizer"
 )
+# switch-once (Phase 2): the viewer function, the browser origins and the Cognito email sender's site URL, and the
+# seanshore.net Search Console record (nothing to create while its value is empty). Never the distribution, DNS of
+# seanshore.in, certificates, or the old domains' redirects.
+SWITCH_TARGETS=(
+  "aws_cloudfront_function.canonical_host_redirect"
+  "aws_lambda_function.realtime_authorizer"
+  "aws_cognito_user_pool_client.web"
+  "aws_lambda_function.cognito_resend_email_sender"
+  "aws_route53_record.seanshore_net_google_site_verification"
+)
 SEANSHORE_NET_ZONE_ID="Z09758912UIE2T2PK09U"
 EDGE_HOST="d3prih0q6jofyr.cloudfront.net"
 
@@ -85,7 +102,7 @@ if compgen -G "$APP_DIR/*import*.tf" >/dev/null; then echo "Import blocks found 
 source scripts/aws/bootstrap-terraform-lock.sh
 
 ACTION="$(cut -d' ' -f1 < "$ACTION_FILE" | tr -d '[:space:]')"
-case "$ACTION" in plan|import-once|create-once|serve-once) ;; *) echo "Unsupported domain move infra action." >&2; exit 1 ;; esac
+case "$ACTION" in plan|import-once|create-once|serve-once|switch-once) ;; *) echo "Unsupported domain move infra action." >&2; exit 1 ;; esac
 
 WORK_DIR="$(mktemp -d "$PWD/.domain-move-infra.XXXXXXXX")"
 trap 'rm -rf -- "$WORK_DIR"; rm -f -- "$APP_DIR/zz_domain_move_imports.tf"' EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
@@ -118,11 +135,13 @@ with open(sys.argv[2], 'w') as f:
     json.dump({'image_tag': image.rsplit(':', 1)[1], 'site_url': site_url, 'aurora_engine_version': one('aws_rds_cluster', 'aurora')['engine_version']}, f)
 imported = any(r['mode'] == 'managed' and r['type'] == 'aws_route53_zone' and r['name'] == 'seanshore_net' for r in resources)
 site_edge = [r for r in resources if r['mode'] == 'managed' and r['type'] == 'aws_acm_certificate' and r['name'] == 'site_edge']
+net_alias = [i for r in resources if r['mode'] == 'managed' and r['type'] == 'aws_route53_record' and r['name'] == 'site_net_alias' for i in r['instances']]
 with open(sys.argv[3], 'w') as f:
     f.write(f"APP_DISTRIBUTION_ID={one('aws_cloudfront_distribution', 'app')['id']}\n")
     f.write(f"REDIRECT_DISTRIBUTION_ID={one('aws_cloudfront_distribution', 'seaandshore_redirect')['id']}\n")
     f.write(f"IMPORTED={'true' if imported else 'false'}\n")
     f.write(f"CREATED={'true' if site_edge else 'false'}\n")
+    f.write(f"SERVED={'true' if len(net_alias) == 4 else 'false'}\n")
     f.write(f"SITE_EDGE_CERTIFICATE_ARN={site_edge[0]['instances'][0]['attributes']['arn'] if site_edge else ''}\n")
 PY
 rm -f -- "$WORK_DIR/state.json"
@@ -136,13 +155,24 @@ source "$WORK_DIR/facts.env"
 STEP=import
 [[ "$IMPORTED" == true ]] && STEP=create
 [[ "$IMPORTED" == true && "$CREATED" == true ]] && STEP=serve
+# Phase 2: once seanshore.net is served (its four alias records are in state), every run is the switch step, in the
+# direction public-site-url.txt names (the rollback is the same step after the switch commit is reverted).
+[[ "$IMPORTED" == true && "$CREATED" == true && "$SERVED" == true ]] && STEP=switch
+CANONICAL_HOST="$(tr -d '[:space:]' < scripts/aws/public-site-url.txt)"
+CANONICAL_HOST="${CANONICAL_HOST#https://}"
+[[ "$CANONICAL_HOST" == seanshore.in || "$CANONICAL_HOST" == seanshore.net ]] || {
+  echo "DOMAIN_MOVE_INFRA=FAIL public-site-url.txt is neither https://seanshore.in nor https://seanshore.net." >&2
+  exit 1
+}
 case "$ACTION" in
   import-once) [[ "$STEP" == import ]] || { echo "DOMAIN_MOVE_INFRA=FAIL the import is already in state." >&2; exit 1; } ;;
   create-once) [[ "$STEP" == create ]] || { echo "DOMAIN_MOVE_INFRA=FAIL create-once is not the next step." >&2; exit 1; } ;;
   serve-once) [[ "$STEP" == serve ]] || { echo "DOMAIN_MOVE_INFRA=FAIL serve-once is not the next step." >&2; exit 1; } ;;
+  switch-once) [[ "$STEP" == switch ]] || { echo "DOMAIN_MOVE_INFRA=FAIL switch-once is not the next step." >&2; exit 1; } ;;
 esac
 echo "DOMAIN_MOVE_INFRA_ACTION=$ACTION"
 echo "DOMAIN_MOVE_INFRA_STEP=$STEP"
+[[ "$STEP" == switch ]] && echo "DOMAIN_MOVE_INFRA_CANONICAL=$CANONICAL_HOST"
 
 # A failing Terraform step prints its Error blocks (this step's resources hold no secrets) instead of stopping
 # silently; run 44479432280 stopped after DOMAIN_MOVE_INFRA_STEP with nothing to show why.
@@ -162,6 +192,8 @@ if [[ "$STEP" == import ]]; then
   for target in "${IMPORT_TARGETS[@]}"; do PLAN_ARGS+=("-target=$target"); done
 elif [[ "$STEP" == create ]]; then
   for target in "${CREATE_TARGETS[@]}"; do PLAN_ARGS+=("-target=$target"); done
+elif [[ "$STEP" == switch ]]; then
+  for target in "${SWITCH_TARGETS[@]}"; do PLAN_ARGS+=("-target=$target"); done
 else
   [[ "$SITE_EDGE_CERTIFICATE_ARN" == arn:aws:acm:us-east-1:310356785722:certificate/* ]]
   for target in "${SERVE_TARGETS[@]}"; do PLAN_ARGS+=("-target=$target"); done
@@ -177,6 +209,8 @@ plan() {
 classify() {
   if [[ "$STEP" == import ]]; then
     python3 -I scripts/aws/check-domain-move-plan.py import "$1"
+  elif [[ "$STEP" == switch ]]; then
+    python3 -I scripts/aws/check-domain-move-plan.py switch "$1" "$CANONICAL_HOST"
   elif [[ "$STEP" == serve ]]; then
     python3 -I scripts/aws/check-domain-move-plan.py serve "$1" "$APP_DISTRIBUTION_ID" "$SITE_EDGE_CERTIFICATE_ARN"
   else
@@ -222,6 +256,25 @@ net_site_records() {
     | jq --arg kind "$1" '[.ResourceRecordSets[] | select((.Type == "A" or .Type == "AAAA") and (.Name == "seanshore.net." or .Name == "www.seanshore.net."))
         | select($kind == "any" or ((.AliasTarget.DNSName // "") | ascii_downcase | rtrimstr(".")) == "d3prih0q6jofyr.cloudfront.net")] | length'
 }
+# switch-once to seanshore.net: the app must already be deployed with the seanshore.net canonical (the deploy arm comes
+# first), so pages never point their canonical back at the host that now redirects. The rollback needs no such check.
+# A Search Console record made elsewhere is never replaced. True/false and counts only.
+if [[ "$ACTION" == switch-once && "$CANONICAL_HOST" == seanshore.net ]]; then
+  APP_CANONICAL=false
+  for attempt in 1 2 3; do
+    curl --silent --show-error --max-time 30 "https://seanshore.net/?switch_check=$(date +%s)" 2>/dev/null \
+      | grep -qF '<link rel="canonical" href="https://seanshore.net' && { APP_CANONICAL=true; break; }
+    sleep 10
+  done
+  echo "DOMAIN_MOVE_SWITCH_APP_CANONICAL_NET=$APP_CANONICAL"
+  [[ "$APP_CANONICAL" == true ]] || { echo "DOMAIN_MOVE_INFRA=FAIL deploy the seanshore.net app first; refusing." >&2; exit 1; }
+fi
+if [[ "$ACTION" == switch-once ]] && grep -q 'creates=1' <<<"$CLASSIFICATION"; then
+  EXISTING_NET_TXT="$(aws route53 list-resource-record-sets --hosted-zone-id "$SEANSHORE_NET_ZONE_ID" --output json \
+    | jq '[.ResourceRecordSets[] | select(.Type == "TXT" and .Name == "seanshore.net.")] | length')"
+  echo "DOMAIN_MOVE_NET_APEX_TXT_BEFORE=$EXISTING_NET_TXT"
+  [[ "$EXISTING_NET_TXT" == 0 ]] || { echo "DOMAIN_MOVE_INFRA=FAIL seanshore.net already has an apex TXT record; refusing." >&2; exit 1; }
+fi
 if [[ "$ACTION" == serve-once ]]; then
   EXISTING_NET_RECORDS="$(net_site_records any)"
   echo "DOMAIN_MOVE_NET_SITE_RECORDS_BEFORE=$EXISTING_NET_RECORDS"
@@ -313,6 +366,47 @@ if [[ "$ACTION" == serve-once ]]; then
   NET_RECORDS="$(net_site_records edge)"
   echo "DOMAIN_MOVE_SERVE_CHECK net_health=$NET_HEALTH attempts=$attempt in_health=$IN_HEALTH net_www_redirect=$NET_WWW in_www_redirect=$IN_WWW net_stays_on_net=$NET_STAYS in_faked_lands_on_in=$IN_FAKED net_alias_records=$NET_RECORDS"
   [[ "$NET_HEALTH" == true && "$IN_HEALTH" == true && "$NET_WWW" == true && "$IN_WWW" == true && "$NET_STAYS" == true && "$IN_FAKED" == true && "$NET_RECORDS" == 4 ]]
+fi
+# Live, after switch-once, in the direction it applied. The function reaches every edge location within minutes; the
+# first check retries for about 10. Prints true/false only.
+if [[ "$ACTION" == switch-once ]]; then
+  status_and_location() {
+    curl --silent --show-error --max-time 30 -o /dev/null -w '%{http_code} %{redirect_url}' "$1" || true
+  }
+  STAMP="$(date +%s)"
+  if [[ "$CANONICAL_HOST" == seanshore.net ]]; then
+    IN_PAGE=false
+    for attempt in $(seq 1 20); do
+      [[ "$(status_and_location "https://seanshore.in/help?switch_check=$STAMP")" == "301 https://seanshore.net/help?switch_check=$STAMP" ]] && { IN_PAGE=true; break; }
+      sleep 30
+    done
+    IN_WWW=false
+    [[ "$(status_and_location "https://www.seanshore.in/jobs?switch_check=$STAMP")" == "301 https://seanshore.net/jobs?switch_check=$STAMP" ]] && IN_WWW=true
+    IN_API=false
+    [[ "$(status_and_location "https://seanshore.in/api/health/live?switch_check=$STAMP")" == "200 " ]] && IN_API=true
+    NET_HEALTH=false
+    [[ "$(status_and_location "https://seanshore.net/api/health/live?switch_check=$STAMP")" == "200 " ]] && NET_HEALTH=true
+    NET_WWW=false
+    [[ "$(status_and_location "https://www.seanshore.net/help?switch_check=$STAMP")" == "301 https://seanshore.net/help?switch_check=$STAMP" ]] && NET_WWW=true
+    EDGE_TO_NET=false
+    [[ "$(status_and_location "https://$EDGE_HOST/help?switch_check=$STAMP")" == "301 https://seanshore.net/help?switch_check=$STAMP" ]] && EDGE_TO_NET=true
+    NET_SIGN_IN=false
+    [[ "$(curl --silent --show-error --max-time 30 -o /dev/null -w '%{redirect_url}' "https://seanshore.net/auth/session-ended?switch_check=$STAMP" || true)" == "https://seanshore.net/auth/sign-in" ]] && NET_SIGN_IN=true
+    echo "DOMAIN_MOVE_SWITCH_CHECK in_page_to_net=$IN_PAGE attempts=$attempt in_www_to_net=$IN_WWW in_api_served=$IN_API net_health=$NET_HEALTH net_www_redirect=$NET_WWW edge_to_net=$EDGE_TO_NET net_sign_in_on_net=$NET_SIGN_IN"
+    [[ "$IN_PAGE" == true && "$IN_WWW" == true && "$IN_API" == true && "$NET_HEALTH" == true && "$NET_WWW" == true && "$EDGE_TO_NET" == true && "$NET_SIGN_IN" == true ]]
+  else
+    IN_PAGE=false
+    for attempt in $(seq 1 20); do
+      [[ "$(status_and_location "https://seanshore.in/api/health/live?switch_check=$STAMP")" == "200 " && "$(status_and_location "https://seanshore.in/help?switch_check=$STAMP")" == "200 " ]] && { IN_PAGE=true; break; }
+      sleep 30
+    done
+    IN_WWW=false
+    [[ "$(status_and_location "https://www.seanshore.in/help?switch_check=$STAMP")" == "301 https://seanshore.in/help?switch_check=$STAMP" ]] && IN_WWW=true
+    NET_PAGE=false
+    [[ "$(status_and_location "https://seanshore.net/help?switch_check=$STAMP")" == "200 " ]] && NET_PAGE=true
+    echo "DOMAIN_MOVE_SWITCH_BACK_CHECK in_served=$IN_PAGE attempts=$attempt in_www_redirect=$IN_WWW net_served=$NET_PAGE"
+    [[ "$IN_PAGE" == true && "$IN_WWW" == true && "$NET_PAGE" == true ]]
+  fi
 fi
 echo "DOMAIN_MOVE_INFRA_VERIFIED=true"
 echo "DOMAIN_MOVE_INFRA_APPLY_COMPLETE"
