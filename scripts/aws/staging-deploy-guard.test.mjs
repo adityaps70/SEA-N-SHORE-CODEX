@@ -235,6 +235,56 @@ test('sign-up protection: the web task gets the three SSM parameters as secrets 
   assert.doesNotMatch(workers, /HEALTH_CHECK_TOKEN/)
 })
 
+test('SEO Google: the web task gets the three OAuth parameters, the outbox worker all five, the same token key, never a value', () => {
+  const workflow = readFileSync(workflowPath, 'utf8')
+  assert.match(workflow, /^      SEO_GOOGLE_PARAMETER_PREFIX: \/sea-n-shore\/staging\/seo-google$/m)
+  assert.match(workflow, /^      SEO_GOOGLE_PARAMETER_ARN_PREFIX: arn:aws:ssm:ap-south-1:310356785722:parameter\/sea-n-shore\/staging\/seo-google$/m)
+  // The same names the runner and Terraform give the parameters (infra/aws/app/seo-google-secrets.tf).
+  const terraform = readFileSync('infra/aws/app/seo-google-secrets.tf', 'utf8')
+  assert.match(terraform, /seo_google_parameter_prefix = "\/\$\{var\.project_name\}\/\$\{var\.environment\}\/seo-google"/)
+  for (const name of ['oauth-client-id', 'oauth-client-secret', 'token-key', 'pagespeed-api-key', 'service-account-json']) {
+    assert.match(terraform, new RegExp(`\\$\\{local\\.seo_google_parameter_prefix\\}/${name}"`), name)
+  }
+
+  // Added only after the owner sets SEO_GOOGLE_READY=true (once the runner's apply has created the parameters).
+  assert.match(workflow, /^      SEO_GOOGLE_READY: \$\{\{ vars\.SEO_GOOGLE_READY \}\}$/m)
+  const resolve = workflow.slice(workflow.indexOf('- name: Resolve SEO Google parameters'), workflow.indexOf('- name: Login to Amazon ECR'))
+  assert.match(resolve, /if: env\.DEPLOY_TO_ECS == 'true'/)
+  assert.doesNotMatch(resolve, /\baws /)
+  assert.match(resolve, /true\) echo "SEO_GOOGLE_SECRETS=true" >> "\$GITHUB_ENV"/)
+  assert.match(resolve, /''\|false\) echo "SEO_GOOGLE_SECRETS=false" >> "\$GITHUB_ENV"/)
+  assert.match(resolve, /\*\) echo "SEO_GOOGLE_READY must be true or unset\." >&2; exit 1 ;;/)
+  assert.ok(workflow.indexOf('- name: Resolve SEO Google parameters') < workflow.indexOf('Build and push immutable application image'))
+
+  const oauth = [['GOOGLE_SEO_OAUTH_CLIENT_ID', 'oauth-client-id'], ['GOOGLE_SEO_OAUTH_CLIENT_SECRET', 'oauth-client-secret'], ['GOOGLE_SEO_TOKEN_KEY', 'token-key']]
+  const workerOnly = [['GOOGLE_PAGESPEED_API_KEY', 'pagespeed-api-key'], ['GOOGLE_SEO_SERVICE_ACCOUNT_JSON', 'service-account-json']]
+  const valueFrom = (name, parameter) => new RegExp(`\\{"name":"${name}","valueFrom":\\(\\$SEO_GOOGLE_PARAMETER_ARN_PREFIX \\+ "/${parameter}"\\)\\}`)
+
+  // Web: the drop-then-add pattern, only when SEO_GOOGLE_SECRETS is true; the existing secrets stay.
+  const web = workflow.slice(workflow.indexOf('- name: Create new ECS task definition revision'), workflow.indexOf('- name: Deploy ECS service and wait for stability'))
+  assert.match(web, /--arg SEO_GOOGLE_PARAMETER_ARN_PREFIX "\$SEO_GOOGLE_PARAMETER_ARN_PREFIX"/)
+  assert.match(web, /--arg SEO_GOOGLE_SECRETS "\$\{SEO_GOOGLE_SECRETS:-false\}"/)
+  for (const [name, parameter] of oauth) {
+    assert.match(web, new RegExp(`and \\.name != "${name}"`), name)
+    assert.match(web, valueFrom(name, parameter), name)
+  }
+  for (const [name] of workerOnly) assert.ok(!web.includes(name), `${name} is read by the worker only`)
+  assert.match(web, /\+ \(if \$SEO_GOOGLE_SECRETS != "true" then \[\] else \[\n\s+\{"name":"GOOGLE_SEO_OAUTH_CLIENT_ID"/)
+  assert.match(web, /\{"name":"SIGNUP_TEST_RUN_KEY","valueFrom":\(\$SIGNUP_PARAMETER_ARN_PREFIX \+ "\/test-run-key"\)\}\n\s+\] end\)/)
+
+  // Outbox worker: all five (same token key parameter as the web task), dropped first on every copy; notification
+  // worker: none.
+  const workers = workflow.slice(workflow.indexOf('- name: Promote event worker task definitions'), workflow.indexOf('- name: Deploy event workers and wait for stability'))
+  for (const [name, parameter] of [...oauth, ...workerOnly]) assert.match(workers, valueFrom(name, parameter), name)
+  assert.match(workers, /SEO_GOOGLE_SECRET_NAMES='\["GOOGLE_SEO_OAUTH_CLIENT_ID","GOOGLE_SEO_OAUTH_CLIENT_SECRET","GOOGLE_SEO_TOKEN_KEY","GOOGLE_PAGESPEED_API_KEY","GOOGLE_SEO_SERVICE_ACCOUNT_JSON"\]'/)
+  assert.match(workers, /OUTBOX_WORKER_SECRETS='\[\]'\n\s+if \[\[ "\$\{SEO_GOOGLE_SECRETS:-false\}" == true \]\]; then/)
+  assert.match(workers, /map\(select\(\.name != "AURORA_USER" and \.name != "AURORA_PASSWORD" and \(\.name as \$n \| \(\$SEO_GOOGLE_SECRET_NAMES \| index\(\$n\)\) == null\)\)\)/)
+  assert.match(workers, /\+ \$EXTRA_SECRETS\n/)
+  assert.match(workers, /promote_worker "\$OUTBOX_WORKER_TASK_DEFINITION" "outbox-worker" "OUTBOX_WORKER_TASK_ARN" \\\n[^\n]+\\\n\s+"\$OUTBOX_WORKER_SECRETS"\n/)
+  assert.match(workers, /promote_worker "\$NOTIFICATION_WORKER_TASK_DEFINITION" "notification-worker" "NOTIFICATION_WORKER_TASK_ARN" '\[\]'\n/)
+  assert.doesNotMatch(workflow, /ssm get-parameter|get-parameters? |--with-decryption|WithDecryption/)
+})
+
 test('the job that waits for exact-head CI can read the Actions API (a job-level permissions block replaces the workflow one)', () => {
   const workflow = readFileSync(workflowPath, 'utf8')
   // Each job is a two-space-indented key under jobs:; find the one that runs the exact-head CI wait.
