@@ -1,7 +1,8 @@
 import { generateKeyPairSync, createVerify } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { createGoogleClient, GoogleApiError, runPageSpeed, serviceAccountAssertion } from './google-client'
-import { configuredValue, defaultSearchConsoleProperty, googleSeoConfig, parseServiceAccount, SSM_PLACEHOLDER } from './google-config'
+import { configuredValue, defaultSearchConsoleProperty, googleSeoConfig, parseServiceAccount, propertyHost, SITE_ALIAS_HOSTS_FILE, SSM_PLACEHOLDER } from './google-config'
 
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
 const PEM = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
@@ -23,7 +24,28 @@ describe('Google connection settings (SEO round 1, item 10)', () => {
     expect(defaultSearchConsoleProperty('https://www.example.com')).toBe('sc-domain:example.com')
     expect(googleSeoConfig({ GOOGLE_SEO_SERVICE_ACCOUNT_JSON: KEY_JSON, GOOGLE_SEARCH_CONSOLE_PROPERTY: 'https://example.com/' })).toMatchObject({ property: 'https://example.com/', pageSpeedKey: null })
     // Fallback (10): no service account key is still a config (the connected account or page speed may run).
-    expect(googleSeoConfig({ GOOGLE_SEARCH_CONSOLE_PROPERTY: 'sc-domain:example.com' })).toEqual({ account: null, property: 'sc-domain:example.com', pageSpeedKey: null })
+    expect(googleSeoConfig({ GOOGLE_SEARCH_CONSOLE_PROPERTY: 'sc-domain:example.com', SITE_ALIAS_HOSTS: '' }))
+      .toEqual({ account: null, property: 'sc-domain:example.com', previousProperties: [], pageSpeedKey: null })
+  })
+
+  it('adds the domain move’s old addresses as previous properties, never the main one', () => {
+    expect(propertyHost('sc-domain:Example.com')).toBe('example.com')
+    expect(propertyHost('https://www.example.com/')).toBe('example.com')
+    expect(propertyHost('not a property')).toBeNull()
+    const main = { GOOGLE_SEARCH_CONSOLE_PROPERTY: 'sc-domain:example.net' }
+    expect(googleSeoConfig({ ...main, SITE_ALIAS_HOSTS: 'example.in,example.net, example.in\nexample.org' })?.previousProperties)
+      .toEqual(['sc-domain:example.in', 'sc-domain:example.org'])
+    expect(googleSeoConfig({ ...main, SITE_ALIAS_HOSTS: '' })?.previousProperties).toEqual([])
+    // An explicit list wins; "none" turns it off during the move.
+    expect(googleSeoConfig({ ...main, SITE_ALIAS_HOSTS: 'example.in', GOOGLE_SEARCH_CONSOLE_PREVIOUS_PROPERTIES: 'https://old.example.com/' })?.previousProperties)
+      .toEqual(['https://old.example.com/'])
+    expect(googleSeoConfig({ ...main, SITE_ALIAS_HOSTS: 'example.in', GOOGLE_SEARCH_CONSOLE_PREVIOUS_PROPERTIES: 'none' })?.previousProperties).toEqual([])
+  })
+
+  it('reads the alias hosts from the move’s host list when the build did not inline them (the worker)', () => {
+    const fromFile = readFileSync(SITE_ALIAS_HOSTS_FILE, 'utf8').split(/\s+/).filter(Boolean)
+    const previous = googleSeoConfig({ GOOGLE_SEARCH_CONSOLE_PROPERTY: 'sc-domain:example.net' })?.previousProperties
+    expect(previous).toEqual(fromFile.map((host) => `sc-domain:${host}`))
   })
 
   it('treats the SSM placeholder as unset: no service account and no PageSpeed key', () => {
@@ -35,8 +57,8 @@ describe('Google connection settings (SEO round 1, item 10)', () => {
     expect(configuredValue(undefined)).toBeNull()
     expect(configuredValue(' real-value ')).toBe('real-value')
     expect(parseServiceAccount(SSM_PLACEHOLDER)).toBeNull()
-    const placeholders = { GOOGLE_SEO_SERVICE_ACCOUNT_JSON: SSM_PLACEHOLDER, GOOGLE_PAGESPEED_API_KEY: SSM_PLACEHOLDER, GOOGLE_SEARCH_CONSOLE_PROPERTY: 'sc-domain:example.com' }
-    expect(googleSeoConfig(placeholders)).toEqual({ account: null, property: 'sc-domain:example.com', pageSpeedKey: null })
+    const placeholders = { GOOGLE_SEO_SERVICE_ACCOUNT_JSON: SSM_PLACEHOLDER, GOOGLE_PAGESPEED_API_KEY: SSM_PLACEHOLDER, GOOGLE_SEARCH_CONSOLE_PROPERTY: 'sc-domain:example.com', SITE_ALIAS_HOSTS: '' }
+    expect(googleSeoConfig(placeholders)).toEqual({ account: null, property: 'sc-domain:example.com', previousProperties: [], pageSpeedKey: null })
     // Once the owner sets real values they are used.
     expect(googleSeoConfig({ ...placeholders, GOOGLE_SEO_SERVICE_ACCOUNT_JSON: KEY_JSON, GOOGLE_PAGESPEED_API_KEY: 'pagespeed-key' }))
       .toMatchObject({ account: { clientEmail: 'seo-reader@example-project.iam.gserviceaccount.com' }, pageSpeedKey: 'pagespeed-key' })

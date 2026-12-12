@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { siteOrigin } from '@/features/learning/course-seo'
 
 /**
@@ -9,6 +10,9 @@ import { siteOrigin } from '@/features/learning/course-seo'
  *   account, an administrator connects their own Google account instead (google-connection.ts).
  * - GOOGLE_SEARCH_CONSOLE_PROPERTY (optional): the property, e.g. "sc-domain:example.com" or "https://example.com/".
  *   Defaults to the domain property of the site address.
+ * - GOOGLE_SEARCH_CONSOLE_PREVIOUS_PROPERTIES (optional): comma-separated properties of addresses the site moved away
+ *   from, whose search numbers are added to the main property's. Defaults to the domain move's alias hosts (below);
+ *   "none" turns this off.
  * - GOOGLE_PAGESPEED_API_KEY (secret, optional): raises the PageSpeed Insights quota; it works without one.
  * The owner-set secrets come from SSM parameters that Terraform creates holding SSM_PLACEHOLDER
  * (infra/aws/app/seo-google-secrets.tf); until the owner replaces it in the AWS console, a value is treated as unset.
@@ -30,7 +34,59 @@ export type GoogleSeoConfig = {
   /** Null when no service account key is set (the connected Google account, if any, is used instead). */
   account: GoogleServiceAccount | null
   property: string
+  /** Properties of the site's earlier addresses; their search numbers are added to the main property's. */
+  previousProperties?: string[]
   pageSpeedKey: string | null
+}
+
+/**
+ * Domain move (12 Dec): the site moved address with Search Console's Change of Address. Google keeps each domain's
+ * numbers on its own property, and the history is on the old one, so while the move lasts the dashboard adds the old
+ * domain's numbers to the new one's. The old domains are the move's alias hosts (scripts/aws/site-alias-hosts.txt,
+ * inlined into the web build as SITE_ALIAS_HOSTS; the worker image holds the file). Emptying that list at the end of
+ * the move ends this too; numbers already saved stay.
+ */
+export const SITE_ALIAS_HOSTS_FILE = 'scripts/aws/site-alias-hosts.txt'
+const HOSTNAME = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/
+
+function aliasHosts(env: Record<string, string | undefined>) {
+  let raw = env.SITE_ALIAS_HOSTS ?? process.env.SITE_ALIAS_HOSTS
+  if (raw === undefined) {
+    try {
+      raw = readFileSync(SITE_ALIAS_HOSTS_FILE, 'utf8')
+    } catch {
+      raw = ''
+    }
+  }
+  return raw.split(/[\s,]+/).map((host) => host.trim().toLowerCase()).filter((host) => HOSTNAME.test(host))
+}
+
+/** Marks a refresh error from an earlier address's property: its numbers were left out, the main ones were saved. */
+export const PREVIOUS_PROPERTY_SUFFIX = '@previous'
+
+/** The host a property covers ("sc-domain:example.com" or "https://www.example.com/" → "example.com"), else null. */
+export function propertyHost(property: string) {
+  if (property.startsWith('sc-domain:')) return property.slice('sc-domain:'.length).trim().toLowerCase() || null
+  try {
+    return new URL(property).hostname.toLowerCase().replace(/^www\./, '')
+  } catch {
+    return null
+  }
+}
+
+function previousProperties(env: Record<string, string | undefined>, property: string) {
+  const text = env.GOOGLE_SEARCH_CONSOLE_PREVIOUS_PROPERTIES?.trim()
+  const listed = !text ? aliasHosts(env).map((host) => `sc-domain:${host}`) : text.toLowerCase() === 'none' ? [] : text.split(',')
+  const main = propertyHost(property)
+  const seen = new Set<string>()
+  return listed
+    .map((entry) => entry.trim())
+    .filter((entry) => {
+      const host = entry ? propertyHost(entry) : null
+      if (!host || host === main || seen.has(host)) return false
+      seen.add(host)
+      return true
+    })
 }
 
 export function parseServiceAccount(raw: string | undefined | null): GoogleServiceAccount | null {
@@ -61,6 +117,7 @@ export function googleSeoConfig(env: Record<string, string | undefined> = proces
   return {
     account: parseServiceAccount(env.GOOGLE_SEO_SERVICE_ACCOUNT_JSON),
     property,
+    previousProperties: previousProperties(env, property),
     pageSpeedKey: configuredValue(env.GOOGLE_PAGESPEED_API_KEY),
   }
 }

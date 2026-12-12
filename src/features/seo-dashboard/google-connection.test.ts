@@ -173,6 +173,7 @@ describe('daily refresh with a connected Google account', () => {
       syncStates: vi.fn(async () => [{ kind: 'pagespeed', lastRunAt: new Date(NOW).toISOString(), lastOkAt: null, lastError: null }]),
       recordSync: vi.fn(async () => undefined),
       saveSearchRows: vi.fn(async (rows: unknown[]) => rows.length),
+      earliestSearchDay: vi.fn(async (): Promise<string | null> => '2026-06-01'),
       addressesToInspect: vi.fn(async () => [] as string[]),
       saveInspection: vi.fn(async () => undefined),
       savePageSpeed: vi.fn(async () => undefined),

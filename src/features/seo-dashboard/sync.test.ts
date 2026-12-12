@@ -1,16 +1,17 @@
 import { describe, expect, it, vi } from 'vitest'
 import { GoogleApiError } from './google-client'
 import { SeoTablesUnavailableError } from './repository'
-import { inspectionFrom, runSeoSyncIfDue } from './sync'
+import { combineSearchRows, inspectionFrom, movedPageKey, runSeoSyncIfDue, SEARCH_HISTORY_DAYS } from './sync'
 
 const NOW = Date.parse('2026-12-09T06:00:00.000Z')
 const CONFIG = { account: { clientEmail: 'x', privateKey: 'y', tokenUri: 'https://oauth2.googleapis.com/token' }, property: 'sc-domain:example.com', pageSpeedKey: null }
 
-function repository(states: Array<{ kind: 'search' | 'inspection' | 'pagespeed'; lastRunAt: string | null }> = []) {
+function repository(states: Array<{ kind: 'search' | 'inspection' | 'pagespeed'; lastRunAt: string | null; lastError?: string | null }> = []) {
   return {
-    syncStates: vi.fn(async () => states.map((state) => ({ ...state, lastOkAt: null, lastError: null }))),
+    syncStates: vi.fn(async () => states.map((state) => ({ lastOkAt: null, lastError: null, ...state }))),
     recordSync: vi.fn(async () => undefined),
     saveSearchRows: vi.fn(async (rows: unknown[]) => rows.length),
+    earliestSearchDay: vi.fn(async (): Promise<string | null> => '2026-06-01'),
     addressesToInspect: vi.fn(async (addresses: readonly string[]) => [...addresses]),
     saveInspection: vi.fn(async () => undefined),
     savePageSpeed: vi.fn(async () => undefined),
@@ -87,5 +88,94 @@ describe('Google refresh (SEO round 1, item 10)', () => {
       lastCrawlAt: '2026-12-05T10:00:00Z', jobPostingVerdict: 'PARTIAL', jobPostingIssues: 2, error: null,
     })
     expect(inspectionFrom('https://example.com/', undefined)).toMatchObject({ verdict: null, jobPostingVerdict: null, jobPostingIssues: 0 })
+  })
+})
+
+describe('domain move: the old address’s search numbers are added (12 Dec)', () => {
+  const MOVED = { ...CONFIG, property: 'sc-domain:example.net', previousProperties: ['sc-domain:example.in'] }
+  const fresh = () => repository([{ kind: 'inspection', lastRunAt: new Date(NOW).toISOString() }, { kind: 'pagespeed', lastRunAt: new Date(NOW).toISOString() }])
+
+  function twoProperties(failOld?: GoogleApiError) {
+    return {
+      ...client(),
+      searchAnalytics: vi.fn(async (property: string, request: { dimensions: string[] }) => {
+        const old = property === 'sc-domain:example.in'
+        if (old && failOld) throw failOld
+        const second = request.dimensions[1]
+        if (!second) return [{ keys: ['2026-12-07'], clicks: old ? 6 : 2, impressions: old ? 300 : 100, position: old ? 10 : 4 }]
+        const key = second === 'page' ? (old ? 'https://www.example.in/jobs?page=2' : 'https://example.net/jobs?page=2') : second === 'country' ? 'ind' : 'maritime jobs'
+        return [{ keys: ['2026-12-07', key], clicks: old ? 3 : 1, impressions: old ? 30 : 10, position: old ? 5 : 2 }]
+      }),
+    }
+  }
+
+  it('reads both properties and adds them up per day, with the old domain’s pages counted as the new domain’s', async () => {
+    const repo = fresh()
+    const google = twoProperties()
+    await runSeoSyncIfDue({ addresses, pageSpeedAddresses: addresses, config: MOVED, repository: repo as unknown as Repo, client: google as unknown as Client, now: NOW })
+    expect(google.searchAnalytics.mock.calls.map((call) => call[0])).toEqual([...Array(6).fill('sc-domain:example.net'), ...Array(6).fill('sc-domain:example.in')])
+    const rows = repo.saveSearchRows.mock.calls[0]![0] as Array<{ dimension: string; key: string; clicks: number; impressions: number; position: number | null }>
+    expect(rows.find((row) => row.dimension === 'total')).toMatchObject({ clicks: 8, impressions: 400, position: 8.5 })
+    expect(rows.filter((row) => row.dimension === 'page')).toEqual([
+      expect.objectContaining({ key: 'https://example.net/jobs?page=2', clicks: 4, impressions: 40, position: 4.25 }),
+    ])
+    expect(rows.find((row) => row.dimension === 'country')).toMatchObject({ key: 'IND', clicks: 4 })
+    expect(repo.recordSync).toHaveBeenCalledWith('search', null)
+  })
+
+  it('still saves the main numbers when the old property is refused, and says so', async () => {
+    const repo = fresh()
+    const google = twoProperties(new GoogleApiError('search_analytics', 403, 'PERMISSION_DENIED'))
+    await runSeoSyncIfDue({ addresses, pageSpeedAddresses: addresses, config: MOVED, repository: repo as unknown as Repo, client: google as unknown as Client, now: NOW })
+    const rows = repo.saveSearchRows.mock.calls[0]![0] as Array<{ dimension: string; clicks: number }>
+    expect(rows.find((row) => row.dimension === 'total')?.clicks).toBe(2)
+    expect(repo.recordSync).toHaveBeenCalledWith('search', 'google_search_analytics_403@previous')
+  })
+
+  it('fetches about six months, in 10-day steps, when the saved numbers do not reach back a month', async () => {
+    const repo = fresh()
+    repo.earliestSearchDay.mockResolvedValueOnce(null)
+    const google = client()
+    await runSeoSyncIfDue({ addresses, pageSpeedAddresses: addresses, config: CONFIG, repository: repo as unknown as Repo, client: google as unknown as Client, now: NOW })
+    const windows = google.searchAnalytics.mock.calls.filter((call) => call[1].dimensions.length === 1).map((call) => call[1] as unknown as { startDate: string; endDate: string })
+    expect(windows).toHaveLength(Math.ceil(SEARCH_HISTORY_DAYS / 10))
+    expect(windows[0]).toMatchObject({ startDate: '2026-11-29', endDate: '2026-12-08' })
+    expect(windows.at(-1)).toMatchObject({ startDate: '2026-06-10', endDate: '2026-06-11' })
+    // Windows touch but never overlap, so no day is counted twice.
+    for (let index = 1; index < windows.length; index += 1) {
+      expect(Date.parse(windows[index - 1]!.startDate) - Date.parse(windows[index]!.endDate)).toBe(86_400_000)
+    }
+    // Once the history is there (a month back), a refresh reads the last 10 days only.
+    const again = fresh()
+    again.earliestSearchDay.mockResolvedValueOnce('2026-11-01')
+    const second = client()
+    await runSeoSyncIfDue({ addresses, pageSpeedAddresses: addresses, config: CONFIG, repository: again as unknown as Repo, client: second as unknown as Client, now: NOW })
+    expect(second.searchAnalytics).toHaveBeenCalledTimes(6)
+  })
+
+  it('rewrites only the old domain’s page addresses, and weights position by how often a result was shown', () => {
+    expect(movedPageKey('https://example.in/a?b=1', 'example.in', 'https://example.net')).toBe('https://example.net/a?b=1')
+    expect(movedPageKey('https://mail.example.in/a', 'example.in', 'https://example.net')).toBe('https://mail.example.in/a')
+    expect(movedPageKey('not a url', 'example.in', 'https://example.net')).toBe('not a url')
+    expect(combineSearchRows([
+      { day: '2026-12-07', dimension: 'query', key: 'q', clicks: 1, impressions: 90, position: 2 },
+      { day: '2026-12-07', dimension: 'query', key: 'q', clicks: 0, impressions: 10, position: 12 },
+      { day: '2026-12-07', dimension: 'query', key: 'other', clicks: 0, impressions: 5, position: null },
+    ])).toEqual([
+      { day: '2026-12-07', dimension: 'query', key: 'q', clicks: 1, impressions: 100, position: 3 },
+      { day: '2026-12-07', dimension: 'query', key: 'other', clicks: 0, impressions: 5, position: null },
+    ])
+  })
+})
+
+describe('retries', () => {
+  it('retries a failed weekly page speed run the next day, and a good one only after a week', async () => {
+    const dayAgo = new Date(NOW - 21 * 60 * 60 * 1000).toISOString()
+    const recent = new Date(NOW).toISOString()
+    const failed = repository([{ kind: 'search', lastRunAt: recent }, { kind: 'inspection', lastRunAt: recent }, { kind: 'pagespeed', lastRunAt: dayAgo, lastError: 'google_pagespeed_429' }])
+    const fetchOk = vi.fn(async () => new Response(JSON.stringify({ lighthouseResult: { categories: { performance: { score: 0.9 } } } }), { status: 200 }))
+    expect((await runSeoSyncIfDue({ addresses, pageSpeedAddresses: addresses, config: CONFIG, repository: failed as unknown as Repo, client: client() as unknown as Client, now: NOW, fetch: fetchOk as unknown as typeof fetch })).ran).toEqual(['pagespeed'])
+    const worked = repository([{ kind: 'search', lastRunAt: recent }, { kind: 'inspection', lastRunAt: recent }, { kind: 'pagespeed', lastRunAt: dayAgo }])
+    expect((await runSeoSyncIfDue({ addresses, pageSpeedAddresses: addresses, config: CONFIG, repository: worked as unknown as Repo, client: client() as unknown as Client, now: NOW })).ran).toEqual([])
   })
 })

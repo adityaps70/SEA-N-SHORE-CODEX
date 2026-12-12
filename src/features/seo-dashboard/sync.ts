@@ -1,7 +1,7 @@
 import {
   createGoogleClient, GoogleApiError, refreshingSource, runPageSpeed, serviceAccountSource, type TokenSource, type UrlInspectionResult,
 } from './google-client'
-import { googleSeoConfig, type GoogleSeoConfig } from './google-config'
+import { googleSeoConfig, PREVIOUS_PROPERTY_SUFFIX, propertyHost, type GoogleSeoConfig } from './google-config'
 import { CONNECTED_SUFFIX, googleOAuthConfig, refreshAccessToken, unsealRefreshToken, type GoogleOAuthConfig } from './google-connection'
 import { seoDashboardRepository, SeoTablesUnavailableError, type SearchDimension, type SearchRow, type SeoSyncKind, type UrlInspection } from './repository'
 
@@ -10,15 +10,23 @@ import { seoDashboardRepository, SeoTablesUnavailableError, type SearchDimension
  * speed). It stops quietly when Google is not connected yet or the tables are missing. Errors are kept as short
  * codes for the dashboard ("google_url_inspection_403"), never Google's own message.
  */
-export const SEO_SYNC_CHECK_MS = 60 * 60 * 1000
+/** How often the worker checks what is due (one small query); "Refresh now" waits at most this long. */
+export const SEO_SYNC_CHECK_MS = 10 * 60 * 1000
 const DAY_MS = 24 * 60 * 60 * 1000
 const SEARCH_EVERY_MS = 20 * 60 * 60 * 1000
 const INSPECTION_EVERY_MS = 20 * 60 * 60 * 1000
 const PAGESPEED_EVERY_MS = 6.5 * DAY_MS
+const RETRY_AFTER_FAILURE_MS = 20 * 60 * 60 * 1000
 /** Search Console allows 2,000 inspections a day per property; this leaves room for checks by hand. */
 export const INSPECTIONS_PER_DAY = 300
 /** Days refreshed each run: Google's numbers for the last few days keep changing until they are final. */
 const SEARCH_WINDOW_DAYS = 10
+/**
+ * History: the dashboard compares up to 90 days with the 90 before. When the saved numbers do not reach back a month
+ * (the first refresh, or after the site moved address), a refresh fetches this many days, in steps of the window.
+ */
+export const SEARCH_HISTORY_DAYS = 182
+const HISTORY_MISSING_DAYS = 30
 
 type Repository = typeof seoDashboardRepository
 type Client = ReturnType<typeof createGoogleClient>
@@ -36,7 +44,15 @@ function dateOnly(time: number) {
   return new Date(time).toISOString().slice(0, 10)
 }
 
-function errorCode(error: unknown) {
+/** The main property's numbers were saved, but an earlier address's could not be read. */
+export class PreviousPropertyError extends Error {
+  constructor(readonly cause: unknown) {
+    super('previous_property_failed')
+  }
+}
+
+function errorCode(error: unknown): string {
+  if (error instanceof PreviousPropertyError) return `${errorCode(error.cause)}${PREVIOUS_PROPERTY_SUFFIX}`
   if (error instanceof GoogleApiError) return `google_${error.api}_${error.status}`
   return (error as { code?: string } | null)?.code ? `db_${(error as { code: string }).code}` : 'unknown_error'
 }
@@ -69,26 +85,103 @@ async function searchConsoleSources(input: {
   return { sources, connected: true }
 }
 
-export async function syncSearch(input: { client: Client; property: string; repository: Repository; now: number }) {
-  const startDate = dateOnly(input.now - SEARCH_WINDOW_DAYS * DAY_MS)
-  const endDate = dateOnly(input.now - DAY_MS)
+/** The site's address for a property: "sc-domain:example.com" → "https://example.com"; a URL property → its origin. */
+function propertyOrigin(property: string) {
+  if (property.startsWith('sc-domain:')) return `https://${propertyHost(property)}`
+  try {
+    return new URL(property).origin
+  } catch {
+    return null
+  }
+}
+
+/** A page address on an earlier domain, rewritten to the main one, so both count as the same page. */
+export function movedPageKey(key: string, fromHost: string, toOrigin: string) {
+  try {
+    const url = new URL(key)
+    if (url.hostname.toLowerCase().replace(/^www\./, '') !== fromHost) return key
+    return `${toOrigin}${url.pathname}${url.search}`
+  } catch {
+    return key
+  }
+}
+
+/** Adds up rows for the same day, kind and key (from several properties); position is weighted by impressions. */
+export function combineSearchRows(rows: readonly SearchRow[]): SearchRow[] {
+  const combined = new Map<string, SearchRow & { weighted: number; weight: number }>()
+  for (const row of rows) {
+    const id = `${row.day}\u0000${row.dimension}\u0000${row.key}`
+    const entry = combined.get(id) ?? { ...row, clicks: 0, impressions: 0, position: null, weighted: 0, weight: 0 }
+    entry.clicks += row.clicks
+    entry.impressions += row.impressions
+    if (row.position !== null) {
+      const weight = row.impressions > 0 ? row.impressions : 1
+      entry.weighted += row.position * weight
+      entry.weight += weight
+    }
+    combined.set(id, entry)
+  }
+  return [...combined.values()].map(({ weighted, weight, ...row }) => ({ ...row, position: weight > 0 ? weighted / weight : null }))
+}
+
+/** The date ranges to fetch: the last few days, or the whole history when the saved numbers do not reach back. */
+async function searchWindows(repository: Repository, now: number) {
+  const earliest = await repository.earliestSearchDay().catch(() => null)
+  const historyMissing = !earliest || earliest > dateOnly(now - HISTORY_MISSING_DAYS * DAY_MS)
+  const days = historyMissing ? SEARCH_HISTORY_DAYS : SEARCH_WINDOW_DAYS
+  const windows: Array<{ startDate: string; endDate: string }> = []
+  for (let back = 1; back <= days; back += SEARCH_WINDOW_DAYS) {
+    const last = now - back * DAY_MS
+    const first = now - Math.min(back + SEARCH_WINDOW_DAYS - 1, days) * DAY_MS
+    windows.push({ startDate: dateOnly(first), endDate: dateOnly(last) })
+  }
+  return windows
+}
+
+async function propertyRows(client: Client, property: string, windows: ReadonlyArray<{ startDate: string; endDate: string }>, pageKey: (key: string) => string) {
   const rows: SearchRow[] = []
-  for (const request of SEARCH_QUERIES) {
-    const results = await input.client.searchAnalytics(input.property, { startDate, endDate, dimensions: request.dimensions, rowLimit: request.rowLimit })
-    for (const result of results) {
-      const [day, key = ''] = result.keys ?? []
-      if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day)) continue
-      rows.push({
-        day,
-        dimension: request.dimension,
-        key: request.dimension === 'country' ? key.toUpperCase() : key,
-        clicks: result.clicks ?? 0,
-        impressions: result.impressions ?? 0,
-        position: typeof result.position === 'number' ? result.position : null,
-      })
+  for (const window of windows) {
+    for (const request of SEARCH_QUERIES) {
+      const results = await client.searchAnalytics(property, { ...window, dimensions: request.dimensions, rowLimit: request.rowLimit })
+      for (const result of results) {
+        const [day, key = ''] = result.keys ?? []
+        if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day)) continue
+        rows.push({
+          day,
+          dimension: request.dimension,
+          key: request.dimension === 'country' ? key.toUpperCase() : request.dimension === 'page' ? pageKey(key) : key,
+          clicks: result.clicks ?? 0,
+          impressions: result.impressions ?? 0,
+          position: typeof result.position === 'number' ? result.position : null,
+        })
+      }
     }
   }
-  return input.repository.saveSearchRows(rows)
+  return rows
+}
+
+/**
+ * Search numbers for the main property plus any earlier addresses (domain move): added together per day, with the
+ * old domain's page addresses rewritten to the new one. When an earlier address cannot be read, the main numbers are
+ * still saved and the refresh reports it (PreviousPropertyError).
+ */
+export async function syncSearch(input: { client: Client; property: string; previousProperties?: readonly string[]; repository: Repository; now: number }) {
+  const windows = await searchWindows(input.repository, input.now)
+  const rows = await propertyRows(input.client, input.property, windows, (key) => key)
+  const toOrigin = propertyOrigin(input.property)
+  let previousFailure: unknown = null
+  for (const previous of input.previousProperties ?? []) {
+    const fromHost = propertyHost(previous)
+    if (!fromHost || !toOrigin) continue
+    try {
+      rows.push(...await propertyRows(input.client, previous, windows, (key) => movedPageKey(key, fromHost, toOrigin)))
+    } catch (error) {
+      previousFailure ??= error
+    }
+  }
+  const saved = await input.repository.saveSearchRows(combineSearchRows(rows))
+  if (previousFailure) throw new PreviousPropertyError(previousFailure)
+  return saved
 }
 
 export function inspectionFrom(url: string, result: UrlInspectionResult | undefined): UrlInspection {
@@ -152,7 +245,7 @@ export async function runSeoSyncIfDue(input: {
   if (!config) return { ran: [] as SeoSyncKind[], skipped: 'not_connected' as const }
   const repository = input.repository ?? seoDashboardRepository
   const now = input.now ?? Date.now()
-  let states: Map<SeoSyncKind, { lastRunAt: string | null }>
+  let states: Map<SeoSyncKind, { lastRunAt: string | null; lastError?: string | null }>
   try {
     states = new Map((await repository.syncStates()).map((state) => [state.kind, state]))
   } catch (error) {
@@ -170,8 +263,11 @@ export async function runSeoSyncIfDue(input: {
   if (!canReadSearchConsole && !config.pageSpeedKey) return { ran: [] as SeoSyncKind[], skipped: 'not_connected' as const }
 
   const due = (kind: SeoSyncKind, every: number) => {
-    const last = states.get(kind)?.lastRunAt
-    return !last || now - Date.parse(last) >= every
+    const state = states.get(kind)
+    const last = state?.lastRunAt
+    // A refresh that failed (e.g. the weekly page speed on Google's daily limit) tries again the next day, not a week later.
+    const failed = Boolean(state?.lastError) && !state?.lastError?.includes(PREVIOUS_PROPERTY_SUFFIX)
+    return !last || now - Date.parse(last) >= (failed ? Math.min(every, RETRY_AFTER_FAILURE_MS) : every)
   }
   const usingConnected = () => client.activeSource?.() === 'connected_account'
 
@@ -190,7 +286,7 @@ export async function runSeoSyncIfDue(input: {
   }
 
   if (canReadSearchConsole && due('search', SEARCH_EVERY_MS)) {
-    await attempt('search', () => syncSearch({ client, property: config.property, repository, now }), true)
+    await attempt('search', () => syncSearch({ client, property: config.property, previousProperties: config.previousProperties, repository, now }), true)
   }
   if (canReadSearchConsole && due('inspection', INSPECTION_EVERY_MS)) {
     await attempt('inspection', async () => syncInspections({ client, property: config.property, repository, addresses: await input.addresses() }), true)

@@ -3,17 +3,22 @@ import { visitDay } from '@/features/site-visits/visit-policy'
 import {
   seoDashboardRepository, SeoTablesUnavailableError, type IndexingReport, type PageSpeedResult, type SearchReport, type SeoSyncState,
 } from './repository'
+import { googleSeoConfig, PREVIOUS_PROPERTY_SUFFIX } from './google-config'
 import { CONNECTED_SUFFIX, googleOAuthConfig } from './google-connection'
-import { sampleIndexingReport, samplePageSpeed, sampleSearchReport, sampleVisitReport } from './sample-data'
+import {
+  emptyIndexingReport, emptySearchReport, emptyVisitReport, sampleIndexingReport, samplePageSpeed, sampleSearchReport, sampleVisitReport,
+} from './sample-data'
 
 /**
- * SEO round 1 (10): everything Admin › SEO shows, for one date range. Each section is real data when there is some,
- * otherwise sample data marked as such (before migration 0120 and before Google is connected).
+ * SEO round 1 (10): everything Admin › SEO shows, for one date range. Each section is real data when there is some.
+ * When there is none, production shows the section empty with a note ("no numbers yet"); sample data, marked as such,
+ * is only shown outside production before the tables exist (local development and tests).
  */
 export const SEO_RANGES = [7, 28, 90] as const
 export type SeoRange = (typeof SEO_RANGES)[number]
 
-export type Section<T> = { data: T; sample: boolean }
+/** `empty`: real, but nothing to show yet (the page says why instead of showing zeros). */
+export type Section<T> = { data: T; sample: boolean; empty: boolean }
 
 export type SeoDashboard = {
   range: SeoRange
@@ -23,6 +28,8 @@ export type SeoDashboard = {
   indexing: Section<IndexingReport>
   pageSpeed: Section<Array<PageSpeedResult & { previousPerformance: number | null }>>
   sync: SeoSyncState[]
+  /** The Search Console properties read: the main one, plus earlier addresses whose numbers are added (domain move). */
+  searchProperties: { main: string; previous: string[] } | null
   /** Short problems for the owner, e.g. URL Inspection refused because the service account is Restricted. */
   notices: string[]
   tablesReady: boolean
@@ -46,7 +53,16 @@ export function syncNotices(states: readonly SeoSyncState[]): string[] {
     if (!raw) continue
     // SEO round 1 (10, fallback): "@connected" marks an error from the administrator's connected Google account.
     const connected = raw.endsWith(CONNECTED_SUFFIX)
-    const error = connected ? raw.slice(0, -CONNECTED_SUFFIX.length) : raw
+    const unwrapped = connected ? raw.slice(0, -CONNECTED_SUFFIX.length) : raw
+    // Domain move: "@previous" marks a failure on the old address's property; the main numbers were still saved.
+    if (unwrapped.endsWith(PREVIOUS_PROPERTY_SUFFIX)) {
+      const code = unwrapped.slice(0, -PREVIOUS_PROPERTY_SUFFIX.length)
+      notices.push(/^google_search_analytics_40[13]$/.test(code)
+        ? 'Google refused the search numbers of the old address, so they are left out. The Google account used needs access to that Search Console property too.'
+        : `The search numbers of the old address could not be read (${code}), so they are left out this time. It tries again at the next refresh.`)
+      continue
+    }
+    const error = unwrapped
     if (state.kind === 'inspection' && /^google_url_inspection_40[13]$/.test(error)) {
       notices.push(connected
         ? 'Google refused the index checks (URL Inspection) for the connected Google account. It needs Owner or Full permission on the Search Console property.'
@@ -106,7 +122,9 @@ export async function loadGoogleConnectionStatus(configured = Boolean(googleOAut
   }
 }
 
-export async function loadSeoDashboard(input: { range: SeoRange; signedOutOnly: boolean; now?: Date }): Promise<SeoDashboard> {
+export async function loadSeoDashboard(input: { range: SeoRange; signedOutOnly: boolean; now?: Date; sampleAllowed?: boolean }): Promise<SeoDashboard> {
+  // Owner (12 Dec): the live site never shows sample data. Without numbers, a section is empty and says why.
+  const sampleAllowed = input.sampleAllowed ?? process.env.NODE_ENV !== 'production'
   const today = visitDay(input.now ?? new Date())
   const visitsFrom = shift(today, -(input.range - 1))
   // Search Console is about two days behind, so its range ends earlier.
@@ -121,29 +139,51 @@ export async function loadSeoDashboard(input: { range: SeoRange; signedOutOnly: 
     }
     return false
   }
-  const orSample = async <T>(load: () => Promise<T | null>, sample: () => T): Promise<Section<T>> => {
+  const orSample = async <T>(load: () => Promise<T | null>, sample: () => T, empty: () => T): Promise<Section<T>> => {
+    const fallback = (): Section<T> => (sampleAllowed ? { data: sample(), sample: true, empty: false } : { data: empty(), sample: false, empty: true })
     try {
       const data = await load()
-      return data ? { data, sample: false } : { data: sample(), sample: true }
+      return data ? { data, sample: false, empty: false } : fallback()
     } catch (error) {
-      if (missing(error)) return { data: sample(), sample: true }
+      if (missing(error)) return fallback()
       throw error
     }
   }
 
   const [visits, search, indexing, pageSpeed, sync] = await Promise.all([
-    orSample(() => siteVisitsRepository.report(visitsFrom, today, { signedOutOnly: input.signedOutOnly }), () => sampleVisitReport(visitsFrom, today)),
-    orSample(() => seoDashboardRepository.searchReport(searchFrom, searchTo), () => sampleSearchReport(searchFrom, searchTo)),
-    orSample(() => seoDashboardRepository.indexingReport(), sampleIndexingReport),
+    orSample(() => siteVisitsRepository.report(visitsFrom, today, { signedOutOnly: input.signedOutOnly }), () => sampleVisitReport(visitsFrom, today), () => emptyVisitReport(visitsFrom, today)),
+    orSample(() => seoDashboardRepository.searchReport(searchFrom, searchTo), () => sampleSearchReport(searchFrom, searchTo), () => emptySearchReport(searchFrom, searchTo)),
+    orSample(() => seoDashboardRepository.indexingReport(), sampleIndexingReport, emptyIndexingReport),
     orSample(async () => {
       const rows = await seoDashboardRepository.pageSpeedLatest()
       return rows.length ? rows : null
-    }, samplePageSpeed),
+    }, samplePageSpeed, () => []),
     seoDashboardRepository.syncStates().catch((error) => {
       if (missing(error)) return [] as SeoSyncState[]
       throw error
     }),
   ])
 
-  return { range: input.range, signedOutOnly: input.signedOutOnly, visits, search, indexing, pageSpeed, sync, notices: syncNotices(sync), tablesReady }
+  const config = googleSeoConfig()
+  const searchProperties = config ? { main: config.property, previous: config.previousProperties ?? [] } : null
+  return { range: input.range, signedOutOnly: input.signedOutOnly, visits, search, indexing, pageSpeed, sync, searchProperties, notices: syncNotices(sync), tablesReady }
+}
+
+const REFRESH_LABELS: Record<SeoSyncState['kind'], string> = { search: 'Search numbers', inspection: 'Index checks', pagespeed: 'Page speed' }
+const REFRESH_EVERY: Record<SeoSyncState['kind'], string> = { search: 'daily', inspection: 'daily', pagespeed: 'weekly' }
+
+/** One line per Google refresh for the "Google refreshes" panel: when it last ran and whether that worked. */
+export function refreshRows(states: readonly SeoSyncState[]) {
+  return (['search', 'inspection', 'pagespeed'] as const).map((kind) => {
+    const state = states.find((entry) => entry.kind === kind)
+    return {
+      kind,
+      label: REFRESH_LABELS[kind],
+      every: REFRESH_EVERY[kind],
+      lastRunAt: state?.lastRunAt ?? null,
+      lastOkAt: state?.lastOkAt ?? null,
+      failed: Boolean(state?.lastError) && !state?.lastError?.includes(PREVIOUS_PROPERTY_SUFFIX),
+      requested: Boolean(state) && !state?.lastRunAt,
+    }
+  })
 }

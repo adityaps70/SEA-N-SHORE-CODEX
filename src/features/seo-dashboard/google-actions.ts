@@ -24,3 +24,14 @@ export async function disconnectGoogleAccountAction(): Promise<void> {
   revalidatePath('/admin/seo')
   redirect('/admin/seo?google=disconnected')
 }
+
+/**
+ * "Refresh now": asks the worker to run every Google refresh that last ran over an hour ago at its next check (it
+ * checks every 10 minutes). Refreshes from the last hour are kept, so Google's daily limits are not used up.
+ */
+export async function refreshGoogleDataNowAction(): Promise<void> {
+  await requirePlatformAdministratorUser()
+  const requested = await seoDashboardRepository.requestRefresh().catch(() => null)
+  revalidatePath('/admin/seo')
+  redirect(`/admin/seo?google=${requested === null ? 'refresh_failed' : 'refresh_requested'}`)
+}

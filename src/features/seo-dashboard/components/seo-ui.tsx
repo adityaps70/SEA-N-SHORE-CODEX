@@ -32,7 +32,8 @@ export function pathOf(url: string) {
   }
 }
 
-export function SeoSection({ id, title, description, sample, children }: { id: string; title: string; description: string; sample: boolean; children: ReactNode }) {
+/** `empty`: a note shown instead of the section's charts when there are no real numbers yet (never sample data on the live site). */
+export function SeoSection({ id, title, description, sample, empty, children }: { id: string; title: string; description: string; sample: boolean; empty?: string | null; children: ReactNode }) {
   return (
     <section aria-labelledby={`${id}-heading`} className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
@@ -40,7 +41,7 @@ export function SeoSection({ id, title, description, sample, children }: { id: s
         {sample ? <AdminChip tone="warning">Sample data</AdminChip> : null}
       </div>
       <p className="-mt-2 max-w-3xl text-sm text-muted">{description}</p>
-      {children}
+      {empty ? <p role="status" className="rounded-xl border border-mist-100 bg-white p-4 text-sm text-muted">{empty}</p> : children}
     </section>
   )
 }

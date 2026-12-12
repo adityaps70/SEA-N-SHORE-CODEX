@@ -18,7 +18,7 @@ vi.mock('./repository', async (importOriginal) => ({
 }))
 
 import { SiteVisitsUnavailableError } from '@/features/site-visits/repository'
-import { loadSeoDashboard, parseRange, syncNotices } from './dashboard'
+import { loadSeoDashboard, parseRange, refreshRows, syncNotices } from './dashboard'
 import { SeoTablesUnavailableError } from './repository'
 
 const NOW = new Date('2026-12-09T06:00:00.000Z')
@@ -70,5 +70,45 @@ describe('Admin › SEO data (SEO round 1, item 10)', () => {
     expect(parseRange('90')).toBe(90)
     expect(parseRange('5')).toBe(28)
     expect(parseRange(undefined)).toBe(28)
+  })
+})
+
+describe('Admin › SEO on the live site (owner, 12 Dec)', () => {
+  it('never shows sample data in production: sections with no numbers are empty instead', async () => {
+    const dashboard = await loadSeoDashboard({ range: 7, signedOutOnly: false, now: NOW, sampleAllowed: false })
+    for (const section of [dashboard.search, dashboard.indexing, dashboard.pageSpeed]) expect(section).toMatchObject({ sample: false, empty: true })
+    expect(dashboard.search.data.totals).toEqual({ clicks: 0, impressions: 0, ctr: 0, position: null })
+    expect(dashboard.search.data.days.map((day) => day.day)).toEqual(['2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05', '2026-12-06', '2026-12-07'])
+    expect(dashboard.pageSpeed.data).toEqual([])
+    expect(dashboard.visits).toMatchObject({ sample: false, empty: false })
+    // Even before the migration.
+    mocks.searchReport.mockRejectedValueOnce(new SeoTablesUnavailableError())
+    const early = await loadSeoDashboard({ range: 7, signedOutOnly: false, now: NOW, sampleAllowed: false })
+    expect(early.search).toMatchObject({ sample: false, empty: true })
+    expect(early.tablesReady).toBe(false)
+  })
+
+  it('shows real numbers as soon as there are some', async () => {
+    mocks.searchReport.mockResolvedValueOnce({ totals: { clicks: 1, impressions: 9, ctr: 0.1, position: 4 }, previous: { clicks: 0, impressions: 0, ctr: 0, position: null }, days: [{ day: '2026-12-07', clicks: 1, impressions: 9 }], queries: [], pages: [], appearances: [], countries: [] })
+    const dashboard = await loadSeoDashboard({ range: 7, signedOutOnly: false, now: NOW, sampleAllowed: false })
+    expect(dashboard.search).toMatchObject({ sample: false, empty: false, data: { totals: { clicks: 1 } } })
+  })
+
+  it('explains a refused old address without hiding the main numbers', () => {
+    expect(syncNotices([{ kind: 'search', lastRunAt: 'x', lastOkAt: 'x', lastError: 'google_search_analytics_403@previous@connected' }]))
+      .toEqual(['Google refused the search numbers of the old address, so they are left out. The Google account used needs access to that Search Console property too.'])
+    expect(syncNotices([{ kind: 'search', lastRunAt: 'x', lastOkAt: 'x', lastError: 'google_search_analytics_500@previous' }])[0]).toMatch(/could not be read \(google_search_analytics_500\)/)
+  })
+
+  it('lists each refresh: not run yet, requested, worked or failed', () => {
+    const rows = refreshRows([
+      { kind: 'search', lastRunAt: '2026-12-12T01:00:00.000Z', lastOkAt: '2026-12-12T01:00:00.000Z', lastError: 'google_search_analytics_403@previous' },
+      { kind: 'inspection', lastRunAt: null, lastOkAt: '2026-12-11T01:00:00.000Z', lastError: null },
+    ])
+    expect(rows.map((row) => [row.kind, row.every, row.failed, row.requested, Boolean(row.lastRunAt)])).toEqual([
+      ['search', 'daily', false, false, true],
+      ['inspection', 'daily', false, true, false],
+      ['pagespeed', 'weekly', false, false, false],
+    ])
   })
 })
