@@ -449,6 +449,19 @@ resource "aws_ecs_task_definition" "web" {
         {
           name      = "SIGNUP_TEST_RUN_KEY"
           valueFrom = aws_ssm_parameter.signup_test_run_key.arn
+        },
+        # SEO Google connection (seo-google-secrets.tf): connect / disconnect on Admin > SEO.
+        {
+          name      = "GOOGLE_SEO_OAUTH_CLIENT_ID"
+          valueFrom = aws_ssm_parameter.seo_google_oauth_client_id.arn
+        },
+        {
+          name      = "GOOGLE_SEO_OAUTH_CLIENT_SECRET"
+          valueFrom = aws_ssm_parameter.seo_google_oauth_client_secret.arn
+        },
+        {
+          name      = "GOOGLE_SEO_TOKEN_KEY"
+          valueFrom = local.seo_google_token_key_arn
         }
       ]
 
@@ -487,6 +500,7 @@ resource "aws_ecs_task_definition" "web" {
     aws_iam_role_policy.ecs_execution_newsletter_token_secret,
     aws_iam_role_policy.ecs_execution_health_check_token_secret,
     aws_iam_role_policy.ecs_execution_signup_parameters,
+    aws_iam_role_policy.ecs_execution_seo_google_parameters,
     aws_iam_role_policy.ecs_task_aurora_secret,
     aws_iam_role_policy.ecs_task_media,
     aws_iam_role_policy.ecs_task_cognito_admin

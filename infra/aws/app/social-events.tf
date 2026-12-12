@@ -201,7 +201,14 @@ resource "aws_ecs_task_definition" "outbox_worker" {
       environment = concat(local.social_worker_database_environment, [
         { name = "SOCIAL_EVENT_BUS_NAME", value = aws_cloudwatch_event_bus.social.name }
       ])
-      secrets = local.social_worker_database_secrets
+      # SEO Google refresh (seo-google-secrets.tf): the same token key as the web task.
+      secrets = concat(local.social_worker_database_secrets, [
+        { name = "GOOGLE_SEO_OAUTH_CLIENT_ID", valueFrom = aws_ssm_parameter.seo_google_oauth_client_id.arn },
+        { name = "GOOGLE_SEO_OAUTH_CLIENT_SECRET", valueFrom = aws_ssm_parameter.seo_google_oauth_client_secret.arn },
+        { name = "GOOGLE_SEO_TOKEN_KEY", valueFrom = local.seo_google_token_key_arn },
+        { name = "GOOGLE_PAGESPEED_API_KEY", valueFrom = aws_ssm_parameter.seo_google_pagespeed_api_key.arn },
+        { name = "GOOGLE_SEO_SERVICE_ACCOUNT_JSON", valueFrom = aws_ssm_parameter.seo_google_service_account_json.arn }
+      ])
       logConfiguration = {
         logDriver = "awslogs"
         options = {
@@ -217,6 +224,7 @@ resource "aws_ecs_task_definition" "outbox_worker" {
 
   depends_on = [
     aws_iam_role_policy.ecs_execution_aurora_secret,
+    aws_iam_role_policy.ecs_execution_seo_google_parameters,
     aws_iam_role_policy.outbox_worker
   ]
 

@@ -1,7 +1,7 @@
 import { generateKeyPairSync, createVerify } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
 import { createGoogleClient, GoogleApiError, runPageSpeed, serviceAccountAssertion } from './google-client'
-import { defaultSearchConsoleProperty, googleSeoConfig, parseServiceAccount } from './google-config'
+import { configuredValue, defaultSearchConsoleProperty, googleSeoConfig, parseServiceAccount, SSM_PLACEHOLDER } from './google-config'
 
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
 const PEM = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
@@ -24,6 +24,22 @@ describe('Google connection settings (SEO round 1, item 10)', () => {
     expect(googleSeoConfig({ GOOGLE_SEO_SERVICE_ACCOUNT_JSON: KEY_JSON, GOOGLE_SEARCH_CONSOLE_PROPERTY: 'https://example.com/' })).toMatchObject({ property: 'https://example.com/', pageSpeedKey: null })
     // Fallback (10): no service account key is still a config (the connected account or page speed may run).
     expect(googleSeoConfig({ GOOGLE_SEARCH_CONSOLE_PROPERTY: 'sc-domain:example.com' })).toEqual({ account: null, property: 'sc-domain:example.com', pageSpeedKey: null })
+  })
+
+  it('treats the SSM placeholder as unset: no service account and no PageSpeed key', () => {
+    // Terraform creates the parameters with this value (infra/aws/app/seo-google-secrets.tf); the owner replaces it.
+    expect(SSM_PLACEHOLDER).toBe('set-in-aws-console')
+    expect(configuredValue(SSM_PLACEHOLDER)).toBeNull()
+    expect(configuredValue(` ${SSM_PLACEHOLDER}\n`)).toBeNull()
+    expect(configuredValue('  ')).toBeNull()
+    expect(configuredValue(undefined)).toBeNull()
+    expect(configuredValue(' real-value ')).toBe('real-value')
+    expect(parseServiceAccount(SSM_PLACEHOLDER)).toBeNull()
+    const placeholders = { GOOGLE_SEO_SERVICE_ACCOUNT_JSON: SSM_PLACEHOLDER, GOOGLE_PAGESPEED_API_KEY: SSM_PLACEHOLDER, GOOGLE_SEARCH_CONSOLE_PROPERTY: 'sc-domain:example.com' }
+    expect(googleSeoConfig(placeholders)).toEqual({ account: null, property: 'sc-domain:example.com', pageSpeedKey: null })
+    // Once the owner sets real values they are used.
+    expect(googleSeoConfig({ ...placeholders, GOOGLE_SEO_SERVICE_ACCOUNT_JSON: KEY_JSON, GOOGLE_PAGESPEED_API_KEY: 'pagespeed-key' }))
+      .toMatchObject({ account: { clientEmail: 'seo-reader@example-project.iam.gserviceaccount.com' }, pageSpeedKey: 'pagespeed-key' })
   })
 })
 
