@@ -135,6 +135,8 @@ jobs:
         run: node --test scripts/aws/realtime-fanout-infra.test.mjs
       - name: Verify sign-up protection infrastructure runner contract
         run: node --test scripts/aws/signup-protection-infra-runner.test.mjs
+      - name: Verify SEO Google secrets infrastructure runner contract
+        run: node --test scripts/aws/seo-google-secrets-infra-runner.test.mjs
       - name: Verify bootstrap host concurrency contract
         run: node --test scripts/aws/bootstrap-host-concurrency.test.mjs
       - name: Verify private migration relocate release contract
@@ -371,6 +373,9 @@ jobs:
       - name: Verify the sign-up protection parameters and permissions
         if: needs.remote-execution-contract.outputs.guard == 'true'
         run: node --test scripts/aws/signup-protection-infra.test.mjs
+      - name: Verify the SEO Google parameters and permissions
+        if: needs.remote-execution-contract.outputs.guard == 'true'
+        run: node --test scripts/aws/seo-google-secrets-infra.test.mjs
       - name: Verify live Google auth probe contract
         if: needs.remote-execution-contract.outputs.guard == 'true'
         run: node --test scripts/aws/google-auth-live-probe.test.mjs
@@ -441,6 +446,8 @@ jobs:
         run: node --test scripts/aws/cognito-email-sender-example-com.test.mjs
       - name: Verify the sign-up protection parameters and permissions
         run: node --test scripts/aws/signup-protection-infra.test.mjs
+      - name: Verify the SEO Google parameters and permissions
+        run: node --test scripts/aws/seo-google-secrets-infra.test.mjs
       - name: Verify live Google auth probe contract
         run: node --test scripts/aws/google-auth-live-probe.test.mjs
 

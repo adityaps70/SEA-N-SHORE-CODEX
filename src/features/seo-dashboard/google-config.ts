@@ -10,7 +10,20 @@ import { siteOrigin } from '@/features/learning/course-seo'
  * - GOOGLE_SEARCH_CONSOLE_PROPERTY (optional): the property, e.g. "sc-domain:example.com" or "https://example.com/".
  *   Defaults to the domain property of the site address.
  * - GOOGLE_PAGESPEED_API_KEY (secret, optional): raises the PageSpeed Insights quota; it works without one.
+ * The owner-set secrets come from SSM parameters that Terraform creates holding SSM_PLACEHOLDER
+ * (infra/aws/app/seo-google-secrets.tf); until the owner replaces it in the AWS console, a value is treated as unset.
+ * GOOGLE_SEO_TOKEN_KEY (google-connection.ts) is made inside AWS by scripts/aws/seo-google-secrets-infra.sh.
  */
+
+/** The value Terraform writes into the SEO Google SSM parameters; the owner replaces it in the AWS console. */
+export const SSM_PLACEHOLDER = 'set-in-aws-console'
+
+/** A set value (not blank, not the SSM placeholder), trimmed; else null. */
+export function configuredValue(value: string | null | undefined) {
+  const trimmed = value?.trim()
+  return trimmed && trimmed !== SSM_PLACEHOLDER ? trimmed : null
+}
+
 export type GoogleServiceAccount = { clientEmail: string; privateKey: string; tokenUri: string }
 
 export type GoogleSeoConfig = {
@@ -21,9 +34,10 @@ export type GoogleSeoConfig = {
 }
 
 export function parseServiceAccount(raw: string | undefined | null): GoogleServiceAccount | null {
-  if (!raw?.trim()) return null
+  const text = configuredValue(raw)
+  if (!text) return null
   try {
-    const value = JSON.parse(raw) as { client_email?: unknown; private_key?: unknown; token_uri?: unknown; type?: unknown }
+    const value = JSON.parse(text) as { client_email?: unknown; private_key?: unknown; token_uri?: unknown; type?: unknown }
     if (value.type !== 'service_account' || typeof value.client_email !== 'string' || typeof value.private_key !== 'string') return null
     if (!value.private_key.includes('PRIVATE KEY')) return null
     const tokenUri = typeof value.token_uri === 'string' && value.token_uri.startsWith('https://') ? value.token_uri : 'https://oauth2.googleapis.com/token'
@@ -47,6 +61,6 @@ export function googleSeoConfig(env: Record<string, string | undefined> = proces
   return {
     account: parseServiceAccount(env.GOOGLE_SEO_SERVICE_ACCOUNT_JSON),
     property,
-    pageSpeedKey: env.GOOGLE_PAGESPEED_API_KEY?.trim() || null,
+    pageSpeedKey: configuredValue(env.GOOGLE_PAGESPEED_API_KEY),
   }
 }

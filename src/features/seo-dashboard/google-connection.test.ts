@@ -12,6 +12,7 @@ import {
   searchConsolePermission,
   unsealRefreshToken,
 } from './google-connection'
+import { SSM_PLACEHOLDER, googleSeoConfig } from './google-config'
 import { syncNotices } from './dashboard'
 import { runSeoSyncIfDue } from './sync'
 
@@ -30,6 +31,20 @@ describe('Google connection: settings and sealing (SEO round 1, item 10 fallback
     expect(googleOAuthConfig({ ...ENV, GOOGLE_SEO_TOKEN_KEY: 'short' })).toBeNull()
     expect(googleOAuthConfig({ ...ENV, GOOGLE_SEO_OAUTH_CLIENT_SECRET: '' })).toBeNull()
     expect(googleOAuthRedirectUri('https://example.com/')).toBe('https://example.com/api/admin/seo/google/callback')
+  })
+
+  it('counts a value still holding the SSM placeholder as not configured', () => {
+    // Terraform creates the parameters with the placeholder; the owner pastes the real values in the AWS console.
+    const placeholders = { GOOGLE_SEO_OAUTH_CLIENT_ID: SSM_PLACEHOLDER, GOOGLE_SEO_OAUTH_CLIENT_SECRET: SSM_PLACEHOLDER, GOOGLE_SEO_TOKEN_KEY: SSM_PLACEHOLDER }
+    expect(googleOAuthConfig(placeholders)).toBeNull()
+    for (const name of Object.keys(placeholders) as Array<keyof typeof placeholders>) {
+      // Any one of the three left as the placeholder keeps the connection off (no half-configured client).
+      expect(googleOAuthConfig({ ...ENV, [name]: SSM_PLACEHOLDER }), name).toBeNull()
+      expect(googleOAuthConfig({ ...ENV, [name]: ` ${SSM_PLACEHOLDER} ` }), name).toBeNull()
+    }
+    expect(deriveTokenKey(SSM_PLACEHOLDER)).toBeNull()
+    expect(deriveTokenKey(SSM_PLACEHOLDER.repeat(2))).not.toBeNull()
+    expect(googleOAuthConfig(ENV)).not.toBeNull()
   })
 
   it('seals the refresh token so the stored text never contains it, and opens it only with the same key', () => {
@@ -200,5 +215,29 @@ describe('daily refresh with a connected Google account', () => {
       .toEqual({ ran: [], skipped: 'not_connected' })
     expect(repo.recordGoogleConnectionUse).toHaveBeenCalledWith('token_unreadable')
     expect(fetcher).not.toHaveBeenCalled()
+  })
+
+  it('does nothing while every Google parameter still holds the SSM placeholder', async () => {
+    const placeholders = {
+      GOOGLE_SEO_OAUTH_CLIENT_ID: SSM_PLACEHOLDER,
+      GOOGLE_SEO_OAUTH_CLIENT_SECRET: SSM_PLACEHOLDER,
+      GOOGLE_SEO_TOKEN_KEY: SSM_PLACEHOLDER,
+      GOOGLE_SEO_SERVICE_ACCOUNT_JSON: SSM_PLACEHOLDER,
+      GOOGLE_PAGESPEED_API_KEY: SSM_PLACEHOLDER,
+      GOOGLE_SEARCH_CONSOLE_PROPERTY: 'sc-domain:example.com',
+    }
+    const repo = repository({ sealedRefreshToken: sealRefreshToken(oauth.tokenKey, REFRESH) })
+    const fetcher = vi.fn()
+    expect(await runSeoSyncIfDue({
+      addresses,
+      pageSpeedAddresses: addresses,
+      config: googleSeoConfig(placeholders),
+      oauth: googleOAuthConfig(placeholders),
+      repository: repo as unknown as Repo,
+      now: NOW,
+      fetch: fetcher as unknown as typeof fetch,
+    })).toEqual({ ran: [], skipped: 'not_connected' })
+    expect(fetcher).not.toHaveBeenCalled()
+    expect(repo.googleConnection).not.toHaveBeenCalled()
   })
 })

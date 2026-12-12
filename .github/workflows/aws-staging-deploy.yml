@@ -185,6 +185,15 @@ jobs:
       SIGNUP_PARAMETER_PREFIX: /sea-n-shore/staging/signup
       SIGNUP_PARAMETER_ARN_PREFIX: arn:aws:ssm:ap-south-1:310356785722:parameter/sea-n-shore/staging/signup
       TURNSTILE_SITE_KEY: ${{ vars.TURNSTILE_SITE_KEY }}
+      # SEO round 1 (10, infra/aws/app/seo-google-secrets.tf): the web task reads GOOGLE_SEO_OAUTH_CLIENT_ID,
+      # GOOGLE_SEO_OAUTH_CLIENT_SECRET and GOOGLE_SEO_TOKEN_KEY (connect / disconnect on Admin > SEO); the outbox
+      # worker reads those three plus GOOGLE_PAGESPEED_API_KEY and GOOGLE_SEO_SERVICE_ACCOUNT_JSON (the daily refresh).
+      # Both read the same token key. The parameters come from the seo-google-secrets-infra runner; as with sign-up
+      # protection they are added only once the owner sets the repository variable SEO_GOOGLE_READY=true after its
+      # apply. Until then deploys run exactly as before.
+      SEO_GOOGLE_READY: ${{ vars.SEO_GOOGLE_READY }}
+      SEO_GOOGLE_PARAMETER_PREFIX: /sea-n-shore/staging/seo-google
+      SEO_GOOGLE_PARAMETER_ARN_PREFIX: arn:aws:ssm:ap-south-1:310356785722:parameter/sea-n-shore/staging/seo-google
       AWS_MEDIA_BUCKET: sea-n-shore-staging-310356785722-media
       AURORA_HOST: sea-n-shore-staging-aurora.cluster-cvaiukw021g5.ap-south-1.rds.amazonaws.com
       AURORA_PORT: "5432"
@@ -280,6 +289,20 @@ jobs:
             *) echo "SIGNUP_PROTECTION_READY must be true or unset." >&2; exit 1 ;;
           esac
           echo "TURNSTILE_SITE_KEY_SET=$([[ -n "$TURNSTILE_SITE_KEY" ]] && echo true || echo false)"
+
+      - name: Resolve SEO Google parameters
+        if: env.DEPLOY_TO_ECS == 'true'
+        run: |
+          set -euo pipefail
+          # No parameter is read here (no call to AWS at all): the owner sets SEO_GOOGLE_READY=true only after the
+          # seo-google-secrets-infra apply has created all five parameters.
+          [[ "$SEO_GOOGLE_PARAMETER_ARN_PREFIX" == "arn:aws:ssm:${AWS_REGION}:310356785722:parameter${SEO_GOOGLE_PARAMETER_PREFIX}" ]] \
+            || { echo "Unexpected SEO Google parameter ARN prefix." >&2; exit 1; }
+          case "${SEO_GOOGLE_READY:-}" in
+            true) echo "SEO_GOOGLE_SECRETS=true" >> "$GITHUB_ENV"; echo "SEO_GOOGLE=on" ;;
+            ''|false) echo "SEO_GOOGLE_SECRETS=false" >> "$GITHUB_ENV"; echo "SEO_GOOGLE=off (repository variable SEO_GOOGLE_READY not set)" ;;
+            *) echo "SEO_GOOGLE_READY must be true or unset." >&2; exit 1 ;;
+          esac
 
       - name: Login to Amazon ECR
         id: ecr
@@ -435,6 +458,8 @@ jobs:
             --arg SIGNUP_PARAMETER_ARN_PREFIX "$SIGNUP_PARAMETER_ARN_PREFIX" \
             --arg TURNSTILE_SITE_KEY "$TURNSTILE_SITE_KEY" \
             --arg SIGNUP_SECRETS "${SIGNUP_SECRETS:-false}" \
+            --arg SEO_GOOGLE_PARAMETER_ARN_PREFIX "$SEO_GOOGLE_PARAMETER_ARN_PREFIX" \
+            --arg SEO_GOOGLE_SECRETS "${SEO_GOOGLE_SECRETS:-false}" \
             --arg APP_CLOUDFRONT_DISTRIBUTION_ID "$APP_CLOUDFRONT_DISTRIBUTION_ID" \
             '
             del(
@@ -494,6 +519,9 @@ jobs:
                             and .name != "TURNSTILE_SECRET_KEY"
                             and .name != "SIGNUP_TICKET_KEY"
                             and .name != "SIGNUP_TEST_RUN_KEY"
+                            and .name != "GOOGLE_SEO_OAUTH_CLIENT_ID"
+                            and .name != "GOOGLE_SEO_OAUTH_CLIENT_SECRET"
+                            and .name != "GOOGLE_SEO_TOKEN_KEY"
                           )))
                       + [
                           {"name":"AURORA_USER","valueFrom":$AURORA_USER_SECRET},
@@ -505,6 +533,12 @@ jobs:
                           {"name":"TURNSTILE_SECRET_KEY","valueFrom":($SIGNUP_PARAMETER_ARN_PREFIX + "/turnstile-secret")},
                           {"name":"SIGNUP_TICKET_KEY","valueFrom":($SIGNUP_PARAMETER_ARN_PREFIX + "/ticket-key")},
                           {"name":"SIGNUP_TEST_RUN_KEY","valueFrom":($SIGNUP_PARAMETER_ARN_PREFIX + "/test-run-key")}
+                        ] end)
+                      # SEO Google connection: only once the owner has set SEO_GOOGLE_READY=true (parameters exist).
+                      + (if $SEO_GOOGLE_SECRETS != "true" then [] else [
+                          {"name":"GOOGLE_SEO_OAUTH_CLIENT_ID","valueFrom":($SEO_GOOGLE_PARAMETER_ARN_PREFIX + "/oauth-client-id")},
+                          {"name":"GOOGLE_SEO_OAUTH_CLIENT_SECRET","valueFrom":($SEO_GOOGLE_PARAMETER_ARN_PREFIX + "/oauth-client-secret")},
+                          {"name":"GOOGLE_SEO_TOKEN_KEY","valueFrom":($SEO_GOOGLE_PARAMETER_ARN_PREFIX + "/token-key")}
                         ] end)
                     )
                 else . end
@@ -558,6 +592,7 @@ jobs:
             local container_name="$2"
             local output_name="$3"
             local extra_environment="$4"
+            local extra_secrets="${5:-[]}"
             local current_file="/tmp/${container_name}-current.json"
             local next_file="/tmp/${container_name}-next.json"
 
@@ -578,6 +613,8 @@ jobs:
               --arg AURORA_USER_SECRET "${DB_CREDENTIALS_SECRET_ARN}:username::" \
               --arg AURORA_PASSWORD_SECRET "${DB_CREDENTIALS_SECRET_ARN}:password::" \
               --argjson EXTRA_ENVIRONMENT "$extra_environment" \
+              --argjson EXTRA_SECRETS "$extra_secrets" \
+              --argjson SEO_GOOGLE_SECRET_NAMES "$SEO_GOOGLE_SECRET_NAMES" \
               '
               del(
                 .taskDefinitionArn,
@@ -596,11 +633,12 @@ jobs:
                         + $EXTRA_ENVIRONMENT
                       )
                     | .secrets = (
-                        ((.secrets // []) | map(select(.name != "AURORA_USER" and .name != "AURORA_PASSWORD")))
+                        ((.secrets // []) | map(select(.name != "AURORA_USER" and .name != "AURORA_PASSWORD" and (.name as $n | ($SEO_GOOGLE_SECRET_NAMES | index($n)) == null))))
                         + [
                             {"name":"AURORA_USER","valueFrom":$AURORA_USER_SECRET},
                             {"name":"AURORA_PASSWORD","valueFrom":$AURORA_PASSWORD_SECRET}
                           ]
+                        + $EXTRA_SECRETS
                       )
                   else . end
                 )
@@ -616,8 +654,23 @@ jobs:
             echo "$output_name=$task_arn" >> "$GITHUB_ENV"
           }
 
+          # SEO Google refresh: the outbox worker gets the five SEO Google parameters (the same token key as the web
+          # task), only once the owner has set SEO_GOOGLE_READY=true; the copy always drops them first, as on the web task.
+          SEO_GOOGLE_SECRET_NAMES='["GOOGLE_SEO_OAUTH_CLIENT_ID","GOOGLE_SEO_OAUTH_CLIENT_SECRET","GOOGLE_SEO_TOKEN_KEY","GOOGLE_PAGESPEED_API_KEY","GOOGLE_SEO_SERVICE_ACCOUNT_JSON"]'
+          OUTBOX_WORKER_SECRETS='[]'
+          if [[ "${SEO_GOOGLE_SECRETS:-false}" == true ]]; then
+            OUTBOX_WORKER_SECRETS="$(jq -cn --arg SEO_GOOGLE_PARAMETER_ARN_PREFIX "$SEO_GOOGLE_PARAMETER_ARN_PREFIX" '[
+              {"name":"GOOGLE_SEO_OAUTH_CLIENT_ID","valueFrom":($SEO_GOOGLE_PARAMETER_ARN_PREFIX + "/oauth-client-id")},
+              {"name":"GOOGLE_SEO_OAUTH_CLIENT_SECRET","valueFrom":($SEO_GOOGLE_PARAMETER_ARN_PREFIX + "/oauth-client-secret")},
+              {"name":"GOOGLE_SEO_TOKEN_KEY","valueFrom":($SEO_GOOGLE_PARAMETER_ARN_PREFIX + "/token-key")},
+              {"name":"GOOGLE_PAGESPEED_API_KEY","valueFrom":($SEO_GOOGLE_PARAMETER_ARN_PREFIX + "/pagespeed-api-key")},
+              {"name":"GOOGLE_SEO_SERVICE_ACCOUNT_JSON","valueFrom":($SEO_GOOGLE_PARAMETER_ARN_PREFIX + "/service-account-json")}
+            ]')"
+          fi
+
           promote_worker "$OUTBOX_WORKER_TASK_DEFINITION" "outbox-worker" "OUTBOX_WORKER_TASK_ARN" \
-            "$(jq -cn --arg POOL "$COGNITO_USER_POOL_ID" '[{"name":"AWS_COGNITO_USER_POOL_ID","value":$POOL}]')"
+            "$(jq -cn --arg POOL "$COGNITO_USER_POOL_ID" '[{"name":"AWS_COGNITO_USER_POOL_ID","value":$POOL}]')" \
+            "$OUTBOX_WORKER_SECRETS"
           promote_worker "$NOTIFICATION_WORKER_TASK_DEFINITION" "notification-worker" "NOTIFICATION_WORKER_TASK_ARN" '[]'
 
       - name: Deploy event workers and wait for stability

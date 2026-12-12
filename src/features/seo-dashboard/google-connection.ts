@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { siteOrigin } from '@/features/learning/course-seo'
+import { configuredValue } from './google-config'
 import { GoogleApiError, SEARCH_CONSOLE_SCOPE } from './google-client'
 
 /**
@@ -12,6 +13,7 @@ import { GoogleApiError, SEARCH_CONSOLE_SCOPE } from './google-client'
  * - GOOGLE_SEO_OAUTH_CLIENT_ID and GOOGLE_SEO_OAUTH_CLIENT_SECRET: the Google Cloud OAuth client (type Web application).
  * - GOOGLE_SEO_TOKEN_KEY: at least 32 random characters. The sealing key is derived from it; changing it means
  *   connecting again.
+ * Each counts as unset while its SSM parameter still holds the placeholder (configuredValue, google-config.ts).
  */
 export type GoogleOAuthConfig = { clientId: string; clientSecret: string; tokenKey: Buffer }
 
@@ -34,14 +36,14 @@ type Fetch = typeof fetch
 export const CONNECTED_SUFFIX = '@connected'
 
 export function deriveTokenKey(secret: string | null | undefined): Buffer | null {
-  const value = secret?.trim()
+  const value = configuredValue(secret)
   if (!value || value.length < MIN_KEY_LENGTH) return null
   return createHmac('sha256', value).update('sea-n-shore/seo-google-connection/v1').digest()
 }
 
 export function googleOAuthConfig(env: Record<string, string | undefined> = process.env): GoogleOAuthConfig | null {
-  const clientId = env.GOOGLE_SEO_OAUTH_CLIENT_ID?.trim()
-  const clientSecret = env.GOOGLE_SEO_OAUTH_CLIENT_SECRET?.trim()
+  const clientId = configuredValue(env.GOOGLE_SEO_OAUTH_CLIENT_ID)
+  const clientSecret = configuredValue(env.GOOGLE_SEO_OAUTH_CLIENT_SECRET)
   const tokenKey = deriveTokenKey(env.GOOGLE_SEO_TOKEN_KEY)
   if (!clientId || !clientSecret || !tokenKey) return null
   return { clientId, clientSecret, tokenKey }
