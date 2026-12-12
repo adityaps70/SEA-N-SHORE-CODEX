@@ -80,6 +80,37 @@ describe('automated content moderation', () => {
     expect(result.ruleIds).toContain('credential_theft')
   })
 
+  it('allows safety warnings that tell members never to share an OTP, password or PIN', () => {
+    for (const warning of [
+      'Never share your OTP or password with anyone.',
+      'Sea N Shore will never ask you to send your PIN.',
+      'Do not give your CVV to anyone who calls you.',
+      "Don't tell anyone your one-time password.",
+      'No one from our crewing office will ask you to share your password.',
+      'Nobody genuine will tell you to send your OTP.',
+      'We will not ask you to send your PIN, and we won\u2019t ask for your CVV either.',
+    ]) {
+      const result = assessPlatformText([warning])
+      expect(result.ruleIds, warning).not.toContain('credential_theft')
+      expect(result.decision, warning).toBe('allow')
+    }
+  })
+
+  it('still blocks credential requests, including ones next to a warning or after an unrelated negation', () => {
+    for (const scam of [
+      'Send me your OTP to verify.',
+      'Please share the OTP you just received so we can confirm your joining.',
+      "Don't worry, just send me your OTP to verify your account.",
+      'Never mind the email. Share your password with me now.',
+      'Never share your OTP with strangers. Send me your PIN instead.',
+      'We never charge fees but you must give your CVV for the security check.',
+    ]) {
+      const result = assessPlatformText([scam])
+      expect(result.ruleIds, scam).toContain('credential_theft')
+      expect(result.decision, scam).toBe('block')
+    }
+  })
+
   it('flags maritime credential fraud as another platform-rule violation', () => {
     const result = assessPlatformText(['Buy a COC without exam and get fake sea service documents.'])
 
