@@ -452,7 +452,9 @@ LAMBDA_COMPUTED = {"last_modified", "qualified_arn", "qualified_invoke_arn", "ve
 SWITCH_UPDATES = {
     FUNCTION_ADDRESS: ({"code"}, {"etag", "live_stage_etag", "status"}),
     AUTHORIZER_ADDRESS: ({"environment"}, LAMBDA_COMPUTED),
-    EMAIL_SENDER_ADDRESS: ({"environment"}, LAMBDA_COMPUTED),
+    # The Lambda's DEFAULT_SITE_URL is kept equal to public-site-url.txt (src/domain-move-site-address-contract.test.ts),
+    # so its code changes with SITE_URL: the archive hash is the only other attribute that may change.
+    EMAIL_SENDER_ADDRESS: ({"environment", "source_code_hash"}, LAMBDA_COMPUTED),
     # Callback and sign-out URLs hold the same origins in another order; the provider may still plan the new order.
     CLIENT_ADDRESS: ({"callback_urls", "logout_urls"}, set()),
 }

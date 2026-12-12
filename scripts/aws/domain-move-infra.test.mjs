@@ -460,8 +460,9 @@ function switchPlan(canonical = 'seanshore.net', overrides = {}) {
       after_unknown: { etag: true, live_stage_etag: true } } },
     update('aws_lambda_function.realtime_authorizer', { function_name: 'authorizer', environment: authorizer(SWITCH_ORIGINS[from]) },
       { function_name: 'authorizer', environment: pick('authorizerEnv', authorizer(SWITCH_ORIGINS[canonical])) }, { last_modified: true, qualified_arn: true, version: true }),
-    update('aws_lambda_function.cognito_resend_email_sender', { function_name: 'sender', environment: sender(`https://${from}`) },
-      { function_name: 'sender', environment: pick('senderEnv', sender(`https://${canonical}`)) }, { last_modified: true, qualified_arn: true, version: true }),
+    // DEFAULT_SITE_URL in the Lambda's code follows public-site-url.txt too, so its archive hash changes with SITE_URL.
+    update('aws_lambda_function.cognito_resend_email_sender', { function_name: 'sender', source_code_hash: 'HASH-A', environment: sender(`https://${from}`) },
+      { function_name: 'sender', source_code_hash: 'HASH-B', ...pick('senderExtra', {}), environment: pick('senderEnv', sender(`https://${canonical}`)) }, { last_modified: true, qualified_arn: true, version: true, code_sha256: true }),
     update('aws_cognito_user_pool_client.web',
       { name: 'web', callback_urls: SWITCH_ORIGINS[from].map((o) => `${o}/auth/google/callback`), logout_urls: SWITCH_ORIGINS[from] },
       pick('client', { name: 'web', callback_urls: SWITCH_ORIGINS[canonical].map((o) => `${o}/auth/google/callback`), logout_urls: SWITCH_ORIGINS[canonical] })),
@@ -506,6 +507,8 @@ test('switch: to seanshore.net, exactly the function, the origins and the email 
   refused(switchPlan('seanshore.net', { extra: [verificationCreate({ records: ['v=spf1 -all'] })] }), 'another TXT value')
   refused(switchPlan('seanshore.net', { extra: [verificationCreate({ name: 'www.seanshore.net' })] }), 'the TXT record on another name')
   refused(switchPlan().filter((c) => c.address !== 'aws_lambda_function.cognito_resend_email_sender'), 'a target missing from the plan')
+  refused(switchPlan('seanshore.net', { senderExtra: { runtime: 'nodejs20.x' } }), 'the email sender changed beyond its code and SITE_URL')
+  refused(switchPlan('seanshore.net', { senderExtra: { role: 'arn:other' } }), 'the email sender role changed')
   refused(switchPlan().map((c) => c.address === FUNCTION ? { ...c, change: { ...c.change, importing: { id: 'x' } } } : c), 'an import')
 })
 
