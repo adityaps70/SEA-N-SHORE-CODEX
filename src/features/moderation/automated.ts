@@ -32,7 +32,32 @@ const ABUSIVE_ADDRESS = /\b(?:you are|you're|ur)\s+(?:an?\s+)?(?:idiot|moron|stu
 const ENGLISH_ABUSIVE_LANGUAGE = /\b(?:fuck(?:ing)?\s+you|motherfucker|motherfucking|asshole|arsehole|bastard|bitch|dumbass|shithead|piece\s+of\s+shit|prick|cunt)\b/i
 const ROMAN_HINDI_ABUSIVE_LANGUAGE = /\b(?:chutiya|chutiye|madar\s*chod|madarchod|bhen\s*chod|behen\s*chod|bhenchod|behenchod|bhosdike|bhosdi\s*ke|gandu|gaand[u]?|harami|kamina|kamine|saala|saale|randi|kutta|kutti|maa\s+ki\s+chut|behen\s+ke\s+lode)\b/i
 const DEVANAGARI_HINDI_ABUSIVE_LANGUAGE = /(?:चूतिया|चूतिये|मादरचोद|मादर\s*चोद|बहनचोद|बहन\s*चोद|भेंचोद|भोसड़ीके|भोसड़ी\s*के|गांडू|हरामी|कमीना|कमीने|साला|साले|रंडी|कुत्ता|कुत्ती|माँ\s*की\s*चूत|बहन\s*के\s*लौड़े)/u
-const CREDENTIAL_THEFT = /\b(?:send|share|give|tell)\b.{0,45}\b(?:otp|one[- ]time password|password|pin|cvv)\b/i
+// Credential theft: a request to send, share, give or tell an OTP, password, PIN or CVV. Each such verb is judged on
+// its own, so a safety warning ("Never share your OTP", "Sea N Shore will never ask you to send your PIN") is allowed
+// while a request elsewhere in the same text is still blocked. A verb counts as negated only when a negation comes
+// shortly before it in the same clause (a comma, sentence end or "but" starts a new one): "Don't worry, just send me
+// your OTP" and "We never charge fees but you must give your CVV" are still requests.
+const CREDENTIAL_VERB = /\b(?:send|share|give|tell)\b/gi
+const CREDENTIAL_REQUEST = /^(?:send|share|give|tell)\b.{0,45}\b(?:otp|one[- ]time password|password|pin|cvv)\b/i
+const CREDENTIAL_NEGATION = /\b(?:never|don['’]?t|do not|no one|no-one|noone|nobody|will not|won['’]?t)\b/i
+const CLAUSE_BREAK = /[.!?;:,\n]|\b(?:but|however|though|although|yet)\b/i
+const NEGATION_WINDOW_WORDS = 12
+
+function credentialVerbNegated(before: string) {
+  const breaks = [...before.matchAll(new RegExp(CLAUSE_BREAK.source, 'gi'))]
+  const last = breaks.at(-1)
+  const clause = last ? before.slice((last.index ?? 0) + last[0].length) : before
+  const words = clause.trim().split(/\s+/).slice(-NEGATION_WINDOW_WORDS).join(' ')
+  return CREDENTIAL_NEGATION.test(words)
+}
+
+function requestsCredential(text: string) {
+  for (const match of text.matchAll(CREDENTIAL_VERB)) {
+    const at = match.index ?? 0
+    if (CREDENTIAL_REQUEST.test(text.slice(at)) && !credentialVerbNegated(text.slice(0, at))) return true
+  }
+  return false
+}
 const RECRUITMENT_FEE = /\b(?:pay|send|deposit|transfer)\b.{0,50}\b(?:registration|processing|placement|recruitment|joining|security)\s+fee\b/i
 const GUARANTEED_JOB = /\bguaranteed\s+(?:job|placement|joining|selection)\b/i
 const FAST_CONTACT = /\b(?:whatsapp|telegram)\b/i
@@ -62,7 +87,7 @@ const rules: Rule[] = [
     decision: 'block',
     category: 'spam_scams',
     reason: 'scam',
-    test: (text) => CREDENTIAL_THEFT.test(text),
+    test: (text) => requestsCredential(text),
   },
   {
     id: 'unsafe_instruction',
