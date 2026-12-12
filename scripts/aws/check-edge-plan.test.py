@@ -1,6 +1,7 @@
 import copy
 import importlib.util
 import re
+import json
 import unittest
 from pathlib import Path
 spec = importlib.util.spec_from_file_location('guard', Path(__file__).with_name('check-edge-plan.py'))
@@ -315,10 +316,25 @@ class SeanshoreDomainEdgeTests(unittest.TestCase):
         enabled=guard.rendered_function_code(True)
         self.assertIn("var REDIRECT_EDGE_HOST = false;", disabled)
         self.assertIn("var REDIRECT_EDGE_HOST = true;", enabled)
-        self.assertIn("var CANONICAL_HOST = 'seanshore.in';", disabled)
+        self.assertIn("var CANONICAL_HOST = 'seanshore.net';", disabled)
+        self.assertIn('var ALIAS_HOSTS = ["seanshore.in"];', disabled)
+        self.assertIn('var REDIRECT_HOSTS = ["seanshore.in"];', disabled)
         self.assertIn("var EDGE_HOST = 'd3prih0q6jofyr.cloudfront.net';", disabled)
         self.assertNotIn('${', disabled)
         self.assertNotIn('${', enabled)
+
+    def test_site_hosts_match_the_repository_site_address_files(self):
+        # Domain move Phase 2: the guard's hosts move with public-site-url.txt and site-alias-hosts.txt (and edge.tf).
+        root = Path(__file__).resolve().parents[2]
+        site_url = (root / 'scripts' / 'aws' / 'public-site-url.txt').read_text().strip()
+        aliases = (root / 'scripts' / 'aws' / 'site-alias-hosts.txt').read_text().split()
+        self.assertEqual('https://' + guard.CANONICAL_HOST, site_url)
+        self.assertEqual(guard.ALIAS_HOSTS, aliases)
+        self.assertTrue(set(guard.REDIRECT_HOSTS) <= set(guard.ALIAS_HOSTS))
+        self.assertNotIn(guard.CANONICAL_HOST, guard.REDIRECT_HOSTS)
+        edge = (root / 'infra' / 'aws' / 'app' / 'edge.tf').read_text()
+        self.assertIn('canonical_site_host = "%s"' % guard.CANONICAL_HOST, edge)
+        self.assertIn('site_redirect_hosts = %s' % json.dumps(guard.REDIRECT_HOSTS), edge)
 
 
 

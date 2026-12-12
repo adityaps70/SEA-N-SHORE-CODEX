@@ -85,7 +85,7 @@ function createPlan(overrides = {}, extra = []) {
 // The viewer-request function update (owner, 21 Nov): x-sns-viewer-host from the real Host, never from the client.
 const FUNCTION = 'aws_cloudfront_function.canonical_host_redirect'
 const renderedFunction = () => read('../../infra/aws/app/cloudfront/canonical-host-redirect.js.tftpl')
-  .replaceAll('${canonical_host}', 'seanshore.in').replaceAll('${alias_hosts}', '["seanshore.net"]').replaceAll('${edge_host}', 'd3prih0q6jofyr.cloudfront.net').replaceAll('${redirect_edge_host}', 'true')
+  .replaceAll('${canonical_host}', 'seanshore.in').replaceAll('${alias_hosts}', '["seanshore.net"]').replaceAll('${redirect_hosts}', '[]').replaceAll('${edge_host}', 'd3prih0q6jofyr.cloudfront.net').replaceAll('${redirect_edge_host}', 'true')
 const functionUpdate = (afterOverrides = {}, unknown = { etag: true, live_stage_etag: true }) => {
   const before = { name: 'sea-n-shore-staging-canonical-host-redirect', runtime: 'cloudfront-js-2.0', publish: true, comment: 'c', code: 'OLDCODE', etag: 'E1', live_stage_etag: 'E1' }
   const afterValue = { ...before, code: renderedFunction(), etag: null, live_stage_etag: null, ...afterOverrides }

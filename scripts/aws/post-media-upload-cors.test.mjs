@@ -28,12 +28,13 @@ test('media bucket exposes only restricted browser-to-S3 PUT CORS', () => {
   // defined once in edge.tf.
   assert.match(corsSource, /allowed_origins\s*=\s*local\.browser_site_urls/)
   const edgeSource = readFileSync('infra/aws/app/edge.tf', 'utf8')
-  assert.match(edgeSource, /canonical_site_host\s*=\s*"seanshore\.in"/)
+  assert.match(edgeSource, /canonical_site_host\s*=\s*"seanshore\.net"/)
   assert.match(edgeSource, /canonical_site_url\s*=\s*"https:\/\/\$\{local\.canonical_site_host\}"/)
   assert.match(edgeSource, /edge_site_url\s*=\s*"https:\/\/\$\{aws_cloudfront_distribution\.app\.domain_name\}"/)
   assert.match(edgeSource, /browser_site_urls\s*=\s*concat\(\[local\.canonical_site_url\], \[for host in local\.site_alias_hosts : "https:\/\/\$\{host\}"\], \[local\.edge_site_url\]\)/)
-  // Domain move: the one alias domain, seanshore.net, and nothing else (scripts/aws/domain-move-infra.test.mjs).
-  assert.match(edgeSource, /site_alias_hosts\s*=\s*\["seanshore\.net"\]/)
+  // Domain move Phase 2 (owner, 12 Dec): seanshore.net is canonical; the one alias domain is the former main domain,
+  // seanshore.in, and nothing else (scripts/aws/domain-move-infra.test.mjs).
+  assert.match(edgeSource, /site_alias_hosts\s*=\s*\["seanshore\.in"\]/)
   assert.deepEqual(listValues(corsSource, 'allowed_headers'), ['Content-Type'])
 
   assert.doesNotMatch(corsSource, /allowed_methods\s*=\s*\[[^\]]*"(?:GET|DELETE)"/i)

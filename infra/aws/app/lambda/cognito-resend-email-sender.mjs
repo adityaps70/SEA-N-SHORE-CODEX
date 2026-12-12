@@ -36,7 +36,7 @@ const REQUEST_TIMEOUT_MS = 8_000
 const KEY_CACHE_TTL_MS = 5 * 60_000
 const DEFAULT_RESEND_SECRET_ID = 'sea-n-shore/resend'
 const DEFAULT_FROM = 'Sea N Shore <accounts@mail.seanshore.in>'
-const DEFAULT_SITE_URL = 'https://seanshore.in'
+const DEFAULT_SITE_URL = 'https://seanshore.net'
 const MAX_ENCRYPTED_DATA_KEYS = 10
 const PUBLIC_KEY_CONTEXT = 'aws-crypto-public-key'
 

@@ -112,9 +112,14 @@ def _sorted_headers(headers):
 def expected_custom_headers(origin_verify):
     return _sorted_headers([{'name': 'X-Forwarded-Host', 'value': FORWARDED_HOST}, {'name': ORIGIN_VERIFY_HEADER, 'value': origin_verify}])
 
-CANONICAL_HOST = 'seanshore.in'
+# Domain move Phase 2 (owner-approved 12 Dec): seanshore.net is the main site, seanshore.in redirects to it. These
+# mirror edge.tf's locals (canonical_site_host, site_alias_hosts, site_redirect_hosts) and must match
+# scripts/aws/public-site-url.txt and scripts/aws/site-alias-hosts.txt (check-edge-plan.test.py holds them together).
+CANONICAL_HOST = 'seanshore.net'
 # Domain move (owner-approved 18 Nov): the alias domains ride on the same distribution, apex and www.
-ALIAS_HOSTS = ['seanshore.net']
+ALIAS_HOSTS = ['seanshore.in']
+# Former main domains: their apex (except /api/*) and www 301 to the canonical host.
+REDIRECT_HOSTS = ['seanshore.in']
 EXPECTED_ALIASES = sorted([CANONICAL_HOST, 'www.' + CANONICAL_HOST] + [h for host in ALIAS_HOSTS for h in (host, 'www.' + host)])
 CERTIFICATE_ARN_PREFIX = 'arn:aws:acm:us-east-1:310356785722:certificate/'
 FUNCTION_ADDRESS = 'aws_cloudfront_function.canonical_host_redirect'
@@ -408,6 +413,7 @@ def rendered_function_code(redirect_edge_host, template_path=None):
         template
         .replace('${canonical_host}', CANONICAL_HOST)
         .replace('${alias_hosts}', json.dumps(ALIAS_HOSTS, separators=(',', ':')))
+        .replace('${redirect_hosts}', json.dumps(REDIRECT_HOSTS, separators=(',', ':')))
         .replace('${edge_host}', FORWARDED_HOST)
         .replace('${redirect_edge_host}', 'true' if redirect_edge_host else 'false')
     )
@@ -428,7 +434,7 @@ def _validate_function(change, errors, template_path=None):
     except OSError:
         expected = set()
     if after.get('code') not in expected:
-        errors.append('Redirect function code must be the repository template rendered for seanshore.in')
+        errors.append('Redirect function code must be the repository template rendered for ' + CANONICAL_HOST)
 
 
 def _only_function_arn_unknown(value):

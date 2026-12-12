@@ -1,15 +1,19 @@
 // Sea N Shore canonical host redirect (CloudFront Functions, runtime cloudfront-js-2.0).
-// Rendered by Terraform templatefile(); the five placeholders below are the only interpolations.
-//   - www.seanshore.in            -> 301 https://seanshore.in (same path and query)
-//   - www.<alias host>            -> 301 https://<alias host> (same path and query), for each domain the site also
-//     answers on during the domain move (seanshore.net)
-//   - d3prih0q6jofyr.cloudfront.net -> 301 https://seanshore.in (same path and query) only while
+// Rendered by Terraform templatefile(); the six placeholders below are the only interpolations.
+//   - www.<canonical host>        -> 301 https://<canonical host> (same path and query)
+//   - <redirect host> and www.<redirect host> -> 301 https://<canonical host> (same path and query), for each former
+//     main domain (Phase 2 of the domain move, owner-approved 12 Dec: seanshore.in -> seanshore.net); /api/* on the
+//     apex itself is never redirected (payment webhooks and in-flight API calls keep answering there).
+//   - www.<alias host>            -> 301 https://<alias host> (same path and query), for each other domain the site
+//     answers on (an alias host that is also a redirect host follows the rule above)
+//   - d3prih0q6jofyr.cloudfront.net -> 301 https://<canonical host> (same path and query) only while
 //     REDIRECT_EDGE_HOST is true, and never for /api/* (payment webhooks keep answering here).
 //   - every request it passes on: x-sns-viewer-host is the Host CloudFront answered on. Whatever a client sent in
 //     that header is dropped first (src/lib/site-url.ts trusts it to pick the origin a visitor is sent back to).
 var CANONICAL_HOST = '${canonical_host}';
 var WWW_HOST = 'www.${canonical_host}';
 var ALIAS_HOSTS = ${alias_hosts};
+var REDIRECT_HOSTS = ${redirect_hosts};
 var EDGE_HOST = '${edge_host}';
 var REDIRECT_EDGE_HOST = ${redirect_edge_host};
 var VIEWER_HOST_HEADER = 'x-sns-viewer-host';
@@ -46,6 +50,15 @@ function requestHost(request) {
   return header.value.toLowerCase().split(':')[0];
 }
 
+// The canonical host for a request to a former main domain (www always; the apex except /api/*), or ''.
+function redirectHostTarget(host, uri) {
+  for (var i = 0; i < REDIRECT_HOSTS.length; i++) {
+    if (host === 'www.' + REDIRECT_HOSTS[i]) return CANONICAL_HOST;
+    if (host === REDIRECT_HOSTS[i] && !isApiPath(uri)) return CANONICAL_HOST;
+  }
+  return '';
+}
+
 // The apex to send a www.<alias host> request to, or '' when the host is not one of them.
 function aliasApex(host) {
   for (var i = 0; i < ALIAS_HOSTS.length; i++) {
@@ -57,7 +70,7 @@ function aliasApex(host) {
 function handler(event) {
   var request = event.request;
   var host = requestHost(request);
-  var target = aliasApex(host);
+  var target = redirectHostTarget(host, request.uri) || aliasApex(host);
   var redirect = target !== '' || host === WWW_HOST || (REDIRECT_EDGE_HOST && host === EDGE_HOST && !isApiPath(request.uri));
   if (!redirect) {
     if (!request.headers) request.headers = {};

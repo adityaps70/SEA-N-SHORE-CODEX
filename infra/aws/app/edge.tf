@@ -415,7 +415,8 @@ data "aws_cloudfront_origin_request_policy" "all_viewer_except_host" {
 }
 
 locals {
-  canonical_site_host = "seanshore.in"
+  # Domain move Phase 2 (owner-approved 12 Dec): seanshore.net is the main domain (scripts/aws/public-site-url.txt).
+  canonical_site_host = "seanshore.net"
   canonical_site_url  = "https://${local.canonical_site_host}"
   edge_host           = "d3prih0q6jofyr.cloudfront.net"
   edge_site_url       = "https://${aws_cloudfront_distribution.app.domain_name}"
@@ -423,7 +424,14 @@ locals {
   # Domain move (owner-approved 18 Nov): the other hosts the site answers on during the move, kept equal to
   # scripts/aws/site-alias-hosts.txt (scripts/aws/domain-move-infra.test.mjs). Each also answers on www.<host>, which
   # the viewer function redirects to the apex.
-  site_alias_hosts = ["seanshore.net"]
+  site_alias_hosts = ["seanshore.in"]
+  # Phase 2: the former main domain. The viewer function sends its pages (www too) to the same path on the canonical
+  # domain; /api/* on its apex still answers there (payment webhooks, in-flight API calls), and it stays a browser
+  # origin above (in-flight sign-ins, open tabs).
+  site_redirect_hosts = ["seanshore.in"]
+  # The old domains (seaandshore.in, and seanshore.ph/.nl/.si) keep redirecting to seanshore.in, which redirects
+  # on; a later step points them at seanshore.net directly (owner, 12 Dec).
+  old_domains_redirect_host = "seanshore.in"
 
   # Browser origins the application accepts: the canonical domain first, then the alias domains, then the
   # AWS-managed CloudFront hostname that keeps working during the domain move (Cognito callbacks, S3 CORS,
@@ -432,13 +440,14 @@ locals {
 }
 
 variable "redirect_edge_host_to_canonical" {
-  description = "Phase 4 switch: 301 the *.cloudfront.net hostname to https://seanshore.in for everything except /api/* (payment webhooks keep answering on the old host)."
+  description = "Phase 4 switch: 301 the *.cloudfront.net hostname to the canonical domain for everything except /api/* (payment webhooks keep answering on the old host)."
   type        = bool
   default     = true
 }
 
-# Viewer-request function: www -> apex (for the canonical and each alias domain), and (once enabled)
-# cloudfront.net -> apex except /api/*; sets x-sns-viewer-host from the real Host.
+# Viewer-request function: www -> apex (for the canonical and each alias domain), the former main domain's pages ->
+# the canonical domain except /api/* (Phase 2), and (once enabled) cloudfront.net -> apex except /api/*; sets
+# x-sns-viewer-host from the real Host. Its comment attribute is left as it was, so the switch changes only the code.
 resource "aws_cloudfront_function" "canonical_host_redirect" {
   name    = "${local.name_prefix}-canonical-host-redirect"
   runtime = "cloudfront-js-2.0"
@@ -448,6 +457,7 @@ resource "aws_cloudfront_function" "canonical_host_redirect" {
   code = templatefile("${path.module}/cloudfront/canonical-host-redirect.js.tftpl", {
     canonical_host     = local.canonical_site_host
     alias_hosts        = jsonencode(local.site_alias_hosts)
+    redirect_hosts     = jsonencode(local.site_redirect_hosts)
     edge_host          = local.edge_host
     redirect_edge_host = var.redirect_edge_host_to_canonical
   })

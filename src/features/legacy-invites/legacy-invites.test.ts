@@ -13,7 +13,7 @@ describe('legacy profile invitations', () => {
         fullName: 'Worker Test',
         claimToken: '33333333-3333-4333-8333-333333333333',
       })
-      expect(email.claimUrl).toBe('https://seanshore.in/auth/claim-profile?invite=33333333-3333-4333-8333-333333333333')
+      expect(email.claimUrl).toBe('https://seanshore.net/auth/claim-profile?invite=33333333-3333-4333-8333-333333333333')
     } finally {
       if (previous === undefined) delete process.env.NEXT_PUBLIC_SITE_URL
       else process.env.NEXT_PUBLIC_SITE_URL = previous
