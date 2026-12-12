@@ -1,7 +1,7 @@
 import {
   createGoogleClient, GoogleApiError, refreshingSource, runPageSpeed, serviceAccountSource, type TokenSource, type UrlInspectionResult,
 } from './google-client'
-import { googleSeoConfig, PREVIOUS_PROPERTY_SUFFIX, propertyHost, type GoogleSeoConfig } from './google-config'
+import { googleSeoConfig, PARTIAL_SEARCH_MARK, partlyWorked, PREVIOUS_PROPERTY_SUFFIX, propertyHost, type GoogleSeoConfig } from './google-config'
 import { CONNECTED_SUFFIX, googleOAuthConfig, refreshAccessToken, unsealRefreshToken, type GoogleOAuthConfig } from './google-connection'
 import { seoDashboardRepository, SeoTablesUnavailableError, type SearchDimension, type SearchRow, type SeoSyncKind, type UrlInspection } from './repository'
 
@@ -31,14 +31,22 @@ const HISTORY_MISSING_DAYS = 30
 type Repository = typeof seoDashboardRepository
 type Client = ReturnType<typeof createGoogleClient>
 
+/**
+ * The search queries, each read on its own (one failing does not stop the others). Search features are special:
+ * Google cannot group searchAppearance with any other dimension, so it is read alone for the window to list the
+ * features, then once per feature, by day, with a filter on that feature (developers.google.com/webmaster-tools/v1/
+ * how-tos/all-your-data).
+ */
 const SEARCH_QUERIES: Array<{ dimension: SearchDimension; dimensions: string[]; rowLimit: number }> = [
   { dimension: 'total', dimensions: ['date'], rowLimit: 100 },
   { dimension: 'page', dimensions: ['date', 'page'], rowLimit: 5000 },
   { dimension: 'query', dimensions: ['date', 'query'], rowLimit: 5000 },
-  { dimension: 'appearance', dimensions: ['date', 'searchAppearance'], rowLimit: 1000 },
+  { dimension: 'appearance', dimensions: ['searchAppearance'], rowLimit: 50 },
   { dimension: 'country', dimensions: ['date', 'country'], rowLimit: 2000 },
   { dimension: 'device', dimensions: ['date', 'device'], rowLimit: 100 },
 ]
+/** At most this many search features are read by day per window (Google lists about a dozen kinds). */
+const APPEARANCE_TYPES_MAX = 20
 
 function dateOnly(time: number) {
   return new Date(time).toISOString().slice(0, 10)
@@ -51,8 +59,16 @@ export class PreviousPropertyError extends Error {
   }
 }
 
+/** Some of the main property's search queries failed (`parts`); the others were saved. */
+export class PartialSearchError extends Error {
+  constructor(readonly cause: unknown, readonly parts: readonly string[]) {
+    super('search_partly_failed')
+  }
+}
+
 function errorCode(error: unknown): string {
   if (error instanceof PreviousPropertyError) return `${errorCode(error.cause)}${PREVIOUS_PROPERTY_SUFFIX}`
+  if (error instanceof PartialSearchError) return `${errorCode(error.cause)}${PARTIAL_SEARCH_MARK}${error.parts.join(',')}`
   if (error instanceof GoogleApiError) return `google_${error.api}_${error.status}`
   return (error as { code?: string } | null)?.code ? `db_${(error as { code: string }).code}` : 'unknown_error'
 }
@@ -138,26 +154,68 @@ async function searchWindows(repository: Repository, now: number) {
   return windows
 }
 
-async function propertyRows(client: Client, property: string, windows: ReadonlyArray<{ startDate: string; endDate: string }>, pageKey: (key: string) => string) {
+type SearchWindow = { startDate: string; endDate: string }
+type SearchResult = { keys?: string[]; clicks?: number; impressions?: number; position?: number }
+
+function searchRow(dimension: SearchDimension, day: string | undefined, key: string, result: SearchResult): SearchRow | null {
+  if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return null
+  return {
+    day,
+    dimension,
+    key,
+    clicks: result.clicks ?? 0,
+    impressions: result.impressions ?? 0,
+    position: typeof result.position === 'number' ? result.position : null,
+  }
+}
+
+/** One query for one window, as rows by day. */
+async function queryRows(client: Client, property: string, window: SearchWindow, request: (typeof SEARCH_QUERIES)[number], pageKey: (key: string) => string) {
   const rows: SearchRow[] = []
+  if (request.dimension === 'appearance') {
+    const features = await client.searchAnalytics(property, { ...window, dimensions: request.dimensions, rowLimit: request.rowLimit })
+    const types = [...new Set(features.map((result) => result.keys?.[0]).filter((type): type is string => Boolean(type)))].slice(0, APPEARANCE_TYPES_MAX)
+    for (const type of types) {
+      const days = await client.searchAnalytics(property, {
+        ...window,
+        dimensions: ['date'],
+        rowLimit: 100,
+        dimensionFilterGroups: [{ filters: [{ dimension: 'searchAppearance', operator: 'equals', expression: type }] }],
+      })
+      for (const result of days) {
+        const row = searchRow('appearance', result.keys?.[0], type, result)
+        if (row) rows.push(row)
+      }
+    }
+    return rows
+  }
+  const results = await client.searchAnalytics(property, { ...window, dimensions: request.dimensions, rowLimit: request.rowLimit })
+  for (const result of results) {
+    const [day, key = ''] = result.keys ?? []
+    const row = searchRow(request.dimension, day, request.dimension === 'country' ? key.toUpperCase() : request.dimension === 'page' ? pageKey(key) : key, result)
+    if (row) rows.push(row)
+  }
+  return rows
+}
+
+/**
+ * Every query for every window of one property. Each query stands alone: when one fails, its remaining windows are
+ * skipped, the others carry on, and the failure is returned with the rows that worked.
+ */
+async function propertyRows(client: Client, property: string, windows: readonly SearchWindow[], pageKey: (key: string) => string) {
+  const rows: SearchRow[] = []
+  const failures: Array<{ part: SearchDimension; error: unknown }> = []
   for (const window of windows) {
     for (const request of SEARCH_QUERIES) {
-      const results = await client.searchAnalytics(property, { ...window, dimensions: request.dimensions, rowLimit: request.rowLimit })
-      for (const result of results) {
-        const [day, key = ''] = result.keys ?? []
-        if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day)) continue
-        rows.push({
-          day,
-          dimension: request.dimension,
-          key: request.dimension === 'country' ? key.toUpperCase() : request.dimension === 'page' ? pageKey(key) : key,
-          clicks: result.clicks ?? 0,
-          impressions: result.impressions ?? 0,
-          position: typeof result.position === 'number' ? result.position : null,
-        })
+      if (failures.some((failure) => failure.part === request.dimension)) continue
+      try {
+        rows.push(...await queryRows(client, property, window, request, pageKey))
+      } catch (error) {
+        failures.push({ part: request.dimension, error })
       }
     }
   }
-  return rows
+  return { rows, failures }
 }
 
 /**
@@ -167,20 +225,25 @@ async function propertyRows(client: Client, property: string, windows: ReadonlyA
  */
 export async function syncSearch(input: { client: Client; property: string; previousProperties?: readonly string[]; repository: Repository; now: number }) {
   const windows = await searchWindows(input.repository, input.now)
-  const rows = await propertyRows(input.client, input.property, windows, (key) => key)
+  const main = await propertyRows(input.client, input.property, windows, (key) => key)
+  const rows = [...main.rows]
   const toOrigin = propertyOrigin(input.property)
-  let previousFailure: unknown = null
+  const previousFailures: unknown[] = []
   for (const previous of input.previousProperties ?? []) {
     const fromHost = propertyHost(previous)
     if (!fromHost || !toOrigin) continue
-    try {
-      rows.push(...await propertyRows(input.client, previous, windows, (key) => movedPageKey(key, fromHost, toOrigin)))
-    } catch (error) {
-      previousFailure ??= error
-    }
+    const old = await propertyRows(input.client, previous, windows, (key) => movedPageKey(key, fromHost, toOrigin))
+    rows.push(...old.rows)
+    previousFailures.push(...old.failures.map((failure) => failure.error))
   }
   const saved = await input.repository.saveSearchRows(combineSearchRows(rows))
-  if (previousFailure) throw new PreviousPropertyError(previousFailure)
+  // Nothing from the main property worked: report it as before (e.g. "google_search_analytics_403").
+  if (main.failures.length === SEARCH_QUERIES.length) throw main.failures[0]!.error
+  if (main.failures.length) {
+    const parts = [...main.failures.map((failure) => failure.part), ...(previousFailures.length ? ['previous'] : [])]
+    throw new PartialSearchError(main.failures[0]!.error, parts)
+  }
+  if (previousFailures.length) throw new PreviousPropertyError(previousFailures[0])
   return saved
 }
 
@@ -266,7 +329,7 @@ export async function runSeoSyncIfDue(input: {
     const state = states.get(kind)
     const last = state?.lastRunAt
     // A refresh that failed (e.g. the weekly page speed on Google's daily limit) tries again the next day, not a week later.
-    const failed = Boolean(state?.lastError) && !state?.lastError?.includes(PREVIOUS_PROPERTY_SUFFIX)
+    const failed = Boolean(state?.lastError) && !partlyWorked(state?.lastError)
     return !last || now - Date.parse(last) >= (failed ? Math.min(every, RETRY_AFTER_FAILURE_MS) : every)
   }
   const usingConnected = () => client.activeSource?.() === 'connected_account'

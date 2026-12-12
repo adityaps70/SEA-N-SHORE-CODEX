@@ -64,6 +64,14 @@ function aliasHosts(env: Record<string, string | undefined>) {
 /** Marks a refresh error from an earlier address's property: its numbers were left out, the main ones were saved. */
 export const PREVIOUS_PROPERTY_SUFFIX = '@previous'
 
+/** Marks a search refresh where some queries failed ("…@partial:appearance,country"); the rest were saved. */
+export const PARTIAL_SEARCH_MARK = '@partial:'
+
+/** A refresh error that still saved numbers (some queries or the old address failed): it counts as a refresh. */
+export function partlyWorked(error: string | null | undefined) {
+  return Boolean(error && (error.includes(PREVIOUS_PROPERTY_SUFFIX) || error.includes(PARTIAL_SEARCH_MARK)))
+}
+
 /** The host a property covers ("sc-domain:example.com" or "https://www.example.com/" → "example.com"), else null. */
 export function propertyHost(property: string) {
   if (property.startsWith('sc-domain:')) return property.slice('sc-domain:'.length).trim().toLowerCase() || null

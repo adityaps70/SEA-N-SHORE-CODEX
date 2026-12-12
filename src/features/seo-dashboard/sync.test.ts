@@ -21,9 +21,10 @@ function repository(states: Array<{ kind: 'search' | 'inspection' | 'pagespeed';
 function client() {
   return {
     accessToken: vi.fn(),
-    searchAnalytics: vi.fn(async (_property: string, request: { dimensions: string[] }) => (request.dimensions.length === 1
-      ? [{ keys: ['2026-12-07'], clicks: 4, impressions: 90, position: 8.4 }]
-      : [{ keys: ['2026-12-07', request.dimensions[1] === 'country' ? 'ind' : 'value'], clicks: 1, impressions: 10, position: 3 }])),
+    searchAnalytics: vi.fn(async (_property: string, request: { dimensions: string[]; dimensionFilterGroups?: unknown[] }) => (
+      request.dimensions[0] === 'searchAppearance' ? [{ keys: ['JOB_LISTING'], clicks: 2, impressions: 40, position: 5 }]
+        : request.dimensions.length === 1 ? [{ keys: ['2026-12-07'], clicks: request.dimensionFilterGroups ? 2 : 4, impressions: request.dimensionFilterGroups ? 40 : 90, position: 8.4 }]
+          : [{ keys: ['2026-12-07', request.dimensions[1] === 'country' ? 'ind' : 'value'], clicks: 1, impressions: 10, position: 3 }])),
     inspectUrl: vi.fn(async () => ({ inspectionResult: { indexStatusResult: { verdict: 'PASS', coverageState: 'Submitted and indexed' } } })),
   }
 }
@@ -51,10 +52,18 @@ describe('Google refresh (SEO round 1, item 10)', () => {
     const google = client()
     const result = await runSeoSyncIfDue({ addresses, pageSpeedAddresses: addresses, config: CONFIG, repository: repo as unknown as Repo, client: google as unknown as Client, now: NOW })
     expect(result.ran).toEqual(['search'])
-    expect(google.searchAnalytics).toHaveBeenCalledTimes(6)
+    expect(google.searchAnalytics).toHaveBeenCalledTimes(7)
     expect(google.searchAnalytics.mock.calls[0]![1]).toMatchObject({ startDate: '2026-11-29', endDate: '2026-12-08', dimensions: ['date'] })
-    const rows = repo.saveSearchRows.mock.calls[0]![0] as Array<{ dimension: string; key: string }>
+    // Google cannot group searchAppearance with another dimension: it is read alone, then by day for each feature.
+    const requests = google.searchAnalytics.mock.calls.map((call) => call[1])
+    expect(requests.filter((request) => request.dimensions.includes('searchAppearance'))).toEqual([expect.objectContaining({ dimensions: ['searchAppearance'] })])
+    expect(requests.find((request) => request.dimensionFilterGroups)).toMatchObject({
+      dimensions: ['date'],
+      dimensionFilterGroups: [{ filters: [{ dimension: 'searchAppearance', operator: 'equals', expression: 'JOB_LISTING' }] }],
+    })
+    const rows = repo.saveSearchRows.mock.calls[0]![0] as Array<{ dimension: string; key: string; clicks: number }>
     expect(rows.map((row) => row.dimension)).toEqual(['total', 'page', 'query', 'appearance', 'country', 'device'])
+    expect(rows.find((row) => row.dimension === 'appearance')).toMatchObject({ key: 'JOB_LISTING', clicks: 2 })
     expect(rows.find((row) => row.dimension === 'country')?.key).toBe('IND')
     expect(repo.recordSync).toHaveBeenCalledWith('search', null)
   })
@@ -98,9 +107,11 @@ describe('domain move: the old address’s search numbers are added (12 Dec)', (
   function twoProperties(failOld?: GoogleApiError) {
     return {
       ...client(),
-      searchAnalytics: vi.fn(async (property: string, request: { dimensions: string[] }) => {
+      searchAnalytics: vi.fn(async (property: string, request: { dimensions: string[]; dimensionFilterGroups?: unknown[] }) => {
         const old = property === 'sc-domain:example.in'
         if (old && failOld) throw failOld
+        if (request.dimensions[0] === 'searchAppearance') return [{ keys: ['JOB_LISTING'], clicks: 1, impressions: 5, position: 3 }]
+        if (request.dimensionFilterGroups) return [{ keys: ['2026-12-07'], clicks: 1, impressions: 5, position: 3 }]
         const second = request.dimensions[1]
         if (!second) return [{ keys: ['2026-12-07'], clicks: old ? 6 : 2, impressions: old ? 300 : 100, position: old ? 10 : 4 }]
         const key = second === 'page' ? (old ? 'https://www.example.in/jobs?page=2' : 'https://example.net/jobs?page=2') : second === 'country' ? 'ind' : 'maritime jobs'
@@ -113,7 +124,7 @@ describe('domain move: the old address’s search numbers are added (12 Dec)', (
     const repo = fresh()
     const google = twoProperties()
     await runSeoSyncIfDue({ addresses, pageSpeedAddresses: addresses, config: MOVED, repository: repo as unknown as Repo, client: google as unknown as Client, now: NOW })
-    expect(google.searchAnalytics.mock.calls.map((call) => call[0])).toEqual([...Array(6).fill('sc-domain:example.net'), ...Array(6).fill('sc-domain:example.in')])
+    expect(google.searchAnalytics.mock.calls.map((call) => call[0])).toEqual([...Array(7).fill('sc-domain:example.net'), ...Array(7).fill('sc-domain:example.in')])
     const rows = repo.saveSearchRows.mock.calls[0]![0] as Array<{ dimension: string; key: string; clicks: number; impressions: number; position: number | null }>
     expect(rows.find((row) => row.dimension === 'total')).toMatchObject({ clicks: 8, impressions: 400, position: 8.5 })
     expect(rows.filter((row) => row.dimension === 'page')).toEqual([
@@ -137,7 +148,7 @@ describe('domain move: the old address’s search numbers are added (12 Dec)', (
     repo.earliestSearchDay.mockResolvedValueOnce(null)
     const google = client()
     await runSeoSyncIfDue({ addresses, pageSpeedAddresses: addresses, config: CONFIG, repository: repo as unknown as Repo, client: google as unknown as Client, now: NOW })
-    const windows = google.searchAnalytics.mock.calls.filter((call) => call[1].dimensions.length === 1).map((call) => call[1] as unknown as { startDate: string; endDate: string })
+    const windows = google.searchAnalytics.mock.calls.filter((call) => call[1].dimensions.join() === 'date' && !call[1].dimensionFilterGroups).map((call) => call[1] as unknown as { startDate: string; endDate: string })
     expect(windows).toHaveLength(Math.ceil(SEARCH_HISTORY_DAYS / 10))
     expect(windows[0]).toMatchObject({ startDate: '2026-11-29', endDate: '2026-12-08' })
     expect(windows.at(-1)).toMatchObject({ startDate: '2026-06-10', endDate: '2026-06-11' })
@@ -150,7 +161,7 @@ describe('domain move: the old address’s search numbers are added (12 Dec)', (
     again.earliestSearchDay.mockResolvedValueOnce('2026-11-01')
     const second = client()
     await runSeoSyncIfDue({ addresses, pageSpeedAddresses: addresses, config: CONFIG, repository: again as unknown as Repo, client: second as unknown as Client, now: NOW })
-    expect(second.searchAnalytics).toHaveBeenCalledTimes(6)
+    expect(second.searchAnalytics).toHaveBeenCalledTimes(7)
   })
 
   it('rewrites only the old domain’s page addresses, and weights position by how often a result was shown', () => {
@@ -177,5 +188,46 @@ describe('retries', () => {
     expect((await runSeoSyncIfDue({ addresses, pageSpeedAddresses: addresses, config: CONFIG, repository: failed as unknown as Repo, client: client() as unknown as Client, now: NOW, fetch: fetchOk as unknown as typeof fetch })).ran).toEqual(['pagespeed'])
     const worked = repository([{ kind: 'search', lastRunAt: recent }, { kind: 'inspection', lastRunAt: recent }, { kind: 'pagespeed', lastRunAt: dayAgo }])
     expect((await runSeoSyncIfDue({ addresses, pageSpeedAddresses: addresses, config: CONFIG, repository: worked as unknown as Repo, client: client() as unknown as Client, now: NOW })).ran).toEqual([])
+  })
+})
+
+describe('each search query stands alone (12 Dec: one 400 failed the whole refresh)', () => {
+  const fresh = () => repository([{ kind: 'inspection', lastRunAt: new Date(NOW).toISOString() }, { kind: 'pagespeed', lastRunAt: new Date(NOW).toISOString() }])
+
+  it('saves the other queries when one gets a 400, and records which part failed', async () => {
+    const repo = fresh()
+    const google = client()
+    const answer = google.searchAnalytics.getMockImplementation()!
+    google.searchAnalytics.mockImplementation(async (property, request) => {
+      if (request.dimensions.includes('country')) throw new GoogleApiError('search_analytics', 400, 'INVALID_ARGUMENT')
+      return answer(property, request)
+    })
+    await runSeoSyncIfDue({ addresses, pageSpeedAddresses: addresses, config: CONFIG, repository: repo as unknown as Repo, client: google as unknown as Client, now: NOW })
+    const rows = repo.saveSearchRows.mock.calls[0]![0] as Array<{ dimension: string }>
+    expect(rows.map((row) => row.dimension)).toEqual(['total', 'page', 'query', 'appearance', 'device'])
+    expect(repo.recordSync).toHaveBeenCalledWith('search', 'google_search_analytics_400@partial:country')
+  })
+
+  it('skips a failed query for the rest of a backfill instead of asking Google again for every window', async () => {
+    const repo = fresh()
+    repo.earliestSearchDay.mockResolvedValueOnce(null)
+    const google = client()
+    const answer = google.searchAnalytics.getMockImplementation()!
+    google.searchAnalytics.mockImplementation(async (property, request) => {
+      if (request.dimensions[0] === 'searchAppearance') throw new GoogleApiError('search_analytics', 400, 'INVALID_ARGUMENT')
+      return answer(property, request)
+    })
+    await runSeoSyncIfDue({ addresses, pageSpeedAddresses: addresses, config: CONFIG, repository: repo as unknown as Repo, client: google as unknown as Client, now: NOW })
+    expect(google.searchAnalytics.mock.calls.filter((call) => call[1].dimensions[0] === 'searchAppearance')).toHaveLength(1)
+    expect(google.searchAnalytics.mock.calls.filter((call) => call[1].dimensions.join() === 'date,device')).toHaveLength(Math.ceil(SEARCH_HISTORY_DAYS / 10))
+    expect(repo.recordSync).toHaveBeenCalledWith('search', 'google_search_analytics_400@partial:appearance')
+  })
+
+  it('reports a plain failure when every query fails (e.g. no access to the property)', async () => {
+    const repo = fresh()
+    const google = client()
+    google.searchAnalytics.mockRejectedValue(new GoogleApiError('search_analytics', 403, 'PERMISSION_DENIED'))
+    await runSeoSyncIfDue({ addresses, pageSpeedAddresses: addresses, config: CONFIG, repository: repo as unknown as Repo, client: google as unknown as Client, now: NOW })
+    expect(repo.recordSync).toHaveBeenCalledWith('search', 'google_search_analytics_403')
   })
 })

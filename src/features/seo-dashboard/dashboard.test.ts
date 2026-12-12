@@ -112,3 +112,12 @@ describe('Admin › SEO on the live site (owner, 12 Dec)', () => {
     ])
   })
 })
+
+describe('partly failed search refresh (12 Dec)', () => {
+  it('names the parts that failed, keeps the refresh as worked, and marks it "partly worked"', () => {
+    expect(syncNotices([{ kind: 'search', lastRunAt: 'x', lastOkAt: 'x', lastError: 'google_search_analytics_400@partial:appearance,previous@connected' }]))
+      .toEqual(['Some search numbers could not be read from Google (search features, the old address: google_search_analytics_400). The rest were saved; it tries again at the next refresh.'])
+    const [search] = refreshRows([{ kind: 'search', lastRunAt: '2026-12-12T13:50:00.000Z', lastOkAt: '2026-12-12T13:50:00.000Z', lastError: 'google_search_analytics_400@partial:country' }])
+    expect(search).toMatchObject({ failed: false, partial: true })
+  })
+})

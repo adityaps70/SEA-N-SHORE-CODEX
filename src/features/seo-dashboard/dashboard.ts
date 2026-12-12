@@ -3,7 +3,7 @@ import { visitDay } from '@/features/site-visits/visit-policy'
 import {
   seoDashboardRepository, SeoTablesUnavailableError, type IndexingReport, type PageSpeedResult, type SearchReport, type SeoSyncState,
 } from './repository'
-import { googleSeoConfig, PREVIOUS_PROPERTY_SUFFIX } from './google-config'
+import { googleSeoConfig, PARTIAL_SEARCH_MARK, partlyWorked, PREVIOUS_PROPERTY_SUFFIX } from './google-config'
 import { CONNECTED_SUFFIX, googleOAuthConfig } from './google-connection'
 import {
   emptyIndexingReport, emptySearchReport, emptyVisitReport, sampleIndexingReport, samplePageSpeed, sampleSearchReport, sampleVisitReport,
@@ -46,6 +46,10 @@ export function parseRange(value: unknown): SeoRange {
   return (SEO_RANGES as readonly number[]).includes(range) ? (range as SeoRange) : 28
 }
 
+const SEARCH_PART_LABELS: Record<string, string> = {
+  total: 'daily totals', page: 'pages', query: 'searches', appearance: 'search features', country: 'countries', device: 'devices', previous: 'the old address',
+}
+
 export function syncNotices(states: readonly SeoSyncState[]): string[] {
   const notices: string[] = []
   for (const state of states) {
@@ -54,6 +58,14 @@ export function syncNotices(states: readonly SeoSyncState[]): string[] {
     // SEO round 1 (10, fallback): "@connected" marks an error from the administrator's connected Google account.
     const connected = raw.endsWith(CONNECTED_SUFFIX)
     const unwrapped = connected ? raw.slice(0, -CONNECTED_SUFFIX.length) : raw
+    // Some search queries failed ("@partial:appearance,country"); the others were saved.
+    const partial = unwrapped.indexOf(PARTIAL_SEARCH_MARK)
+    if (partial >= 0) {
+      const code = unwrapped.slice(0, partial)
+      const parts = unwrapped.slice(partial + PARTIAL_SEARCH_MARK.length).split(',').map((part) => SEARCH_PART_LABELS[part] ?? part)
+      notices.push(`Some search numbers could not be read from Google (${parts.join(', ')}: ${code}). The rest were saved; it tries again at the next refresh.`)
+      continue
+    }
     // Domain move: "@previous" marks a failure on the old address's property; the main numbers were still saved.
     if (unwrapped.endsWith(PREVIOUS_PROPERTY_SUFFIX)) {
       const code = unwrapped.slice(0, -PREVIOUS_PROPERTY_SUFFIX.length)
@@ -182,7 +194,9 @@ export function refreshRows(states: readonly SeoSyncState[]) {
       every: REFRESH_EVERY[kind],
       lastRunAt: state?.lastRunAt ?? null,
       lastOkAt: state?.lastOkAt ?? null,
-      failed: Boolean(state?.lastError) && !state?.lastError?.includes(PREVIOUS_PROPERTY_SUFFIX),
+      failed: Boolean(state?.lastError) && !partlyWorked(state?.lastError),
+      /** Saved numbers, but some queries (or the old address) failed. */
+      partial: partlyWorked(state?.lastError),
       requested: Boolean(state) && !state?.lastRunAt,
     }
   })
