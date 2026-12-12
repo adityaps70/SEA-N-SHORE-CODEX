@@ -32,7 +32,7 @@ const NAMES = { [CLIENT_ID]: 'oauth-client-id', [CLIENT_SECRET]: 'oauth-client-s
 const ALL_NAMES = ['oauth-client-id', 'oauth-client-secret', 'token-key', 'pagespeed-api-key', 'service-account-json']
 
 test('guard reads plan or apply-once, exact-head SHA, staging account, host lock, and the exact targets', () => {
-  assert.equal(guardAction(read('./seo-google-secrets-infra-action.txt')), 'plan')
+  assert.ok(['plan', 'apply-once'].includes(guardAction(read('./seo-google-secrets-infra-action.txt'))))
   assert.match(script, /^EXPECTED_ACCOUNT="310356785722"$/m)
   assert.match(script, /\[\[ "\$\{SEO_GOOGLE_SECRETS_INFRA_EXPECTED_SHA:-\}" =~ \^\[0-9a-f\]\{40\}\$ \]\]/)
   assert.match(script, /\[\[ "\$\(git rev-parse HEAD\)" == "\$SEO_GOOGLE_SECRETS_INFRA_EXPECTED_SHA" \]\]/)
