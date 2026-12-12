@@ -291,15 +291,38 @@ export function createSeoDashboardRepository(input: { query?: Query } = {}) {
     })
   }
 
-  /** Records a refresh; `error` is a short code such as "google_url_inspection_403", never a message from Google. */
+  /**
+   * "Refresh now": the worker runs every refresh that last ran over an hour ago at its next check (within minutes).
+   * Refreshes that ran in the last hour are left alone, so repeated clicks cannot use up Google's daily limits.
+   */
+  async function requestRefresh() {
+    return run(async () => {
+      const rows = await queryRows(
+        `update public.seo_sync_runs set last_run_at = null
+         where last_run_at is not null and last_run_at < now() - interval '1 hour'
+         returning kind`,
+      )
+      return rows.map((row) => row.kind as SeoSyncKind)
+    })
+  }
+
+  /** The first day with saved search numbers, or null when there are none yet. */
+  async function earliestSearchDay(): Promise<string | null> {
+    return run(async () => {
+      const rows = await queryRows(`select to_char(min(day), 'YYYY-MM-DD') as day from public.seo_search_daily where dimension = 'total'`)
+      return rows[0]?.day ? String(rows[0].day) : null
+    })
+  }
+
+  /** Records a refresh (an "@previous" error still counts as a refresh: the main numbers were saved); `error` is a short code such as "google_url_inspection_403", never a message from Google. */
   async function recordSync(kind: SeoSyncKind, error: string | null) {
     return run(async () => {
       await queryRows(
         `insert into public.seo_sync_runs (kind, last_run_at, last_ok_at, last_error)
-         values ($1, now(), case when $2::text is null then now() end, $2)
+         values ($1, now(), case when $2::text is null or $2::text like '%@previous%' then now() end, $2)
          on conflict (kind) do update set
            last_run_at = now(),
-           last_ok_at = case when $2::text is null then now() else public.seo_sync_runs.last_ok_at end,
+           last_ok_at = case when $2::text is null or $2::text like '%@previous%' then now() else public.seo_sync_runs.last_ok_at end,
            last_error = $2`,
         [kind, error ? error.slice(0, 200) : null],
       )
@@ -377,6 +400,7 @@ export function createSeoDashboardRepository(input: { query?: Query } = {}) {
 
   return {
     saveSearchRows, searchReport, addressesToInspect, saveInspection, indexingReport, savePageSpeed, pageSpeedLatest, syncStates, recordSync,
+    requestRefresh, earliestSearchDay,
     googleConnection, saveGoogleConnection, deleteGoogleConnection, recordGoogleConnectionUse, audit,
   }
 }

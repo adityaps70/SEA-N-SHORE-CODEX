@@ -4,7 +4,8 @@ import { requireAdminAccess } from '@/features/admin/admin-access'
 import { DailyColumns } from '@/features/seo-dashboard/components/daily-columns'
 import { changeFrom, countryName, MeterList, NUMBER, pathOf, SeoSection, StatTile } from '@/features/seo-dashboard/components/seo-ui'
 import { GoogleConnectionPanel } from '@/features/seo-dashboard/components/google-connection-panel'
-import { loadGoogleConnectionStatus, loadSeoDashboard, parseRange, SEO_RANGES } from '@/features/seo-dashboard/dashboard'
+import { RefreshStatusPanel } from '@/features/seo-dashboard/components/refresh-status-panel'
+import { loadGoogleConnectionStatus, loadSeoDashboard, parseRange, refreshRows, SEO_RANGES } from '@/features/seo-dashboard/dashboard'
 
 export const metadata: Metadata = { title: 'SEO · Admin' }
 export const dynamic = 'force-dynamic'
@@ -47,6 +48,8 @@ export default async function AdminSeoPage({ searchParams }: { searchParams: Pro
   const jobImpressions = jobs.reduce((sum, row) => sum + row.impressions, 0)
   const jobClicks = jobs.reduce((sum, row) => sum + row.clicks, 0)
   const lastSearchRefresh = dashboard.sync.find((state) => state.kind === 'search')?.lastOkAt
+  const refreshes = refreshRows(dashboard.sync)
+  const ranYet = (kind: 'search' | 'inspection' | 'pagespeed') => Boolean(refreshes.find((row) => row.kind === kind)?.lastRunAt)
 
   return (
     <div className="w-full max-w-5xl space-y-8">
@@ -66,7 +69,7 @@ export default async function AdminSeoPage({ searchParams }: { searchParams: Pro
 
       {!dashboard.tablesReady ? (
         <p role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-          The database update for this page (migration 0120) is not applied yet, so the sections below show sample data.
+          The database update for this page (migration 0120) is not applied yet, so the sections below {search.sample ? 'show sample data' : 'have no data yet'}.
         </p>
       ) : null}
       {dashboard.notices.map((notice) => (
@@ -75,8 +78,9 @@ export default async function AdminSeoPage({ searchParams }: { searchParams: Pro
 
       {/* SEO round 1 (10, fallback): the service account, or a connected Google account when Search Console refuses it. */}
       <GoogleConnectionPanel status={google} outcome={typeof params.google === 'string' ? params.google : undefined} />
+      <RefreshStatusPanel rows={refreshes} properties={dashboard.searchProperties} />
 
-      <SeoSection id="seo-visits" title="Visits" sample={visits.sample}
+      <SeoSection id="seo-visits" title="Visits" sample={visits.sample} empty={visits.empty ? 'No visits counted in this period yet.' : null}
         description={`Counted on our own server: no cookies, no IP addresses kept. A visitor is counted once a day. ${signedOutOnly ? 'Showing signed-out visitors only (new people, often from search).' : 'Includes signed-in members.'}`}>
         <div className="grid gap-3 sm:grid-cols-3">
           <StatTile label="Visitors" value={NUMBER.format(visits.data.totals.visitors)} hint={`Last ${range} days`} />
@@ -97,6 +101,9 @@ export default async function AdminSeoPage({ searchParams }: { searchParams: Pro
       </SeoSection>
 
       <SeoSection id="seo-search" title="Google search" sample={search.sample}
+        empty={search.empty ? (ranYet('search')
+          ? 'Google has no search numbers for these days yet.'
+          : 'No Google search numbers yet. They appear after the first refresh, within about 10 minutes once Google is connected (or use Refresh now).') : null}
         description={`From Google Search Console, ${search.data.days[0]?.day ?? ''} to ${search.data.days.at(-1)?.day ?? ''} (Google’s numbers are about two days behind).`}>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <StatTile label="Clicks from Google" value={NUMBER.format(search.data.totals.clicks)} change={changeFrom(search.data.totals.clicks, search.data.previous.clicks)} />
@@ -122,6 +129,7 @@ export default async function AdminSeoPage({ searchParams }: { searchParams: Pro
       </SeoSection>
 
       <SeoSection id="seo-indexing" title="Google index" sample={indexing.sample}
+        empty={indexing.empty ? (ranYet('inspection') ? 'No pages were checked in the last 30 days.' : 'No index checks yet. They start with the first refresh, about 300 pages a day.') : null}
         description="Google’s own answer for each public page (URL Inspection), checked about 300 pages a day, oldest check first. Job pages also show whether Google Jobs accepts their job data.">
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <StatTile label="Pages checked (30 days)" value={NUMBER.format(indexing.data.checked)} />
@@ -151,6 +159,7 @@ export default async function AdminSeoPage({ searchParams }: { searchParams: Pro
       </SeoSection>
 
       <SeoSection id="seo-speed" title="Page speed" sample={pageSpeed.sample}
+        empty={pageSpeed.empty ? (ranYet('pagespeed') ? 'Google returned no page speed results yet. They are checked weekly.' : 'No page speed checks yet. They run with the first refresh, then weekly.') : null}
         description="Google PageSpeed Insights, checked weekly for the main page types. Score out of 100 (90+ is good); LCP is how long the main content takes to show (under 2.5 s is good).">
         <AdminPanel>
           <div className="overflow-x-auto">

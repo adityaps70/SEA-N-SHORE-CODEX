@@ -13,20 +13,21 @@ vi.mock('@/features/seo-dashboard/dashboard', async (importOriginal) => ({
   loadSeoDashboard: mocks.load,
   loadGoogleConnectionStatus: mocks.google,
 }))
-vi.mock('@/features/seo-dashboard/google-actions', () => ({ disconnectGoogleAccountAction: vi.fn() }))
+vi.mock('@/features/seo-dashboard/google-actions', () => ({ disconnectGoogleAccountAction: vi.fn(), refreshGoogleDataNowAction: vi.fn() }))
 
-import { sampleIndexingReport, samplePageSpeed, sampleSearchReport, sampleVisitReport } from '@/features/seo-dashboard/sample-data'
+import { emptyIndexingReport, emptySearchReport, sampleIndexingReport, samplePageSpeed, sampleSearchReport, sampleVisitReport } from '@/features/seo-dashboard/sample-data'
 import AdminSeoPage from './page'
 
 function dashboard(overrides: Record<string, unknown> = {}) {
   return {
     range: 28,
     signedOutOnly: false,
-    visits: { data: sampleVisitReport('2026-11-12', '2026-12-09'), sample: false },
-    search: { data: sampleSearchReport('2026-11-10', '2026-12-07'), sample: true },
-    indexing: { data: sampleIndexingReport(), sample: true },
-    pageSpeed: { data: samplePageSpeed(), sample: true },
+    visits: { data: sampleVisitReport('2026-11-12', '2026-12-09'), sample: false, empty: false },
+    search: { data: sampleSearchReport('2026-11-10', '2026-12-07'), sample: true, empty: false },
+    indexing: { data: sampleIndexingReport(), sample: true, empty: false },
+    pageSpeed: { data: samplePageSpeed(), sample: true, empty: false },
     sync: [],
+    searchProperties: null,
     notices: [],
     tablesReady: true,
     ...overrides,
@@ -125,3 +126,37 @@ describe('Admin › SEO › Google connection (SEO round 1, item 10 fallback)', 
   })
 })
 
+describe('Admin › SEO › live site (owner, 12 Dec)', () => {
+  it('never labels anything "Sample data" when sections are empty, and says what happens next', async () => {
+    mocks.load.mockResolvedValue(dashboard({
+      search: { data: emptySearchReport('2026-11-10', '2026-12-07'), sample: false, empty: true },
+      indexing: { data: emptyIndexingReport(), sample: false, empty: true },
+      pageSpeed: { data: [], sample: false, empty: true },
+      sync: [{ kind: 'pagespeed', lastRunAt: '2026-12-12T01:00:00.000Z', lastOkAt: '2026-12-12T01:00:00.000Z', lastError: null }],
+    }))
+    render(await AdminSeoPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.queryByText('Sample data')).toBeNull()
+    const section = (name: string) => screen.getByRole('heading', { name }).closest('section')!
+    expect(within(section('Google search')).getByRole('status')).toHaveTextContent('No Google search numbers yet. They appear after the first refresh')
+    expect(within(section('Google index')).getByRole('status')).toHaveTextContent('No index checks yet.')
+    expect(within(section('Page speed')).getByRole('status')).toHaveTextContent('Google returned no page speed results yet.')
+  })
+
+  it('shows when each Google refresh ran, offers Refresh now, and names the properties read', async () => {
+    mocks.load.mockResolvedValue(dashboard({
+      sync: [
+        { kind: 'search', lastRunAt: '2026-12-12T01:00:00.000Z', lastOkAt: '2026-12-12T01:00:00.000Z', lastError: null },
+        { kind: 'inspection', lastRunAt: '2026-12-12T01:00:00.000Z', lastOkAt: null, lastError: 'google_url_inspection_403' },
+      ],
+      searchProperties: { main: 'sc-domain:example.net', previous: ['sc-domain:example.in'] },
+    }))
+    render(await AdminSeoPage({ searchParams: Promise.resolve({}) }))
+    const panel = screen.getByRole('heading', { name: 'Google refreshes' }).closest('div')!.parentElement!
+    expect(within(panel).getByRole('button', { name: 'Refresh now' })).toBeVisible()
+    const items = within(panel).getAllByRole('listitem').map((item) => item.textContent)
+    expect(items[0]).toContain('Search numbers (daily)Worked')
+    expect(items[1]).toContain('Index checks (daily)Last run failed')
+    expect(items[2]).toContain('Page speed (weekly)Not run yet')
+    expect(panel).toHaveTextContent('sc-domain:example.net, plus sc-domain:example.in (the old address')
+  })
+})

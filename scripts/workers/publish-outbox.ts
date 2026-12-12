@@ -43,6 +43,9 @@ let nextSiteVisitCleanupAt = 0
 // SEO round 1 (10): Google Search Console and PageSpeed refresh for Admin › SEO (checked hourly, runs when due).
 let nextSeoSyncAt = 0
 let seoSyncRunning = false
+// Logged once each time it changes, so the worker log shows why Google data is not refreshing ("not_connected": no
+// Search Console credential and no PageSpeed key; "tables_missing": migration 0120 not applied).
+let lastSeoSyncSkip: string | null = null
 const NEWSLETTER_SWEEP_MS = 60 * 1000
 const LEGACY_INVITE_SWEEP_MS = 60 * 1000
 let nextNewsletterSweepAt = 0
@@ -400,6 +403,10 @@ function runSeoSyncCheckIfDue() {
   void runSeoSyncIfDue({ addresses: inspectionAddresses, pageSpeedAddresses })
     .then((result) => {
       if (result.ran.length) console.info('[seo_sync]', { ran: result.ran })
+      if (result.skipped !== lastSeoSyncSkip) {
+        if (result.skipped) console.info('[seo_sync_skipped]', { reason: result.skipped })
+        lastSeoSyncSkip = result.skipped
+      }
     })
     .catch((error) => {
       console.error('[seo_sync_error]', error instanceof Error ? error.message : 'unknown_error')

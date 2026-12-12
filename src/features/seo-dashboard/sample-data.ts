@@ -101,3 +101,37 @@ export function samplePageSpeed(): Array<PageSpeedResult & { previousPerformance
     row('/learn', 'mobile', 74, 70, 2900), row('/learn', 'desktop', 93, 93, 1100),
   ]
 }
+
+/**
+ * Empty reports: what a section shows on the live site when there are no numbers yet. Sample data is only ever shown
+ * outside production and before the tables exist; production shows these (with a "no data yet" note) instead.
+ */
+export function emptyVisitReport(from: string, to: string): SiteVisitReport {
+  return {
+    from,
+    to,
+    totals: { visitors: 0, views: 0, signedOutVisitors: 0 },
+    days: daysBetween(from, to).map((day) => ({ day, visitors: 0, views: 0 })),
+    pages: [],
+    sources: [],
+    countries: [],
+    devices: [],
+  }
+}
+
+export function emptySearchReport(from: string, to: string): SearchReport {
+  const none = { clicks: 0, impressions: 0, ctr: 0, position: null }
+  return {
+    totals: none,
+    previous: none,
+    days: daysBetween(from, to).map((day) => ({ day, clicks: 0, impressions: 0 })),
+    queries: [],
+    pages: [],
+    appearances: [],
+    countries: [],
+  }
+}
+
+export function emptyIndexingReport(): IndexingReport {
+  return { checked: 0, indexed: 0, notIndexed: 0, jobPostingsValid: 0, jobPostingsWithIssues: 0, problems: [] }
+}

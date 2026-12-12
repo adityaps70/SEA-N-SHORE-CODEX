@@ -13,7 +13,9 @@ const PERMISSION_LABELS: Record<string, string> = {
 
 /** What happened after Connect or Disconnect (the `?google=` the callback route and actions send back). */
 export const GOOGLE_OUTCOME_MESSAGES: Record<string, { tone: 'success' | 'warning'; text: string }> = {
-  connected: { tone: 'success', text: 'Google account connected. The next daily refresh uses it when the service account is refused.' },
+  connected: { tone: 'success', text: 'Google account connected. The worker reads Google with it within about 10 minutes (when the service account is refused).' },
+  refresh_requested: { tone: 'success', text: 'Refresh requested. The worker reads Google within about 10 minutes; refreshes that ran in the last hour are kept.' },
+  refresh_failed: { tone: 'warning', text: 'The refresh could not be requested. Try again in a few minutes.' },
   disconnected: { tone: 'success', text: 'Google account disconnected. Its sign-in was removed at Google too.' },
   denied: { tone: 'warning', text: 'Google sign-in was cancelled, so nothing changed.' },
   state_mismatch: { tone: 'warning', text: 'That sign-in link had expired or came from another browser. Click Connect Google account again.' },
