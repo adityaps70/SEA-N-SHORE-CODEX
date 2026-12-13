@@ -32,6 +32,10 @@ MIGRATIONS=(
 )
 # Files the plan run previews in a rolled-back transaction. Leave out a file whose new enum values a later file in
 # the same preview uses (Postgres refuses a new enum value inside the transaction that added it).
+# 0123 also alters public.auth_sessions (app_client), read on every signed-in request: no statement waits longer than
+# this for a lock (the run fails instead and can be rerun).
+LOCK_TIMEOUT='5s'
+
 PREVIEW_MIGRATIONS=(
   "infra/aws/database/migrations/0123_message_reports_terms_acceptance.sql"
 )
@@ -213,6 +217,9 @@ if [[ "$ACTION" == "plan" ]]; then
     PREVIEW_TX="$(begin_transaction)"
     [[ -n "$PREVIEW_TX" ]]
     trap 'rollback_transaction "$PREVIEW_TX"' EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
+    # 0123 alters public.auth_sessions, which every signed-in request reads: wait at most LOCK_TIMEOUT for each lock,
+    # so a long transaction elsewhere makes this run fail (and be rerun) instead of queueing sign-ins behind it.
+    data_api --transaction-id "$PREVIEW_TX" --sql "SET LOCAL lock_timeout = '$LOCK_TIMEOUT'" >/dev/null
     for encoded in "${PREVIEW_B64[@]}"; do
       data_api --transaction-id "$PREVIEW_TX" --sql "$(printf '%s' "$encoded" | base64 --decode)" >/dev/null
     done
@@ -246,6 +253,8 @@ apply_migration_file() {
   trap rollback_current_transaction RETURN
 
   data_api --transaction-id "$tx_id" --sql "SELECT pg_advisory_xact_lock(hashtext('sea-n-shore-message-reports-terms-$name')::bigint)" >/dev/null
+  # As in the preview: never queue signed-in requests behind this transaction for longer than LOCK_TIMEOUT.
+  data_api --transaction-id "$tx_id" --sql "SET LOCAL lock_timeout = '$LOCK_TIMEOUT'" >/dev/null
   for encoded in "${STATEMENT_B64[@]}"; do
     SQL="$(printf '%s' "$encoded" | base64 --decode)"
     data_api --transaction-id "$tx_id" --sql "$SQL" >/dev/null

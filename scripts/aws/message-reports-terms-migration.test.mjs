@@ -76,6 +76,12 @@ assert.match(script, /commit-transaction/)
 assert.match(script, /rollback-transaction/)
 assert.match(script, /pg_advisory_xact_lock/)
 assert.match(script, /sea_n_shore_applied_migrations/)
+// 0123 alters auth_sessions (read on every signed-in request): the preview and the apply both cap lock waits.
+assert.match(script, /^LOCK_TIMEOUT='5s'$/m)
+assert.equal(script.match(/SET LOCAL lock_timeout = '\$LOCK_TIMEOUT'/g)?.length, 2, 'lock_timeout in the preview and the apply')
+assert.ok(script.indexOf('SET LOCAL lock_timeout') < script.indexOf('for encoded in "${PREVIEW_B64[@]}"'), 'set before the preview statements')
+assert.ok(script.lastIndexOf('SET LOCAL lock_timeout') < script.indexOf('for encoded in "${STATEMENT_B64[@]}"'), 'set before the apply statements')
+
 // Prerequisites: refuses to run unless they are applied (ledger for 0055 and 0075, catalog for the older ones).
 assert.match(script, /for prerequisite in 0055_community_groups_tagging 0075_learning_round_c 0088_site_fixes_round_h_release_2_seo; do\n\s+already_applied "\$prerequisite" \|\| \{ echo "Migration \$prerequisite is not applied yet; refusing migration\." >&2; exit 1; \}/)
 assert.ok(script.includes('[[ "$PREREQUISITE_TABLES" == "4" ]]'), 'profiles, content_reports, moderation_actions and auth_sessions must exist')
