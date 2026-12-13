@@ -9,7 +9,7 @@ import { createRefreshRenewalStore } from '@/features/account-security/refresh-r
 import { createRefreshTokenLedger } from '@/features/account-security/refresh-token-ledger'
 import { checkSessionForAccessToken, sessionControls } from '@/features/account-security/session-runtime'
 import { readBearerToken } from './auth'
-import { createMobileAuthFlows, type MobileAuthFlowsApi } from './auth-flows'
+import { createMobileAuthFlows } from './auth-flows'
 import { mobileCognitoClientId } from './mobile-client'
 import { verifyMobileRequest } from './production-auth'
 
@@ -18,9 +18,10 @@ import { verifyMobileRequest } from './production-auth'
  * and the shared single renewal are the website's own tables and keys (refresh-token-ledger, refresh-renewals): one
  * record of every sign-in, whichever client it came from.
  */
-let cached: { clientId: string; api: MobileAuthFlowsApi & { refresh: ReturnType<typeof createCognitoApi>['refresh'] } } | null = null
+let cached: { clientId: string; api: ReturnType<typeof createCognitoApi> } | null = null
 
-function mobileApi() {
+/** The Cognito API on the app's own client, or null until AWS_COGNITO_MOBILE_CLIENT_ID is set. */
+export function mobileCognitoApi() {
   const clientId = mobileCognitoClientId()
   if (!clientId) return null
   if (cached?.clientId !== clientId) {
@@ -32,7 +33,7 @@ function mobileApi() {
 const exchangeRefreshToken = createRefreshExchange({
   api: {
     refresh: async (refreshToken) => {
-      const api = mobileApi()
+      const api = mobileCognitoApi()
       if (!api) throw new Error('mobile_client_missing')
       return api.refresh(refreshToken)
     },
@@ -64,7 +65,7 @@ async function endDeviceSession(request: Request) {
 }
 
 export const mobileAuthFlows = createMobileAuthFlows({
-  api: mobileApi,
+  api: mobileCognitoApi,
   exchangeRefreshToken,
   challengeKey: () => accountSecurityKey('mobile-sign-in-challenge'),
   endDeviceSession,
