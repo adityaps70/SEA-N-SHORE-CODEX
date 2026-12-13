@@ -59,7 +59,7 @@ describe('Cognito protected route proxy', () => {
     live.cookies.set(COGNITO_COOKIE_NAMES.refresh, 'refresh-token')
     expect(renewsSessionOnPublicRoute(live)).toBe(false)
     expect(renewsSessionOnPublicRoute(request('/'))).toBe(false)
-    for (const path of ['/auth/google/callback', '/auth/session-ended', '/auth/mfa', '/api/auth/app-handoff', '/api/health/live']) {
+    for (const path of ['/auth/google/callback', '/auth/session-ended', '/auth/mfa', '/api/auth/app-handoff', '/api/health/live', '/api/mobile/v1/auth/refresh', '/api/mobile/v1/me']) {
       const incoming = request(path)
       incoming.cookies.set(COGNITO_COOKIE_NAMES.refresh, 'refresh-token')
       expect(renewsSessionOnPublicRoute(incoming), path).toBe(false)
