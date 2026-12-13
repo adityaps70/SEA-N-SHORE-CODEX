@@ -231,14 +231,17 @@ export function createSubscriptionRepository(input: { query?: Query } = {}) {
     return rows.map((row) => ({ profileId: String(row.profile_id), email: typeof row.email === 'string' ? row.email : null }))
   }
 
-  /** Idempotent in-app notification (by dedupe key), the same way the feed writes its notices. */
-  async function upsertTrialNotification(input: { recipientId: string; dedupeKey: string }) {
+  /**
+   * Idempotent in-app notification (by dedupe key), the same way the feed writes its notices. `details` (auto-pay
+   * trials) carries the notice's own words ({ terms: 'mandate', message }); without it the feed shows the old wording.
+   */
+  async function upsertTrialNotification(input: { recipientId: string; dedupeKey: string; details?: { terms: 'mandate'; message: string } | null }) {
     await queryRows(
-      `insert into public.notifications (recipient_id, actor_id, notification_type, dedupe_key)
-       values ($1::uuid, null, 'plan_trial_ending', $2::text)
+      `insert into public.notifications (recipient_id, actor_id, notification_type, dedupe_key, details)
+       values ($1::uuid, null, 'plan_trial_ending', $2::text, $3::jsonb)
        on conflict (recipient_id, dedupe_key) where dedupe_key is not null
-       do update set created_at = now(), read_at = null`,
-      [input.recipientId, input.dedupeKey],
+       do update set created_at = now(), read_at = null, details = excluded.details`,
+      [input.recipientId, input.dedupeKey, input.details ? JSON.stringify(input.details) : null],
     )
   }
 

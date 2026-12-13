@@ -251,11 +251,55 @@ describe('auto-pay (mandate) trial records (owner 10 Dec)', () => {
     const weekBefore = addDays(TRIAL_UNTIL, -7)
     const live = await memory.store.getCheckout(checkout.id)
     expect(dueTrialReminders(trial, weekBefore, { checkout: live })).toEqual([
-      { trial, days: 7, daysLeft: 7, terms: 'mandate', firstCharge: { amountMinor: 10000, interval: 'month', on: TRIAL_UNTIL.toISOString() } },
+      { trial, days: 7, daysLeft: 7, terms: 'mandate', firstCharge: { amountMinor: 10000, interval: 'month', on: TRIAL_UNTIL.toISOString(), discounted: false, couponFreeTime: false } },
     ])
     // Without its checkout an auto-pay trial is never reminded (no charge date to state).
     expect(dueTrialReminders(trial, weekBefore)).toEqual([])
     await applyCancellation(memory.store, checkout.id, { now: at(3), actor, reason: 'member_cancelled' })
     expect(dueTrialReminders(trial, weekBefore, { checkout: await memory.store.getCheckout(checkout.id) })).toEqual([])
+  })
+
+  it('reminds 7 days and 1 day before the first payment, which a free-month coupon moves past the trial end', async () => {
+    const memory = createMemoryBillingStore(() => AFTER)
+    const couponUntil = new Date('2027-03-05T06:00:00.000Z')
+    const checkout = memory.seedCheckout({
+      price: testPrice(), subject: member, startsAt: couponUntil, couponFreeUntil: couponUntil.toISOString(), trialUntil: TRIAL_UNTIL.toISOString(),
+    })
+    await applyMandateUpdate(memory.store, checkout.id, { providerStatus: 'ACTIVE', occurredAt: AFTER, nextScheduleDate: couponUntil }, AFTER)
+    const trial = [...memory.trials.values()][0]!
+    const live = await memory.store.getCheckout(checkout.id)
+    expect(trial.endsAt).toBe(TRIAL_UNTIL.toISOString())
+    expect(live?.nextChargeAt).toBe(couponUntil.toISOString())
+
+    // Not before the trial end: nothing is charged then.
+    expect(dueTrialReminders(trial, addDays(TRIAL_UNTIL, -7), { checkout: live })).toEqual([])
+    expect(dueTrialReminders(trial, addDays(TRIAL_UNTIL, -1), { checkout: live })).toEqual([])
+    // The trial end has passed; the record stays open until the first payment, which is still to come.
+    const stillOpen = await closeTrialRecord(memory.store, trial, addDays(TRIAL_UNTIL, 1))
+    expect(stillOpen).toMatchObject({ endedAt: null })
+    expect(dueTrialReminders(stillOpen, addDays(couponUntil, -8), { checkout: live })).toEqual([])
+    expect(dueTrialReminders(stillOpen, addDays(couponUntil, -7), { checkout: live })).toEqual([{
+      trial: stillOpen, days: 7, daysLeft: 7, terms: 'mandate',
+      firstCharge: { amountMinor: 10000, interval: 'month', on: couponUntil.toISOString(), discounted: false, couponFreeTime: true },
+    }])
+    const sent7 = await memory.store.updateTrial(trial.id, { reminder7dSentAt: addDays(couponUntil, -7).toISOString() })
+    expect(dueTrialReminders(sent7, addDays(couponUntil, -2), { checkout: live })).toEqual([])
+    expect(dueTrialReminders(sent7, addDays(couponUntil, -1), { checkout: live })).toMatchObject([{ days: 1, daysLeft: 1 }])
+    expect(dueTrialReminders(sent7, addDays(couponUntil, 0.1), { checkout: live })).toEqual([])
+    // A closed record gets none.
+    expect(dueTrialReminders({ ...sent7, endedAt: addDays(couponUntil, -2).toISOString(), endedReason: 'expired' }, addDays(couponUntil, -1), { checkout: live })).toEqual([])
+  })
+
+  it('tells the discounted first payment of a 1–99% coupon on a trial checkout', async () => {
+    const memory = createMemoryBillingStore(() => AFTER)
+    const checkout = memory.seedCheckout({
+      price: testPrice({ interval: 'year', amountMinor: 99900 }), subject: member, startsAt: TRIAL_UNTIL, trialUntil: TRIAL_UNTIL.toISOString(),
+      chargeMode: 'merchant', couponAmountMinor: 79900, couponPayments: 1,
+    })
+    await applyMandateUpdate(memory.store, checkout.id, { providerStatus: 'ACTIVE', occurredAt: AFTER }, AFTER)
+    const trial = [...memory.trials.values()][0]!
+    expect(dueTrialReminders(trial, addDays(TRIAL_UNTIL, -7), { checkout: await memory.store.getCheckout(checkout.id) })).toMatchObject([{
+      days: 7, firstCharge: { amountMinor: 79900, interval: 'year', on: TRIAL_UNTIL.toISOString(), discounted: true, couponFreeTime: false },
+    }])
   })
 })

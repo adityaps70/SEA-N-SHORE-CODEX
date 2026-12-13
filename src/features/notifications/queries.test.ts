@@ -242,4 +242,16 @@ describe('AWS notification queries', () => {
       }),
     ])
   })
+
+  it('shows an auto-pay trial’s own reminder words (first payment amount and date), and the old words otherwise', async () => {
+    const message = 'Your free month of Creator Pro ends on 9 Feb 2027. ₹99 will be taken automatically by auto-pay on 9 Feb 2027. To pay nothing, turn off auto-renew before then.'
+    const queries = await queriesFor([notification({ actor_id: null, notification_type: 'plan_trial_ending', details: { terms: 'mandate', message } })])
+    await expect(queries.getNotifications(10)).resolves.toEqual([
+      expect.objectContaining({ type: 'plan_trial_ending', actor: null, message, destination: '/settings/billing' }),
+    ])
+    const { planTrialEndingMessage, PLAN_TRIAL_ENDING_MESSAGE } = await import('./queries')
+    expect(planTrialEndingMessage(null)).toBe(PLAN_TRIAL_ENDING_MESSAGE)
+    expect(planTrialEndingMessage({ message: 'not an auto-pay trial' })).toBe(PLAN_TRIAL_ENDING_MESSAGE)
+    expect(planTrialEndingMessage({ terms: 'mandate', message: ' ' })).toBe(PLAN_TRIAL_ENDING_MESSAGE)
+  })
 })
