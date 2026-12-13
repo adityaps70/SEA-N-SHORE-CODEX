@@ -53,6 +53,8 @@ export type MessagingMessageDto = {
   replyTo?: MessagingReplyPreviewDto | null
   attachment?: MessagingAttachmentDto | null
   reactions?: MessagingReactionDto[]
+  /** Present (true) only when the viewer reported this message. */
+  reportedByViewer?: true
 }
 
 export type MessagingInboxItem = {
@@ -140,6 +142,7 @@ export function messagingMessageDto(
       : null,
     attachment,
     reactions,
+    ...(row.reported_by_viewer ? { reportedByViewer: true as const } : {}),
   }
 }
 

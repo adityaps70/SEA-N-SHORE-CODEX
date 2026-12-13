@@ -90,6 +90,7 @@ export default async function AdminModerationPage({
     { value: 'profile', label: 'Profiles' },
     { value: 'group', label: 'Groups' },
     { value: 'course_review', label: 'Course reviews' },
+    { value: 'message', label: 'Messages' },
   ]
 
   return (
@@ -97,7 +98,7 @@ export default async function AdminModerationPage({
       <AdminPageHeader
         title="Moderation & reports"
         meta={pluralize(cases.length, 'case') + ' in this view'}
-        description="Reports about the same post, comment, job, event, profile or course review are grouped into one case; repeated reports raise its priority."
+        description="Reports about the same post, comment, job, event, profile, course review or message are grouped into one case; repeated reports raise its priority."
       />
 
       {showPendingReviews ? <PendingCourseReviewsPanel reviews={pendingReviews} /> : null}

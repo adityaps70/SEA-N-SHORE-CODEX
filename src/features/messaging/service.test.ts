@@ -93,6 +93,7 @@ async function service(input: {
   outbox?: ReturnType<typeof makeOutbox>
   recruiters?: ReturnType<typeof makeRecruiterRepository>
   now?: () => Date
+  flagForReview?: import('./service').FlagMessageForReview
 } = {}) {
   const messaging = input.messaging ?? makeMessagingRepository()
   const network = input.network ?? makeNetworkRepository()
@@ -117,7 +118,7 @@ async function service(input: {
     })
   }
   return {
-    service: createMessagingService({ withTransaction, now: input.now }),
+    service: createMessagingService({ withTransaction, now: input.now, flagForReview: input.flagForReview }),
     messaging,
     network,
     outbox,
@@ -386,6 +387,58 @@ describe('messaging authorization and durability service', () => {
       body: 'Never share your OTP or password with anyone. See you at the crew change in Singapore.',
     })).resolves.toBeTruthy()
     expect(context.messaging.insertMessage).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends a message the filter rates "review" and flags it for moderators after it is saved', async () => {
+    const flagForReview = vi.fn(async () => undefined)
+    const context = await service({ flagForReview })
+
+    const sent = await context.service.sendMessage(VIEWER_ID, {
+      conversationId: CONVERSATION_ID,
+      clientMessageId: CLIENT_MESSAGE_ID,
+      body: 'Pay the registration fee today to confirm your berth.',
+    })
+
+    expect(context.messaging.insertMessage).toHaveBeenCalledTimes(1)
+    expect(flagForReview).toHaveBeenCalledTimes(1)
+    expect(flagForReview).toHaveBeenCalledWith(sent.id, expect.objectContaining({ decision: 'review', reason: 'scam', ruleIds: ['recruitment_fee_scam'] }))
+  })
+
+  it('does not flag ordinary messages', async () => {
+    const flagForReview = vi.fn(async () => undefined)
+    const context = await service({ flagForReview })
+
+    await context.service.sendMessage(VIEWER_ID, {
+      conversationId: CONVERSATION_ID,
+      clientMessageId: CLIENT_MESSAGE_ID,
+      body: 'See you at the crew change in Singapore.',
+    })
+    expect(flagForReview).not.toHaveBeenCalled()
+  })
+
+  it('still sends the message when the flag cannot be saved (before migration 0123)', async () => {
+    const flagForReview = vi.fn(async () => {
+      throw Object.assign(new Error('check violation'), { code: '23514' })
+    })
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const context = await service({ flagForReview })
+
+    await expect(context.service.sendMessage(VIEWER_ID, {
+      conversationId: CONVERSATION_ID,
+      clientMessageId: CLIENT_MESSAGE_ID,
+      body: 'Pay the registration fee today to confirm your berth.',
+    })).resolves.toBeTruthy()
+    expect(consoleError).toHaveBeenCalledWith('[messaging_review_flag_failed]', expect.objectContaining({ code: '23514' }))
+    consoleError.mockRestore()
+  })
+
+  it('flags an edit the filter rates "review"', async () => {
+    const flagForReview = vi.fn(async () => undefined)
+    const context = await service({ now: () => new Date('2026-09-13T00:01:00.000Z'), flagForReview })
+
+    await context.service.editMessage(VIEWER_ID, { messageId: MESSAGE_ID, body: 'Pay the registration fee today to confirm your berth.' })
+
+    expect(flagForReview).toHaveBeenCalledWith(MESSAGE_ID, expect.objectContaining({ decision: 'review' }))
   })
 
   it('refuses an edit the platform safety filter blocks', async () => {

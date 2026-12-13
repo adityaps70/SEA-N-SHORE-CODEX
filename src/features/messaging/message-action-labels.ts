@@ -3,13 +3,14 @@
  * Placeholder Member's message", "React to your message"), never the message id, which a screen reader
  * would read out digit by digit.
  */
-export type MessageAction = 'reply' | 'react' | 'more' | 'options'
+export type MessageAction = 'reply' | 'react' | 'more' | 'options' | 'report'
 
 const ACTION_PREFIX: Record<MessageAction, string> = {
   reply: 'Reply to',
   react: 'React to',
   more: 'More actions for',
   options: 'Options for',
+  report: 'Report',
 }
 
 /** "Placeholder Member's message", or "your message" for the viewer's own. */

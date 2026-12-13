@@ -9,7 +9,7 @@ import { actorRoleFor, recordAdminAudit } from './admin-audit'
 import { query as databaseQuery, withTransaction as databaseTransaction, type DatabaseQueryClient } from '@/lib/db/client'
 import { liveCashfreeCheckoutSql } from '@/features/billing/live-checkout-sql'
 import { organizationClosureFromRow, type OrganizationClosure } from '@/features/organizations/organization-closure'
-import type { ModerationAction, ModerationReportStatus, ModerationTargetType } from '@/features/moderation/types'
+import { REPORT_REASON_LABELS, URGENT_REPORT_REASONS, type ModerationAction, type ModerationReportStatus, type ModerationTargetType } from '@/features/moderation/types'
 import {
   activeAuthorityCountSql,
   decideAccessRequestWithQuery,
@@ -790,6 +790,21 @@ function defaultTransaction<T>(work: (query: AdminQuery) => Promise<T>) {
 
 export type AdminOtherRoleText = { text: string; profileCount: number; jobCount: number }
 
+
+/**
+ * A report handled first: automated flags, copyright complaints and the reasons the complaint promise acts on within
+ * 24 hours (sexual content, impersonation, threats or scams). Before migration 0123 the two new reasons are stored as
+ * older ones with "Reason: …" in the details, so those count too. `alias` is the content_reports row.
+ */
+export function urgentReportSql(alias: string) {
+  const reasons = URGENT_REPORT_REASONS.map((reason) => `'${reason}'`).join(', ')
+  const fallbackLabels = [REPORT_REASON_LABELS.sexual_content, REPORT_REASON_LABELS.threats_or_violence].join('|')
+  return `(${alias}.reporter_id is null
+    or ${alias}.reason in (${reasons})
+    or ${alias}.details like '[COPYRIGHT/IP COMPLAINT]%'
+    or ${alias}.details ~ '(^|\\n)Reason: (${fallbackLabels})(\\n|$)')`
+}
+
 export function createAdminRepository(input: {
   query?: AdminQuery
   transaction?: AdminTransaction
@@ -877,11 +892,7 @@ export function createAdminRepository(input: {
          (select count(*) from public.content_reports cr where cr.status = 'reviewing') as reviewing_reports,
          (select count(*) from public.content_reports cr
            where cr.status in ('open', 'reviewing')
-             and (
-               cr.reporter_id is null
-               or cr.reason in ('scam', 'unsafe_or_illegal', 'recruitment_fee', 'fake_company', 'suspicious_communication', 'impersonation', 'spam_or_scam', 'fake_profile')
-               or cr.details like '[COPYRIGHT/IP COMPLAINT]%'
-             )
+             and ${urgentReportSql('cr')}
          ) as high_priority_reports,
          (select count(*) from public.content_reports cr where cr.created_at >= now() - interval '24 hours') as reports_last_24h,
          (select count(*) from public.posts p where p.deleted_at is null) as active_posts,
@@ -961,7 +972,8 @@ export function createAdminRepository(input: {
       section = 'events'
       if (action !== 'remove' && action !== 'restore') throw new Error('admin_forbidden')
     }
-    if (scope.kind === 'country' && targetType === 'profile') throw new Error('moderation_profile_platform_only')
+    // Member profiles and private messages are handled by platform administrators only.
+    if (scope.kind === 'country' && (targetType === 'profile' || targetType === 'message')) throw new Error('moderation_profile_platform_only')
     return { scope, section }
   }
 
@@ -1038,6 +1050,7 @@ export function createAdminRepository(input: {
            when 'event' then coalesce(e.title, 'Unavailable event')
            when 'profile' then 'Profile: ' || coalesce(reported_profile.full_name, 'Unavailable profile')
            when 'course_review' then 'Review of ' || coalesce(review_course.title, 'a course') || ' by ' || coalesce(owner.full_name, 'Unknown member')
+           when 'message' then 'Private message from ' || coalesce(owner.full_name, 'Unknown member')
          end as target_title,
          case cr.target_type
            when 'post' then p.body
@@ -1047,6 +1060,10 @@ export function createAdminRepository(input: {
            when 'profile' then coalesce(reported_profile.headline, reported_profile.summary)
            when 'course_review' then case when course_review.id is null then null
              else course_review.rating::text || ' of 5 stars' || case when btrim(course_review.body) = '' then '' else chr(10) || course_review.body end end
+           -- Dec 2026: a reported message is shown to platform administrators only (country admins never see it).
+           when 'message' then case when reported_message.id is null then null
+             when reported_message.attachment_name is null then reported_message.body
+             else reported_message.body || chr(10) || '[Attachment: ' || reported_message.attachment_name || ']' end
          end as target_excerpt,
          owner.id as owner_id,
          owner.full_name as owner_name,
@@ -1058,6 +1075,7 @@ export function createAdminRepository(input: {
            when 'event' then coalesce(e.status, 'missing')
            when 'profile' then coalesce(reported_profile.account_status::text, 'missing')
            when 'course_review' then case when course_review.id is null then 'missing' when course_review.status = 'approved' then 'visible' else course_review.status end
+           when 'message' then case when reported_message.id is null then 'missing' when reported_message.deleted_at is null then 'visible' else 'removed' end
          end as target_state,
          count(*)::int as report_count,
          min(cr.created_at) as first_reported_at,
@@ -1073,6 +1091,7 @@ export function createAdminRepository(input: {
        left join public.profiles reported_profile on cr.target_type = 'profile' and reported_profile.id = cr.target_id
        left join public.learning_course_reviews course_review on cr.target_type = 'course_review' and course_review.id = cr.target_id
        left join public.learning_courses review_course on review_course.id = course_review.course_id
+       left join public.messages reported_message on cr.target_type = 'message' and reported_message.id = cr.target_id
        left join public.profiles owner on owner.id = case cr.target_type
          when 'post' then p.author_id
          when 'comment' then pc.author_id
@@ -1080,6 +1099,7 @@ export function createAdminRepository(input: {
          when 'event' then e.host_user_id
          when 'profile' then reported_profile.id
          when 'course_review' then course_review.learner_id
+         when 'message' then reported_message.sender_profile_id
        end
        where ${where.join(' and ')}
        group by
@@ -1091,11 +1111,10 @@ export function createAdminRepository(input: {
          e.id, e.title, e.summary, e.status,
          reported_profile.id, reported_profile.full_name, reported_profile.headline, reported_profile.summary, reported_profile.account_status,
          course_review.id, course_review.rating, course_review.body, course_review.status, review_course.title,
+         reported_message.id, reported_message.body, reported_message.attachment_name, reported_message.deleted_at,
          owner.id, owner.full_name, owner.slug
        order by
-         max(case when cr.reporter_id is null
-           or cr.reason in ('scam', 'unsafe_or_illegal', 'recruitment_fee', 'fake_company', 'suspicious_communication', 'impersonation', 'spam_or_scam', 'fake_profile')
-           or cr.details like '[COPYRIGHT/IP COMPLAINT]%' then 1 else 0 end) desc,
+         max(case when ${urgentReportSql('cr')} then 1 else 0 end) desc,
          max(cr.updated_at) desc,
          cr.target_id desc
        limit $${limitParameter}`,
@@ -1203,6 +1222,10 @@ export function createAdminRepository(input: {
       return `select case when status = 'approved' then 'visible' else status end as state
         from public.learning_course_reviews where id = $1 for update`
     }
+    if (targetType === 'message') {
+      return `select case when deleted_at is null then 'visible' else 'removed' end as state
+        from public.messages where id = $1 for update`
+    }
     return `select account_status::text as state from public.profiles where id = $1 for update`
   }
 
@@ -1288,6 +1311,17 @@ export function createAdminRepository(input: {
              set status = 'approved', moderated_by = $2, moderated_at = now(), updated_at = now()
              where id = $1 and status = 'removed'`,
         [targetId, actorId],
+      )
+      return
+    }
+    if (targetType === 'message') {
+      // Dec 2026: removing a reported message takes it out of the conversation for both members (it then shows as a
+      // removed message); restoring shows it again. The text is kept so the case stays reviewable.
+      await query(
+        action === 'remove'
+          ? 'update public.messages set deleted_at = coalesce(deleted_at, now()) where id = $1'
+          : 'update public.messages set deleted_at = null where id = $1',
+        [targetId],
       )
       return
     }

@@ -207,7 +207,7 @@ export async function moderateContent(input: {
       return { ok: false, error: 'This content is not in your countries. A Sea N Shore administrator handles it.' }
     }
     if (code === 'moderation_profile_platform_only') {
-      return { ok: false, error: 'Only Sea N Shore administrators act on reported member profiles.' }
+      return { ok: false, error: 'Only Sea N Shore administrators act on reported member profiles and private messages.' }
     }
     if (code === 'moderation_target_not_found') {
       return { ok: false, error: 'The reported content is no longer available.' }
@@ -234,6 +234,9 @@ export async function moderateContent(input: {
   }
   if (parsed.data.targetType === 'course_review') {
     revalidatePath('/learn/courses/[slug]', 'page')
+  }
+  if (parsed.data.targetType === 'message') {
+    revalidatePath('/messages', 'layout')
   }
   if (parsed.data.targetType === 'profile') {
     revalidatePath('/network')

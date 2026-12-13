@@ -205,8 +205,14 @@ describe('/auth/sign-up on phones', () => {
       'Password',
       'Show password',
       'Create account',
+      'Terms of Use',
+      'Privacy Policy',
       'Sign in',
     ])
+    // Dec 2026: the 18+ and terms notice covers both email and Google sign-up.
+    expect(screen.getByText(/Sea N Shore is for people aged 18 and over\. By creating an account you agree to our/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Terms of Use' })).toHaveAttribute('href', '/terms')
+    expect(screen.getByRole('link', { name: 'Privacy Policy' })).toHaveAttribute('href', '/privacy')
     const above = container.querySelector('[data-auth-methods="above"]') as HTMLElement
     expect(within(above).getByRole('link', { name: /Continue with Google/ })).toHaveAttribute('href', '/auth/google/start?intent=sign-up')
     expect(screen.queryByRole('link', { name: /Continue with mobile number/ })).not.toBeInTheDocument()

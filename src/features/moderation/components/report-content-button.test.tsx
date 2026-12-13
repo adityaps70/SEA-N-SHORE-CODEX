@@ -114,3 +114,12 @@ describe('ReportContentButton', () => {
     expect(screen.getByRole('dialog', { name: 'Report job' })).toBeInTheDocument()
   })
 })
+
+describe('reportSubmittedStatus (Dec 2026)', () => {
+  it('tells the reporter a reported post or message is hidden from them', async () => {
+    const { reportSubmittedStatus } = await import('./report-content-button')
+    expect(reportSubmittedStatus('post')).toBe('Report submitted for review. We’ve hidden this post from your feed.')
+    expect(reportSubmittedStatus('message')).toBe('Report submitted for review. We’ve hidden this message from you.')
+    expect(reportSubmittedStatus('job')).toBe('Report submitted for review.')
+  })
+})

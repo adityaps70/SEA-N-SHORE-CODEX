@@ -12,6 +12,13 @@ import {
   type ModerationTargetType,
 } from '../types'
 
+/** What the reporter sees after a report is saved. A reported post also leaves their feed (moderation repository). */
+export function reportSubmittedStatus(targetType: ModerationTargetType) {
+  if (targetType === 'post') return 'Report submitted for review. We’ve hidden this post from your feed.'
+  if (targetType === 'message') return 'Report submitted for review. We’ve hidden this message from you.'
+  return 'Report submitted for review.'
+}
+
 export function ReportContentButton({
   targetType,
   targetId,
@@ -21,6 +28,7 @@ export function ReportContentButton({
   defaultOpen = false,
   hideTrigger = false,
   onClose,
+  onReported,
 }: {
   targetType: ModerationTargetType
   targetId: string
@@ -32,6 +40,8 @@ export function ReportContentButton({
   /** Render only the report form, without its own trigger button. */
   hideTrigger?: boolean
   onClose?(): void
+  /** Called once the report is saved, e.g. to hide the reported message from the reporter straight away. */
+  onReported?(): void
 }) {
   const reasons = useMemo(() => allowedReportReasons(targetType), [targetType])
   const [open, setOpen] = useState(defaultOpen)
@@ -155,8 +165,9 @@ export function ReportContentButton({
                   startTransition(async () => {
                     const result = await reportContent({ targetType, targetId, reason, details })
                     if (result.ok) {
-                      setStatus('Report submitted for review.')
+                      setStatus(reportSubmittedStatus(targetType))
                       setDetails('')
+                      onReported?.()
                     } else {
                       setStatus(result.error)
                     }

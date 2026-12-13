@@ -226,7 +226,7 @@ describe('PostCard ⋯ menu', () => {
     const dialog = screen.getByRole('dialog', { name: 'Report post' })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Submit report' }))
     await waitFor(() => expect(mocks.reportContent).toHaveBeenCalledWith(expect.objectContaining({ targetType: 'post', targetId: postId })))
-    expect(await within(dialog).findByText('Report submitted for review.')).toBeInTheDocument()
+    expect(await within(dialog).findByText('Report submitted for review. We’ve hidden this post from your feed.')).toBeInTheDocument()
     await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeEnabled())
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
     expect(screen.queryByRole('dialog', { name: 'Report post' })).not.toBeInTheDocument()

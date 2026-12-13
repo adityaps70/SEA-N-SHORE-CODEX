@@ -46,6 +46,7 @@ const TARGET_LABELS: Record<string, string> = {
   event: 'Event',
   group: 'Group',
   course_review: 'Course review',
+  message: 'Message',
   // Round H (H7): learning, support and site settings audit targets.
   learning_course: 'Course',
   learning_mentor_application: 'Trainer application',

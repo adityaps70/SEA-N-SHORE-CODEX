@@ -13,6 +13,7 @@ import {
   Download,
   Ellipsis,
   FileText,
+  Flag,
   Pencil,
   RefreshCcw,
   Reply,
@@ -43,6 +44,7 @@ import { ImageLightbox, type LightboxImage } from './image-lightbox'
 import type { OptimisticMessagingMessage } from './message-composer'
 import { MessageEmojiPicker, QUICK_REACTIONS } from './message-emoji-picker'
 import { LinkifiedText } from './linkified-text'
+import { ReportContentButton } from '@/features/moderation/components/report-content-button'
 
 export type MessageThreadItem = MessagingMessageDto | OptimisticMessagingMessage
 
@@ -268,6 +270,11 @@ export function MessageThread({
   const lightboxImages = useMemo(() => lightboxImagesFromMessages(messages), [messages])
   const [sheetMessageId, setSheetMessageId] = useState<string | null>(null)
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null)
+  // Dec 2026 (App Store 1.2): reporting one message. A message the viewer reported is hidden for them until they
+  // choose to show it; `reportedHere` covers reports made in this visit, `shownReported` the ones they chose to show.
+  const [reportingMessageId, setReportingMessageId] = useState<string | null>(null)
+  const [reportedHere, setReportedHere] = useState<ReadonlySet<string>>(() => new Set())
+  const [shownReported, setShownReported] = useState<ReadonlySet<string>>(() => new Set())
   const longPressRef = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number } | null>(null)
   const longPressFiredRef = useRef(false)
   const closeSheet = useCallback(() => setSheetMessageId(null), [])
@@ -605,6 +612,10 @@ export function MessageThread({
                 && isWithinMessageEditWindow(message.createdAt, editWindowNow),
               )
               const isEditing = editingMessageId === message.id
+              const canReport = Boolean(!mine && canonicalForReply && !message.deletedAt)
+              const hiddenAsReported = !mine
+                && ((canonicalForReply?.reportedByViewer ?? false) || reportedHere.has(message.id))
+                && !shownReported.has(message.id)
 
               return (
                 <div key={`${message.clientMessageId}:${message.id}`}>
@@ -639,6 +650,16 @@ export function MessageThread({
                             className="grid size-8 cursor-pointer place-items-center rounded-full border border-mist-200 bg-white text-muted shadow-sm transition hover:border-ocean-200 hover:bg-ocean-50 hover:text-ocean-700"
                           >
                             <Reply aria-hidden="true" className="size-4" />
+                          </button>
+                        ) : null}
+                        {canReport ? (
+                          <button
+                            type="button"
+                            aria-label={messageActionLabel('report', owner)}
+                            onClick={() => setReportingMessageId(message.id)}
+                            className="grid size-8 cursor-pointer place-items-center rounded-full border border-mist-200 bg-white text-muted shadow-sm transition hover:border-red-200 hover:bg-red-50 hover:text-red-700"
+                          >
+                            <Flag aria-hidden="true" className="size-4" />
                           </button>
                         ) : null}
                       </div>
@@ -677,9 +698,24 @@ export function MessageThread({
                           ? 'rounded-br-md bg-navy-900 text-white max-md:bg-ocean-700'
                           : 'rounded-bl-md border border-mist-100 bg-white text-navy-950 max-md:border-transparent max-md:bg-mist-100'
                       }`}>
-                        <ReplyPreview message={message} mine={mine} />
-                        <AttachmentCard message={message} mine={mine} onOpenImage={setLightboxImageId} />
-                        {isEditing ? (
+                        {hiddenAsReported ? (
+                          <p className="text-muted">
+                            <span className="italic">You reported this message.</span>{' '}
+                            <button
+                              type="button"
+                              onClick={() => setShownReported((current) => new Set(current).add(message.id))}
+                              className="cursor-pointer font-semibold text-ocean-700 underline-offset-2 hover:underline"
+                            >
+                              Show
+                            </button>
+                          </p>
+                        ) : (
+                          <>
+                            <ReplyPreview message={message} mine={mine} />
+                            <AttachmentCard message={message} mine={mine} onOpenImage={setLightboxImageId} />
+                          </>
+                        )}
+                        {hiddenAsReported ? null : isEditing ? (
                           <div className="min-w-[15rem]">
                             <textarea
                               aria-label="Edit message text"
@@ -936,10 +972,36 @@ export function MessageThread({
                   }}
                 />
               ) : null}
+              {!mine && canonical && !sheetMessage.deletedAt ? (
+                <SheetRow
+                  role="menuitem"
+                  tone="danger"
+                  icon={<Flag aria-hidden="true" />}
+                  label="Report message"
+                  onClick={() => {
+                    closeSheet()
+                    setReportingMessageId(sheetMessage.id)
+                  }}
+                />
+              ) : null}
             </div>
           )
         })() : null}
       </BottomSheet>
+      {reportingMessageId ? (
+        <ReportContentButton
+          key={reportingMessageId}
+          targetType="message"
+          targetId={reportingMessageId}
+          defaultOpen
+          hideTrigger
+          onClose={() => setReportingMessageId(null)}
+          onReported={() => {
+            const reportedId = reportingMessageId
+            setReportedHere((current) => new Set(current).add(reportedId))
+          }}
+        />
+      ) : null}
       <ImageLightbox
         images={lightboxImages}
         activeId={lightboxImageId}

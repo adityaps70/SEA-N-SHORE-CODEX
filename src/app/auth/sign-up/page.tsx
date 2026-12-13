@@ -77,6 +77,13 @@ export default async function SignUpPage({
             lead={<AuthMethodLinks intent="sign-up" googleEnabled={googleEnabled} placement="above" />}
           />
           <AuthMethodLinks intent="sign-up" googleEnabled={googleEnabled} />
+          {/* Dec 2026: the age and terms notice covers email and Google sign-up; onboarding asks for the recorded tick. */}
+          <p className="mt-4 text-xs leading-5 text-muted max-md:text-center">
+            Sea N Shore is for people aged 18 and over. By creating an account you agree to our{' '}
+            <Link href="/terms" className="font-semibold text-ocean-700 underline-offset-2 hover:underline">Terms of Use</Link>
+            {' '}and{' '}
+            <Link href="/privacy" className="font-semibold text-ocean-700 underline-offset-2 hover:underline">Privacy Policy</Link>.
+          </p>
         </>
       )}
       <p className="mt-6 text-sm text-muted max-md:text-center max-md:text-base max-md:text-navy-950">

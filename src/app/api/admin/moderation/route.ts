@@ -113,6 +113,9 @@ export async function POST(request: Request) {
       // Learning round C: a removed or restored review leaves or rejoins its course page.
       revalidatePath('/learn/courses/[slug]', 'page')
     }
+    if (parsed.data.targetType === 'message') {
+      revalidatePath('/messages', 'layout')
+    }
 
     return json({ ok: true }, 200)
   } catch (error) {

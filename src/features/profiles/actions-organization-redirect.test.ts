@@ -27,6 +27,10 @@ vi.mock('./username-availability', () => ({
   suggestAvailableUsernameFromAurora: vi.fn(async () => 'asha.singh'),
 }))
 vi.mock('./profile-document-service', () => ({ removeDgProfileDocumentForProfile: vi.fn(async () => false) }))
+vi.mock('@/features/legal/terms-acceptance', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/features/legal/terms-acceptance')>(),
+  termsAcceptanceRepository: { record: vi.fn(async () => true), hasAccepted: vi.fn(async () => true) },
+}))
 
 function activationForm(persona: 'seafarer' | 'recruiter_hr' = 'seafarer') {
   const form = new FormData()
@@ -39,6 +43,7 @@ function activationForm(persona: 'seafarer' | 'recruiter_hr' = 'seafarer') {
   form.set('rank', persona === 'seafarer' ? 'Chief Engineer' : '')
   form.set('headline', persona === 'recruiter_hr' ? 'Crewing Manager' : '')
   form.set('contactVisibility', 'members')
+  form.set('acceptTerms', 'on')
   return form
 }
 
