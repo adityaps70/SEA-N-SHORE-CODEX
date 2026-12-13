@@ -31,6 +31,10 @@ describe('business details (the one source of truth for policy pages and footers
     expect(BUSINESS.supportHours).toBe('Monday to Saturday, 10:00–18:00 IST')
   })
 
+  it('promises one response time for complaints, grievances and safety reports (Dec 2026)', () => {
+    expect(BUSINESS.complaintResponseTime).toBe('within 24 hours')
+  })
+
   it('never invents registration numbers that are not known yet', () => {
     expect(BUSINESS.llpin).toBe('')
     expect(BUSINESS.gstin).toBe('')

@@ -7,7 +7,7 @@ import { metaDescription } from '@/lib/seo/meta'
 // Round H (H5): a canonical address and a plain-text search description.
 export const metadata: Metadata = {
   title: 'Terms',
-  description: metaDescription(`The terms for using ${BUSINESS.brandName}: professional and lawful use, your content, our materials, copyright complaints, payments and plans.`),
+  description: metaDescription(`The terms for using ${BUSINESS.brandName}: who can join (18+), zero tolerance for abuse, reporting and blocking, your content, copyright, payments and plans, and our apps.`),
   alternates: { canonical: '/terms' },
 }
 
@@ -16,13 +16,17 @@ export default function TermsPage() {
     <LegalPage
       eyebrow="Terms"
       title="Responsible use of Sea N Shore"
-      updated="28 September 2026"
+      updated="13 December 2026"
       sections={[
+        { href: '#eligibility', label: 'Who can join' },
         { href: '#responsible-use', label: 'Lawful use' },
+        { href: '#community-standards', label: 'Zero tolerance' },
+        { href: '#reporting', label: 'Report & block' },
         { href: '#user-content', label: 'Your content' },
         { href: '#platform-ip', label: 'Our materials' },
         { href: '#copyright-complaints', label: 'Copyright' },
         { href: '#payments', label: 'Payments & plans' },
+        { href: '#mobile-apps', label: 'Our apps' },
         { href: '#contact', label: 'Contact' },
       ]}
       intro={
@@ -31,6 +35,14 @@ export default function TermsPage() {
         </p>
       }
     >
+      <LegalSection id="eligibility" title="Who can use Sea N Shore">
+        <LegalList>
+          <li>You must be <strong className="text-navy-950">at least 18 years old</strong> to create a {BUSINESS.brandName} account or use the platform. By creating an account, you confirm that you are 18 or older.</li>
+          <li>If we learn that an account belongs to someone under 18, we close it and delete its information.</li>
+          <li>Each account is for one person. Organisations are managed by people, each signed in with their own account.</li>
+        </LegalList>
+      </LegalSection>
+
       <section aria-labelledby="responsible-use">
         <h2 id="responsible-use" className="text-lg font-bold text-navy-950">Professional and lawful use</h2>
         <div className="mt-2 space-y-3">
@@ -39,6 +51,28 @@ export default function TermsPage() {
           <p>Professional verification and trust signals improve context but do not replace a member&apos;s own due diligence before entering employment, commercial or training arrangements.</p>
         </div>
       </section>
+
+      <LegalSection id="community-standards" title="Zero tolerance for objectionable content and abusive users">
+        <p>{BUSINESS.brandName} has <strong className="text-navy-950">zero tolerance</strong> for objectionable content and abusive behaviour. You must not post, upload or send any of the following, anywhere on the platform, including posts, comments, messages, profiles, jobs, events, courses and communities:</p>
+        <LegalList>
+          <li>threats, harassment, bullying, stalking or intimidation;</li>
+          <li>hate speech, or content that attacks people because of their nationality, race, caste, religion, gender, sexual orientation, disability or similar characteristics;</li>
+          <li>sexual or pornographic content, and any content that sexualises children;</li>
+          <li>graphic violence, or content that encourages self-harm, terrorism or other illegal acts;</li>
+          <li>scams and fraud, including recruitment-fee scams, fake vacancies, fake or altered certificates, and requests for passwords, one-time codes (OTPs) or bank details;</li>
+          <li>spam, or another person&apos;s personal information shared without their permission.</li>
+        </LegalList>
+        <p>Automated safety filters can stop some content from being posted or sent, and our team reviews what members report. We may remove content, limit features, or suspend or permanently close an account that breaks these rules, without notice where safety requires it. We may report serious matters to the authorities.</p>
+      </LegalSection>
+
+      <LegalSection id="reporting" title="Reporting, blocking and how fast we act">
+        <LegalList>
+          <li>Posts, comments, profiles, jobs, events and communities have a <strong className="text-navy-950">Report</strong> option, and a conversation can be reported from its menu.</li>
+          <li>You can <strong className="text-navy-950">block</strong> a member from their profile, from a conversation or from a post&apos;s menu. Blocked members can&apos;t message you, and you no longer see each other&apos;s profiles, posts or activity. Manage the list in Settings → Blocked &amp; muted.</li>
+          <li>We review reports and act on them <strong className="text-navy-950">{BUSINESS.complaintResponseTime}</strong>. Action can include removing the content and suspending or closing the account responsible.</li>
+          <li>For any other complaint, write to <TextLink href={`mailto:${BUSINESS.email}`}>{BUSINESS.email}</TextLink> with the subject &quot;Grievance&quot;. We respond {BUSINESS.complaintResponseTime}.</li>
+        </LegalList>
+      </LegalSection>
 
       <section aria-labelledby="user-content">
         <h2 id="user-content" className="text-lg font-bold text-navy-950">User content and intellectual property</h2>
@@ -79,6 +113,15 @@ export default function TermsPage() {
           <li>
             Refunds and cancellations follow the <TextLink href="/refunds">Refund &amp; cancellation policy</TextLink>. How and when you get access after paying is explained in the <TextLink href="/shipping">Shipping &amp; delivery policy</TextLink>.
           </li>
+        </LegalList>
+      </LegalSection>
+
+      <LegalSection id="mobile-apps" title="Our iPhone and Android apps">
+        <LegalList>
+          <li>These terms also apply when you use the {BUSINESS.brandName} apps for iPhone and Android. The apps use the same account, and the same rules apply.</li>
+          <li>If you download an app from Apple&apos;s App Store, Apple&apos;s Standard Licensed Application End User License Agreement also applies to your use of the app.</li>
+          <li>Apple and Google are not parties to these terms and are not responsible for the apps, their content or their support. For help, contact us.</li>
+          <li>You can delete your account in the app (Settings → Delete account) or on the website, in Settings → Your data &amp; privacy.</li>
         </LegalList>
       </LegalSection>
 

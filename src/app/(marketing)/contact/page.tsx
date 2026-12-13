@@ -70,6 +70,9 @@ export default async function ContactPage({ searchParams }: { searchParams: Sear
         <p>
           We reply {BUSINESS.responseTime} ({BUSINESS.supportHours}). Messages sent outside these hours are answered on the next working day.
         </p>
+        <p>
+          Complaints, grievances and safety reports get a response <strong className="text-navy-950">{BUSINESS.complaintResponseTime}</strong>.
+        </p>
       </LegalSection>
 
       <LegalSection id="grievance-officer" title="Grievance Officer">
@@ -89,7 +92,7 @@ export default async function ContactPage({ searchParams }: { searchParams: Sear
         ) : (
           <p>
             A Grievance Officer is being appointed and will be named here. Until then, send a grievance to{' '}
-            <TextLink href={`mailto:${fallback.email}`}>{fallback.email}</TextLink> with the subject &quot;Grievance&quot;, or choose &quot;A complaint (grievance)&quot; in the form above.
+            <TextLink href={`mailto:${fallback.email}`}>{fallback.email}</TextLink> with the subject &quot;Grievance&quot;, or choose &quot;A complaint (grievance)&quot; in the form above. We respond {BUSINESS.complaintResponseTime}.
           </p>
         )}
       </LegalSection>
@@ -110,7 +113,7 @@ export default async function ContactPage({ searchParams }: { searchParams: Sear
           {viewer ? <li><TextLink href="/help/requests">My requests</TextLink> — the messages you sent us and our answers.</li> : null}
           <li><TextLink href="/refunds">Refund &amp; cancellation policy</TextLink> — event tickets, courses and plans.</li>
           <li><TextLink href="/shipping">Shipping &amp; delivery policy</TextLink> — how and when you get access after paying.</li>
-          <li>Safety or content problem? Use the <strong className="text-navy-950">Report</strong> option on the post, job, event or profile.</li>
+          <li>Safety or content problem? Use the <strong className="text-navy-950">Report</strong> option on the post, comment, job, event, profile or community, or block the member. We act on reports {BUSINESS.complaintResponseTime}.</li>
         </LegalList>
       </LegalSection>
 

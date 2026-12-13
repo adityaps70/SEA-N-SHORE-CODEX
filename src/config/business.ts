@@ -31,7 +31,13 @@ export type BusinessDetails = {
   /** GST number. '' until confirmed. */
   gstin: string
   supportHours: string
+  /** General support questions (payments, accounts, help). */
   responseTime: string
+  /**
+   * Complaints, grievances and safety reports (Dec 2026, owner): one promise everywhere it is shown (Terms, Privacy,
+   * Contact, the app), matching App Store guideline 1.2's "timely responses" and the Contact page's Grievance Officer.
+   */
+  complaintResponseTime: string
   grievanceOfficer: { name: string; email: string; phone: string }
 }
 
@@ -54,6 +60,7 @@ export const BUSINESS: BusinessDetails = {
   gstin: '',
   supportHours: 'Monday to Saturday, 10:00–18:00 IST',
   responseTime: 'within 2 working days',
+  complaintResponseTime: 'within 24 hours',
   grievanceOfficer: { name: '', email: '', phone: '' },
 }
 

@@ -4,6 +4,32 @@ import PrivacyPage from './page'
 
 afterEach(() => cleanup())
 
+describe('/privacy: apps, age and complaints (Dec 2026)', () => {
+  it('explains what the apps use: notifications, camera and photos, biometrics, offline copies and crash reports', () => {
+    render(<PrivacyPage />)
+
+    const apps = screen.getByRole('heading', { name: 'Our iPhone and Android apps' }).closest('section')!
+    expect(within(apps).getByText(/notification token for your device/)).toBeVisible()
+    expect(within(apps).getByText(/only when you choose to take or pick a photo or document/)).toBeVisible()
+    expect(within(apps).getByText(/We never receive biometric data/)).toBeVisible()
+    expect(within(apps).getByText(/removed when you sign out or delete the app/)).toBeVisible()
+    expect(within(apps).getByText(/Crash reports do not include your messages or posts/)).toBeVisible()
+    expect(within(apps).getByText(/do not read your contacts or your location/)).toBeVisible()
+  })
+
+  it('is only for people aged 18 and over', () => {
+    render(<PrivacyPage />)
+    expect(screen.getByRole('heading', { name: 'Only for people aged 18 and over' })).toBeVisible()
+  })
+
+  it('answers grievances within the same 24 hours promised everywhere, and explains what deletion keeps', () => {
+    render(<PrivacyPage />)
+
+    expect(screen.getByText(/with the subject "Grievance"/)).toHaveTextContent('We respond within 24 hours.')
+    expect(screen.getByText(/We keep only the records the law requires us to keep/)).toBeVisible()
+  })
+})
+
 describe('/privacy', () => {
   it('names the operator, keeps the existing content and explains payments and data requests', () => {
     render(<PrivacyPage />)
@@ -28,7 +54,7 @@ describe('/privacy on phones', () => {
     const jump = screen.getByRole('navigation', { name: 'Jump to' })
     expect(jump).toHaveClass('md:hidden')
     const hrefs = within(jump).getAllByRole('link').map((link) => link.getAttribute('href'))
-    expect(hrefs).toEqual(['#how-we-use', '#payments', '#your-rights'])
+    expect(hrefs).toEqual(['#how-we-use', '#mobile-apps', '#payments', '#age', '#your-rights'])
     for (const href of hrefs) expect(container.querySelector(href as string)).not.toBeNull()
   })
 })

@@ -9,6 +9,7 @@ import {
   type MessagingRepository,
 } from './repository'
 import { isWithinMessageEditWindow } from './edit-policy'
+import { assessPlatformText } from '@/features/moderation/automated'
 import { canMessageMember } from '@/features/profiles/privacy-choices'
 import type { EditMessageInput, SendMessageInput } from './types'
 import {
@@ -134,6 +135,9 @@ export function createMessagingService(input: {
       const parsed = sendMessageInputSchema.safeParse(rawInput)
       if (!parsed.success) error('messaging_invalid_message')
       const data = parsed.data
+      // App Store 1.2 / Play UGC (Dec 2026): the platform's safety filter now covers messages too. A message the filter
+      // blocks (threats, hate with violence, credential or OTP requests, unsafe instructions) is never stored or sent.
+      if (assessPlatformText([data.body]).decision === 'block') error('messaging_content_blocked')
 
       return input.withTransaction(async ({ messaging, network, outbox, recruiters }) => {
         if (!await messaging.isParticipant(actorId, data.conversationId)) {
@@ -221,6 +225,7 @@ export function createMessagingService(input: {
     async editMessage(actorId: string, rawInput: EditMessageInput) {
       const parsed = editMessageInputSchema.safeParse(rawInput)
       if (!parsed.success) error('messaging_invalid_message')
+      if (assessPlatformText([parsed.data.body]).decision === 'block') error('messaging_content_blocked')
 
       return input.withTransaction(async ({ messaging, outbox }) => {
         const message = await messaging.findMessageByIdForUpdate(parsed.data.messageId)

@@ -50,6 +50,8 @@ function messagingError(message?: string) {
       return 'You can only edit or remove messages you sent.'
     case 'messaging_edit_window_expired':
       return 'Messages can only be edited within 5 minutes of sending.'
+    case 'messaging_content_blocked':
+      return 'This message wasn’t sent because it appears to break Sea N Shore’s community safety rules. Please change it and try again.'
     case 'messaging_idempotency_conflict':
       return 'This message could not be reconciled. Please retry.'
     default:
