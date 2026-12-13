@@ -98,7 +98,12 @@ export function createSignupGate(deps: {
   const log = deps.log ?? ((event, details) => console.warn(event, details))
 
   return {
-    async check(input: { email: string; fullName: string; botToken: string | null; testRunHeader: string | null; ip: string | null }): Promise<SignupGateDecision> {
+    /**
+     * `appVerified`: the sign-up comes from the native app and has just passed Apple App Attest or Google Play
+     * Integrity (features/mobile-api/app-integrity), the app's bot check in place of Turnstile. Every other rule still
+     * applies, and the ticket is issued the same way.
+     */
+    async check(input: { email: string; fullName: string; botToken: string | null; testRunHeader: string | null; ip: string | null; appVerified?: boolean }): Promise<SignupGateDecision> {
       const testRunKey = deps.testRunKey()
       const testRun = isExampleEmail(input.email) && isTestRunRequest(input.testRunHeader, testRunKey)
       // A request that sent the test header but was not accepted (owner, 2 Dec): yes/no facts only, never the key or header.
@@ -110,7 +115,9 @@ export function createSignupGate(deps: {
         if (isBlockedEmail(input.email, settings.blockedEmailDomains)) return { ok: false, error: BLOCKED_EMAIL_MESSAGE, reason: 'blocked_email' }
         if (reservedWordIn(input.fullName, settings.reservedWords)) return { ok: false, error: RESERVED_NAME_MESSAGE, reason: 'reserved_name' }
         const secret = deps.turnstileSecret()
-        if (secret) {
+        if (input.appVerified === true) {
+          // The app's own bot check passed (see above); Turnstile cannot run in a native app.
+        } else if (secret) {
           if (!input.botToken) return { ok: false, error: BOT_CHECK_FAILED_MESSAGE, reason: 'bot_token_missing' }
           const outcome = await verify({ secret, token: input.botToken, ip: input.ip })
           if (outcome === 'failed') return { ok: false, error: BOT_CHECK_FAILED_MESSAGE, reason: 'bot_check_failed' }

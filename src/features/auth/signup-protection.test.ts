@@ -112,6 +112,16 @@ describe('rules 3–4 and 9: the sign-up gate (owner 1 Dec)', () => {
     await expect(gate({ verifyTurnstile: async () => 'unavailable' }).instance.check(attempt())).resolves.toMatchObject({ ok: false, error: BOT_CHECK_UNAVAILABLE_MESSAGE })
   })
 
+  it('takes the app’s App Attest / Play Integrity pass in place of Turnstile, keeping every other rule (owner 13 Dec)', async () => {
+    const { instance, verifyTurnstile } = gate()
+    const decision = await instance.check(attempt({ botToken: null, appVerified: true }))
+    expect(decision).toMatchObject({ ok: true, testRun: false })
+    expect(decision.ok && verifySignupTicket(KEY, 'captain@gmail.com', decision.ticket, NOW)).toBe(true)
+    expect(verifyTurnstile).not.toHaveBeenCalled()
+    await expect(instance.check(attempt({ email: 'x@simplelogin.com', appVerified: true }))).resolves.toMatchObject({ ok: false, error: BLOCKED_EMAIL_MESSAGE })
+    await expect(instance.check(attempt({ fullName: 'QA Tester', appVerified: true }))).resolves.toMatchObject({ ok: false, error: RESERVED_NAME_MESSAGE })
+  })
+
   it('skips the bot check (logged) only while its secret is not set in SSM yet', async () => {
     const { instance, verifyTurnstile, log } = gate({ turnstileSecret: () => configuredSecret(SSM_PLACEHOLDER) })
     await expect(instance.check(attempt({ botToken: null }))).resolves.toMatchObject({ ok: true })

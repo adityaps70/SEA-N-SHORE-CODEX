@@ -24,6 +24,8 @@ export type MobileErrorCode =
   | 'session_ended'
   | 'temporarily_unavailable'
   | 'not_available'
+  // App sign-up's bot check (App Attest / Play Integrity)
+  | 'app_check_failed'
   // Terms acceptance
   | 'terms_changed'
 
