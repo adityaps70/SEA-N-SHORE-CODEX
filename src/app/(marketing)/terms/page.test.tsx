@@ -91,7 +91,7 @@ describe('TermsPage on phones', () => {
 
 describe('TermsPage free trials (auto-pay trials from 1 Jan 2027)', () => {
   const SETTINGS = { earlyAccessProfileIds: [], earlyAccessCompanyIds: [], testTrialDays: null, refundWindow48h: false, trialsOutsideIndia: false }
-  const ITEM = "Free trials. Each member and each organization can have one free trial of Creator Pro or Organization Pro, once. From 1 January 2027 a free trial lasts one month and starts only after you set up an auto-pay mandate at checkout, with UPI AutoPay, a card or a bank account. Setting it up may include a refundable ₹1 check. Before you approve, we show the date the trial ends and the price you will pay after it. If you do not cancel, the first payment is taken automatically on that date. We email you 7 days and 1 day before. The plan then renews as described above. To cancel, turn off auto-renew in Settings → Membership & billing (or the organization's Plan & billing) at least 2 days before the trial end date. You are not charged, and Pro stays on until that date. Cancelling the mandate in your UPI app or with your bank also stops the payment if done at least 2 days before. Trials started before 1 January 2027 keep the terms they were started on. If auto-pay is not approved, no trial starts and you can try again."
+  const ITEM = "Free trials. Each member and each organization can have one free trial of Creator Pro or Organization Pro, once. From 1 January 2027 a free trial lasts one month and starts only after you set up an auto-pay mandate at checkout, with UPI AutoPay, a card or a bank account. Setting it up may include a refundable ₹1 check. Before you approve, we show the date the trial ends and the price you will pay after it. If you do not cancel, the first payment is taken automatically on that date. We email you 7 days and 3 days before. The plan then renews as described above. To cancel, turn off auto-renew in Settings → Membership & billing (or the organization's Plan & billing) at least 2 days before the trial end date. You are not charged, and Pro stays on until that date. Cancelling the mandate in your UPI app or with your bank also stops the payment if done at least 2 days before. Trials started before 1 January 2027 keep the terms they were started on. If auto-pay is not approved, no trial starts and you can try again."
   const INDIA = ' Free trials are open to members who live in India or hold Indian nationality, and to organizations based in India.'
 
   it('adds the free-trial item straight after the auto-renew item, with the India sentence while trials outside India are off', async () => {
@@ -100,6 +100,9 @@ describe('TermsPage free trials (auto-pay trials from 1 Jan 2027)', () => {
 
     const item = screen.getByTestId('terms-free-trials')
     expect(item.textContent).toBe(ITEM + INDIA)
+    // Owner (13 Dec): the second reminder moved from 1 day to 3 days before the first payment.
+    expect(item.textContent).toContain(' We email you 7 days and 3 days before. ')
+    expect(item.textContent).not.toContain('1 day before')
     expect(within(item).getByText('Free trials.').tagName).toBe('STRONG')
     expect(item.previousElementSibling?.textContent).toMatch(/^\s*Creator Pro and Organization Pro renew automatically/)
     expect(settings.get).toHaveBeenCalledWith('plan_trials_2027')

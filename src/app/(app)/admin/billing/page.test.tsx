@@ -246,6 +246,23 @@ describe('Admin › Billing › Free trials list', () => {
     expect(within(screen.getByRole('list', { name: 'Free trials' })).queryByRole('button', { name: /refund/i })).not.toBeInTheDocument()
   })
 
+  it('marks a first payment taken after auto-renew was turned off, with the 48-hour refund off too, and no refund button (owner 13 Dec)', async () => {
+    const chargedRow: AdminTrialRow = {
+      ...paidRow,
+      subjectName: 'Placeholder Charged Member',
+      // Turned off on 4 Feb 2027; the first payment still went through on 5 Feb.
+      checkout: checkout({ status: 'cancelled', cancelledAt: '2027-02-04T10:00:00.000Z', nextChargeAt: '2027-03-05T04:30:00.000Z' }),
+    }
+    mocks.listTrialsForAdmin.mockResolvedValue([chargedRow, paidRow, runningRow])
+    await renderPage()
+    const charged = rowOf('Placeholder Charged Member')
+    expect(charged.getByText('Charged after auto-renew was turned off')).toBeInTheDocument()
+    expect(charged.queryByText(/Within 48 h/)).not.toBeInTheDocument()
+    expect(charged.queryByRole('button')).not.toBeInTheDocument()
+    expect(rowOf('Placeholder Paid Member').queryByText('Charged after auto-renew was turned off')).not.toBeInTheDocument()
+    expect(rowOf('Placeholder Running Member').queryByText('Charged after auto-renew was turned off')).not.toBeInTheDocument()
+  })
+
   it('filters by trial type and keeps the subscription status filter in the links', async () => {
     mocks.listTrialsForAdmin.mockResolvedValue([])
     await renderPage({ trials: 'auto-pay', status: 'active' })

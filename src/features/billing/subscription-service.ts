@@ -145,6 +145,9 @@ export function returnUrlFor(siteUrl: string | null, checkoutId: string) {
   return siteUrl ? `${siteUrl}/api/billing/cashfree/return?checkout=${encodeURIComponent(checkoutId)}` : null
 }
 
+/** Cashfree payment statuses of a payment that may still be taken (cancelPendingTrialPayments). */
+const PENDING_PAYMENT_STATUSES = new Set(['INITIALIZED', 'PENDING'])
+
 export function createSubscriptionService(deps: {
   loadConfig?: () => Promise<CashfreeConfig | null>
   createClient?: (config: CashfreeConfig) => CashfreeSubscriptionsClient
@@ -659,6 +662,7 @@ export function createSubscriptionService(deps: {
 
   async function cancelCheckout(checkout: CheckoutRecord, input: { actorProfileId: string; actorType: 'member' | 'admin'; endNow: boolean }) {
     const alreadyClosed = CLOSED_CHECKOUT_STATUSES.includes(checkout.status) || CLOSED_PROVIDER_STATUSES.has(checkout.providerStatus ?? '')
+    let cancelledWith: CashfreeSubscriptionsClient | null = null
     if (!alreadyClosed) {
       const { config, client } = await requireClient()
       if (config.environment !== checkout.environment) throw new BillingNotConfiguredError()
@@ -668,6 +672,7 @@ export function createSubscriptionService(deps: {
         log('billing_cancel_failed', { checkoutId: checkout.id, message: error instanceof Error ? error.message : null })
         throw new BillingGatewayError(error instanceof PaymentProviderError ? error.providerMessage : null)
       }
+      cancelledWith = client
     }
     const result = await transaction((tx) => applyCancellation(storeFor(tx), checkout.id, {
       now: now(),
@@ -675,9 +680,57 @@ export function createSubscriptionService(deps: {
       endNow: input.endNow,
       reason: input.actorType === 'admin' ? 'admin_cancelled' : 'member_cancelled',
     }))
+    // Only after our own cancel of the mandate (never when Cashfree reported it cancelled by the customer).
+    if (cancelledWith) await cancelPendingTrialPayments(cancelledWith, checkout)
     if (!result) throw new NothingToCancelError()
     await syncContent(checkout.subject)
     return result
+  }
+
+  /**
+   * Owner (13 Dec): Cashfree cannot reliably stop a first payment once its pre-debit notice went out, so cancelling the
+   * mandate may leave that payment pending. When auto-renew is turned off (member or admin) on an auto-pay trial
+   * checkout (trialUntil set) whose first payment has not succeeded yet, every CHARGE payment Cashfree lists as
+   * INITIALIZED or PENDING is cancelled with "Manage a Single Payment" (client.cancelSubscriptionPayment), by its
+   * payment_id (the merchant id: ours for a charge we raised), else its cf_payment_id. Best effort: it never fails the
+   * cancel, and logs only ids, statuses and counts. The ₹1 AUTH payment is left alone (it is not the trial's payment).
+   */
+  async function cancelPendingTrialPayments(client: CashfreeSubscriptionsClient, checkout: CheckoutRecord) {
+    if (!checkout.trialUntil) return
+    try {
+      // Nothing is charged on a trial checkout before the trial ends, so any successful charge is its first payment.
+      if (await transaction((tx) => storeFor(tx).hasSuccessfulChargeAfter(checkout.id, new Date(checkout.createdAt)))) return
+      const payments = await client.listSubscriptionPayments(checkout.providerSubscriptionId)
+      if (!payments) {
+        log('billing_trial_payment_cancel_skipped', { checkoutId: checkout.id, reason: 'payments_list_not_offered' })
+        return
+      }
+      const charges = payments.filter((payment) => payment.paymentType === 'CHARGE')
+      if (charges.some((payment) => payment.status === 'SUCCESS')) {
+        log('billing_trial_payment_cancel_skipped', { checkoutId: checkout.id, reason: 'first_payment_taken' })
+        return
+      }
+      const pending = charges.filter((payment) => PENDING_PAYMENT_STATUSES.has(payment.status))
+      if (!pending.length) return
+      const results: Array<{ paymentId: string; cfPaymentId: string | null; status: string; outcome: string; httpStatus: number | null; cashfreeCode: string | null }> = []
+      for (const payment of pending) {
+        const paymentId = payment.paymentId ?? payment.cfPaymentId
+        if (!paymentId) continue
+        const result = await client.cancelSubscriptionPayment(checkout.providerSubscriptionId, paymentId)
+        results.push({ paymentId, cfPaymentId: payment.cfPaymentId, status: payment.status, outcome: result.outcome, httpStatus: result.httpStatus, cashfreeCode: result.cashfreeCode })
+      }
+      log('billing_trial_payment_cancel', {
+        checkoutId: checkout.id,
+        pending: pending.length,
+        cancelled: results.filter((entry) => entry.outcome === 'cancelled').length,
+        refused: results.filter((entry) => entry.outcome === 'refused').length,
+        failed: results.filter((entry) => entry.outcome === 'failed').length,
+        payments: results,
+      })
+    } catch (error) {
+      // The error's name only: never a provider message.
+      log('billing_trial_payment_cancel_failed', { checkoutId: checkout.id, message: error instanceof Error ? error.name : null })
+    }
   }
 
   /**
