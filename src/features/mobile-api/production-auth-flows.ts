@@ -1,0 +1,71 @@
+import { createCognitoApi } from '@/lib/auth/cognito-api'
+import { createRefreshExchange } from '@/lib/auth/cognito-session'
+import { createRefreshSingleFlight } from '@/lib/auth/refresh-single-flight'
+import { query } from '@/lib/db/client'
+import { getCognitoEnvironment } from '@/lib/env'
+import { emitMetric } from '@/lib/observability/emf'
+import { accountSecurityKey } from '@/features/account-security/keys'
+import { createRefreshRenewalStore } from '@/features/account-security/refresh-renewals'
+import { createRefreshTokenLedger } from '@/features/account-security/refresh-token-ledger'
+import { checkSessionForAccessToken, sessionControls } from '@/features/account-security/session-runtime'
+import { readBearerToken } from './auth'
+import { createMobileAuthFlows, type MobileAuthFlowsApi } from './auth-flows'
+import { mobileCognitoClientId } from './mobile-client'
+import { verifyMobileRequest } from './production-auth'
+
+/**
+ * Mobile app: the production sign-in flows, on the pool's "mobile" app client (mobile-client.ts). The refresh ledger
+ * and the shared single renewal are the website's own tables and keys (refresh-token-ledger, refresh-renewals): one
+ * record of every sign-in, whichever client it came from.
+ */
+let cached: { clientId: string; api: MobileAuthFlowsApi & { refresh: ReturnType<typeof createCognitoApi>['refresh'] } } | null = null
+
+function mobileApi() {
+  const clientId = mobileCognitoClientId()
+  if (!clientId) return null
+  if (cached?.clientId !== clientId) {
+    cached = { clientId, api: createCognitoApi({ region: getCognitoEnvironment().AWS_COGNITO_REGION, clientId }) }
+  }
+  return cached.api
+}
+
+const exchangeRefreshToken = createRefreshExchange({
+  api: {
+    refresh: async (refreshToken) => {
+      const api = mobileApi()
+      if (!api) throw new Error('mobile_client_missing')
+      return api.refresh(refreshToken)
+    },
+  },
+  ledger: createRefreshTokenLedger({ query: (text, values) => query(text, values), recoveryKey: accountSecurityKey('refresh-recovery') }),
+  renew: createRefreshSingleFlight({
+    shared: createRefreshRenewalStore({ query: (text, values) => query(text, values), key: accountSecurityKey('refresh-renewal') }),
+  }),
+  // The same counts as the website's (SeaNShore/App, Area=auth), with Client=app so the two can be told apart.
+  onRefreshReuse: (source) => emitMetric({ dimensions: { Area: 'auth', Source: source, Client: 'app' }, metrics: { RefreshTokenReuse: { value: 1 } } }),
+  onRefreshRecovered: () => {
+    emitMetric({ dimensions: { Area: 'auth', Client: 'app' }, metrics: { RefreshTokenRecovered: { value: 1 } } })
+    console.info('[auth_refresh_recovered]', { action: 'renewed', client: 'app' })
+  },
+})
+
+/** Signs out this device's session row (Settings › Account lists it as signed out). Never throws. */
+async function endDeviceSession(request: Request) {
+  try {
+    const accessToken = readBearerToken(request.headers)
+    if (!accessToken) return
+    const verification = await verifyMobileRequest(request)
+    if (!verification.user) return
+    const check = await checkSessionForAccessToken(accessToken, verification.user.id, request.headers)
+    if (check.status === 'active') await sessionControls.signOutSession(verification.user.id, check.sessionId, 'signed_out')
+  } catch {
+    // Signing out must always finish; the refresh token is still revoked.
+  }
+}
+
+export const mobileAuthFlows = createMobileAuthFlows({
+  api: mobileApi,
+  exchangeRefreshToken,
+  challengeKey: () => accountSecurityKey('mobile-sign-in-challenge'),
+  endDeviceSession,
+})

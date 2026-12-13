@@ -105,7 +105,8 @@ const allowPublicPostView = createPublicPageRateLimiter()
  * from the 30-day refresh cookie, and the member is still signed in. The other auth pages (Google callback, session
  * ended, MFA) handle their own cookies, and health checks never carry a session.
  */
-const NO_RENEW_PREFIXES = ['/auth/', '/api/auth/', '/api/health'] as const
+// The mobile API (Dec 2026) signs in with bearer tokens only: it never renews a cookie session.
+const NO_RENEW_PREFIXES = ['/auth/', '/api/auth/', '/api/health', '/api/mobile/'] as const
 
 export function renewsSessionOnPublicRoute(request: Pick<NextRequest, 'nextUrl' | 'cookies'>) {
   const { pathname } = request.nextUrl

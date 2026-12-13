@@ -4,6 +4,8 @@ import { COGNITO_COOKIE_NAMES } from './cognito-cookies'
 import {
   CognitoUnauthenticatedError,
   createCognitoSessionManager,
+  createRefreshExchange,
+  type RefreshTokenLedger,
 } from './cognito-session'
 import { createRefreshSingleFlight } from './refresh-single-flight'
 
@@ -399,5 +401,74 @@ describe('Cognito server session verification', () => {
       CognitoUnauthenticatedError,
     )
     await expect(sessions.requireVerifiedPrincipal()).rejects.toThrow('Authentication required.')
+  })
+})
+
+describe('createRefreshExchange (shared by the website and the mobile API, Dec 2026)', () => {
+  const renewed = { accessToken: 'new-access', idToken: 'new-id', refreshToken: 'new-refresh', expiresIn: 3600 }
+
+  function ledger(overrides: Partial<RefreshTokenLedger> = {}): RefreshTokenLedger {
+    return {
+      check: vi.fn(async () => 'ok' as const),
+      recover: vi.fn(async () => null),
+      endReused: vi.fn(async () => undefined),
+      record: vi.fn(async () => undefined),
+      endSession: vi.fn(async () => undefined),
+      ...overrides,
+    }
+  }
+
+  it('renews and records the rotation, without any cookie', async () => {
+    const refresh = vi.fn(async () => renewed)
+    const records = ledger()
+    const exchange = createRefreshExchange({ api: { refresh }, ledger: records })
+
+    await expect(exchange('old-refresh')).resolves.toEqual({ kind: 'renewed', authentication: renewed })
+    expect(records.record).toHaveBeenCalledWith({ previousRefreshToken: 'old-refresh', authentication: renewed })
+  })
+
+  it('keeps the same refresh token when Cognito does not rotate it', async () => {
+    const exchange = createRefreshExchange({ api: { refresh: vi.fn(async () => ({ accessToken: 'a', expiresIn: 3600 })) } })
+    await expect(exchange('same-refresh')).resolves.toEqual({ kind: 'renewed', authentication: { accessToken: 'a', expiresIn: 3600, refreshToken: 'same-refresh' } })
+  })
+
+  it('recovers a renewal the device never received, once, from the ledger', async () => {
+    const refresh = vi.fn(async () => renewed)
+    const onRefreshRecovered = vi.fn()
+    const records = ledger({
+      check: vi.fn(async () => 'reused' as const),
+      recover: vi.fn(async () => ({ accessToken: 'kept-access', refreshToken: 'kept-refresh', expiresIn: 3600 })),
+    })
+    const exchange = createRefreshExchange({ api: { refresh }, ledger: records, onRefreshRecovered })
+
+    await expect(exchange('old-refresh')).resolves.toEqual({ kind: 'renewed', authentication: renewed })
+    expect(refresh).toHaveBeenCalledWith('kept-refresh')
+    expect(refresh).not.toHaveBeenCalledWith('old-refresh')
+    expect(onRefreshRecovered).toHaveBeenCalledTimes(1)
+  })
+
+  it('ends the sign-in for a reused token that cannot be recovered, without asking Cognito', async () => {
+    const refresh = vi.fn(async () => renewed)
+    const onRefreshReuse = vi.fn()
+    const records = ledger({ check: vi.fn(async () => 'reused' as const) })
+    const exchange = createRefreshExchange({ api: { refresh }, ledger: records, onRefreshReuse })
+
+    await expect(exchange('old-refresh')).resolves.toEqual({ kind: 'ended', reason: 'reused' })
+    expect(refresh).not.toHaveBeenCalled()
+    expect(records.endReused).toHaveBeenCalledWith('old-refresh')
+    expect(onRefreshReuse).toHaveBeenCalledWith('ledger')
+  })
+
+  it('ends the sign-in when Cognito refuses or reports reuse, and throws anything else', async () => {
+    const refused = createRefreshExchange({ api: { refresh: vi.fn(async () => { throw new CognitoApiError('NotAuthorizedException') }) } })
+    await expect(refused('r')).resolves.toEqual({ kind: 'ended', reason: 'refused' })
+
+    const records = ledger()
+    const reused = createRefreshExchange({ api: { refresh: vi.fn(async () => { throw new CognitoApiError('RefreshTokenReuseException') }) }, ledger: records })
+    await expect(reused('r')).resolves.toEqual({ kind: 'ended', reason: 'reused' })
+    expect(records.endSession).toHaveBeenCalledWith('r')
+
+    const down = createRefreshExchange({ api: { refresh: vi.fn(async () => { throw new TypeError('fetch failed') }) } })
+    await expect(down('r')).rejects.toThrow('fetch failed')
   })
 })
