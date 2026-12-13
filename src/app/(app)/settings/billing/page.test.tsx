@@ -51,6 +51,7 @@ const freeCreatorView = buildPlanBillingView({
   billing: { access: null, accessIsCurrent: false, checkout: null, pendingCheckout: null, payments: [], trial: null },
   prices,
   configured: true,
+  now: new Date('2026-12-13T06:30:00.000Z'),
 })
 
 function access(memberships: Array<{ companyId: string; role: string; plan?: string; verified?: boolean }>) {
@@ -77,8 +78,16 @@ function sectionOrder() {
   })
 }
 
-afterEach(() => cleanup())
+// Auto-pay free trials (PR 4): the trial wording follows the date (1 Jan 2027 00:00 IST); these tests describe the
+// offer before it unless they set another time.
+const BEFORE_SWITCH = new Date('2026-12-13T06:30:00.000Z')
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+})
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(BEFORE_SWITCH)
   vi.clearAllMocks()
   mocks.requireAwsUser.mockResolvedValue({ id: 'user-1' })
   mocks.loadPlanBillingView.mockResolvedValue(freeCreatorView)
@@ -248,5 +257,27 @@ describe('/settings/billing order by ?plan', () => {
 
     expect(screen.getByRole('alert')).toHaveTextContent('We couldn’t load your organizations just now.')
     error.mockRestore()
+  })
+})
+
+describe('Membership & billing from 1 Jan 2027 (auto-pay trials, PR 4)', () => {
+  it('words both trial offers as the one-month auto-pay trial', async () => {
+    vi.setSystemTime(new Date('2027-01-09T04:30:00.000Z'))
+    mocks.loadPlanBillingView.mockResolvedValue(buildPlanBillingView({
+      plan: 'creator_pro',
+      billing: { access: null, accessIsCurrent: false, checkout: null, pendingCheckout: null, payments: [], trial: null },
+      prices,
+      configured: true,
+      now: new Date('2027-01-09T04:30:00.000Z'),
+      offer: { kind: 'mandate', endsAt: new Date('2027-02-09T04:30:00.000Z') },
+    }))
+    render(await BillingSettingsPage({ searchParams: params() }))
+    expect(screen.getByText('Try Creator Pro free for 1 month. Auto-pay is set up at checkout; turn it off at least 2 days before the trial ends and you pay nothing.')).toBeInTheDocument()
+    expect(screen.getByText('Try Organization Pro free for 1 month. Auto-pay is set up at checkout; turn it off at least 2 days before the trial ends and you pay nothing.')).toBeInTheDocument()
+    expect(document.body).not.toHaveTextContent(/no payment details|[23] months free/i)
+    cleanup()
+
+    render(await BillingSettingsPage({ searchParams: params('creator_pro') }))
+    expect(screen.getByRole('button', { name: 'Start your 1-month free trial' })).toBeInTheDocument()
   })
 })

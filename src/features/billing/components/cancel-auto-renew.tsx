@@ -9,11 +9,13 @@ import type { PlanCheckoutTarget } from '../checkout-messages'
  * "Cancel auto-renew" with the confirmation built into the page (no window.confirm).
  * Escape or "Keep auto-renew" closes it and returns focus to the button.
  */
-export function CancelAutoRenewButton({ target, planLabel, accessUntil }: {
+export function CancelAutoRenewButton({ target, planLabel, accessUntil, confirmText = null }: {
   target: PlanCheckoutTarget
   planLabel: string
   /** Last day of the paid period, e.g. "12 Oct 2026". */
   accessUntil: string | null
+  /** Auto-pay free trials (PR 4): what turning it off means during the free month, instead of the paid-period text. */
+  confirmText?: string | null
 }) {
   const [open, setOpen] = useState(false)
   const [pending, setPending] = useState(false)
@@ -88,10 +90,10 @@ export function CancelAutoRenewButton({ target, planLabel, accessUntil }: {
         >
           <h3 id={titleId} className="text-sm font-bold text-navy-950">Turn off auto-renew?</h3>
           <p className="text-sm leading-6 text-navy-800">
-            {accessUntil
+            {confirmText ?? (accessUntil
               ? `You won’t be charged again. ${planLabel} stays active until ${accessUntil}, then your account moves to the free plan.`
-              : `You won’t be charged again, and ${planLabel} ends now because no paid period is left.`}
-            {accessUntil ? ' You can turn auto-renew back on before then.' : null}
+              : `You won’t be charged again, and ${planLabel} ends now because no paid period is left.`)}
+            {accessUntil && !confirmText ? ' You can turn auto-renew back on before then.' : null}
           </p>
           {error ? <p className="text-sm font-medium text-rose-700" role="alert">{error}</p> : null}
           <div className="flex flex-col gap-2 sm:flex-row">

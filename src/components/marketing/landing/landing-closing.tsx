@@ -10,7 +10,8 @@ import { configuredSocialLinks } from '@/components/navigation/social-links'
 import { BUSINESS, telHref } from '@/config/business'
 import { NewsletterFooterSignup } from '@/features/newsletter/components/newsletter-footer-signup'
 import type { PlanPriceSummary } from '@/features/billing/components/plan-cards'
-import { INTERVAL_LABELS, trialBadge, type PaidPlanCode } from '@/features/billing/plans'
+import { INTERVAL_LABELS, type PaidPlanCode } from '@/features/billing/plans'
+import { trialBadge } from '@/features/billing/trial-copy'
 import { LANDING_LINKS } from './landing-links'
 import { LogoLink } from './landing-logos'
 import { GLOBAL_PARTNERS, HIRING_COMPANIES, MORE_HIRING_PARTNERS, PARENT_GROUP_LOGO, PARTNERS } from './logos'
@@ -106,8 +107,9 @@ export function longerIntervalNote(prices: PlanPriceSummary) {
   return parts.length ? `or ${parts.join(' · ')}` : null
 }
 
-function PlanAmount({ plan, prices }: { plan: PaidPlanCode; prices: PlanPriceSummary }) {
-  const badge = <span className="trial-badge">{trialBadge(plan)}</span>
+function PlanAmount({ plan, prices, now }: { plan: PaidPlanCode; prices: PlanPriceSummary; now?: Date }) {
+  // The landing page renders on every request, so the badge switches to "1 month free" at 1 Jan 2027 00:00 IST.
+  const badge = <span className="trial-badge">{trialBadge(plan, now)}</span>
   if (prices.month === null && prices.half_year === null && prices.year === null) {
     return (
       <>
@@ -134,7 +136,7 @@ function PlanAmount({ plan, prices }: { plan: PaidPlanCode; prices: PlanPriceSum
   )
 }
 
-export function PricingSection({ prices }: { prices: LandingPlanPrices }) {
+export function PricingSection({ prices, now }: { prices: LandingPlanPrices; now?: Date }) {
   return (
     <section className="block aud" id="pricing" aria-labelledby="pricing-title">
       <div className="wrap">
@@ -158,7 +160,7 @@ export function PricingSection({ prices }: { prices: LandingPlanPrices }) {
           </Reveal>
           <Reveal as="article" className="price pop" delay={1}>
             <span className="eyebrow">Creator Pro</span>
-            <PlanAmount plan="creator_pro" prices={prices.creator} />
+            <PlanAmount plan="creator_pro" prices={prices.creator} now={now} />
             <ul>
               <li>Publish courses and events</li>
               <li>Sell tickets &amp; courses</li>
@@ -167,7 +169,7 @@ export function PricingSection({ prices }: { prices: LandingPlanPrices }) {
           </Reveal>
           <Reveal as="article" className="price" delay={2}>
             <span className="eyebrow">Organization Pro</span>
-            <PlanAmount plan="organization_pro" prices={prices.organization} />
+            <PlanAmount plan="organization_pro" prices={prices.organization} now={now} />
             <ul>
               <li>Post jobs &amp; review applicants</li>
               <li>Team roles &amp; organization posts</li>

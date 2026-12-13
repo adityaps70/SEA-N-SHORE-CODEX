@@ -25,8 +25,21 @@ import {
   type PlanCheckoutState,
   type PlanCheckoutTarget,
   type StartPlanCheckoutResult,
+  type TrialCheckoutDates,
 } from './checkout-messages'
-import { ALL_BILLING_INTERVALS, INTERVAL_LABELS, PLAN_LABELS, TEST_BILLING_INTERVAL, TRIAL_MONTHS, type BillingInterval, type BillingSubject } from './plans'
+import {
+  ALL_BILLING_INTERVALS,
+  INTERVAL_LABELS,
+  PLAN_LABELS,
+  TEST_BILLING_INTERVAL,
+  TRIAL_MONTHS,
+  pastTrialCancelBy,
+  trialCancelBy,
+  type BillingInterval,
+  type BillingSubject,
+  type PaidPlanCode,
+} from './plans'
+import { cancelledMandateTrialLine, outsideIndiaTrialNote } from './trial-copy'
 import { trialService } from './trial-service'
 import { TrialNotAvailableError } from './trials'
 import { billingRepository } from './repository'
@@ -56,6 +69,8 @@ const startSchema = z.object({
   phone: z.string().trim().max(30).optional(),
   email: z.string().trim().max(120).optional(),
   couponCode: z.string().trim().max(40).optional(),
+  /** Auto-pay free trials: start the subject's one-month free trial with this mandate. */
+  trial: z.boolean().optional(),
 })
 
 type Authorized = { user: Awaited<ReturnType<typeof requireAwsUser>>; subject: BillingSubject; label: string | null }
@@ -121,6 +136,35 @@ async function mayUseAdminTestPrice(userId: string, interval: BillingInterval) {
   return interval === TEST_BILLING_INTERVAL ? canUsePlatformAdminAuthority(userId) : false
 }
 
+/**
+ * Auto-pay free trials (PR 4): why a trial checkout was refused, in plain words. The server decides (trialOffer); the
+ * page then refreshes to show the current offer.
+ */
+function trialRefusalMessage(code: TrialNotAvailableError['code'], plan: PaidPlanCode) {
+  switch (code) {
+    case 'already_used':
+      return plan === 'organization_pro'
+        ? 'This organization has already used its free trial, so it can’t start another. You can still choose a paid plan.'
+        : 'You have already used your free trial, so you can’t start another. You can still choose a paid plan.'
+    case 'plan_current':
+      return 'A plan is already active here, so there is nothing to try for free.'
+    case 'outside_india':
+      return `${outsideIndiaTrialNote(plan)} You can still choose a paid plan.`
+    case 'mandate_not_offered':
+      return 'The free trial with auto-pay isn’t open yet. Refresh the page to see the current offer.'
+    default:
+      return 'This free trial can’t be started here any more. Refresh the page to see the current offer.'
+  }
+}
+
+/** The dates a trial checkout fixed, formatted: its end, the first payment and the cancel-by day. */
+function trialDates(trialUntil: string | null | undefined, firstChargeAt: string | null | undefined): TrialCheckoutDates | null {
+  const first = firstChargeAt ?? trialUntil ?? null
+  const firstChargeOn = formatBillingDate(first)
+  if (!first || !firstChargeOn) return null
+  return { trialEndsOn: formatBillingDate(trialUntil), firstChargeOn, cancelBy: formatBillingDate(trialCancelBy(new Date(first)).toISOString()) ?? firstChargeOn }
+}
+
 function refresh(subject: BillingSubject) {
   for (const path of billingPaths(subject)) revalidatePath(path)
 }
@@ -134,6 +178,9 @@ function gatewayMessage(error: BillingGatewayError) {
 /**
  * Starts auto-renew for Creator Pro (personal) or Organization Pro (organization owner
  * or administrator). Returns the Cashfree subscription session for the browser SDK.
+ *
+ * Auto-pay free trials (PR 4): with `trial`, the same checkout starts the subject's free trial (one month, fixed now;
+ * the first payment is taken when it ends). The server refuses it unless that trial is offered (trialOffer).
  */
 export async function startPlanCheckoutAction(input: {
   target: PlanCheckoutTarget
@@ -141,6 +188,7 @@ export async function startPlanCheckoutAction(input: {
   phone?: string
   email?: string
   couponCode?: string
+  trial?: boolean
 }): Promise<StartPlanCheckoutResult> {
   const parsed = startSchema.safeParse(input)
   if (!parsed.success) return { ok: false, error: 'Choose monthly, half-yearly or yearly, then try again.' }
@@ -155,6 +203,7 @@ export async function startPlanCheckoutAction(input: {
       label,
       couponCode: parsed.data.couponCode || null,
       allowAdminOnlyPrices: await mayUseAdminTestPrice(user.id, parsed.data.interval),
+      ...(parsed.data.trial ? { trial: true } : {}),
     })
     refresh(subject)
     return {
@@ -164,9 +213,13 @@ export async function startPlanCheckoutAction(input: {
       mode: started.mode,
       firstCharge: firstChargeOf(started),
       coupon: started.coupon ? { code: started.coupon.code, label: started.coupon.label } : null,
+      ...(started.trialUntil ? { trial: trialDates(started.trialUntil, started.startsAt) } : {}),
     }
   } catch (error) {
     if (error instanceof BillingForbiddenError) return { ok: false, error: error.userMessage }
+    if (error instanceof TrialNotAvailableError) {
+      return { ok: false, error: trialRefusalMessage(error.code, parsed.data.target.kind === 'personal' ? 'creator_pro' : 'organization_pro'), trialRefused: true }
+    }
     if (error instanceof CouponRefusedError) {
       return { ok: false, error: couponRefusalMessage(error.refusal, { planLabel: PLAN_LABELS[parsed.data.target.kind === 'personal' ? 'creator_pro' : 'organization_pro'], interval: parsed.data.interval }), couponRefused: true }
     }
@@ -200,8 +253,8 @@ export async function startPlanCheckoutAction(input: {
  * Plan coupons (owner 30 Nov): what a code gives, before checkout. Computed by the server exactly as the checkout will,
  * so the price shown is the price charged. Changes nothing.
  */
-export async function previewPlanCouponAction(input: { target: PlanCheckoutTarget; interval: BillingInterval; code: string }): Promise<PreviewPlanCouponResult> {
-  const parsed = z.object({ target: targetSchema, interval: z.enum(ALL_BILLING_INTERVALS), code: z.string().trim().min(1).max(40) }).safeParse(input)
+export async function previewPlanCouponAction(input: { target: PlanCheckoutTarget; interval: BillingInterval; code: string; trial?: boolean }): Promise<PreviewPlanCouponResult> {
+  const parsed = z.object({ target: targetSchema, interval: z.enum(ALL_BILLING_INTERVALS), code: z.string().trim().min(1).max(40), trial: z.boolean().optional() }).safeParse(input)
   if (!parsed.success) return { ok: false, error: 'Enter a code, then select Apply.' }
   const planLabel = PLAN_LABELS[parsed.data.target.kind === 'personal' ? 'creator_pro' : 'organization_pro']
   try {
@@ -209,6 +262,8 @@ export async function previewPlanCouponAction(input: { target: PlanCheckoutTarge
     const result = await subscriptionService.previewCoupon({
       subject, interval: parsed.data.interval, code: parsed.data.code,
       ...(parsed.data.interval === TEST_BILLING_INTERVAL ? { allowAdminOnlyPrices: await mayUseAdminTestPrice(user.id, parsed.data.interval) } : {}),
+      // Auto-pay free trials: on a trial checkout the coupon's free time starts where the trial ends.
+      ...(parsed.data.trial ? { trial: true } : {}),
     })
     if (!result.ok) return { ok: false, error: couponRefusalMessage(result.refusal, { planLabel, interval: parsed.data.interval }) }
     const on = formatBillingDate(result.firstChargeAt)
@@ -224,9 +279,11 @@ export async function previewPlanCouponAction(input: { target: PlanCheckoutTarge
         ? { amountLabel: formatMoney(discount.amountMinor, 'INR'), on, discounted: true, discountPayments: discount.payments, ...limit }
         : on ? { amountLabel: formatMoney(result.terms.amountMinor, 'INR'), on, ...limit } : null,
       ...(discount ? { discount: true } : {}),
+      ...(parsed.data.trial && result.firstChargeAt ? { trial: trialDates(null, result.firstChargeAt) } : {}),
     }
   } catch (error) {
     if (error instanceof BillingForbiddenError) return { ok: false, error: error.userMessage }
+    if (error instanceof TrialNotAvailableError) return { ok: false, error: trialRefusalMessage(error.code, parsed.data.target.kind === 'personal' ? 'creator_pro' : 'organization_pro'), trialRefused: true }
     if (error instanceof AlreadySubscribedError) return { ok: false, error: couponRefusalMessage('not_with_plan_change') }
     if (error instanceof PlanPriceUnavailableError) return { ok: false, error: 'This plan isn’t available to buy right now.' }
     console.error('plan_coupon_preview_failed', { message: error instanceof Error ? error.message : null })
@@ -395,6 +452,16 @@ export async function cancelAutoRenewAction(input: { target: PlanCheckoutTarget 
     refresh(subject)
     const until = formatBillingDate(result.access?.periodEndsAt ?? result.checkout.paidThroughAt)
     const label = PLAN_LABELS[result.checkout.planCode]
+    // Auto-pay free trials (PR 4): turned off during the free month (or a coupon's free time after it), before the
+    // first payment. After the cancel-by day that payment may already be on its way to the bank.
+    const freeUntil = [result.checkout.trialUntil, result.checkout.couponFreeUntil]
+      .filter((value): value is string => Boolean(value))
+      .reduce<string | null>((best, value) => (!best || Date.parse(value) > Date.parse(best) ? value : best), null)
+    const now = new Date()
+    if (result.checkout.trialUntil && freeUntil && Date.parse(freeUntil) > now.getTime()) {
+      const firstChargeOn = formatBillingDate(freeUntil) ?? until ?? ''
+      return { ok: true, message: cancelledMandateTrialLine({ firstChargeOn, lateCancel: pastTrialCancelBy(now, new Date(freeUntil)) }) }
+    }
     return {
       ok: true,
       message: until && result.access && result.access.status !== 'cancelled' && result.access.status !== 'expired'

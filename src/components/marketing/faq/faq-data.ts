@@ -1,5 +1,6 @@
 import { BUSINESS } from '@/config/business'
-import { PLAN_PRICES, TRIAL_MONTHS, formatRupeesShort } from '@/features/billing/plans'
+import { PLAN_PRICES, formatRupeesShort } from '@/features/billing/plans'
+import { faqFreeTrialAnswer, faqOrganizationTrialClause, faqPlanTrialClause } from '@/features/billing/trial-copy'
 import { AUTH_EMAIL_LIMITS } from '@/features/auth/email-limits'
 import { COMMUNITY_LIMIT_PER_OWNER } from '@/features/community/eligibility'
 import { MESSAGE_EDIT_WINDOW_MS } from '@/features/messaging/edit-policy'
@@ -10,8 +11,9 @@ import { CONNECTION_REQUEST_COOLDOWN, SOCIAL_ACTION_QUOTAS } from '@/features/so
  * on /help (including its FAQPage JSON-LD). Answers are plain text so they can be used
  * for structured data as-is; keep them in line with /pricing, /refunds and the product.
  *
- * Plan prices and trial lengths come from src/features/billing/plans.ts (PLAN_PRICES,
- * TRIAL_MONTHS), the same list the database is seeded from, so the FAQ never drifts.
+ * Plan prices come from src/features/billing/plans.ts (PLAN_PRICES), the same list the database is seeded from, and
+ * the trial wording from src/features/billing/trial-copy.ts, which switches to the one-month auto-pay trial at
+ * 1 Jan 2027 00:00 IST (`now`; Help and the landing page render on every request), so the FAQ never drifts.
  */
 export type FaqItem = {
   id: string
@@ -30,6 +32,8 @@ export type FaqGroup = {
 export type FaqOptions = {
   /** Google sign-in is only offered when AWS_COGNITO_GOOGLE_ENABLED is on. */
   googleEnabled?: boolean
+  /** The moment the trial wording is for (default: now). */
+  now?: Date
 }
 
 const price = (plan: 'creator_pro' | 'organization_pro', interval: 'month' | 'half_year' | 'year') => formatRupeesShort(PLAN_PRICES[plan][interval] ?? 0)
@@ -54,7 +58,7 @@ const PASSWORD_RESETS_PER_HOUR = AUTH_EMAIL_LIMITS.password_reset.perEmail
 
 const ONBOARDING_STEPS = 'Sign up with your email address, confirm it, then follow the short setup: choose what best describes you, say what you are here to do, and fill in your profile basics (name, location, and your rank or role and current organisation). If the confirmation email does not arrive, check your spam or junk folder.'
 
-export function faqGroups({ googleEnabled = false }: FaqOptions = {}): FaqGroup[] {
+export function faqGroups({ googleEnabled = false, now = new Date() }: FaqOptions = {}): FaqGroup[] {
   const email = BUSINESS.email
 
   return [
@@ -131,7 +135,7 @@ export function faqGroups({ googleEnabled = false }: FaqOptions = {}): FaqGroup[
           id: 'why-register-company',
           question: 'Why should a shipping company register?',
           answer:
-            `Registering is free: a verified organization page that members can follow, that your employees can link to as their current organisation, and that posts updates in the feed under your name and logo. Organization Pro adds the hiring and publishing tools: post jobs and review applicants, publish events and courses, several administrators with team roles and permissions, applicant and student management, branding and page analytics. It costs ${ORGANIZATION_PRO_PRICE_TEXT}, and every organization gets the first ${TRIAL_MONTHS.organization_pro} months free with no payment details needed.`,
+            `Registering is free: a verified organization page that members can follow, that your employees can link to as their current organisation, and that posts updates in the feed under your name and logo. Organization Pro adds the hiring and publishing tools: post jobs and review applicants, publish events and courses, several administrators with team roles and permissions, applicant and student management, branding and page analytics. It costs ${ORGANIZATION_PRO_PRICE_TEXT}, and ${faqOrganizationTrialClause(now)}.`,
         },
         {
           id: 'post-job',
@@ -161,7 +165,7 @@ export function faqGroups({ googleEnabled = false }: FaqOptions = {}): FaqGroup[
           id: 'org-pro',
           question: 'What does Organization Pro add?',
           answer:
-            `Organization Pro is the plan for a verified organization page. It unlocks posting jobs and reviewing applicants, publishing events and courses, multiple administrators and team permissions, branding and page analytics. It costs ${ORGANIZATION_PRO_PRICE_TEXT}; the first ${TRIAL_MONTHS.organization_pro} months are free.`,
+            `Organization Pro is the plan for a verified organization page. It unlocks posting jobs and reviewing applicants, publishing events and courses, multiple administrators and team permissions, branding and page analytics. It costs ${ORGANIZATION_PRO_PRICE_TEXT}; ${faqPlanTrialClause('organization_pro', now)}.`,
         },
       ],
     },
@@ -242,13 +246,12 @@ export function faqGroups({ googleEnabled = false }: FaqOptions = {}): FaqGroup[
           id: 'plans',
           question: 'What do the paid plans cost?',
           answer:
-            `Creator Pro costs ${CREATOR_PRO_PRICE_TEXT} and is for members who publish courses and events or recruit independently; the first ${TRIAL_MONTHS.creator_pro} months are free. Organization Pro costs ${ORGANIZATION_PRO_PRICE_TEXT} and is bought for a verified organization page; the first ${TRIAL_MONTHS.organization_pro} months are free. All prices are in Indian rupees, and you see the exact amount before you pay.`,
+            `Creator Pro costs ${CREATOR_PRO_PRICE_TEXT} and is for members who publish courses and events or recruit independently; ${faqPlanTrialClause('creator_pro', now)}. Organization Pro costs ${ORGANIZATION_PRO_PRICE_TEXT} and is bought for a verified organization page; ${faqPlanTrialClause('organization_pro', now)}. All prices are in Indian rupees, and you see the exact amount before you pay.`,
         },
         {
           id: 'free-trial',
           question: 'How does the free trial work?',
-          answer:
-            `Start the free trial from Settings → Membership & billing (or an organization’s Plan & billing) with no payment details: Creator Pro is free for ${TRIAL_MONTHS.creator_pro} months and Organization Pro for ${TRIAL_MONTHS.organization_pro} months, once per member or organization. You can choose a paid plan at any time during the trial and the first payment is only taken on the day the trial ends. We remind you 7 days and 1 day before. If you do nothing, the account returns to the free plan; anything you published with Pro is kept but hidden until you subscribe.`,
+          answer: faqFreeTrialAnswer(now),
         },
         {
           id: 'renewal',

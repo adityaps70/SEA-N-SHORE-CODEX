@@ -8,6 +8,7 @@ import { CheckoutStatusButton, PlanChangeButton, UnfinishedCheckoutActions } fro
 import { AutoPaySetupList } from './auto-pay-setup'
 import { PlanCheckout } from './plan-checkout'
 import { TrialStartButton } from './trial-start-button'
+import { mandateTrialOfferTitle, noPaymentTrialOfferCopy } from '../trial-copy'
 import { formatMoney } from '@/features/payments/currency'
 
 const STATE_TONES: Record<PlanBillingView['state'], string> = {
@@ -85,6 +86,12 @@ export function PlanBillingPanel({ view, target, eyebrow, description, highlight
   const { current, actions } = view
   const pending = view.pending && view.pending.checkoutId !== noticeCheckoutId ? view.pending : null
   const showChooser = actions.choosePlan && !(view.pending && view.pending.status !== 'failed')
+  // Auto-pay free trials (PR 4): which trial the subject is offered, and a running auto-pay trial.
+  const offer = view.trial.offer
+  const offerOpen = showChooser && view.state === 'free' && !blockedMessage
+  const mandateOffer = offerOpen && offer.kind === 'mandate' ? offer : null
+  const noPaymentOffer = offerOpen && offer.kind === 'no_payment'
+  const autoPayTrial = view.autoPayTrial
 
   return (
     <section
@@ -113,7 +120,14 @@ export function PlanBillingPanel({ view, target, eyebrow, description, highlight
 
       <p className="mt-4 text-sm leading-6 text-navy-800">{view.statusHelp}</p>
 
-      {current ? (
+      {current && autoPayTrial ? (
+        <dl className="mt-4 grid grid-cols-2 gap-4 rounded-xl bg-mist-50/70 p-4 lg:grid-cols-4" data-testid="auto-pay-trial">
+          <Detail label="Price after the trial" value={autoPayTrial.price} />
+          <Detail label="First payment" value={autoPayTrial.autoRenew ? autoPayTrial.firstChargeOn : autoPayTrial.lateCancel ? `May still be taken on ${autoPayTrial.firstChargeOn}` : 'None — auto-renew is off'} />
+          <Detail label="Trial ends" value={autoPayTrial.trialEndsOn} />
+          <Detail label="Payment method" value={current.paymentMethod ?? 'Auto-pay mandate'} />
+        </dl>
+      ) : current ? (
         <dl className="mt-4 grid grid-cols-2 gap-4 rounded-xl bg-mist-50/70 p-4 lg:grid-cols-4">
           <Detail label="Price" value={current.priceLabel} />
           {/* Plan coupons, Part B: the next payment's amount and date while a coupon discount runs. */}
@@ -186,27 +200,52 @@ export function PlanBillingPanel({ view, target, eyebrow, description, highlight
             />
           ) : null}
           {actions.cancelAutoRenew ? (
-            <CancelAutoRenewButton target={target} planLabel={view.planLabel} accessUntil={current?.paidThrough ?? null} />
+            <CancelAutoRenewButton
+              target={target}
+              planLabel={view.planLabel}
+              accessUntil={autoPayTrial ? autoPayTrial.firstChargeOn : current?.paidThrough ?? null}
+              confirmText={autoPayTrial?.cancelConfirm ?? null}
+            />
           ) : null}
         </div>
       ) : null}
 
-      {showChooser && view.state === 'free' && view.trial.canStart && !blockedMessage ? (
+      {noPaymentOffer ? (
         <div className="mt-5 rounded-2xl border border-teal-200 bg-teal-50/60 p-4" data-testid="trial-offer">
-          <h3 className="text-base font-bold text-navy-950">Try {view.planLabel} free for {view.trial.months} months</h3>
-          <p className="mt-1 text-sm leading-6 text-navy-800">
-            No payment details needed and nothing is charged during the trial. You can choose a paid plan at any time; the first payment is taken on the day the trial ends. One free trial per {view.plan === 'organization_pro' ? 'organization' : 'member'}.
-          </p>
+          <h3 className="text-base font-bold text-navy-950">{noPaymentTrialOfferCopy(view.plan).title}</h3>
+          <p className="mt-1 text-sm leading-6 text-navy-800">{noPaymentTrialOfferCopy(view.plan).text}</p>
           <div className="mt-3">
             <TrialStartButton target={target} planLabel={view.planLabel} months={view.trial.months} />
           </div>
         </div>
       ) : null}
 
-      {showChooser ? (
+      {/* Auto-pay free trials (PR 4): the trial is the checkout. Choose how often to pay after it, then approve auto-pay. */}
+      {mandateOffer ? (
+        <div className="mt-5 rounded-2xl border border-teal-200 bg-teal-50/40 p-4" data-testid="trial-offer">
+          <h3 className="text-base font-bold text-navy-950">{mandateTrialOfferTitle(view.plan, mandateOffer.testDays)}</h3>
+          <p className="mt-1 text-sm leading-6 text-navy-800">
+            Choose how often to pay after the trial, then set up auto-pay with UPI AutoPay, a card or a bank account. One free trial per {view.plan === 'organization_pro' ? 'organization' : 'member'}.
+          </p>
+          <div className="mt-3">
+            <PlanCheckout
+              {...common}
+              defaultInterval="month"
+              allowCoupon
+              trial={{ freeUntil: mandateOffer.freeUntil, cancelBy: mandateOffer.cancelBy, buttonLabel: mandateOffer.buttonLabel }}
+            />
+          </div>
+        </div>
+      ) : null}
+
+      {showChooser && view.state === 'free' && offer.kind === 'none' && offer.note ? (
+        <p className="mt-5 text-sm leading-6 text-muted" data-testid="trial-region-note">{offer.note}</p>
+      ) : null}
+
+      {showChooser && !mandateOffer ? (
         <div className="mt-5 border-t border-mist-100 pt-5">
           <h3 className="text-base font-bold text-navy-950">
-            {view.state === 'manual' ? 'Set up auto-renew' : trialing ? 'Choose a plan' : view.trial.canStart && !blockedMessage ? 'Or choose a paid plan now' : `Get ${view.planLabel}`}
+            {view.state === 'manual' ? 'Set up auto-renew' : trialing ? 'Choose a plan' : noPaymentOffer ? 'Or choose a paid plan now' : `Get ${view.planLabel}`}
           </h3>
           {trialing ? (
             <p className="mt-1 text-sm leading-6 text-muted">Approve auto-pay now and keep {view.planLabel} without a break. The first payment is scheduled for {view.trial.endsOn ?? 'the day the trial ends'}; nothing is taken before then except a refundable ₹1 check to set up auto-pay.</p>
