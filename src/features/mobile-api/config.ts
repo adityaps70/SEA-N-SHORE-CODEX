@@ -1,5 +1,6 @@
 import { BUSINESS } from '@/config/business'
 import { MOBILE_API_VERSION } from './http'
+import { mobileCognitoClientId } from './mobile-client'
 
 /**
  * Mobile app (API v1): GET /api/mobile/v1/config, read by the app at start-up before sign-in.
@@ -8,6 +9,9 @@ import { MOBILE_API_VERSION } from './http'
  *   no longer understands. Raise it only when an older app would break.
  * - `links`: the legal and help pages the app opens in the in-app browser (the only web pages it shows).
  * - `support`: the published contact details (Apple guideline 1.2), from the one business-details source.
+ * - `signIn`: what the app needs to start Google sign-in, read from the server's settings so the sign-in domain is
+ *   never built into the app (the sign-in domain moves in January; Architecture answer a, 13 Dec). `google` is
+ *   null until the server has the sign-in domain, Google turned on and the app's own Cognito client.
  *
  * No secrets and nothing member-specific: this answer is public.
  */
@@ -22,7 +26,29 @@ const LEGAL_PATHS = {
   contact: '/contact',
 } as const
 
-export function mobileConfig(siteOrigin: string) {
+/** The app's sign-in redirect (registered on the "mobile" Cognito client). */
+export const MOBILE_AUTH_REDIRECT_URI = 'net.seanshore.app://auth/callback'
+
+type Environment = Readonly<Record<string, string | undefined>>
+
+/** A bare host name (e.g. auth.example.org): no scheme, path, port or user. */
+function signInDomain(value: string | undefined): string | null {
+  const domain = value?.trim().toLowerCase()
+  return domain && /^(?=.{4,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(domain)
+    ? domain
+    : null
+}
+
+export function mobileSignInConfig(environment: Environment = process.env) {
+  const domain = signInDomain(environment.AWS_COGNITO_DOMAIN)
+  const clientId = mobileCognitoClientId(environment)
+  const google = environment.AWS_COGNITO_GOOGLE_ENABLED === 'true' && domain && clientId
+    ? { domain, clientId, redirectUri: MOBILE_AUTH_REDIRECT_URI }
+    : null
+  return { google }
+}
+
+export function mobileConfig(siteOrigin: string, environment: Environment = process.env) {
   const links = Object.fromEntries(
     Object.entries(LEGAL_PATHS).map(([key, path]) => [key, new URL(path, siteOrigin).toString()]),
   ) as Record<keyof typeof LEGAL_PATHS, string>
@@ -39,5 +65,6 @@ export function mobileConfig(siteOrigin: string) {
       responseTime: BUSINESS.responseTime,
     },
     operator: BUSINESS.legalName,
+    signIn: mobileSignInConfig(environment),
   }
 }
