@@ -24,7 +24,7 @@ afterAll(async () => {
   await db?.close()
 })
 
-describe('app sign-ins (migration 0124)', () => {
+describe('app sign-ins (migration 0123)', () => {
   it('marks app rows, keeps them for 180 days unused and lists them as long; the website stays at 30', async () => {
     const [profile] = await db.query(`insert into public.profiles (id, full_name) values (gen_random_uuid(), 'Placeholder Seafarer') returning id`)
     const profileId = String(profile!.id)

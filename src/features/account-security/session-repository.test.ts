@@ -61,7 +61,7 @@ describe('session repository: refresh recovery columns (owner 19 Nov, migration 
 })
 
 
-describe('session repository: app sign-ins (mobile app, migration 0124)', () => {
+describe('session repository: app sign-ins (mobile app, migration 0123)', () => {
   function capture(answers: Array<Array<Record<string, unknown>> | Error>) {
     const calls: Array<{ text: string; values: readonly unknown[] }> = []
     return {
@@ -76,7 +76,7 @@ describe('session repository: app sign-ins (mobile app, migration 0124)', () => 
   }
   const missingColumn = Object.assign(new Error('column "app_client" does not exist'), { code: '42703' })
 
-  it('marks an app sign-in\'s row, and still writes it before 0124 is applied', async () => {
+  it('marks an app sign-in\'s row, and still writes it before 0123 is applied', async () => {
     const db = capture([[], [ROW]])
     await createSessionRepository({ query: db.query }).findOrCreate({ ...INPUT, appClient: true })
     expect(db.calls[1]!.text).toMatch(/app_client\)\s+values \(\$1, \$2, \$3, \$4, \$5, \$6, \$7, true\)/)
@@ -90,7 +90,7 @@ describe('session repository: app sign-ins (mobile app, migration 0124)', () => 
     expect(web.calls[1]!.text).not.toMatch(/app_client/)
   })
 
-  it('lists app sign-ins for 180 days and the rest for 30, and falls back to 30 before 0124', async () => {
+  it('lists app sign-ins for 180 days and the rest for 30, and falls back to 30 before 0123', async () => {
     const db = capture([[]])
     await createSessionRepository({ query: db.query }).listActive('profile-1')
     expect(db.calls[0]!.text).toMatch(/case when app_client then \$3::int else \$2::int end/)

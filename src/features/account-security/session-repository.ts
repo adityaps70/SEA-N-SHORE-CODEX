@@ -89,7 +89,7 @@ export function createSessionRepository(input: { query: AccountQuery }) {
   const { query } = input
 
   /**
-   * Mobile app: an app sign-in's row says so (app_client, migration 0124). Until 0124 is applied the column is not
+   * Mobile app: an app sign-in's row says so (app_client, migration 0123). Until 0123 is applied the column is not
    * there: the row is written as before, the 180-day idle limit still applies (the guard reads it from the token),
    * and only the list keeps its 30-day window for it.
    */
@@ -116,7 +116,7 @@ export function createSessionRepository(input: { query: AccountQuery }) {
     }
   }
 
-  /** Signed-in devices seen within their idle limit: 180 days for app sign-ins (after 0124), 30 for the rest. */
+  /** Signed-in devices seen within their idle limit: 180 days for app sign-ins (after 0123), 30 for the rest. */
   async function listRows(profileId: string) {
     const select = (window: string, values: unknown[]) => query(
       `select id, created_at, last_seen_at, sign_in_method, user_agent_summary, approx_city, approx_country
