@@ -25,6 +25,21 @@ describe('site setting schemas (round H, H7)', () => {
     expect(parseSiteSetting('partial_discount_coupons', { enabledForMembers: true })).toEqual({ enabledForMembers: true })
   })
 
+  it('keeps the 2027 auto-pay trial switches off and empty until the owner sets them (owner 10 Dec)', () => {
+    const defaults = { earlyAccessProfileIds: [], earlyAccessCompanyIds: [], testTrialDays: null, refundWindow48h: false, trialsOutsideIndia: false }
+    expect(SITE_SETTING_DEFAULTS.plan_trials_2027).toEqual(defaults)
+    expect(parseSiteSetting('plan_trials_2027', undefined)).toEqual(defaults)
+    expect(parseSiteSetting('plan_trials_2027', {})).toEqual(defaults)
+    const id = '33333333-3333-4333-8333-333333333333'
+    expect(parseSiteSetting('plan_trials_2027', { earlyAccessProfileIds: [id.toUpperCase(), id], testTrialDays: 2, trialsOutsideIndia: true }))
+      .toEqual({ ...defaults, earlyAccessProfileIds: [id], testTrialDays: 2, trialsOutsideIndia: true })
+    // A test trial shorter than 2 days (or not a whole number, or over 31) is refused; a broken value reads as the defaults.
+    for (const testTrialDays of [1, 0, 2.5, 32]) expect(parseSiteSetting('plan_trials_2027', { testTrialDays })).toEqual(defaults)
+    expect(parseSiteSetting('plan_trials_2027', { earlyAccessCompanyIds: ['not-a-uuid'] })).toEqual(defaults)
+    expect(parseSiteSetting('plan_trials_2027', { refundWindow48h: 'yes' })).toEqual(defaults)
+    expect(isSiteSettingKey('plan_trials_2027')).toBe(true)
+  })
+
   it('needs both a name and an email for the Grievance Officer, or neither', () => {
     expect(grievanceOfficerSchema.safeParse({ name: '', email: '', responseTime: '' }).success).toBe(true)
     const named = grievanceOfficerSchema.parse({ name: ' Placeholder Officer ', email: 'Officer@Example.com ', responseTime: 'Within 15 days' })

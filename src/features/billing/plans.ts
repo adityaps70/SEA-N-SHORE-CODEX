@@ -53,6 +53,21 @@ export const TRIAL_MONTHS: Record<PaidPlanCode, number> = {
   organization_pro: 2,
 }
 
+/**
+ * Owner (10 Dec): from 1 January 2027 00:00 IST a free trial is MANDATE_TRIAL_MONTHS of the plan and starts only once
+ * an auto-pay mandate is approved; the first payment is taken automatically when it ends. Before this moment everyone
+ * except the early-access test subjects (site setting plan_trials_2027) keeps the no-payment trial; from it, nobody
+ * can start a no-payment trial. Fixed here, not a setting.
+ */
+export const MANDATE_TRIALS_FROM = new Date('2026-12-31T18:30:00.000Z')
+/** Length of an auto-pay (mandate) trial, in calendar months. */
+export const MANDATE_TRIAL_MONTHS = 1
+
+/** When an auto-pay trial whose checkout starts at `start` ends: one calendar month later (the first charge date). */
+export function mandateTrialEndsAt(start: Date) {
+  return addInterval(start, 'month', MANDATE_TRIAL_MONTHS)
+}
+
 /** Days before a trial ends on which a "choose a plan" reminder goes out. */
 export const TRIAL_REMINDER_DAYS = [7, 1] as const
 

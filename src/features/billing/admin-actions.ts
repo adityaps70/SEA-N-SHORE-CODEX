@@ -9,7 +9,7 @@ import { formatBillingDate } from './billing-view'
 import { revalidatePlanPrices } from './plan-price-cache'
 import { addDays, BILLING_INTERVALS, INTERVAL_LABELS, PLAN_LABELS } from './plans'
 import { trialService } from './trial-service'
-import { TrialNotRunningError } from './trials'
+import { TrialManagedByMandateError, TrialNotRunningError } from './trials'
 import { ADMIN_TEST_PRICE_MIN_MINOR, createAdminTestPrice, deactivateAdminTestPrice, endManualSubscription, PlanPriceError, replacePlanPrice, subscriptionRepository } from './subscription-repository'
 import { BillingGatewayError, BillingNotConfiguredError, billingPaths, NothingToCancelError, subscriptionService } from './subscription-service'
 
@@ -164,6 +164,7 @@ export async function adminExtendTrialAction(input: { trialId: string; days: num
     return { ok: true, message: `The ${PLAN_LABELS[result.trial.planCode]} trial now ends on ${formatBillingDate(result.trial.endsAt)}.` }
   } catch (error) {
     if (error instanceof TrialNotRunningError) return { ok: false, error: 'This trial is not running any more, so it can’t be extended.' }
+    if (error instanceof TrialManagedByMandateError) return { ok: false, error: 'This is an auto-pay trial: its end is the first payment date set with Cashfree, so it can’t be changed here.' }
     console.error('admin_trial_extend_failed', { message: error instanceof Error ? error.message : null })
     return { ok: false, error: 'The trial could not be extended just now. Nothing was changed. Please try again.' }
   }
@@ -181,6 +182,7 @@ export async function adminEndTrialAction(input: { trialId: string }): Promise<A
     return { ok: true, message: `The ${PLAN_LABELS[result.trial.planCode]} trial has ended. The account is on the free plan now; nothing was deleted.` }
   } catch (error) {
     if (error instanceof TrialNotRunningError) return { ok: false, error: 'This trial is not running any more.' }
+    if (error instanceof TrialManagedByMandateError) return { ok: false, error: 'This is an auto-pay trial, so it can’t be ended here. To stop it, cancel its subscription in the subscriptions list. Nothing was changed.' }
     console.error('admin_trial_end_failed', { message: error instanceof Error ? error.message : null })
     return { ok: false, error: 'The trial could not be ended just now. Nothing was changed. Please try again.' }
   }

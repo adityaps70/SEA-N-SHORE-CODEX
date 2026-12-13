@@ -99,6 +99,7 @@ export function createMemoryBillingStore(clock: () => Date = () => new Date()) {
         couponAmountMinor: input.chargeMode === 'merchant' ? input.couponAmountMinor ?? null : null,
         couponPayments: input.chargeMode === 'merchant' ? input.couponPayments ?? null : null,
         adminTest: input.price.adminOnly === true,
+        trialUntil: input.trialUntil?.toISOString() ?? null,
         nextChargeAt: null,
         paidThroughAt: null,
         replacesCheckoutId: input.replacesCheckoutId,
@@ -209,8 +210,13 @@ export function createMemoryBillingStore(clock: () => Date = () => new Date()) {
     async insertTrial(input) {
       // plan_trials_profile_uq / plan_trials_company_uq: one trial per subject, ever.
       if ([...trials.values()].some((entry) => sameSubject(entry.subject, input.subject))) throw new Error('unique_violation: plan_trials subject')
+      // plan_trials_checkout_id_key (migration 0121): one trial per checkout.
+      if (input.checkoutId && [...trials.values()].some((entry) => entry.checkoutId === input.checkoutId)) throw new Error('unique_violation: plan_trials checkout')
       const row: TrialRecord = {
         ...input,
+        // plan_trials_terms_checkout_check: 'mandate' with a checkout, 'no_payment' without.
+        terms: input.terms === 'mandate' ? 'mandate' : 'no_payment',
+        checkoutId: input.terms === 'mandate' ? input.checkoutId : null,
         id: nextId(),
         endedAt: null,
         endedReason: null,
@@ -242,7 +248,7 @@ export function createMemoryBillingStore(clock: () => Date = () => new Date()) {
     audits,
     locks,
     /** Seeds a checkout row as if checkout had started. */
-    seedCheckout(input: { price: PlanPrice; subject: BillingSubject; id?: string; providerSubscriptionId?: string; startsAt?: Date | null; couponFreeUntil?: string | null; chargeMode?: 'auto' | 'merchant'; couponAmountMinor?: number | null; couponPayments?: number | null; status?: CheckoutRecord['status']; paidThroughAt?: string | null; nextChargeAt?: string | null; environment?: 'sandbox' | 'production' }) {
+    seedCheckout(input: { price: PlanPrice; subject: BillingSubject; id?: string; providerSubscriptionId?: string; startsAt?: Date | null; couponFreeUntil?: string | null; trialUntil?: string | null; chargeMode?: 'auto' | 'merchant'; couponAmountMinor?: number | null; couponPayments?: number | null; status?: CheckoutRecord['status']; paidThroughAt?: string | null; nextChargeAt?: string | null; environment?: 'sandbox' | 'production' }) {
       const id = input.id ?? nextId()
       const row: CheckoutRecord = {
         id,
@@ -262,6 +268,7 @@ export function createMemoryBillingStore(clock: () => Date = () => new Date()) {
         paymentMethod: null,
         startsAt: input.startsAt?.toISOString() ?? null,
         couponFreeUntil: input.couponFreeUntil ?? null,
+        trialUntil: input.trialUntil ?? null,
         chargeMode: input.chargeMode ?? 'auto',
         couponAmountMinor: input.couponAmountMinor ?? null,
         couponPayments: input.couponPayments ?? null,

@@ -7,7 +7,9 @@ import { syncPlanContentVisibility } from './plan-visibility'
 import { TRIAL_REMINDER_DAYS, type BillingSubject } from './plans'
 import { subscriptionRepository, type SubscriptionRepository } from './subscription-repository'
 import { createSqlBillingStore } from './subscription-store'
-import type { BillingStore, LedgerActor, TrialRecord } from './subscription-types'
+import type { BillingStore, CheckoutRecord, LedgerActor, TrialRecord } from './subscription-types'
+import type { PlanTrials2027 } from '@/features/site-settings/schemas'
+import { loadPlanTrialSettings } from './trial-offer'
 import { closeTrialRecord, dueTrialReminders, endTrial, extendTrial, startTrial, trialReminderCopy } from './trials'
 
 /**
@@ -48,6 +50,8 @@ export function createTrialService(deps: {
   mailer?: TrialReminderMailer | null
   now?: () => Date
   log?: (message: string, details?: Record<string, unknown>) => void
+  /** Auto-pay free trials (owner 10 Dec): the plan_trials_2027 site setting (a failed read is the default). */
+  trialSettings?: () => Promise<PlanTrials2027>
 } = {}) {
   const repository = deps.repository ?? subscriptionRepository
   const transaction: RunInTransaction = deps.transaction ?? withTransaction
@@ -65,8 +69,10 @@ export function createTrialService(deps: {
     }
   }
 
+  /** The no-payment trial: refused from 1 Jan 2027, and before it for the early-access subjects (trialOffer). */
   async function start(input: { subject: BillingSubject; actor: LedgerActor }) {
-    const result = await transaction((tx) => startTrial(storeFor(tx), { subject: input.subject, actor: input.actor, now: now() }))
+    const settings = await loadPlanTrialSettings(deps.trialSettings)
+    const result = await transaction((tx) => startTrial(storeFor(tx), { subject: input.subject, actor: input.actor, now: now(), settings }))
     // Anything the owner published while on the free plan comes back straight away.
     await syncContent(input.subject)
     return result
@@ -85,7 +91,11 @@ export function createTrialService(deps: {
   }
 
   async function remind(trial: TrialRecord, at: Date) {
-    const due = dueTrialReminders(trial, at)
+    // An auto-pay trial is reminded only while its mandate can still take the first payment.
+    const checkout: CheckoutRecord | null = trial.terms === 'mandate' && trial.checkoutId
+      ? await transaction((tx) => storeFor(tx).getCheckout(trial.checkoutId!))
+      : null
+    const due = dueTrialReminders(trial, at, { checkout })
     let sent = 0
     for (const reminder of due) {
       const copy = trialReminderCopy(trial, reminder)

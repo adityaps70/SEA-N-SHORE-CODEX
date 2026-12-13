@@ -42,6 +42,7 @@ import {
   type PlanCoupon,
 } from './plan-coupons'
 import { siteSettingsRepository } from '@/features/site-settings/repository'
+import type { PlanTrials2027 } from '@/features/site-settings/schemas'
 import { syncPlanContentVisibility } from './plan-visibility'
 import { INTERVAL_LABELS, PLAN_LABELS, planForSubject, type BillingInterval, type BillingSubject, type PaidPlanCode } from './plans'
 import { applyCancellation, applyMandatePayment, applyMandateUpdate, expireAllLapsedAccess } from './subscription-ledger'
@@ -50,6 +51,8 @@ import { createSqlBillingStore } from './subscription-store'
 import { CLOSED_CHECKOUT_STATUSES, OPEN_CHECKOUT_STATUSES, TRIAL_BILLING_PROVIDER, type BillingStore, type CheckoutRecord, type LedgerFollowUp, type LedgerResult, type PaymentRecord } from './subscription-types'
 import { parseSubscriptionWebhook } from './subscription-webhook'
 import { runTrialSweep } from './trial-service'
+import { loadPlanTrialSettings, subjectOutsideIndia as defaultSubjectOutsideIndia } from './trial-offer'
+import { TrialNotAvailableError, trialEligibility, trialOffer } from './trials'
 import { currentSiteOrigin } from '@/lib/site-url-request'
 
 export class BillingNotConfiguredError extends Error {
@@ -109,6 +112,11 @@ export type StartedSubscriptionCheckout = {
   /** Part B: the discounted price of each of the first `couponPayments` payments. */
   couponAmountMinor?: number | null
   couponPayments?: number | null
+  /**
+   * Auto-pay free trials (owner 10 Dec): set for a trial checkout, the free-until date fixed now. Without a free-time
+   * coupon it is also the first charge date (startsAt); with one, the coupon's free time starts here.
+   */
+  trialUntil?: string | null
 }
 
 type RunInTransaction = <T>(fn: (client: DatabaseQueryClient) => Promise<T>) => Promise<T>
@@ -167,6 +175,10 @@ export function createSubscriptionService(deps: {
    * While off, a 1–99% coupon works only on an admin-only test price. A failed read counts as off.
    */
   partialDiscountsForMembers?: () => Promise<boolean>
+  /** Auto-pay free trials (owner 10 Dec): the plan_trials_2027 site setting (a failed read is the default). */
+  trialSettings?: () => Promise<PlanTrials2027>
+  /** Auto-pay free trials: is this member / organization outside India (a failed read is India)? */
+  subjectOutsideIndia?: (subject: BillingSubject) => Promise<boolean>
 } = {}) {
   const loadConfig = deps.loadConfig ?? (() => loadCashfreeConfig())
   const createClient = deps.createClient ?? ((config: CashfreeConfig) => createCashfreeSubscriptionsClient(config, cashfreeReportingFetch('pg')))
@@ -188,6 +200,29 @@ export function createSubscriptionService(deps: {
   const setupEmailMailer = deps.setupEmails ?? chargeNotices
   const partialDiscountsForMembers = deps.partialDiscountsForMembers
     ?? (async () => (await siteSettingsRepository.get('partial_discount_coupons')).enabledForMembers)
+  const trialSettings = deps.trialSettings
+  const subjectOutsideIndia = deps.subjectOutsideIndia ?? defaultSubjectOutsideIndia
+
+  /**
+   * Auto-pay free trials (owner 10 Dec): the free-until date of a trial checkout started at `at`, fixed now (it is the
+   * mandate's first charge date). Refuses (TrialNotAvailableError) unless the subject is offered the auto-pay trial:
+   * one trial ever, no current plan, from 1 Jan 2027 (or early access before it), and not outside India while that
+   * switch is off. Shared by the checkout and the coupon preview, so the date shown is the date charged.
+   */
+  async function trialCheckoutUntil(subject: BillingSubject, at: Date) {
+    const [settings, outsideIndia, state] = await Promise.all([
+      loadPlanTrialSettings(trialSettings),
+      subjectOutsideIndia(subject).catch(() => false),
+      transaction(async (tx) => {
+        const store = storeFor(tx)
+        return { trial: await store.getTrial(subject), currentAccess: await store.getCurrentAccess(subject, at) }
+      }),
+    ])
+    const offer = trialOffer({ subject, now: at, settings, outsideIndia, trial: state.trial, currentAccess: state.currentAccess })
+    if (offer.kind === 'none') throw new TrialNotAvailableError(offer.reason)
+    if (offer.kind !== 'mandate') throw new TrialNotAvailableError('mandate_not_offered')
+    return offer.endsAt
+  }
 
   /** Owner (2 Dec): a 1–99% coupon is used on a member price only once the admin switch is on (fails closed). */
   async function partialDiscountAllowed(price: { adminOnly?: boolean }) {
@@ -291,6 +326,12 @@ export function createSubscriptionService(deps: {
      * test price may be used. Anyone else never gets one, whatever the browser sends.
      */
     allowAdminOnlyPrices?: boolean
+    /**
+     * Auto-pay free trials (owner 10 Dec): start the subject's free trial with this mandate. The free-until date is
+     * fixed now (one month, see trialOffer) and the mandate's first charge is that date; the trial itself starts when
+     * the mandate is approved. Refused (TrialNotAvailableError) when the subject is not offered the auto-pay trial.
+     */
+    trial?: boolean
   }): Promise<StartedSubscriptionCheckout> {
     const { config, client } = await requireClient()
     const plan = planForSubject(input.subject)
@@ -308,7 +349,11 @@ export function createSubscriptionService(deps: {
     }
 
     const at = now()
-    const schedule = await planStart(input.subject, input.interval, at)
+    // A trial checkout never replaces a plan: the trial is only offered with no current plan.
+    const trialUntil = input.trial ? await trialCheckoutUntil(input.subject, at) : null
+    const schedule = trialUntil
+      ? { startsAt: trialUntil, replacesCheckoutId: null, renewingPaid: false }
+      : await planStart(input.subject, input.interval, at)
     let startsAt = schedule.startsAt
     const replacesCheckoutId = schedule.replacesCheckoutId
 
@@ -341,12 +386,17 @@ export function createSubscriptionService(deps: {
       // A double click or a reload reopens the same Cashfree session: same start, and the same coupon (or none).
       const reusableCoupon = reusable.couponFreeUntil || reusable.chargeMode === 'merchant' ? await coupons.couponIdForCheckout(reusable.id) : null
       const sameCoupon = (reusableCoupon ?? null) === (coupon?.id ?? null)
-      const sameStart = coupon && !discount
+      // Auto-pay trials: a trial checkout is reused only for a trial checkout with the same free-until date (within the
+      // reuse window, as it is fixed from the moment each click started); a trial and a plain checkout never mix.
+      const sameTrial = trialUntil
+        ? Boolean(reusable.trialUntil && Math.abs(Date.parse(reusable.trialUntil) - trialUntil.getTime()) <= REUSE_WINDOW_MS)
+        : !reusable.trialUntil
+      const sameStart = (coupon && !discount) || trialUntil
         ? Boolean(reusable.startsAt && startsAt && Math.abs(Date.parse(reusable.startsAt) - startsAt.getTime()) <= REUSE_WINDOW_MS)
         : (reusable.startsAt ?? null) === (startsAt?.toISOString() ?? null)
       const sameCharging = (reusable.chargeMode === 'merchant') === merchant
         && (!discount || (reusable.couponAmountMinor === discount.amountMinor && reusable.couponPayments === discount.payments))
-      if (sameCoupon && sameStart && sameCharging) {
+      if (sameCoupon && sameTrial && sameStart && sameCharging) {
         return {
           checkoutId: reusable.id, subscriptionSessionId: reusable.sessionId, mode: config.environment, amountMinor: reusable.amountMinor,
           interval: reusable.interval, startsAt: reusable.startsAt,
@@ -354,6 +404,7 @@ export function createSubscriptionService(deps: {
             ? { code: coupon.code, label: terms!.label, freeUntil: reusable.couponFreeUntil }
             : coupon && discount ? { code: coupon.code, label: terms!.label, freeUntil: terms!.freeUntil.toISOString() } : null,
           ...(merchant ? { chargeMode: 'merchant' as const, couponAmountMinor: reusable.couponAmountMinor ?? null, couponPayments: reusable.couponPayments ?? null } : {}),
+          ...(reusable.trialUntil ? { trialUntil: reusable.trialUntil } : {}),
         }
       }
     }
@@ -378,6 +429,13 @@ export function createSubscriptionService(deps: {
     // Saved before calling Cashfree so an early webhook always finds its mandate. With a coupon, its row is locked
     // while its uses are counted, and the use is recorded with the checkout (one coupon per subscription).
     const created = await transaction(async (tx) => {
+      if (trialUntil) {
+        // Checked again under the subject's lock: one trial ever, and never over a current plan.
+        const store = storeFor(tx)
+        await store.lockSubject(input.subject)
+        const eligibility = trialEligibility({ trial: await store.getTrial(input.subject), currentAccess: await store.getCurrentAccess(input.subject, at) })
+        if (!eligibility.eligible) throw new TrialNotAvailableError(eligibility.reason)
+      }
       if (coupon && terms) {
         const locked = await coupons.lockByCode(tx, coupon.code)
         if (!locked) throw new CouponRefusedError('not_found')
@@ -397,6 +455,7 @@ export function createSubscriptionService(deps: {
         // Part B: the discounted price is worked out once, here, and stored; the price shown, the charges raised and
         // the ledger's check all read it.
         ...(discount ? { chargeMode: 'merchant' as const, couponAmountMinor: discount.amountMinor, couponPayments: discount.payments } : {}),
+        ...(trialUntil ? { trialUntil } : {}),
       })
       if (coupon && terms) {
         await coupons.insertRedemption(tx, {
@@ -465,6 +524,7 @@ export function createSubscriptionService(deps: {
       startsAt: created.startsAt,
       coupon: coupon && terms ? { code: coupon.code, label: terms.label, freeUntil: terms.freeUntil.toISOString() } : null,
       ...(merchant ? { chargeMode: 'merchant' as const, couponAmountMinor: created.couponAmountMinor ?? null, couponPayments: created.couponPayments ?? null } : {}),
+      ...(trialUntil ? { trialUntil: created.trialUntil ?? trialUntil.toISOString() } : {}),
     }
   }
 
@@ -521,7 +581,14 @@ export function createSubscriptionService(deps: {
    * Plan coupons (owner 30 Nov): what a code gives before checkout, computed exactly as the checkout will (same start,
    * same free time, same plan price), so the price shown is the price charged. Changes nothing.
    */
-  async function previewCoupon(input: { subject: BillingSubject; interval: BillingInterval; code: string; allowAdminOnlyPrices?: boolean }): Promise<
+  async function previewCoupon(input: {
+    subject: BillingSubject
+    interval: BillingInterval
+    code: string
+    allowAdminOnlyPrices?: boolean
+    /** Auto-pay free trials: preview the code on a trial checkout (its free time starts where the trial ends). */
+    trial?: boolean
+  }): Promise<
     /** firstChargeAt: the first payment's date; null for a Part B discount charged straight after approval. */
     { ok: true; terms: CouponTerms; firstChargeAt: string | null } | { ok: false; refusal: CouponRefusal }
   > {
@@ -531,7 +598,8 @@ export function createSubscriptionService(deps: {
     const code = normalisePlanCouponCode(input.code)
     const coupon = code ? await coupons.findByCode(code) : null
     if (!coupon) return { ok: false, refusal: 'not_found' }
-    const schedule = await planStart(input.subject, input.interval, at)
+    const trialUntil = input.trial ? await trialCheckoutUntil(input.subject, at) : null
+    const schedule = trialUntil ? { startsAt: trialUntil, renewingPaid: false } : await planStart(input.subject, input.interval, at)
     if (schedule.renewingPaid) return { ok: false, refusal: 'not_with_plan_change' }
     const refusal = await transaction((tx) => couponRefusalFor(tx, coupon, input.subject, plan, input.interval, at))
     if (refusal) return { ok: false, refusal }

@@ -460,3 +460,48 @@ describe('plan coupons, Part B: one success per payment number (owner 2 Dec)', (
     await expect(store.countSuccessfulCharges(checkout.id, null)).resolves.toBe(3)
   })
 })
+
+describe('auto-pay free trials (owner 10 Dec)', () => {
+  const trialUntil = days(31).toISOString()
+  function trialSetup() {
+    const memory = createMemoryBillingStore(() => T0)
+    const checkout = memory.seedCheckout({ price: monthly, subject, startsAt: new Date(trialUntil), trialUntil })
+    return { ...memory, checkout }
+  }
+
+  it('approval writes the one mandate trial and covers the plan to the trial end like coupon free time', async () => {
+    const { store, checkout, trials, audits } = trialSetup()
+    const result = await applyMandateUpdate(store, checkout.id, { providerStatus: 'ACTIVE', occurredAt: T0, nextScheduleDate: days(31) }, T0)
+    expect([...trials.values()]).toEqual([expect.objectContaining({ terms: 'mandate', checkoutId: checkout.id, startedAt: T0.toISOString(), endsAt: trialUntil, startedBy: profileId })])
+    expect(result?.checkout).toMatchObject({ paidThroughAt: trialUntil, nextChargeAt: trialUntil })
+    // Auto-pay on: the trial end + RENEWAL_GRACE_DAYS, like any plan paid through that date.
+    expect(result?.access).toMatchObject({ status: 'active', billingProvider: 'cashfree', periodEndsAt: days(34).toISOString() })
+    expect(audits.filter((entry) => entry.action === 'trial_started')).toHaveLength(1)
+  })
+
+  it('cancelled during the trial: access ends exactly at the trial end (no grace), nothing charged', async () => {
+    const { store, checkout, payments } = trialSetup()
+    await applyMandateUpdate(store, checkout.id, { providerStatus: 'ACTIVE', occurredAt: T0 }, T0)
+    const cancelled = await applyCancellation(store, checkout.id, { now: days(5), actor: { type: 'member', profileId }, reason: 'member_cancelled' })
+    expect(cancelled?.access).toMatchObject({ status: 'active', cancelAtPeriodEnd: true, periodEndsAt: trialUntil })
+    expect(payments.size).toBe(0)
+    expect(await expireAllLapsedAccess(store, days(31))).toBe(1)
+  })
+
+  it('when the subject already has a trial (a race), writes no second one and carries on', async () => {
+    const { store, checkout, trials, audits } = trialSetup()
+    const other = await store.insertTrial({ subject, planCode: 'creator_pro', startedBy: profileId, startedAt: T0.toISOString(), endsAt: days(30).toISOString(), terms: 'mandate', checkoutId: '00000000-0000-4000-8000-0000000000ff' })
+    const result = await applyMandateUpdate(store, checkout.id, { providerStatus: 'ACTIVE', occurredAt: T0 }, T0)
+    expect([...trials.values()]).toEqual([other])
+    expect(audits.filter((entry) => entry.action === 'trial_already_used')).toEqual([expect.objectContaining({ subjectId: other.id, details: expect.objectContaining({ checkoutId: checkout.id }) })])
+    // The mandate's first charge is fixed at Cashfree on the free-until date, so the plan is still covered until then.
+    expect(result?.checkout.paidThroughAt).toBe(trialUntil)
+  })
+
+  it('a checkout without trialUntil never writes a trial', async () => {
+    const memory = createMemoryBillingStore(() => T0)
+    const checkout = memory.seedCheckout({ price: monthly, subject })
+    await applyMandateUpdate(memory.store, checkout.id, { providerStatus: 'ACTIVE', occurredAt: T0, nextScheduleDate: days(2) }, T0)
+    expect(memory.trials.size).toBe(0)
+  })
+})

@@ -17,6 +17,8 @@ import {
 } from './subscription-service'
 import { createMemoryBillingStore, testPrice } from './testing/memory-billing-store'
 import { createMemoryCouponGate } from './testing/memory-coupon-gate'
+import { SITE_SETTING_DEFAULTS, type PlanTrials2027 } from '@/features/site-settings/schemas'
+import { closeTrialRecord, TrialNotAvailableError } from './trials'
 
 const config = { clientId: 'TEST10123456789', clientSecret: 'cfsk_ma_test_secret', environment: 'sandbox' as const, international: false }
 const profileId = '33333333-3333-4333-8333-333333333333'
@@ -46,8 +48,12 @@ function fakeClient(overrides: Partial<CashfreeSubscriptionsClient> = {}) {
   } as unknown as CashfreeSubscriptionsClient & Record<string, ReturnType<typeof vi.fn>>
 }
 
-function setup(options: { configured?: boolean; phone?: string | null; email?: string | null; client?: ReturnType<typeof fakeClient>; chargeMode?: 'auto' | 'merchant'; mailer?: null; clock?: () => Date; partialDiscountsForMembers?: boolean } = {}) {
-  const memory = createMemoryBillingStore(() => NOW)
+function setup(options: {
+  configured?: boolean; phone?: string | null; email?: string | null; client?: ReturnType<typeof fakeClient>; chargeMode?: 'auto' | 'merchant'; mailer?: null; clock?: () => Date; partialDiscountsForMembers?: boolean
+  /** Auto-pay free trials: the plan_trials_2027 setting (defaults otherwise), the subject's region, and the store's clock. */
+  trialSettings?: Partial<PlanTrials2027>; outsideIndia?: boolean; storeClock?: () => Date
+} = {}) {
+  const memory = createMemoryBillingStore(options.storeClock ?? (() => NOW))
   const couponGate = createMemoryCouponGate(memory.checkouts, () => NOW)
   const deliveries = new Set<string>()
   const prices = [monthly, yearly, dailyTest].map((price) => ({ ...price }))
@@ -141,6 +147,8 @@ function setup(options: { configured?: boolean; phone?: string | null; email?: s
     setupEmails: async () => (options.mailer === null ? null : setupMailer),
     // Owner (2 Dec): the admin switch; the Part B member tests below run with it on, and its own tests set it.
     partialDiscountsForMembers: async () => options.partialDiscountsForMembers ?? true,
+    trialSettings: async () => ({ ...SITE_SETTING_DEFAULTS.plan_trials_2027, ...options.trialSettings }),
+    subjectOutsideIndia: async () => options.outsideIndia ?? false,
     loadConfig: async () => (options.configured === false ? null : config),
     createClient: () => client,
     repository: repository as unknown as SubscriptionRepository,
@@ -1373,5 +1381,217 @@ describe('the "auto-pay is set up" email (owner 7 Dec)', () => {
     // A second run is the same: no crash, no retry storm, nothing raised twice.
     await expect(service.runSweep()).resolves.toMatchObject({ chargesRaised: 0, setupEmails: 0, failures: 1 })
     expect(client.raiseCharge).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('auto-pay free trials from 1 January 2027 (owner 10 Dec)', () => {
+  // 5 Jan 2027, 11:30 IST: after the switch date.
+  const AFTER = new Date('2027-01-05T06:00:00.000Z')
+  const TRIAL_UNTIL = '2027-02-05T06:00:00.000Z'
+  const actor = { id: profileId, email: 'meera@example.com' }
+  const idOf = (checkoutId: string) => `snss_${checkoutId.replace(/-/g, '')}`
+  const firstChargeAt = (client: ReturnType<typeof fakeClient>, call = 0) => (client.createSubscription as ReturnType<typeof vi.fn>).mock.calls[call]![0].firstChargeAt as Date | null
+  const ist = (date: Date) => new Date(date.getTime() + 5.5 * 3600_000).toISOString().replace('Z', '+05:30')
+  const status = (checkoutId: string, subscriptionStatus: string, at: Date, nextSchedule: string | null = TRIAL_UNTIL) => signed({
+    data: {
+      subscription_details: { subscription_id: idOf(checkoutId), cf_subscription_id: 'cf1', subscription_status: subscriptionStatus, next_schedule_date: nextSchedule },
+      authorization_details: { authorization_status: subscriptionStatus === 'ACTIVE' ? 'ACTIVE' : 'PENDING', payment_method: 'upi' },
+    },
+    event_time: ist(at),
+    type: 'SUBSCRIPTION_STATUS_CHANGED',
+  })
+  const payment = (checkoutId: string, paymentStatus: 'SUCCESS' | 'FAILED', at: Date, id = 'trial_p1') => signed({
+    data: { subscription_id: idOf(checkoutId), payment_id: id, cf_payment_id: `cf_${id}`, payment_type: 'CHARGE', payment_amount: 100, payment_currency: 'INR', payment_status: paymentStatus, payment_initiated_date: ist(at) },
+    event_time: ist(new Date(at.getTime() + 60_000)),
+    type: paymentStatus === 'SUCCESS' ? 'SUBSCRIPTION_PAYMENT_SUCCESS' : 'SUBSCRIPTION_PAYMENT_FAILED',
+  })
+  function trialSetup(options: Parameters<typeof setup>[0] = {}) {
+    let clock = AFTER
+    const context = setup({ clock: () => clock, storeClock: () => clock, ...options })
+    return { ...context, setClock: (next: Date) => { clock = next } }
+  }
+
+  it('fixes the free-until date one month from the start of checkout and makes it the first charge; no trial before approval', async () => {
+    const { service, client, memory } = trialSetup()
+    const started = await service.startCheckout({ subject, actor, interval: 'month', trial: true })
+    expect(started).toMatchObject({ trialUntil: TRIAL_UNTIL, startsAt: TRIAL_UNTIL, amountMinor: 10000, coupon: null })
+    expect(firstChargeAt(client)).toEqual(new Date(TRIAL_UNTIL))
+    // Cashfree charges it by itself on that date (auto mode, a PERIODIC plan), as for every paid plan.
+    expect((client.createSubscription as ReturnType<typeof vi.fn>).mock.calls[0]![0]).not.toHaveProperty('authorizationOnly')
+    expect(memory.checkouts.get(started.checkoutId)).toMatchObject({ trialUntil: TRIAL_UNTIL, startsAt: TRIAL_UNTIL, chargeMode: 'auto', replacesCheckoutId: null })
+    expect(memory.trials.size).toBe(0)
+  })
+
+  it('starts the one trial when the mandate is approved, with Pro until the trial end (+ the usual grace while auto-pay is on)', async () => {
+    const { service, memory } = trialSetup()
+    const started = await service.startCheckout({ subject, actor, interval: 'month', trial: true })
+    await service.handleWebhook(status(started.checkoutId, 'ACTIVE', AFTER))
+    const [trial] = [...memory.trials.values()]
+    expect(trial).toMatchObject({ terms: 'mandate', checkoutId: started.checkoutId, subject, planCode: 'creator_pro', startedBy: profileId, startedAt: AFTER.toISOString(), endsAt: TRIAL_UNTIL, endedAt: null })
+    expect(memory.checkouts.get(started.checkoutId)).toMatchObject({ status: 'active', paidThroughAt: TRIAL_UNTIL, nextChargeAt: TRIAL_UNTIL })
+    expect(memory.currentRows(subject)).toEqual([expect.objectContaining({ status: 'active', billingProvider: 'cashfree', providerSubscriptionId: idOf(started.checkoutId), periodEndsAt: '2027-02-08T06:00:00.000Z', cancelAtPeriodEnd: false })])
+    expect(memory.audits.filter((entry) => entry.action === 'trial_started')).toEqual([expect.objectContaining({ subjectType: 'plan_trial', details: expect.objectContaining({ terms: 'mandate', checkoutId: started.checkoutId }) })])
+
+    // Reported again (return page, poll, webhook retry): still one trial, nothing else audited.
+    await service.handleWebhook(status(started.checkoutId, 'ACTIVE', new Date(AFTER.getTime() + 60_000)))
+    await service.refreshCheckout(started.checkoutId, { force: true })
+    expect(memory.trials.size).toBe(1)
+    expect(memory.audits.some((entry) => entry.action === 'trial_already_used')).toBe(false)
+    // The trial is used up: a second trial checkout (or the old trial) is refused.
+    await expect(service.startCheckout({ subject, actor, interval: 'month', trial: true })).rejects.toMatchObject({ code: 'already_used' })
+  })
+
+  it('takes the first payment on the free-until date; the trial then closes as converted', async () => {
+    const { service, memory, setClock } = trialSetup()
+    const started = await service.startCheckout({ subject, actor, interval: 'month', trial: true })
+    await service.handleWebhook(status(started.checkoutId, 'ACTIVE', AFTER))
+    const trialEnd = new Date(TRIAL_UNTIL)
+    setClock(trialEnd)
+    await service.handleWebhook(payment(started.checkoutId, 'SUCCESS', trialEnd))
+    expect(memory.checkouts.get(started.checkoutId)).toMatchObject({ paidThroughAt: '2027-03-05T06:00:00.000Z', nextChargeAt: '2027-03-05T06:00:00.000Z' })
+    expect([...memory.payments.values()]).toEqual([expect.objectContaining({ status: 'success', amountMinor: 10000, periodStart: TRIAL_UNTIL, periodEnd: '2027-03-05T06:00:00.000Z' })])
+    const closed = await closeTrialRecord(memory.store, [...memory.trials.values()][0]!, new Date(trialEnd.getTime() + 3600_000))
+    expect(closed).toMatchObject({ endedReason: 'converted' })
+  })
+
+  it('a failed or abandoned approval starts no trial and uses nothing up: they can try again', async () => {
+    const { service, memory, setClock } = trialSetup()
+    const first = await service.startCheckout({ subject, actor, interval: 'month', trial: true })
+    await service.handleWebhook(status(first.checkoutId, 'LINK_EXPIRED', AFTER, null))
+    expect(memory.checkouts.get(first.checkoutId)).toMatchObject({ status: 'failed' })
+    expect(memory.trials.size).toBe(0)
+    expect(memory.currentRows(subject)).toHaveLength(0)
+
+    setClock(new Date(AFTER.getTime() + 3600_000))
+    const second = await service.startCheckout({ subject, actor, interval: 'month', trial: true })
+    expect(second.checkoutId).not.toBe(first.checkoutId)
+    // A new free-until date, fixed at the new start.
+    expect(second.trialUntil).toBe('2027-02-05T07:00:00.000Z')
+    await service.handleWebhook(status(second.checkoutId, 'ACTIVE', new Date(AFTER.getTime() + 3600_000), second.trialUntil!))
+    expect([...memory.trials.values()]).toEqual([expect.objectContaining({ checkoutId: second.checkoutId, endsAt: '2027-02-05T07:00:00.000Z' })])
+  })
+
+  it('turning auto-renew off during the trial charges nothing and keeps Pro exactly until the trial end, then it lapses', async () => {
+    const { service, memory, client, setClock } = trialSetup()
+    const started = await service.startCheckout({ subject, actor, interval: 'month', trial: true })
+    await service.handleWebhook(status(started.checkoutId, 'ACTIVE', AFTER))
+    setClock(new Date('2027-01-20T06:00:00.000Z'))
+    const result = await service.cancelAutoRenew({ subject, actorProfileId: profileId })
+    expect(client.cancelSubscription).toHaveBeenCalledWith(idOf(started.checkoutId))
+    expect(result.access).toMatchObject({ status: 'active', cancelAtPeriodEnd: true, periodEndsAt: TRIAL_UNTIL })
+    expect(memory.checkouts.get(started.checkoutId)).toMatchObject({ status: 'cancelled' })
+
+    const trialEnd = new Date(TRIAL_UNTIL)
+    expect(await memory.store.getCurrentAccess(subject, new Date(trialEnd.getTime() - 1))).not.toBeNull()
+    expect(await memory.store.getCurrentAccess(subject, trialEnd)).toBeNull()
+    setClock(new Date(trialEnd.getTime() + 3600_000))
+    await expect(service.runSweep()).resolves.toMatchObject({ expired: 1 })
+    expect(memory.currentRows(subject)).toHaveLength(0)
+    expect(client.raiseCharge).not.toHaveBeenCalled()
+    expect(memory.payments.size).toBe(0)
+    const closed = await closeTrialRecord(memory.store, [...memory.trials.values()][0]!, new Date(trialEnd.getTime() + 3600_000))
+    expect(closed).toMatchObject({ endedReason: 'expired' })
+  })
+
+  it('a mandate cancelled in the UPI app or bank during the trial (Cashfree CANCELLED) is the same: nothing charged, Pro until the trial end', async () => {
+    const { service, memory, client, setClock } = trialSetup()
+    const started = await service.startCheckout({ subject, actor, interval: 'month', trial: true })
+    await service.handleWebhook(status(started.checkoutId, 'ACTIVE', AFTER))
+    const cancelledAt = new Date('2027-01-10T06:00:00.000Z')
+    setClock(cancelledAt)
+    await expect(service.handleWebhook(status(started.checkoutId, 'CANCELLED', cancelledAt, null))).resolves.toMatchObject({ status: 'handled', changed: true })
+    expect(memory.currentRows(subject)).toEqual([expect.objectContaining({ status: 'active', cancelAtPeriodEnd: true, periodEndsAt: TRIAL_UNTIL })])
+    expect(memory.checkouts.get(started.checkoutId)).toMatchObject({ status: 'cancelled' })
+
+    setClock(new Date(new Date(TRIAL_UNTIL).getTime() + 60_000))
+    await service.runSweep()
+    expect(memory.currentRows(subject)).toHaveLength(0)
+    expect(memory.payments.size).toBe(0)
+    expect(client.raiseCharge).not.toHaveBeenCalled()
+    expect(client.cancelSubscription).not.toHaveBeenCalled()
+  })
+
+  it('refuses a trial checkout that is not offered, before anything is set up at Cashfree', async () => {
+    // Before the switch date the auto-pay trial is not offered (the no-payment trial still is).
+    const before = setup()
+    await expect(before.service.startCheckout({ subject, actor, interval: 'month', trial: true })).rejects.toMatchObject({ code: 'mandate_not_offered' })
+    expect(before.client.createSubscription).not.toHaveBeenCalled()
+    expect(before.memory.checkouts.size).toBe(0)
+
+    const used = trialSetup()
+    await used.memory.store.insertTrial({ subject, planCode: 'creator_pro', startedBy: profileId, startedAt: '2026-06-01T00:00:00.000Z', endsAt: '2026-09-01T00:00:00.000Z' })
+    await expect(used.service.startCheckout({ subject, actor, interval: 'month', trial: true })).rejects.toBeInstanceOf(TrialNotAvailableError)
+    await expect(used.service.startCheckout({ subject, actor, interval: 'month', trial: true })).rejects.toMatchObject({ code: 'already_used' })
+
+    const current = trialSetup()
+    current.memory.seedAccess({ subject, planCode: 'creator_pro', status: 'active', billingProvider: 'cashfree', providerSubscriptionId: 'snss_paid', periodStartedAt: null, periodEndsAt: '2027-03-01T00:00:00.000Z', cancelAtPeriodEnd: false })
+    await expect(current.service.startCheckout({ subject, actor, interval: 'month', trial: true })).rejects.toMatchObject({ code: 'plan_current' })
+
+    const abroad = trialSetup({ outsideIndia: true })
+    await expect(abroad.service.startCheckout({ subject, actor, interval: 'month', trial: true })).rejects.toMatchObject({ code: 'outside_india' })
+    // Buying directly is still open to them.
+    await expect(abroad.service.startCheckout({ subject, actor, interval: 'month' })).resolves.toMatchObject({ startsAt: null })
+    for (const context of [used, current, abroad]) expect(context.client.createSubscription).toHaveBeenCalledTimes(context === abroad ? 1 : 0)
+
+    const abroadAllowed = trialSetup({ outsideIndia: true, trialSettings: { trialsOutsideIndia: true } })
+    await expect(abroadAllowed.service.startCheckout({ subject, actor, interval: 'month', trial: true })).resolves.toMatchObject({ trialUntil: TRIAL_UNTIL })
+  })
+
+  it('offers the owner’s early-access test account the auto-pay trial before the switch date, with the test length when set', async () => {
+    const early = setup({ trialSettings: { earlyAccessProfileIds: [profileId] } })
+    await expect(early.service.startCheckout({ subject, actor, interval: 'month', trial: true })).resolves.toMatchObject({ trialUntil: '2026-11-01T06:00:00.000Z', startsAt: '2026-11-01T06:00:00.000Z' })
+
+    const short = setup({ trialSettings: { earlyAccessProfileIds: [profileId], testTrialDays: 2 } })
+    const started = await short.service.startCheckout({ subject, actor, interval: 'month', trial: true })
+    expect(started.trialUntil).toBe('2026-10-03T06:00:00.000Z')
+    expect(firstChargeAt(short.client)).toEqual(new Date('2026-10-03T06:00:00.000Z'))
+
+    // The test length is for early access before the switch date only.
+    const later = trialSetup({ trialSettings: { earlyAccessProfileIds: [profileId], testTrialDays: 2 } })
+    await expect(later.service.startCheckout({ subject, actor, interval: 'month', trial: true })).resolves.toMatchObject({ trialUntil: TRIAL_UNTIL })
+  })
+
+  it('a free-month coupon starts after the trial: the first charge moves later, and the preview shows the same date', async () => {
+    const { service, client, couponGate, memory } = trialSetup()
+    couponGate.add({ code: 'WELCOME3', freeMonths: 3 })
+    const preview = await service.previewCoupon({ subject, interval: 'month', code: 'WELCOME3', trial: true })
+    expect(preview).toMatchObject({ ok: true, firstChargeAt: '2027-05-05T06:00:00.000Z' })
+    // Without the trial the same code would start now.
+    await expect(service.previewCoupon({ subject, interval: 'month', code: 'WELCOME3' })).resolves.toMatchObject({ firstChargeAt: '2027-04-05T06:00:00.000Z' })
+
+    const started = await service.startCheckout({ subject, actor, interval: 'month', couponCode: 'WELCOME3', trial: true })
+    expect(started).toMatchObject({ trialUntil: TRIAL_UNTIL, startsAt: '2027-05-05T06:00:00.000Z', coupon: { code: 'WELCOME3', freeUntil: '2027-05-05T06:00:00.000Z' } })
+    expect(preview.ok && preview.firstChargeAt).toBe(started.startsAt)
+    expect(firstChargeAt(client)).toEqual(new Date('2027-05-05T06:00:00.000Z'))
+
+    await service.handleWebhook(status(started.checkoutId, 'ACTIVE', AFTER, '2027-05-05T06:00:00.000Z'))
+    expect([...memory.trials.values()]).toEqual([expect.objectContaining({ terms: 'mandate', endsAt: TRIAL_UNTIL })])
+    expect(memory.checkouts.get(started.checkoutId)).toMatchObject({ paidThroughAt: '2027-05-05T06:00:00.000Z', nextChargeAt: '2027-05-05T06:00:00.000Z' })
+    expect(Date.parse(memory.currentRows(subject)[0]!.periodEndsAt!)).toBeGreaterThanOrEqual(Date.parse('2027-05-05T06:00:00.000Z'))
+  })
+
+  it('refuses the coupon preview of a trial that is not offered', async () => {
+    const { service, couponGate } = setup()
+    couponGate.add({ code: 'WELCOME3', freeMonths: 3 })
+    await expect(service.previewCoupon({ subject, interval: 'month', code: 'WELCOME3', trial: true })).rejects.toMatchObject({ code: 'mandate_not_offered' })
+  })
+
+  it('a double click reopens the same trial checkout with its original date, and never mixes trial and plain checkouts', async () => {
+    const { service, client, setClock } = trialSetup()
+    const first = await service.startCheckout({ subject, actor, interval: 'month', trial: true })
+    setClock(new Date(AFTER.getTime() + 5 * 60_000))
+    const again = await service.startCheckout({ subject, actor, interval: 'month', trial: true })
+    expect(again).toMatchObject({ checkoutId: first.checkoutId, trialUntil: TRIAL_UNTIL, startsAt: TRIAL_UNTIL })
+    expect(client.createSubscription).toHaveBeenCalledTimes(1)
+    // A plain checkout right after is a new one.
+    const plain = await service.startCheckout({ subject, actor, interval: 'month' })
+    expect(plain.checkoutId).not.toBe(first.checkoutId)
+    expect(plain).not.toHaveProperty('trialUntil')
+
+    const other = trialSetup()
+    const plainFirst = await other.service.startCheckout({ subject, actor, interval: 'month' })
+    const trialAfter = await other.service.startCheckout({ subject, actor, interval: 'month', trial: true })
+    expect(trialAfter.checkoutId).not.toBe(plainFirst.checkoutId)
+    expect(trialAfter.trialUntil).toBe(TRIAL_UNTIL)
   })
 })

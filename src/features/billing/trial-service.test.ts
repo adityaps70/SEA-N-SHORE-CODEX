@@ -1,16 +1,17 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { DatabaseQueryClient } from '@/lib/db/client'
-import { addDays } from './plans'
+import { addDays, MANDATE_TRIALS_FROM } from './plans'
+import { applyCancellation, applyMandateUpdate } from './subscription-ledger'
+import { createMemoryBillingStore, testPrice } from './testing/memory-billing-store'
 import type { SubscriptionRepository } from './subscription-repository'
 import { createTrialReminderMailer, createTrialService } from './trial-service'
-import { createMemoryBillingStore } from './testing/memory-billing-store'
 
 const profileId = '33333333-3333-4333-8333-333333333333'
 const companyId = '55555555-5555-4555-8555-555555555555'
 const NOW = new Date('2026-10-01T06:00:00.000Z')
 
-function setup(options: { mailer?: ((input: { to: string; subject: string; text: string }) => Promise<boolean>) | null; emails?: boolean } = {}) {
-  let now = NOW
+function setup(options: { mailer?: ((input: { to: string; subject: string; text: string }) => Promise<boolean>) | null; emails?: boolean; now?: Date; earlyAccess?: boolean } = {}) {
+  let now = options.now ?? NOW
   const memory = createMemoryBillingStore(() => now)
   const notifications: Array<{ recipientId: string; dedupeKey: string }> = []
   const repository = {
@@ -30,6 +31,7 @@ function setup(options: { mailer?: ((input: { to: string; subject: string; text:
     mailer: options.mailer ?? null,
     now: () => now,
     log,
+    trialSettings: async () => ({ earlyAccessProfileIds: options.earlyAccess ? [profileId] : [], earlyAccessCompanyIds: [], testTrialDays: null, refundWindow48h: false, trialsOutsideIndia: false }),
   })
   return { service, memory, repository, notifications, syncVisibility, log, setNow: (next: Date) => { now = next } }
 }
@@ -97,5 +99,49 @@ describe('trial service', () => {
     expect(ended.access.status).toBe('expired')
     expect(await memory.store.getCurrentAccess({ kind: 'profile', profileId }, addDays(NOW, 2))).toBeNull()
     expect(syncVisibility).toHaveBeenCalledTimes(3)
+  })
+
+  it('refuses the no-payment trial from 1 January 2027, and before it for an early-access test account', async () => {
+    const after = setup({ now: MANDATE_TRIALS_FROM })
+    await expect(after.service.start({ subject: { kind: 'profile', profileId }, actor: { type: 'member', profileId } })).rejects.toMatchObject({ code: 'mandate_required' })
+    expect(after.memory.trials.size).toBe(0)
+    expect(after.syncVisibility).not.toHaveBeenCalled()
+    const early = setup({ earlyAccess: true })
+    await expect(early.service.start({ subject: { kind: 'profile', profileId }, actor: { type: 'member', profileId } })).rejects.toMatchObject({ code: 'mandate_required' })
+    // A failed settings read is the default (nobody early): today's trial.
+    const unreadable = createTrialService({
+      repository: {} as SubscriptionRepository,
+      transaction: async (fn) => fn({} as DatabaseQueryClient),
+      storeFor: () => early.memory.store,
+      syncVisibility: async () => null,
+      mailer: null,
+      now: () => NOW,
+      log: vi.fn(),
+      trialSettings: async () => { throw new Error('site_settings unreadable') },
+    })
+    await expect(unreadable.start({ subject: { kind: 'profile', profileId }, actor: { type: 'member', profileId } })).resolves.toMatchObject({ trial: { terms: 'no_payment' } })
+  })
+
+  it('reminds an auto-pay trial only while its mandate can take the first payment, and closes it like the ledger says', async () => {
+    const after = new Date('2027-01-05T06:00:00.000Z')
+    const trialUntil = new Date('2027-02-05T06:00:00.000Z')
+    const { service, memory, notifications, setNow } = setup({ now: after })
+    const subject = { kind: 'profile' as const, profileId }
+    const live = memory.seedCheckout({ price: testPrice(), subject, startsAt: trialUntil, trialUntil: trialUntil.toISOString() })
+    await applyMandateUpdate(memory.store, live.id, { providerStatus: 'ACTIVE', occurredAt: after, nextScheduleDate: trialUntil }, after)
+    const trial = [...memory.trials.values()][0]!
+    setNow(addDays(trialUntil, -7))
+    await expect(service.sweep()).resolves.toMatchObject({ reminders: 1, failures: 0 })
+    expect(notifications).toEqual([{ recipientId: profileId, dedupeKey: `plan_trial_ending:7d:${trial.id}` }])
+
+    // Auto-pay turned off: no charge is coming, so no "ends tomorrow" reminder.
+    await applyCancellation(memory.store, live.id, { now: addDays(trialUntil, -5), actor: { type: 'member', profileId }, reason: 'member_cancelled' })
+    setNow(addDays(trialUntil, -1))
+    await expect(service.sweep()).resolves.toMatchObject({ reminders: 0, failures: 0 })
+    expect(notifications).toHaveLength(1)
+
+    setNow(addDays(trialUntil, 0.1))
+    await expect(service.sweep()).resolves.toMatchObject({ closed: 1 })
+    expect(memory.trials.get(trial.id)).toMatchObject({ endedReason: 'expired' })
   })
 })
