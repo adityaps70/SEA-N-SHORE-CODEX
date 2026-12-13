@@ -25,12 +25,25 @@ export async function checkCurrentSession(profileId: string): Promise<SessionChe
   const accessToken = (await cookies()).get(COGNITO_COOKIE_NAMES.access)?.value
   if (!accessToken) return { status: 'untracked' }
   const requestHeaders = await headers()
+  // Owner (19 Nov): the proxy renewed this sign-in in this request, so the device has not shown it has the token.
+  return checkSessionForAccessToken(accessToken, profileId, requestHeaders, wasRenewedInRequest(requestHeaders))
+}
+
+/**
+ * Mobile app: the same session check for an access token the app sent as `Authorization: Bearer` (already verified by
+ * Cognito). The app renews its own tokens, so a request never carries a renewal the proxy made for it.
+ */
+export async function checkSessionForAccessToken(
+  accessToken: string,
+  profileId: string,
+  requestHeaders: Headers,
+  renewedInRequest = false,
+): Promise<SessionCheck> {
   return sessionGuard.check({
     accessToken,
     profileId,
     context: () => sessionRequestContext(requestHeaders),
-    // Owner (19 Nov): the proxy renewed this sign-in in this request, so the device has not shown it has the token.
-    renewedInRequest: wasRenewedInRequest(requestHeaders),
+    renewedInRequest,
   })
 }
 
