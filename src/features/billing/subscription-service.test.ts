@@ -44,6 +44,7 @@ function fakeClient(overrides: Partial<CashfreeSubscriptionsClient> = {}) {
     cancelSubscription: vi.fn(async () => null),
     raiseCharge: vi.fn(async () => ({ cfPaymentId: 'cfp_raised', status: 'PENDING' })),
     listSubscriptionPayments: vi.fn(async () => null),
+    cancelSubscriptionPayment: vi.fn(async () => ({ outcome: 'cancelled', status: 'CANCELLED', httpStatus: null, cashfreeCode: null })),
     ...overrides,
   } as unknown as CashfreeSubscriptionsClient & Record<string, ReturnType<typeof vi.fn>>
 }
@@ -1509,6 +1510,114 @@ describe('auto-pay free trials from 1 January 2027 (owner 10 Dec)', () => {
     expect(memory.payments.size).toBe(0)
     expect(client.raiseCharge).not.toHaveBeenCalled()
     expect(client.cancelSubscription).not.toHaveBeenCalled()
+    // Not our cancel: no payment is cancelled either (owner 13 Dec).
+    expect(client.cancelSubscriptionPayment).not.toHaveBeenCalled()
+  })
+
+  describe('turning auto-renew off also cancels a pending first payment, best effort (owner 13 Dec)', () => {
+    const listed = (entries: Array<Record<string, unknown>>) => entries.map((entry) => ({
+      paymentId: null, cfPaymentId: null, paymentType: 'CHARGE', amountMinor: 10000, currency: 'INR', scheduledFor: TRIAL_UNTIL, initiatedAt: null, failureReason: null, ...entry,
+    }))
+
+    async function approvedTrial(client: ReturnType<typeof fakeClient>) {
+      const context = trialSetup({ client })
+      const started = await context.service.startCheckout({ subject, actor, interval: 'month', trial: true })
+      await context.service.handleWebhook(status(started.checkoutId, 'ACTIVE', AFTER))
+      // 4 Feb 2027: the pre-debit notice for 5 Feb is out and Cashfree lists the payment as pending.
+      context.setClock(new Date('2027-02-04T06:00:00.000Z'))
+      return { ...context, started }
+    }
+
+    it('cancels each INITIALIZED or PENDING charge by its payment_id, else its cf_payment_id, after cancelling the mandate', async () => {
+      const client = fakeClient({
+        listSubscriptionPayments: vi.fn(async () => listed([
+          { paymentId: 'auth_1', cfPaymentId: '5001', paymentType: 'AUTH', status: 'SUCCESS', amountMinor: 100 },
+          { paymentId: 'trial_first', cfPaymentId: '5002', status: 'PENDING' },
+          { paymentId: null, cfPaymentId: '5003', status: 'INITIALIZED' },
+          { paymentId: 'old_failed', cfPaymentId: '5004', status: 'FAILED' },
+        ])) as never,
+      })
+      const { service, memory, log, started } = await approvedTrial(client)
+      const order: string[] = []
+      ;(client.cancelSubscription as ReturnType<typeof vi.fn>).mockImplementation(async () => { order.push('mandate'); return null })
+      ;(client.cancelSubscriptionPayment as ReturnType<typeof vi.fn>).mockImplementation(async (_id: string, paymentId: string) => {
+        order.push(paymentId)
+        return paymentId === '5003' ? { outcome: 'refused', status: null, httpStatus: 400, cashfreeCode: 'payment_not_cancellable' } : { outcome: 'cancelled', status: 'CANCELLED', httpStatus: null, cashfreeCode: null }
+      })
+      const result = await service.cancelAutoRenew({ subject, actorProfileId: profileId, actorType: 'admin' })
+      expect(result.access).toMatchObject({ status: 'active', cancelAtPeriodEnd: true, periodEndsAt: TRIAL_UNTIL })
+      expect(memory.checkouts.get(started.checkoutId)).toMatchObject({ status: 'cancelled' })
+      expect(order).toEqual(['mandate', 'trial_first', '5003'])
+      expect(client.cancelSubscriptionPayment).toHaveBeenCalledWith(idOf(started.checkoutId), 'trial_first')
+      expect(client.cancelSubscriptionPayment).toHaveBeenCalledWith(idOf(started.checkoutId), '5003')
+      expect(log).toHaveBeenCalledWith('billing_trial_payment_cancel', {
+        checkoutId: started.checkoutId, pending: 2, cancelled: 1, refused: 1, failed: 0,
+        payments: [
+          { paymentId: 'trial_first', cfPaymentId: '5002', status: 'PENDING', outcome: 'cancelled', httpStatus: null, cashfreeCode: null },
+          { paymentId: '5003', cfPaymentId: '5003', status: 'INITIALIZED', outcome: 'refused', httpStatus: 400, cashfreeCode: 'payment_not_cancellable' },
+        ],
+      })
+      // Ids, statuses and counts only.
+      expect(JSON.stringify(log.mock.calls)).not.toMatch(/meera|Meera|@example/)
+    })
+
+    it('never fails the cancel: a payments list or a payment cancel that throws is logged and swallowed', async () => {
+      const listing = fakeClient({ listSubscriptionPayments: vi.fn(async () => { throw new PaymentProviderError('provider_unreachable') }) as never })
+      const first = await approvedTrial(listing)
+      await expect(first.service.cancelAutoRenew({ subject, actorProfileId: profileId })).resolves.toMatchObject({ access: { cancelAtPeriodEnd: true } })
+      expect(first.memory.checkouts.get(first.started.checkoutId)).toMatchObject({ status: 'cancelled' })
+      expect(first.log).toHaveBeenCalledWith('billing_trial_payment_cancel_failed', { checkoutId: first.started.checkoutId, message: 'PaymentProviderError' })
+      expect(listing.cancelSubscriptionPayment).not.toHaveBeenCalled()
+
+      const cancelling = fakeClient({
+        listSubscriptionPayments: vi.fn(async () => listed([{ paymentId: 'trial_first', cfPaymentId: '5002', status: 'PENDING' }])) as never,
+        cancelSubscriptionPayment: vi.fn(async () => { throw new Error('unexpected') }) as never,
+      })
+      const second = await approvedTrial(cancelling)
+      await expect(second.service.cancelAutoRenew({ subject, actorProfileId: profileId })).resolves.toMatchObject({ access: { cancelAtPeriodEnd: true } })
+      expect(second.log).toHaveBeenCalledWith('billing_trial_payment_cancel_failed', { checkoutId: second.started.checkoutId, message: 'Error' })
+
+      // Cashfree does not offer the list: nothing to cancel, said once.
+      const unlisted = await approvedTrial(fakeClient())
+      await expect(unlisted.service.cancelAutoRenew({ subject, actorProfileId: profileId })).resolves.toMatchObject({ access: { cancelAtPeriodEnd: true } })
+      expect(unlisted.log).toHaveBeenCalledWith('billing_trial_payment_cancel_skipped', { checkoutId: unlisted.started.checkoutId, reason: 'payments_list_not_offered' })
+      expect(unlisted.client.cancelSubscriptionPayment).not.toHaveBeenCalled()
+    })
+
+    it('only before the first payment succeeded: not once it is recorded, nor when Cashfree lists it as taken', async () => {
+      const paid = fakeClient({ listSubscriptionPayments: vi.fn(async () => listed([{ paymentId: 'next', cfPaymentId: '6001', status: 'PENDING' }])) as never })
+      const recorded = await approvedTrial(paid)
+      const trialEnd = new Date(TRIAL_UNTIL)
+      recorded.setClock(trialEnd)
+      await recorded.service.handleWebhook(payment(recorded.started.checkoutId, 'SUCCESS', trialEnd))
+      recorded.setClock(new Date('2027-02-20T06:00:00.000Z'))
+      await recorded.service.cancelAutoRenew({ subject, actorProfileId: profileId })
+      expect(paid.cancelSubscription).toHaveBeenCalled()
+      expect(paid.listSubscriptionPayments).not.toHaveBeenCalled()
+      expect(paid.cancelSubscriptionPayment).not.toHaveBeenCalled()
+
+      const taken = fakeClient({
+        listSubscriptionPayments: vi.fn(async () => listed([
+          { paymentId: 'trial_first', cfPaymentId: '5002', status: 'SUCCESS' },
+          { paymentId: 'next', cfPaymentId: '6001', status: 'PENDING' },
+        ])) as never,
+      })
+      const reported = await approvedTrial(taken)
+      await reported.service.cancelAutoRenew({ subject, actorProfileId: profileId })
+      expect(taken.cancelSubscriptionPayment).not.toHaveBeenCalled()
+      expect(reported.log).toHaveBeenCalledWith('billing_trial_payment_cancel_skipped', { checkoutId: reported.started.checkoutId, reason: 'first_payment_taken' })
+    })
+
+    it('only for an auto-pay trial checkout: turning off auto-renew on a paid plan cancels no payment', async () => {
+      const client = fakeClient({ listSubscriptionPayments: vi.fn(async () => listed([{ paymentId: 'renewal', cfPaymentId: '7001', status: 'PENDING' }])) as never })
+      const { service } = trialSetup({ client })
+      const started = await service.startCheckout({ subject, actor, interval: 'month' })
+      await service.handleWebhook(status(started.checkoutId, 'ACTIVE', AFTER, '2027-01-07T06:00:00.000Z'))
+      await service.cancelAutoRenew({ subject, actorProfileId: profileId })
+      expect(client.cancelSubscription).toHaveBeenCalledWith(idOf(started.checkoutId))
+      expect(client.listSubscriptionPayments).not.toHaveBeenCalled()
+      expect(client.cancelSubscriptionPayment).not.toHaveBeenCalled()
+    })
   })
 
   it('refuses a trial checkout that is not offered, before anything is set up at Cashfree', async () => {

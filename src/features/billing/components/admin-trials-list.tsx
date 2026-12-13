@@ -3,7 +3,7 @@ import { AdminChip, AdminEmptyState, formatAdminDate } from '@/features/admin/co
 import { adminPaymentStatus, paymentMethodLabel } from '../billing-view'
 import { PLAN_LABELS, TRIAL_MONTHS } from '../plans'
 import type { AdminTrialRow } from '../subscription-repository'
-import { formatIstTime, MANDATE_STATUS_LABELS, type AdminTrialSummary } from '../trial-admin'
+import { CHARGED_AFTER_AUTO_RENEW_OFF_LABEL, formatIstTime, MANDATE_STATUS_LABELS, type AdminTrialSummary } from '../trial-admin'
 import { formatMoney } from '@/features/payments/currency'
 import { AdminTrialControls } from './admin-billing-controls'
 
@@ -11,7 +11,8 @@ import { AdminTrialControls } from './admin-billing-controls'
  * Admin › Billing › Free trials (owner, 10 Dec): one row per trial with its type. An auto-pay trial also shows its
  * mandate, payment method, free-until date, first payment and when auto-renew was turned off; with the 48-hour refund
  * on, a first payment followed by auto-renew off within 48 hours is marked for a hand refund (there is no refund
- * button). Extend / End are offered only on a running no-payment trial (the server refuses auto-pay trials).
+ * button). Owner (13 Dec): a first payment taken after auto-renew had been turned off is marked "Charged after
+ * auto-renew was turned off" whatever that switch says (no refund button either). Extend / End are offered only on a running no-payment trial (the server refuses auto-pay trials).
  */
 export function AdminTrialsList({ rows, empty }: { rows: Array<{ row: AdminTrialRow; summary: AdminTrialSummary }>; empty: { title: string; description: string } }) {
   if (!rows.length) return <AdminEmptyState title={empty.title} description={empty.description} />
@@ -32,6 +33,7 @@ export function AdminTrialsList({ rows, empty }: { rows: Array<{ row: AdminTrial
                 <AdminChip tone={trial.terms === 'mandate' ? 'info' : 'neutral'}>{summary.typeLabel}</AdminChip>
                 <AdminChip tone={summary.outcome.tone}>{summary.outcome.label}</AdminChip>
                 {autoPay?.refundMarker ? <AdminChip tone="warning">Within 48 h of first payment — refund by hand if asked</AdminChip> : null}
+                {autoPay?.chargedAfterOff ? <AdminChip tone="warning">{CHARGED_AFTER_AUTO_RENEW_OFF_LABEL}</AdminChip> : null}
               </div>
             </div>
             <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-sm">

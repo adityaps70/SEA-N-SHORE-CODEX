@@ -3,6 +3,7 @@ import { chargeAmountForCycle, hasStoredDiscount } from './plan-coupons'
 import {
   addDays,
   mandateTrialEndsAt,
+  MANDATE_TRIAL_REMINDER_DAYS,
   MANDATE_TRIALS_FROM,
   trialDaysLeft,
   trialEndsAt,
@@ -323,16 +324,18 @@ export async function recordMandateTrial(store: BillingStore, checkout: Checkout
  */
 export type TrialReminder = {
   trial: TrialRecord
-  days: 7 | 1
+  /** 7 or 3 days before an auto-pay trial's first payment (MANDATE_TRIAL_REMINDER_DAYS); 7 or 1 for an old trial. */
+  days: 7 | 3 | 1
   daysLeft: number
   terms: TrialTerms
   firstCharge: { amountMinor: number; interval: BillingInterval; on: string | null; discounted: boolean; couponFreeTime: boolean } | null
 }
 
 /**
- * Which reminders a still-open trial is due for at `now`: 7 days and 1 day before the day it is about.
- * - 'no_payment' (old terms, unchanged): before the trial ends.
- * - 'mandate' (Terms: "We email you 7 days and 1 day before" the first payment): before the mandate's first charge,
+ * Which reminders a still-open trial is due for at `now`.
+ * - 'no_payment' (old terms, unchanged): 7 days and 1 day (TRIAL_REMINDER_DAYS) before the trial ends.
+ * - 'mandate' (owner 13 Dec; Terms: "We email you 7 days and 3 days before" the first payment): 7 days and 3 days
+ *   (MANDATE_TRIAL_REMINDER_DAYS) before the mandate's first charge,
  *   which is the trial end, or later when a free-time coupon runs on after the trial. Its trial record stays open past
  *   the trial end until that charge succeeds (closeTrialRecord), so the sweep still reaches it. A mandate that is closed
  *   (cancelled, ended or replaced: no charge is coming), or a checkout that is not known, gets none.
@@ -354,13 +357,32 @@ export function dueTrialReminders(trial: TrialRecord, now: Date, context: { chec
   if (Number.isNaN(target.getTime()) || target.getTime() <= now.getTime()) return []
   const daysLeft = trialDaysLeft(now, target)
   const due: TrialReminder[] = []
-  for (const days of TRIAL_REMINDER_DAYS) {
-    const sentAt = days === 7 ? trial.reminder7dSentAt : trial.reminder1dSentAt
+  for (const days of trialReminderWindows(trial.terms)) {
+    const sentAt = reminderSentAt(trial, days)
     if (sentAt || daysLeft > days) continue
     due.push({ trial, days, daysLeft, terms: trial.terms, firstCharge })
   }
-  // Only the most urgent window: a trial started with 5 days left gets the 1-day reminder later, not both at once.
+  // Only the most urgent window: a trial started with 5 days left gets the 1-day (auto-pay: 3-day) reminder later, not
+  // both at once.
   return due.length ? [due[due.length - 1]!] : []
+}
+
+/** The reminder windows of a trial on these terms: 7 and 3 days for an auto-pay trial, 7 and 1 for an old one. */
+export function trialReminderWindows(terms: TrialTerms): readonly (7 | 3 | 1)[] {
+  return terms === 'mandate' ? MANDATE_TRIAL_REMINDER_DAYS : TRIAL_REMINDER_DAYS
+}
+
+/**
+ * When the reminder of this window was sent. The second window (1 day for an old trial, 3 days for an auto-pay trial)
+ * is kept in plan_trials.reminder_1d_sent_at for both: a trial has one set of terms, so the column is never shared.
+ */
+export function reminderSentAt(trial: Pick<TrialRecord, 'reminder7dSentAt' | 'reminder1dSentAt'>, days: 7 | 3 | 1) {
+  return days === 7 ? trial.reminder7dSentAt : trial.reminder1dSentAt
+}
+
+/** The patch that marks a window's reminder sent (see reminderSentAt). */
+export function reminderSentPatch(days: 7 | 3 | 1, at: Date) {
+  return days === 7 ? { reminder7dSentAt: iso(at) } : { reminder1dSentAt: iso(at) }
 }
 
 /**
@@ -371,12 +393,20 @@ export function trialFirstChargeOn(checkout: Pick<CheckoutRecord, 'nextChargeAt'
   return checkout.nextChargeAt ?? checkout.startsAt ?? checkout.trialUntil ?? null
 }
 
+/**
+ * The in-app notice's dedupe key: one per trial and window, "plan_trial_ending:7d:<id>", "plan_trial_ending:1d:<id>"
+ * for an old trial, "plan_trial_ending:3d:<id>" for an auto-pay trial's 3-day reminder (never an old 1-day key).
+ */
+export function trialReminderDedupeKey(trial: Pick<TrialRecord, 'id'>, days: 7 | 3 | 1) {
+  return `plan_trial_ending:${days}d:${trial.id}`
+}
+
 /** The reminder of a 'no_payment' trial (old terms): today's wording, word for word. */
 export function trialReminderCopy(trial: TrialRecord, reminder: Pick<TrialReminder, 'days' | 'daysLeft'>) {
   const plan = PLAN_LABELS[trial.planCode]
   const when = reminder.daysLeft <= 1 ? 'tomorrow' : `in ${reminder.daysLeft} days`
   return {
-    dedupeKey: `plan_trial_ending:${reminder.days}d:${trial.id}`,
+    dedupeKey: trialReminderDedupeKey(trial, reminder.days),
     subject: `Your ${plan} free trial ends ${when}`,
     text: `Your ${plan} free trial ends ${when}. Choose a plan to keep ${plan}; the first payment is only taken on the day the trial ends. If you do nothing, your account returns to the free plan and anything published with ${plan} is locked, not deleted.`,
   }

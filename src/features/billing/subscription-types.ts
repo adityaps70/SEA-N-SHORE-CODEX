@@ -175,6 +175,10 @@ export type TrialRecord = {
   extendedBy: string | null
   extendedAt: string | null
   reminder7dSentAt: string | null
+  /**
+   * The second reminder: 1 day before the end of a 'no_payment' trial, or (owner 13 Dec) 3 days before the first
+   * payment of a 'mandate' trial. One column for both, no migration (trials.ts reminderSentAt).
+   */
   reminder1dSentAt: string | null
   terms: TrialTerms
   /** The checkout whose approved mandate started a 'mandate' trial; null for a 'no_payment' trial. */

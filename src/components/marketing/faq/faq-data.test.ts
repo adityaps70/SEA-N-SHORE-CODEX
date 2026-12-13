@@ -122,11 +122,16 @@ describe('FAQ free-trial answers switch at 1 Jan 2027 00:00 IST (auto-pay trials
     const before = new Date('2026-12-31T18:29:59.000Z')
     expect(answer('free-trial', before)).toMatch(/^Start the free trial from Settings → Membership & billing \(or an organization’s Plan & billing\) with no payment details: Creator Pro is free for 3 months and Organization Pro for 2 months/)
     expect(answer('plans', before)).toContain('the first 3 months are free')
+    // The no-payment trials keep their terms: reminded 7 days and 1 day before.
+    expect(answer('free-trial', before)).toContain('We remind you 7 days and 1 day before.')
   })
 
   it('explains the one-month auto-pay trial from 1 Jan 2027', () => {
     const after = new Date('2026-12-31T18:30:00.000Z')
-    expect(answer('free-trial', after)).toBe('Creator Pro and Organization Pro each come with a one-month free trial, once per member and once per organization. Start it in Settings → Membership & billing (or an organization’s Plan & billing) by setting up auto-pay at checkout with UPI AutoPay, a card or a bank account; setting it up may include a refundable ₹1 check. Before you approve, you see the date the trial ends and the price you will pay after it. If you do not cancel, the first payment is taken automatically on that date, and we email you 7 days and 1 day before. To cancel, turn off auto-renew in the same place at least 2 days before the trial end date: you are not charged, and Pro stays on until that date.')
+    expect(answer('free-trial', after)).toBe('Creator Pro and Organization Pro each come with a one-month free trial, once per member and once per organization. Start it in Settings → Membership & billing (or an organization’s Plan & billing) by setting up auto-pay at checkout with UPI AutoPay, a card or a bank account; setting it up may include a refundable ₹1 check. Before you approve, you see the date the trial ends and the price you will pay after it. If you do not cancel, the first payment is taken automatically on that date, and we email you 7 days and 3 days before. To cancel, turn off auto-renew in the same place at least 2 days before the trial end date: you are not charged, and Pro stays on until that date.')
+    // Owner (13 Dec): the auto-pay trial's reminders go 7 days and 3 days before the first payment.
+    expect(answer('free-trial', after)).toContain('we email you 7 days and 3 days before.')
+    expect(answer('free-trial', after)).not.toContain('1 day before')
     expect(answer('plans', after)).toContain('recruit independently; the first month is free. Organization Pro costs')
     expect(answer('org-pro', after)).toMatch(/; the first month is free\.$/)
     expect(answer('why-register-company', after)).toContain('every organization can start with a one-month free trial, with auto-pay set up at checkout.')

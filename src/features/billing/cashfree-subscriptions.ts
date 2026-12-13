@@ -14,6 +14,8 @@ import type { BillingInterval } from './plans'
  *   POST /subscriptions                      create a subscription -> subscription_session_id
  *   GET  /subscriptions/{id}                 status (the only proof we accept besides webhooks)
  *   POST /subscriptions/{id}/manage          CANCEL
+ *   POST /subscriptions/{id}/payments/{payment_id}/manage
+ *                                            CANCEL one pending payment ("Manage a Single Payment"; owner 13 Dec)
  *   POST /subscriptions/pay                  raise a charge (a 'merchant' checkout, or global charge mode = merchant)
  *   GET  /subscriptions/{id}/payments        payments for a mandate [path unconfirmed; tolerated]
  * Amounts: integer paise here, rupees with 2 decimals on the wire (currency.ts).
@@ -188,9 +190,22 @@ export function cashfreeErrorDetails(error: unknown) {
   }
 }
 
-/** "/subscriptions/snss_abc/manage" -> "/subscriptions/:id/manage", for logs. */
+/** "/subscriptions/snss_abc/manage" -> "/subscriptions/:id/manage", for logs (a payment id too). */
 function endpointLabel(path: string) {
-  return path.replace(/^\/subscriptions\/(?!pay$)[^/]+/, '/subscriptions/:id')
+  return path.replace(/^\/subscriptions\/(?!pay$)[^/]+/, '/subscriptions/:id').replace(/\/payments\/[^/]+\/manage$/, '/payments/:paymentId/manage')
+}
+
+/**
+ * What came of cancelling one payment (cancelSubscriptionPayment). Never thrown: 'cancelled' when Cashfree accepted it,
+ * 'refused' when Cashfree answered 4xx (typically already processed, sent to the bank, or not cancellable), 'failed'
+ * for an unreachable Cashfree, a 5xx or an id we refuse to send. Only ids, statuses and HTTP codes, never a message.
+ */
+export type CashfreePaymentCancelResult = {
+  outcome: 'cancelled' | 'refused' | 'failed'
+  /** Cashfree's payment_status in its answer, when it gave one. */
+  status: string | null
+  httpStatus: number | null
+  cashfreeCode: string | null
 }
 
 /** Is this Cashfree error "that id already exists" (a retry of a create that reached Cashfree)? */
@@ -435,6 +450,37 @@ export function createCashfreeSubscriptionsClient(
           if (current.status === 'CANCELLED' || current.status === 'CUSTOMER_CANCELLED' || current.status === 'COMPLETED' || current.status === 'EXPIRED') return current
         }
         throw error
+      }
+    },
+
+    /**
+     * Owner (13 Dec): best-effort cancel of one INITIALIZED / PENDING payment of a mandate, through Cashfree's "Manage a
+     * Single Payment" API (POST /subscriptions/{subscription_id}/payments/{payment_id}/manage, action CANCEL; same
+     * headers and pinned x-api-version as the mandate's manage call). `paymentId` is the payment's payment_id (the
+     * merchant id we raise a charge with, else the one Cashfree lists), else its cf_payment_id. Never throws: a payment
+     * Cashfree already processed or will not cancel comes back as 'refused' (cashfree_subscriptions_request_failed is
+     * logged by request(), as for every refused call), anything else as 'failed'.
+     */
+    async cancelSubscriptionPayment(subscriptionId: string, paymentId: string): Promise<CashfreePaymentCancelResult> {
+      let path: string
+      try {
+        if (!/^[A-Za-z0-9._-]{1,250}$/.test(paymentId)) throw new Error('payment_id_invalid')
+        path = `${subscriptionPath(subscriptionId)}/payments/${encodeURIComponent(paymentId)}/manage`
+      } catch {
+        // An id outside Cashfree's alphabet is never sent.
+        return { outcome: 'failed', status: null, httpStatus: null, cashfreeCode: 'id_invalid' }
+      }
+      try {
+        const payload = record(await request(path, {
+          method: 'POST',
+          body: { subscription_id: subscriptionId, payment_id: paymentId, action: 'CANCEL' },
+        }))
+        return { outcome: 'cancelled', status: text(payload.payment_status)?.toUpperCase() ?? null, httpStatus: null, cashfreeCode: null }
+      } catch (error) {
+        const httpStatus = error instanceof PaymentProviderError ? error.status : null
+        const cashfreeCode = error instanceof CashfreeSubscriptionsError ? error.providerCode : error instanceof PaymentProviderError ? error.code : null
+        const refused = typeof httpStatus === 'number' && httpStatus >= 400 && httpStatus < 500
+        return { outcome: refused ? 'refused' : 'failed', status: null, httpStatus, cashfreeCode }
       }
     },
 

@@ -1,13 +1,15 @@
 import { DEFAULT_PUBLIC_SITE_URL } from '@/config/public-site'
 import { formatMoney } from '@/features/payments/currency'
 import { formatBillingDate } from './billing-view'
-import { INTERVAL_LABELS, PLAN_LABELS, type BillingInterval, type PaidPlanCode } from './plans'
+import { INTERVAL_LABELS, MANDATE_TRIAL_REMINDER_DAYS, pastTrialCancelBy, PLAN_LABELS, trialCancelBy, type BillingInterval, type PaidPlanCode } from './plans'
+import { trialReminderDaysText } from './trial-copy'
 
 /**
  * Auto-pay free trials (owner 10 Dec), PR 3: the words of the emails and in-app notices of a trial that runs on an
  * auto-pay mandate (plan_trials.terms 'mandate'). They follow the Terms the owner approved: the trial starts once
- * auto-pay is set up, the first payment is taken automatically on the date we show, we email 7 days and 1 day before
- * it, and turning off auto-renew before then means nothing is charged and Pro stays on until that date.
+ * auto-pay is set up, the first payment is taken automatically on the date we show, we email 7 days and 3 days before
+ * it (owner 13 Dec: MANDATE_TRIAL_REMINDER_DAYS), and turning off auto-renew by the cancel-by date (plans.ts
+ * trialCancelBy, 2 days before the first payment) means nothing is charged and Pro stays on until that date.
  *
  * Pure: the billing job and its tests both use these. Dates are told in IST ("9 Feb 2027"), amounts in rupees.
  * Trials on the old terms ('no_payment') keep trials.ts trialReminderCopy, word for word.
@@ -62,14 +64,6 @@ function trialReminderWhy(planCode: PaidPlanCode) {
     : 'You get this email because your Sea N Shore account has a free trial with auto-pay.'
 }
 
-/** "today" / "tomorrow" when `on` falls on that IST day as seen at `now`; otherwise null. */
-function relativeDay(now: Date, on: Date) {
-  const day = formatBillingDate(on.toISOString())
-  if (day === formatBillingDate(now.toISOString())) return 'today'
-  if (day === formatBillingDate(new Date(now.getTime() + DAY_MS).toISOString())) return 'tomorrow'
-  return null
-}
-
 /** How the first payment is told: "₹99 will be taken automatically by auto-pay on 9 Feb 2027, and then every month until you cancel." */
 function paymentSentence(input: { amountMinor: number; interval: BillingInterval; discounted: boolean; when: string }) {
   const amount = formatMoney(input.amountMinor, 'INR')
@@ -81,9 +75,9 @@ function paymentSentence(input: { amountMinor: number; interval: BillingInterval
 
 export type MandateTrialReminderInput = {
   planCode: PaidPlanCode
-  /** Which reminder: 7 days or 1 day before the first payment. */
-  days: 7 | 1
-  /** When it is sent (for "tomorrow"). */
+  /** Which reminder: 7 days or 3 days before the first payment (MANDATE_TRIAL_REMINDER_DAYS). */
+  days: 7 | 3
+  /** When it is sent: past the cancel-by day (a late sweep), the email says turning auto-renew off may not stop it. */
   now: Date
   /** The trial's start and end (plan_trials), for "free month" against a shorter early-access test trial. */
   trialStartedAt?: string | null
@@ -98,33 +92,48 @@ export type MandateTrialReminderCopy = TrialEmail & {
   notification: string
 }
 
+/** "by 7 Feb 2027": the cancel-by date (plans.ts trialCancelBy) of a first payment on `firstChargeOn`. */
+export function trialCancelByDate(firstChargeOn: string) {
+  const at = new Date(firstChargeOn)
+  if (Number.isNaN(at.getTime())) return firstChargeOn
+  const cancelBy = trialCancelBy(at).toISOString()
+  return formatBillingDate(cancelBy) ?? cancelBy
+}
+
+/** Owner (13 Dec): said instead of the cancel-by sentence once the cancel-by day is over. */
+export const TRIAL_LATE_CANCEL_SENTENCE = 'The first payment may already have been sent to your bank, so turning off auto-renew now may not stop it.'
+
 /**
- * The 7-day and 1-day reminders of an auto-pay trial, before its first payment. Without a coupon the first payment is
- * the trial end ("Your free month of Creator Pro ends on 9 Feb 2027"); with a free-time coupon after the trial it is
- * the coupon's end ("Your free time on Creator Pro ends on 9 Apr 2027").
+ * The 7-day and 3-day reminders of an auto-pay trial, before its first payment (owner 13 Dec). Without a coupon the
+ * first payment is the trial end ("Your free month of Creator Pro ends on 9 Feb 2027"); with a free-time coupon after
+ * the trial it is the coupon's end ("Your free time on Creator Pro ends on 9 Apr 2027"), and the cancel-by date counts
+ * from that later payment. Sent after the cancel-by day (a late sweep), it says turning auto-renew off may not stop
+ * the first payment instead of giving a date that is already over.
  */
 export function mandateTrialReminderCopy(input: MandateTrialReminderInput): MandateTrialReminderCopy {
   const plan = PLAN_LABELS[input.planCode]
   const on = new Date(input.firstCharge.on)
   const date = formatBillingDate(input.firstCharge.on) ?? input.firstCharge.on
-  const relative = input.days === 1 ? relativeDay(input.now, on) : null
-  const endsWhen = relative ? `${relative}, ${date}` : `on ${date}`
-  const takenWhen = relative ?? `on ${date}`
+  const when = `on ${date}`
   const coupon = Boolean(input.firstCharge.couponFreeTime)
   const what = coupon
     ? `Your free time on ${plan}`
     : `Your ${trialIsMonthLong(input.trialStartedAt, input.trialEndsAt) ? 'free month' : 'free trial'} of ${plan}`
-  const lead = `${what} ends ${endsWhen}.`
-  const payment = paymentSentence({ ...input.firstCharge, discounted: Boolean(input.firstCharge.discounted), when: takenWhen })
-  const cancel = `To pay nothing, turn off auto-renew in ${autoRenewSetting(input.planCode)} before ${date}. Pro stays on until then.`
+  const lead = `${what} ends ${when}.`
+  const payment = paymentSentence({ ...input.firstCharge, discounted: Boolean(input.firstCharge.discounted), when })
+  const late = !Number.isNaN(on.getTime()) && pastTrialCancelBy(input.now, on)
+  const cancelBy = trialCancelByDate(input.firstCharge.on)
+  const cancel = late
+    ? TRIAL_LATE_CANCEL_SENTENCE
+    : `To pay nothing, turn off auto-renew in ${autoRenewSetting(input.planCode)} by ${cancelBy}. Pro stays on until ${date}.`
   const body = `${lead} ${payment} ${cancel}`
   const billingUrl = siteBillingUrl(input.siteUrl)
   const why = trialReminderWhy(input.planCode)
   return {
-    subject: `Your ${coupon ? 'free time' : 'free trial'} ends ${endsWhen}`,
+    subject: `Your ${coupon ? 'free time' : 'free trial'} ends ${when}`,
     text: [body, billingUrl, why].join('\n\n'),
     html: billingEmailHtml({ paragraphs: [body], billingUrl, why }),
-    notification: `${lead} ${formatMoney(input.firstCharge.amountMinor, 'INR')} will be taken automatically by auto-pay ${takenWhen}. To pay nothing, turn off auto-renew before then.`,
+    notification: `${lead} ${formatMoney(input.firstCharge.amountMinor, 'INR')} will be taken automatically by auto-pay ${when}. ${late ? TRIAL_LATE_CANCEL_SENTENCE : `To pay nothing, turn off auto-renew by ${cancelBy}.`}`,
   }
 }
 
@@ -146,7 +155,11 @@ export type TrialSetupInput = {
   monthLong?: boolean
 }
 
-/** The "auto-pay is set up" lines of a trial checkout: the trial start, the first payment, the ₹1 check and how to pay nothing. */
+/**
+ * The "auto-pay is set up" lines of a trial checkout: the trial start, the first payment, the ₹1 check, how to pay
+ * nothing (turn off auto-renew by the cancel-by date, counted from the first payment: a coupon's later one too) and the
+ * two reminders.
+ */
 export function trialSetupLines(input: TrialSetupInput, authorizationLine: string): string[] {
   const date = formatBillingDate(input.firstChargeOn) ?? input.firstChargeOn
   const trial = input.monthLong === false ? 'free trial' : 'free month'
@@ -161,8 +174,8 @@ export function trialSetupLines(input: TrialSetupInput, authorizationLine: strin
     then,
     ...(input.discountLine ? [input.discountLine] : []),
     ...(input.bankAccount ? [] : [authorizationLine]),
-    `To pay nothing, turn off auto-renew before ${date} in ${autoRenewSetting(input.planCode)}. Pro stays on until then.`,
-    'We’ll email you 7 days and 1 day before the first payment.',
+    `To pay nothing, turn off auto-renew by ${trialCancelByDate(input.firstChargeOn)} in ${autoRenewSetting(input.planCode)}. Pro stays on until ${date}.`,
+    `We’ll email you ${trialReminderDaysText(MANDATE_TRIAL_REMINDER_DAYS)} before the first payment.`,
   ]
 }
 

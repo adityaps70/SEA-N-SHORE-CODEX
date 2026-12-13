@@ -171,6 +171,45 @@ describe('Cashfree subscriptions client', () => {
     await expect(createCashfreeSubscriptionsClient(config, again).cancelSubscription(subscriptionId)).resolves.toMatchObject({ status: 'CUSTOMER_CANCELLED' })
   })
 
+  it('owner 13 Dec: cancels one pending payment through "Manage a Single Payment", with the mandate call’s headers', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({ payment_id: 'snsc_p1', cf_payment_id: '77001', payment_status: 'cancelled' }))
+    const client = createCashfreeSubscriptionsClient(config, fetchMock)
+    await expect(client.cancelSubscriptionPayment(subscriptionId, 'snsc_p1')).resolves.toEqual({ outcome: 'cancelled', status: 'CANCELLED', httpStatus: null, cashfreeCode: null })
+    const { url, init, headers, body } = call(fetchMock)
+    expect(url).toBe(`https://sandbox.cashfree.com/pg/subscriptions/${subscriptionId}/payments/snsc_p1/manage`)
+    expect(init.method).toBe('POST')
+    expect(body).toEqual({ subscription_id: subscriptionId, payment_id: 'snsc_p1', action: 'CANCEL' })
+    expect(headers).toMatchObject({
+      'x-api-version': CASHFREE_API_VERSION, 'x-client-id': config.clientId, 'x-client-secret': config.clientSecret, 'Content-Type': 'application/json', Accept: 'application/json',
+    })
+    // The same headers as the mandate's own manage call.
+    const mandate = vi.fn(async () => jsonResponse(subscriptionEntity({ subscription_status: 'CANCELLED' })))
+    await createCashfreeSubscriptionsClient(config, mandate).cancelSubscription(subscriptionId)
+    expect(call(mandate).headers).toEqual(headers)
+  })
+
+  it('owner 13 Dec: never throws when a payment cannot be cancelled; a 4xx is "refused", anything else "failed"', async () => {
+    const log = vi.fn()
+    const processed = vi.fn(async () => jsonResponse({ message: 'Payment is already processed and cannot be cancelled', code: 'payment_not_cancellable', type: 'invalid_request_error' }, 400))
+    await expect(createCashfreeSubscriptionsClient(config, processed, { log }).cancelSubscriptionPayment(subscriptionId, '77001'))
+      .resolves.toEqual({ outcome: 'refused', status: null, httpStatus: 400, cashfreeCode: 'payment_not_cancellable' })
+    // The logged endpoint hides both ids.
+    expect(log).toHaveBeenCalledWith('cashfree_subscriptions_request_failed', expect.objectContaining({ endpoint: '/subscriptions/:id/payments/:paymentId/manage', httpStatus: 400 }))
+    expect(JSON.stringify(log.mock.calls)).not.toContain('77001')
+    const notFound = vi.fn(async () => jsonResponse({ message: 'not found' }, 404))
+    await expect(createCashfreeSubscriptionsClient(config, notFound, { log }).cancelSubscriptionPayment(subscriptionId, 'p1')).resolves.toMatchObject({ outcome: 'refused', httpStatus: 404 })
+    const broken = vi.fn(async () => jsonResponse({ message: 'server error' }, 500))
+    await expect(createCashfreeSubscriptionsClient(config, broken, { log }).cancelSubscriptionPayment(subscriptionId, 'p1')).resolves.toMatchObject({ outcome: 'failed', httpStatus: 500 })
+    const down = vi.fn(async () => { throw new Error('ECONNRESET') })
+    await expect(createCashfreeSubscriptionsClient(config, down, { log }).cancelSubscriptionPayment(subscriptionId, 'p1'))
+      .resolves.toEqual({ outcome: 'failed', status: null, httpStatus: null, cashfreeCode: 'provider_unreachable' })
+    // Ids outside Cashfree's alphabet are never sent.
+    const never = vi.fn()
+    await expect(createCashfreeSubscriptionsClient(config, never).cancelSubscriptionPayment(subscriptionId, '../x')).resolves.toMatchObject({ outcome: 'failed', cashfreeCode: 'id_invalid' })
+    await expect(createCashfreeSubscriptionsClient(config, never).cancelSubscriptionPayment('../orders', 'p1')).resolves.toMatchObject({ outcome: 'failed', cashfreeCode: 'id_invalid' })
+    expect(never).not.toHaveBeenCalled()
+  })
+
   it('raises a charge with our payment id and exact amount', async () => {
     const fetchMock = vi.fn(async () => jsonResponse({ cf_payment_id: '77001', payment_status: 'PENDING' }))
     const client = createCashfreeSubscriptionsClient(config, fetchMock)

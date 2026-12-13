@@ -1,4 +1,4 @@
-import { MANDATE_TRIALS_FROM, PLAN_LABELS, TRIAL_CANCEL_NOTICE_DAYS, TRIAL_MONTHS, TRIAL_REMINDER_DAYS, type PaidPlanCode } from './plans'
+import { MANDATE_TRIAL_REMINDER_DAYS, MANDATE_TRIALS_FROM, PLAN_LABELS, TRIAL_CANCEL_NOTICE_DAYS, TRIAL_MONTHS, type PaidPlanCode } from './plans'
 
 /**
  * Auto-pay free trials (owner, 10 Dec), PR 4: every public and member-facing sentence that describes the free trial
@@ -15,8 +15,12 @@ export function daysInWords(days: number) {
   return `${days} day${days === 1 ? '' : 's'}`
 }
 
-/** "7 days and 1 day" from TRIAL_REMINDER_DAYS: when the trial reminders go out, before the trial ends. */
-export function trialReminderDaysText(days: readonly number[] = TRIAL_REMINDER_DAYS) {
+/**
+ * "7 days and 3 days" from MANDATE_TRIAL_REMINDER_DAYS (owner 13 Dec): when the auto-pay trial's reminders go out,
+ * before its first payment. The no-payment trial's own sentence (faqFreeTrialAnswer before the switch) keeps "7 days and
+ * 1 day" (TRIAL_REMINDER_DAYS): those trials keep their terms.
+ */
+export function trialReminderDaysText(days: readonly number[] = MANDATE_TRIAL_REMINDER_DAYS) {
   const words = days.map(daysInWords)
   return words.length <= 1 ? (words[0] ?? '') : `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`
 }
