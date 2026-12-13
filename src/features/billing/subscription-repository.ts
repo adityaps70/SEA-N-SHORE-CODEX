@@ -4,7 +4,7 @@ import { recordPaymentAudit } from '@/features/payments/audit'
 import type { CashfreeMode } from '@/features/payments/types'
 import { isBillingInterval, isPublicBillingInterval, type BillingInterval, type BillingSubject, type PaidPlanCode } from './plans'
 import { mapAccess, mapCheckout, mapPayment, mapPlanPrice, mapTrial } from './subscription-store'
-import type { AccessRecord, CheckoutRecord, PaymentRecord, PlanPrice, TrialRecord } from './subscription-types'
+import type { AccessRecord, CheckoutRecord, PaymentRecord, PlanPrice, TrialRecord, TrialTerms } from './subscription-types'
 
 /** A timestamp column (a Date from pg, or text) as an ISO string; null when empty or not a time. */
 function isoOrNull(value: unknown) {
@@ -45,10 +45,22 @@ export type SubjectBilling = {
 
 export type AdminTrialRow = {
   trial: TrialRecord
-  /** The access row the trial granted, as it is now (trialing, expired, or converted to a mandate). */
+  /**
+   * The access row the trial granted, as it is now. No-payment trial: its 'trial' row (trialing, expired, or converted
+   * to a mandate). Auto-pay trial: its mandate's 'cashfree' row (found by the checkout's provider subscription id).
+   */
   access: AccessRecord | null
   subjectName: string
   subjectHref: string
+  /** Auto-pay trial: the checkout whose approved mandate started it (plan_trials.checkout_id); null otherwise. */
+  checkout: CheckoutRecord | null
+  /**
+   * Auto-pay trial: the first successful charge on its mandate after the trial started (the first payment); until
+   * there is one, the latest charge attempt since then (pending or failed); null before any.
+   */
+  firstCharge: PaymentRecord | null
+  /** Auto-pay trial on a paused mandate: when it was paused (the latest 'mandate_paused' payment audit event). */
+  pausedAt: string | null
 }
 
 export type AdminSubscriptionRow = {
@@ -175,30 +187,65 @@ export function createSubscriptionRepository(input: { query?: Query } = {}) {
     }
   }
 
-  /** Every free trial, running first, with the access row it granted. */
-  async function listTrialsForAdmin(limit = 200): Promise<AdminTrialRow[]> {
+  /**
+   * Every free trial, running first, with the access row it granted; an auto-pay trial also with its checkout, its
+   * first charge and (when paused) the pause time. `terms` keeps only one trial type.
+   */
+  async function listTrialsForAdmin(limit = 200, options: { terms?: TrialTerms | null } = {}): Promise<AdminTrialRow[]> {
+    const terms = options.terms === 'mandate' || options.terms === 'no_payment' ? options.terms : null
     const rows = await queryRows(
       `select trial.*,
          coalesce(profile.full_name, company.name, 'Unknown') as subject_name,
-         case when access.id is null then null else to_jsonb(access.*) end as access_row
+         case when access.id is null then null else to_jsonb(access.*) end as access_row,
+         case when checkout.id is null then null else to_jsonb(checkout.*) end as checkout_row,
+         case when charge.id is null then null else to_jsonb(charge.*) end as charge_row,
+         paused.created_at as paused_at
        from public.plan_trials trial
        left join public.profiles profile on profile.id = trial.profile_id
        left join public.companies company on company.id = trial.company_id
+       left join public.subscription_checkouts checkout
+         on trial.terms = 'mandate'
+        and checkout.id = trial.checkout_id
        left join public.account_subscriptions access
-         on access.billing_provider = 'trial'
-        and access.provider_subscription_id = 'trial_' || trial.id::text
+         on access.billing_provider = case when trial.terms = 'mandate' then 'cashfree' else 'trial' end
+        and access.provider_subscription_id = case when trial.terms = 'mandate' then checkout.provider_subscription_id else 'trial_' || trial.id::text end
+       left join lateral (
+         select payment.* from public.subscription_payments payment
+         where payment.checkout_id = checkout.id
+           and payment.payment_type = 'CHARGE'
+           and coalesce(payment.raw_status, '') <> 'DUPLICATE_CYCLE'
+           and coalesce(payment.paid_at, payment.created_at) > trial.started_at
+         order by (payment.status = 'success') desc,
+           case when payment.status = 'success' then coalesce(payment.paid_at, payment.created_at) end asc,
+           coalesce(payment.paid_at, payment.created_at) desc
+         limit 1
+       ) charge on checkout.id is not null
+       left join lateral (
+         select event.created_at from public.payment_audit_events event
+         where event.subject_type = 'subscription_checkout'
+           and event.subject_id = checkout.id::text
+           and event.action = 'mandate_paused'
+         order by event.created_at desc
+         limit 1
+       ) paused on checkout.status = 'paused'
+       where ($2::text is null or trial.terms = $2::text)
        order by (trial.ended_at is null and trial.ends_at > now()) desc, trial.ends_at asc
        limit $1::int`,
-      [Math.min(Math.max(limit, 1), 500)],
+      [Math.min(Math.max(limit, 1), 500), terms],
     )
     return rows.map((row) => {
       const trial = mapTrial(row)
       const accessRow = row.access_row && typeof row.access_row === 'object' ? row.access_row as Row : null
+      const checkoutRow = row.checkout_row && typeof row.checkout_row === 'object' ? row.checkout_row as Row : null
+      const chargeRow = row.charge_row && typeof row.charge_row === 'object' ? row.charge_row as Row : null
       return {
         trial,
         access: accessRow ? mapAccess(accessRow) : null,
         subjectName: String(row.subject_name),
         subjectHref: trial.subject.kind === 'profile' ? `/admin/users/${trial.subject.profileId}` : '/admin/organizations',
+        checkout: checkoutRow ? mapCheckout(checkoutRow) : null,
+        firstCharge: chargeRow ? mapPayment(chargeRow) : null,
+        pausedAt: isoOrNull(row.paused_at),
       }
     })
   }

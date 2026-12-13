@@ -30,6 +30,8 @@ const ADMIN_ACTION_MODULES: Array<[path: string, exports: string[]]> = [
   // Plan coupons (owner, 30 Nov): Admin › Billing › Coupons.
   // Owner (2 Dec): the "Partial-discount coupons for members" switch.
   ['src/features/billing/plan-coupon-actions.ts', ['createPlanCouponAction', 'setPlanCouponDisabledAction', 'setPartialDiscountCouponsAction']],
+  // Auto-pay free trials (owner, 10 Dec): Admin › Billing › Free trials from 1 Jan 2027.
+  ['src/features/billing/trial-admin-actions.ts', ['setPlanTrialSwitchAction', 'addEarlyAccessAction', 'removeEarlyAccessAction', 'setTestTrialDaysAction']],
   ['src/features/community/admin-actions.ts', ['createGroupAsAdmin', 'updateGroupAsAdmin', 'setGroupOwnerAsAdmin', 'archiveGroupAsAdmin', 'unarchiveGroupAsAdmin']],
   // Round I (I2): Admin › Communities › Categories.
   ['src/features/community/category-admin-actions.ts', ['createCommunityCategory', 'updateCommunityCategory', 'moveCommunityCategory', 'setCommunityCategoryHidden', 'moveCommunityCategoryCommunities', 'deleteCommunityCategory']],
@@ -124,7 +126,7 @@ describe('platform-admin server actions are MFA-gated (Round 15)', () => {
 
   it('lists every exported action of the admin-only modules', () => {
     const adminOnly = ADMIN_ACTION_MODULES.filter(([path]) => /(^src\/features\/admin\/|admin-actions\.ts$)/.test(path))
-    expect(adminOnly.length).toBe(21)
+    expect(adminOnly.length).toBe(22)
     for (const [path, names] of adminOnly) {
       const exported = [...read(path).matchAll(/^export async function (\w+)\(/gm)].map((match) => match[1])
       expect(exported.sort(), path).toEqual([...names].sort())

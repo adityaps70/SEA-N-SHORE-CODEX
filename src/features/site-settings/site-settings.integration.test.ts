@@ -58,6 +58,21 @@ describe('site settings', () => {
     await expect(db.query(`insert into public.site_settings (key, value) values ('Bad Key', '{}')`)).rejects.toThrow()
   })
 
+  it('changes one field of a setting from its saved value, audits it, and refuses an invalid result (auto-pay trials, owner 10 Dec)', async () => {
+    const repo = createSiteSettingsRepository({ query, transaction })
+    const profileId = '0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f'
+    expect(await repo.update('plan_trials_2027', (current) => ({ ...current, refundWindow48h: true }), admin))
+      .toEqual({ ...SITE_SETTING_DEFAULTS.plan_trials_2027, refundWindow48h: true })
+    expect(await repo.update('plan_trials_2027', (current) => ({ ...current, earlyAccessProfileIds: [...current.earlyAccessProfileIds, profileId] }), admin))
+      .toEqual({ ...SITE_SETTING_DEFAULTS.plan_trials_2027, refundWindow48h: true, earlyAccessProfileIds: [profileId] })
+    await expect(repo.update('plan_trials_2027', (current) => ({ ...current, testTrialDays: 1 }), admin)).rejects.toBeInstanceOf(SiteSettingValidationError)
+    expect(await repo.get('plan_trials_2027')).toMatchObject({ refundWindow48h: true, earlyAccessProfileIds: [profileId], testTrialDays: null })
+    const audit = await db.query(`select actor_id, metadata from public.audit_events where target_id = 'plan_trials_2027' order by created_at, id`)
+    expect(audit).toHaveLength(2)
+    expect(audit[0]).toMatchObject({ actor_id: admin, metadata: { key: 'plan_trials_2027', previous: null, next: { refundWindow48h: true } } })
+    expect(audit[1]!.metadata).toMatchObject({ previous: { refundWindow48h: true, earlyAccessProfileIds: [] }, next: { earlyAccessProfileIds: [profileId] } })
+  })
+
   it('reads a stored value that no longer validates as the default', async () => {
     await db.query(`insert into public.site_settings (key, value) values ('about_page', '{"founders": "not a list"}') on conflict (key) do update set value = excluded.value`)
     const repo = createSiteSettingsRepository({ query, transaction })
