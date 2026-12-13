@@ -26,6 +26,27 @@ export class SiteSettingValidationError extends Error {
   }
 }
 
+async function lockedValue(query: Query, key: SiteSettingKey) {
+  const rows = await query(`select value from public.site_settings where key = $1 for update`, [key])
+  return rows[0] ? jsonValue(rows[0].value) : null
+}
+
+/** Saves the new value with who changed it, and one audit_events row with the previous and new value. */
+async function save<V>(query: Query, key: SiteSettingKey, previous: unknown, next: V, actorId: string): Promise<V> {
+  await query(
+    `insert into public.site_settings (key, value, updated_by, updated_at)
+     values ($1, $2::jsonb, $3, now())
+     on conflict (key) do update set value = excluded.value, updated_by = excluded.updated_by, updated_at = now()`,
+    [key, JSON.stringify(next), actorId],
+  )
+  await query(
+    `insert into public.audit_events (actor_id, action, target_type, target_id, metadata)
+     values ($1, 'site_setting.updated', 'site_setting', $2, $3::jsonb)`,
+    [actorId, key, JSON.stringify({ key, previous, next })],
+  )
+  return next
+}
+
 export function createSiteSettingsRepository(input: { query?: Query; transaction?: Transaction } = {}) {
   const queryRows: Query = input.query ?? ((text, values) => databaseQuery<QueryResultRow>(text, values))
   const transaction = input.transaction ?? runtimeTransaction
@@ -41,24 +62,26 @@ export function createSiteSettingsRepository(input: { query?: Query; transaction
     if (!parsed.success) throw new SiteSettingValidationError(parsed.error.issues.map((issue) => plainIssueMessage(issue)))
     const next = parsed.data as SiteSettingValue<K>
     return transaction(async (query) => {
-      const previousRows = await query(`select value from public.site_settings where key = $1 for update`, [key])
-      const previous = previousRows[0] ? jsonValue(previousRows[0].value) : null
-      await query(
-        `insert into public.site_settings (key, value, updated_by, updated_at)
-         values ($1, $2::jsonb, $3, now())
-         on conflict (key) do update set value = excluded.value, updated_by = excluded.updated_by, updated_at = now()`,
-        [key, JSON.stringify(next), actorId],
-      )
-      await query(
-        `insert into public.audit_events (actor_id, action, target_type, target_id, metadata)
-         values ($1, 'site_setting.updated', 'site_setting', $2, $3::jsonb)`,
-        [actorId, key, JSON.stringify({ key, previous, next })],
-      )
-      return next
+      const previous = await lockedValue(query, key)
+      return save(query, key, previous, next, actorId)
     })
   }
 
-  return { get, set }
+  /**
+   * Changes part of a setting: reads the saved value (locked, through its schema), applies `change` to it, then
+   * validates, saves and audits the result exactly like `set`, in one transaction. Two administrators changing
+   * different fields at the same moment never undo each other's change.
+   */
+  async function update<K extends SiteSettingKey>(key: K, change: (current: SiteSettingValue<K>) => unknown, actorId: string): Promise<SiteSettingValue<K>> {
+    return transaction(async (query) => {
+      const previous = await lockedValue(query, key)
+      const parsed = SITE_SETTING_SCHEMAS[key].safeParse(change(parseSiteSetting(key, previous ?? undefined)))
+      if (!parsed.success) throw new SiteSettingValidationError(parsed.error.issues.map((issue) => plainIssueMessage(issue)))
+      return save(query, key, previous, parsed.data as SiteSettingValue<K>, actorId)
+    })
+  }
+
+  return { get, set, update }
 }
 
 export const siteSettingsRepository = createSiteSettingsRepository()

@@ -10,16 +10,26 @@ const profileId = '33333333-3333-4333-8333-333333333333'
 const companyId = '55555555-5555-4555-8555-555555555555'
 const NOW = new Date('2026-10-01T06:00:00.000Z')
 
-function setup(options: { mailer?: ((input: { to: string; subject: string; text: string }) => Promise<boolean>) | null; emails?: boolean; now?: Date; earlyAccess?: boolean } = {}) {
+type BillingEmail = { to: string; subject: string; text: string; html: string; idempotencyKey: string; category?: string }
+
+function setup(options: { mailer?: ((input: { to: string; subject: string; text: string }) => Promise<boolean>) | null; emails?: boolean; now?: Date; earlyAccess?: boolean; billingMailer?: ((input: BillingEmail) => Promise<boolean>) | null } = {}) {
   let now = options.now ?? NOW
   const memory = createMemoryBillingStore(() => now)
-  const notifications: Array<{ recipientId: string; dedupeKey: string }> = []
+  const notifications: Array<{ recipientId: string; dedupeKey: string; details?: unknown }> = []
+  const billingEmails: BillingEmail[] = []
+  const billingMailer = options.billingMailer === undefined
+    ? vi.fn(async (input: BillingEmail) => { billingEmails.push(input); return true })
+    : options.billingMailer
   const repository = {
     listOpenTrials: vi.fn(async (at: Date, withinDays: number) => [...memory.trials.values()].filter((trial) => !trial.endedAt && Date.parse(trial.endsAt) <= at.getTime() + withinDays * 86_400_000)),
     listTrialRecipients: vi.fn(async (subject: { kind: string; profileId?: string; companyId?: string }) => subject.kind === 'profile'
       ? [{ profileId: subject.profileId!, email: options.emails ? 'meera@example.com' : null }]
       : [{ profileId: 'owner-1', email: null }, { profileId: 'admin-1', email: options.emails ? 'admin@example.com' : null }]),
-    upsertTrialNotification: vi.fn(async (input: { recipientId: string; dedupeKey: string }) => { notifications.push(input) }),
+    upsertTrialNotification: vi.fn(async (input: { recipientId: string; dedupeKey: string; details?: unknown }) => { notifications.push(input) }),
+    // Auto-pay trials: the billing emails' recipients (a verified address, or none).
+    listChargeNoticeRecipients: vi.fn(async (subject: { kind: string; profileId?: string; companyId?: string }) => subject.kind === 'profile'
+      ? [{ profileId: subject.profileId!, email: 'member@example.com' }]
+      : [{ profileId: 'owner-1', email: 'owner@example.com' }, { profileId: 'admin-1', email: null }]),
   }
   const syncVisibility = vi.fn(async () => ({ hidden: 0, restored: 0 }))
   const log = vi.fn()
@@ -29,11 +39,13 @@ function setup(options: { mailer?: ((input: { to: string; subject: string; text:
     storeFor: () => memory.store,
     syncVisibility,
     mailer: options.mailer ?? null,
+    billingMailer: async () => billingMailer,
+    siteUrl: 'https://seanshore.example',
     now: () => now,
     log,
     trialSettings: async () => ({ earlyAccessProfileIds: options.earlyAccess ? [profileId] : [], earlyAccessCompanyIds: [], testTrialDays: null, refundWindow48h: false, trialsOutsideIndia: false }),
   })
-  return { service, memory, repository, notifications, syncVisibility, log, setNow: (next: Date) => { now = next } }
+  return { service, memory, repository, notifications, billingEmails, billingMailer, syncVisibility, log, setNow: (next: Date) => { now = next } }
 }
 
 describe('trial service', () => {
@@ -132,7 +144,11 @@ describe('trial service', () => {
     const trial = [...memory.trials.values()][0]!
     setNow(addDays(trialUntil, -7))
     await expect(service.sweep()).resolves.toMatchObject({ reminders: 1, failures: 0 })
-    expect(notifications).toEqual([{ recipientId: profileId, dedupeKey: `plan_trial_ending:7d:${trial.id}` }])
+    expect(notifications).toEqual([{
+      recipientId: profileId,
+      dedupeKey: `plan_trial_ending:7d:${trial.id}`,
+      details: { terms: 'mandate', message: 'Your free month of Creator Pro ends on 5 Feb 2027. ₹100 will be taken automatically by auto-pay on 5 Feb 2027. To pay nothing, turn off auto-renew before then.' },
+    }])
 
     // Auto-pay turned off: no charge is coming, so no "ends tomorrow" reminder.
     await applyCancellation(memory.store, live.id, { now: addDays(trialUntil, -5), actor: { type: 'member', profileId }, reason: 'member_cancelled' })
@@ -143,5 +159,104 @@ describe('trial service', () => {
     setNow(addDays(trialUntil, 0.1))
     await expect(service.sweep()).resolves.toMatchObject({ closed: 1 })
     expect(memory.trials.get(trial.id)).toMatchObject({ endedReason: 'expired' })
+  })
+
+  it('reminds an auto-pay trial with a free-month coupon 7 days and 1 day before its first payment, not before the trial end; old trials unchanged', async () => {
+    const after = new Date('2027-01-09T06:00:00.000Z')
+    const trialUntil = new Date('2027-02-09T06:00:00.000Z')
+    const couponUntil = new Date('2028-02-09T06:00:00.000Z')
+    const { service, memory, notifications, billingEmails, setNow } = setup({ now: after })
+    const organization = { kind: 'company' as const, companyId }
+    const live = memory.seedCheckout({
+      price: testPrice({ planCode: 'organization_pro', interval: 'year', amountMinor: 999900 }), subject: organization,
+      startsAt: couponUntil, couponFreeUntil: couponUntil.toISOString(), trialUntil: trialUntil.toISOString(),
+    })
+    await applyMandateUpdate(memory.store, live.id, { providerStatus: 'ACTIVE', occurredAt: after, nextScheduleDate: couponUntil }, after)
+    const trial = [...memory.trials.values()][0]!
+    expect(trial).toMatchObject({ terms: 'mandate', endsAt: trialUntil.toISOString() })
+    // An old no-payment trial whose end is the same day: today's reminder, word for word, and no billing email.
+    const old = await memory.store.insertTrial({ subject: { kind: 'profile', profileId }, planCode: 'creator_pro', startedBy: profileId, startedAt: addDays(couponUntil, -90).toISOString(), endsAt: couponUntil.toISOString() })
+
+    for (const day of [-7, -1]) {
+      setNow(addDays(trialUntil, day))
+      await expect(service.sweep()).resolves.toEqual({ closed: 0, reminders: 0, failures: 0 })
+    }
+    // Past the trial end the record stays open (the first payment is still to come) and nothing is sent yet.
+    setNow(addDays(trialUntil, 1))
+    await expect(service.sweep()).resolves.toEqual({ closed: 0, reminders: 0, failures: 0 })
+    setNow(addDays(couponUntil, -8))
+    await expect(service.sweep()).resolves.toEqual({ closed: 0, reminders: 0, failures: 0 })
+    expect(notifications).toEqual([])
+    expect(billingEmails).toEqual([])
+
+    setNow(addDays(couponUntil, -7))
+    await expect(service.sweep()).resolves.toEqual({ closed: 0, reminders: 2, failures: 0 })
+    expect(billingEmails).toEqual([expect.objectContaining({
+      to: 'owner@example.com',
+      subject: 'Your free time ends on 9 Feb 2028',
+      text: [
+        'Your free time on Organization Pro ends on 9 Feb 2028. ₹9,999 will be taken automatically by auto-pay on 9 Feb 2028, and then every year until you cancel. To pay nothing, turn off auto-renew in the organization’s Plan & billing before 9 Feb 2028. Pro stays on until then.',
+        'https://seanshore.example/settings/billing',
+        'You get this email because an organization you manage on Sea N Shore has a free trial with auto-pay.',
+      ].join('\n\n'),
+      idempotencyKey: `billing-trial-reminder/${trial.id}/7d/owner-1`,
+      category: 'billing_trial_reminder',
+    })])
+    const message = 'Your free time on Organization Pro ends on 9 Feb 2028. ₹9,999 will be taken automatically by auto-pay on 9 Feb 2028. To pay nothing, turn off auto-renew before then.'
+    expect(notifications).toEqual([
+      { recipientId: 'owner-1', dedupeKey: `plan_trial_ending:7d:${trial.id}`, details: { terms: 'mandate', message } },
+      { recipientId: 'admin-1', dedupeKey: `plan_trial_ending:7d:${trial.id}`, details: { terms: 'mandate', message } },
+      { recipientId: profileId, dedupeKey: `plan_trial_ending:7d:${old.id}` },
+    ])
+    await expect(service.sweep()).resolves.toMatchObject({ reminders: 0 })
+
+    setNow(addDays(couponUntil, -1))
+    await expect(service.sweep()).resolves.toEqual({ closed: 0, reminders: 2, failures: 0 })
+    expect(billingEmails.at(-1)).toMatchObject({ subject: 'Your free time ends tomorrow, 9 Feb 2028', idempotencyKey: `billing-trial-reminder/${trial.id}/1d/owner-1` })
+    expect(billingEmails).toHaveLength(2)
+    expect(notifications.slice(3).map((entry) => entry.dedupeKey)).toEqual([`plan_trial_ending:1d:${trial.id}`, `plan_trial_ending:1d:${trial.id}`, `plan_trial_ending:1d:${old.id}`])
+    expect(memory.trials.get(trial.id)).toMatchObject({ reminder7dSentAt: addDays(couponUntil, -7).toISOString(), reminder1dSentAt: addDays(couponUntil, -1).toISOString(), endedAt: null })
+  })
+
+  it('reminds an auto-pay trial without a coupon before its end, by email to the member', async () => {
+    const after = new Date('2027-01-09T06:00:00.000Z')
+    const trialUntil = new Date('2027-02-09T06:00:00.000Z')
+    const { service, memory, billingEmails, setNow } = setup({ now: after })
+    const live = memory.seedCheckout({ price: testPrice({ amountMinor: 9900 }), subject: { kind: 'profile', profileId }, startsAt: trialUntil, trialUntil: trialUntil.toISOString() })
+    await applyMandateUpdate(memory.store, live.id, { providerStatus: 'ACTIVE', occurredAt: after, nextScheduleDate: trialUntil }, after)
+    setNow(addDays(trialUntil, -7))
+    await expect(service.sweep()).resolves.toMatchObject({ reminders: 1, failures: 0 })
+    setNow(addDays(trialUntil, -1))
+    await expect(service.sweep()).resolves.toMatchObject({ reminders: 1, failures: 0 })
+    expect(billingEmails.map((email) => [email.to, email.subject])).toEqual([
+      ['member@example.com', 'Your free trial ends on 9 Feb 2027'],
+      ['member@example.com', 'Your free trial ends tomorrow, 9 Feb 2027'],
+    ])
+    expect(billingEmails[1]!.text).toMatch(/^Your free month of Creator Pro ends tomorrow, 9 Feb 2027\. ₹99 will be taken automatically by auto-pay tomorrow, and then every month until you cancel\./)
+  })
+
+  it('keeps an auto-pay trial’s reminder for the next run when there is no email path or a send fails', async () => {
+    const after = new Date('2027-01-09T06:00:00.000Z')
+    const trialUntil = new Date('2027-02-09T06:00:00.000Z')
+    const failing = vi.fn(async () => { throw new Error('resend down') })
+    const { service, memory, notifications, log, setNow } = setup({ now: after, billingMailer: failing })
+    const live = memory.seedCheckout({ price: testPrice(), subject: { kind: 'profile', profileId }, startsAt: trialUntil, trialUntil: trialUntil.toISOString() })
+    await applyMandateUpdate(memory.store, live.id, { providerStatus: 'ACTIVE', occurredAt: after, nextScheduleDate: trialUntil }, after)
+    const trial = [...memory.trials.values()][0]!
+    setNow(addDays(trialUntil, -7))
+    await expect(service.sweep()).resolves.toEqual({ closed: 0, reminders: 0, failures: 1 })
+    expect(log).toHaveBeenCalledWith('billing_trial_reminder_email_failed', { trialId: trial.id, days: 7, message: 'Error' })
+    expect(log).toHaveBeenCalledWith('billing_trial_sweep_item_failed', { trialId: trial.id, message: 'trial_reminder_email_failed' })
+    expect(notifications).toEqual([])
+    expect(memory.trials.get(trial.id)).toMatchObject({ reminder7dSentAt: null })
+
+    const noPath = setup({ now: after, billingMailer: null })
+    const seeded = noPath.memory.seedCheckout({ price: testPrice(), subject: { kind: 'profile', profileId }, startsAt: trialUntil, trialUntil: trialUntil.toISOString() })
+    await applyMandateUpdate(noPath.memory.store, seeded.id, { providerStatus: 'ACTIVE', occurredAt: after, nextScheduleDate: trialUntil }, after)
+    noPath.setNow(addDays(trialUntil, -7))
+    await expect(noPath.service.sweep()).resolves.toEqual({ closed: 0, reminders: 0, failures: 0 })
+    expect(noPath.log).toHaveBeenCalledWith('billing_trial_reminder_mailer_unavailable', expect.objectContaining({ days: 7 }))
+    expect(noPath.notifications).toEqual([])
+    expect([...noPath.memory.trials.values()][0]).toMatchObject({ reminder7dSentAt: null })
   })
 })
