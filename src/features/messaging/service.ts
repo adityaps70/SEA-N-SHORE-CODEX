@@ -9,7 +9,8 @@ import {
   type MessagingRepository,
 } from './repository'
 import { isWithinMessageEditWindow } from './edit-policy'
-import { assessPlatformText } from '@/features/moderation/automated'
+import { assessPlatformText, automatedModerationDetails, type AutomatedModerationAssessment } from '@/features/moderation/automated'
+import { moderationRepository } from '@/features/moderation/repository'
 import { canMessageMember } from '@/features/profiles/privacy-choices'
 import type { EditMessageInput, SendMessageInput } from './types'
 import {
@@ -83,11 +84,28 @@ async function recruiterContactBasis(
   return await recruiters.isOpenToRecruiters(memberId) ? { reason: 'open_to_recruiters', applicationId: null, jobId: null } : null
 }
 
+/**
+ * Sends a message the safety filter rates "review" (not "block") to Admin › Moderation as an automated flag. Runs after
+ * the message is saved and never fails the send.
+ */
+export type FlagMessageForReview = (messageId: string, assessment: AutomatedModerationAssessment) => Promise<void>
+
 export function createMessagingService(input: {
   withTransaction: MessagingTransaction
   now?: () => Date
+  flagForReview?: FlagMessageForReview
 }) {
   const now = input.now ?? (() => new Date())
+
+  async function flagIfReview(messageId: string, assessment: AutomatedModerationAssessment) {
+    if (assessment.decision !== 'review' || !input.flagForReview) return
+    try {
+      await input.flagForReview(messageId, assessment)
+    } catch (caught) {
+      // Before migration 0123 a message cannot be flagged yet (check violation); the message itself is sent.
+      console.error('[messaging_review_flag_failed]', { messageId, code: (caught as { code?: string } | null)?.code ?? null })
+    }
+  }
 
   return {
     /**
@@ -137,9 +155,10 @@ export function createMessagingService(input: {
       const data = parsed.data
       // App Store 1.2 / Play UGC (Dec 2026): the platform's safety filter now covers messages too. A message the filter
       // blocks (threats, hate with violence, credential or OTP requests, unsafe instructions) is never stored or sent.
-      if (assessPlatformText([data.body]).decision === 'block') error('messaging_content_blocked')
+      const assessment = assessPlatformText([data.body])
+      if (assessment.decision === 'block') error('messaging_content_blocked')
 
-      return input.withTransaction(async ({ messaging, network, outbox, recruiters }) => {
+      const sent = await input.withTransaction(async ({ messaging, network, outbox, recruiters }) => {
         if (!await messaging.isParticipant(actorId, data.conversationId)) {
           error('messaging_not_participant')
         }
@@ -220,14 +239,17 @@ export function createMessagingService(input: {
         await outbox.enqueue(event)
         return message
       })
+      await flagIfReview(sent.id, assessment)
+      return sent
     },
 
     async editMessage(actorId: string, rawInput: EditMessageInput) {
       const parsed = editMessageInputSchema.safeParse(rawInput)
       if (!parsed.success) error('messaging_invalid_message')
-      if (assessPlatformText([parsed.data.body]).decision === 'block') error('messaging_content_blocked')
+      const assessment = assessPlatformText([parsed.data.body])
+      if (assessment.decision === 'block') error('messaging_content_blocked')
 
-      return input.withTransaction(async ({ messaging, outbox }) => {
+      const edited = await input.withTransaction(async ({ messaging, outbox }) => {
         const message = await messaging.findMessageByIdForUpdate(parsed.data.messageId)
         if (!message || message.deleted_at) error('messaging_message_not_found')
         if (message.sender_profile_id !== actorId) error('messaging_action_not_allowed')
@@ -254,6 +276,8 @@ export function createMessagingService(input: {
         }))
         return updated
       })
+      await flagIfReview(edited.id, assessment)
+      return edited
     },
 
     async setMessageReaction(actorId: string, messageId: string, emoji: string | null) {
@@ -358,8 +382,16 @@ export function createMessagingService(input: {
   }
 }
 
+/** Production review flag: an automated report on the message in Admin › Moderation (platform administrators only). */
+const flagMessageForReview: FlagMessageForReview = async (messageId, assessment) => {
+  const details = automatedModerationDetails(assessment)
+  if (!details || !assessment.reason) return
+  await moderationRepository.flagContentAutomatically({ targetType: 'message', targetId: messageId, reason: assessment.reason, details })
+}
+
 export function createProductionMessagingService() {
   return createMessagingService({
+    flagForReview: flagMessageForReview,
     withTransaction: (fn) => databaseTransaction((client: DatabaseQueryClient) => fn({
       messaging: createMessagingRepositoryForClient(client),
       network: createNetworkRepositoryForClient(client),

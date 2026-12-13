@@ -17,6 +17,12 @@ describe('/privacy: apps, age and complaints (Dec 2026)', () => {
     expect(within(apps).getByText(/do not read your contacts or your location/)).toBeVisible()
   })
 
+  it('says who sees reported content, including private messages', () => {
+    render(<PrivacyPage />)
+    expect(screen.getByText(/When you report something, including a private message, our moderation team sees the reported content and your reason/)).toBeVisible()
+    expect(screen.getByText(/Only Sea N Shore administrators see reported private messages/)).toBeVisible()
+  })
+
   it('is only for people aged 18 and over', () => {
     render(<PrivacyPage />)
     expect(screen.getByRole('heading', { name: 'Only for people aged 18 and over' })).toBeVisible()

@@ -58,7 +58,13 @@ const MESSAGE_COLUMNS = `
     )
     from public.message_reactions reaction
     where reaction.message_id = m.id
-  ), '[]'::jsonb) as reactions
+  ), '[]'::jsonb) as reactions,
+  exists (
+    select 1 from public.content_reports viewer_report
+    where viewer_report.target_type = 'message'
+      and viewer_report.target_id = m.id
+      and viewer_report.reporter_id = cp.profile_id
+  ) as reported_by_viewer
 `
 
 export function createMessagingRepository(input: { query?: MessagingQuery } = {}) {

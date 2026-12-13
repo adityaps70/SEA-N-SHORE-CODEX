@@ -29,6 +29,8 @@ export type MessagingMessageRow = {
   reply_attachment_name?: string | null
   reply_deleted_at?: string | Date | null
   reactions?: MessagingReactionRow[]
+  /** Dec 2026: the viewer reported this message (it is then hidden for them behind "You reported this message"). */
+  reported_by_viewer?: boolean | null
 }
 
 export type MessagingConversationRow = {

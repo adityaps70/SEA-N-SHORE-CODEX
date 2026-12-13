@@ -36,6 +36,9 @@ export default function PrivacyPage() {
         <p>Private media and account-only data are not intended to be exposed through public storage addresses. Access should be delivered through authenticated or first-party application flows.</p>
         <p>Members should only publish information they are comfortable sharing with the audience selected for that feature and should keep sensitive personal or credential information out of public posts.</p>
         <p>
+          <strong className="text-navy-950">Safety and reports.</strong> Our automated safety filters check posts, comments, profiles and messages for threats, scams and abuse. When you report something, including a private message, our moderation team sees the reported content and your reason, and a message the filters flag is shown to them too. Only Sea N Shore administrators see reported private messages. We keep reports and what we did about them to keep the platform safe.
+        </p>
+        <p>
           To stop automated sign-ups, our sign-up form uses Cloudflare Turnstile, which checks your browser in the background. Cloudflare&apos;s handling of that information is described in the{' '}
           <TextLink href="https://www.cloudflare.com/turnstile-privacy-policy/">Cloudflare Turnstile Privacy Addendum</TextLink>.
         </p>

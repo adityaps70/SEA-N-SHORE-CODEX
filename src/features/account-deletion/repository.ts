@@ -679,6 +679,14 @@ async function cleanupAccount(query: Query, profileId: string, currentSub: strin
      where learner_id = $1`,
     [profileId],
   )
+  // Dec 2026: the member's sent messages are emptied above, so reports about them (which only point at the message)
+  // go too, as for course reviews.
+  await query(
+    `delete from public.content_reports
+     where target_type = 'message'
+       and target_id in (select id from public.messages where sender_profile_id = $1)`,
+    [profileId],
+  )
   // Round H (H7): support requests hold the sender's name and email; their messages and queued emails cascade.
   await query(
     `delete from public.support_tickets

@@ -577,6 +577,7 @@ const onboardingFieldLabels: Record<string, string> = {
   targetDepartmentKey: 'Target department',
   targetRoleKey: 'Target job role',
   occupationText: 'Occupation / role',
+  acceptTerms: 'Terms of Use',
 }
 
 function captureSubmittedActivationValues(formData: FormData): ProfileActionState['values'] {
@@ -611,6 +612,7 @@ function captureSubmittedActivationValues(formData: FormData): ProfileActionStat
     targetDepartmentKey: text('targetDepartmentKey'),
     targetRoleKey: text('targetRoleKey'),
     occupationText: text('occupationText'),
+    acceptTerms: formData.get('acceptTerms') === 'on',
     contactVisibility: contactVisibilityValue === 'private'
       || contactVisibilityValue === 'members'
       || contactVisibilityValue === 'public'
@@ -630,6 +632,36 @@ async function completeActivationSafely(previousState: ProfileActionState, formD
       values: captureSubmittedActivationValues(formData),
     }
   }
+}
+
+/**
+ * Dec 2026 (App Store 1.2 / Play UGC): the member confirms they are 18+ and accepts the Terms of Use and Privacy
+ * Policy. Required; the action records the accepted version (features/legal). The links open in a new tab so the
+ * answers on this page are not lost.
+ */
+function TermsAcceptanceCheckbox({ defaultChecked, error }: { defaultChecked: boolean; error?: string }) {
+  return (
+    <div>
+      <label className="flex items-start gap-3 text-sm text-navy-900">
+        <input
+          type="checkbox"
+          name="acceptTerms"
+          required
+          defaultChecked={defaultChecked}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? 'acceptTerms-description' : undefined}
+          className="mt-0.5 size-5 shrink-0 accent-ocean-700"
+        />
+        <span>
+          I am 18 or older and I agree to the{' '}
+          <a href="/terms" target="_blank" rel="noopener" className="font-semibold text-ocean-700 underline underline-offset-2">Terms of Use</a>
+          {' '}and{' '}
+          <a href="/privacy" target="_blank" rel="noopener" className="font-semibold text-ocean-700 underline underline-offset-2">Privacy Policy</a>.
+        </span>
+      </label>
+      {error ? <p id="acceptTerms-description" className="mt-1 text-sm text-red-700">{error}</p> : null}
+    </div>
+  )
 }
 
 export function OnboardingForm({ initialFullName, initialValues, suggestedUsername, profileId, initialDgProfile, registeredOrganization }: OnboardingFormProps) {
@@ -724,9 +756,16 @@ export function OnboardingForm({ initialFullName, initialValues, suggestedUserna
       />
 
       <div className={`flex flex-col gap-3 border-t border-mist-100 pt-6 sm:flex-row sm:items-center sm:justify-between${phoneStep !== 3 ? ' max-md:hidden' : ''}`}>
-        <p className="max-w-xl text-sm leading-6 text-muted">
-          Start with the essentials. Jobs, events and course publishing are activated separately through verification and plan access.
-        </p>
+        <div className="grid max-w-xl gap-3">
+          <p className="text-sm leading-6 text-muted">
+            Start with the essentials. Jobs, events and course publishing are activated separately through verification and plan access.
+          </p>
+          <TermsAcceptanceCheckbox
+            key={state.revision ?? 0}
+            defaultChecked={state.values?.acceptTerms ?? false}
+            error={state.fieldErrors?.acceptTerms?.[0]}
+          />
+        </div>
         <Button type="submit" disabled={pending} className="w-full sm:w-auto max-md:rounded-full">
           {pending ? 'Saving your profile…' : 'Complete profile'}
         </Button>

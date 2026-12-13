@@ -27,6 +27,7 @@ import { normalizeUsername, usernameSchema } from './username'
 import { checkUsernameAvailabilityFromAurora, suggestAvailableUsernameFromAurora } from './username-availability'
 import type { ZodError } from 'zod'
 import { plainFieldErrors } from '@/lib/validation/plain-messages'
+import { TERMS_ACCEPTANCE_REQUIRED_MESSAGE, termsAcceptanceRepository } from '@/features/legal/terms-acceptance'
 import { refreshPeopleSuggestionsQuietly } from '@/features/ranking/people-refresh'
 
 export type OnboardingFormValues = {
@@ -49,6 +50,8 @@ export type OnboardingFormValues = {
   contactVisibility?: 'private' | 'members' | 'public'
   /** SEO round 1 (7): "Show my profile on search engines like Google", kept on a failed submit. */
   allowSearchIndexing?: boolean
+  /** Dec 2026: the 18+ / Terms of Use / Privacy Policy tick-box, kept on a failed submit. */
+  acceptTerms?: boolean
   skills?: string
   rank?: string
   currentCompany?: string
@@ -122,6 +125,7 @@ function captureSafeValues(formData: FormData): OnboardingFormValues {
   const values: OnboardingFormValues = {
     shoreCareerPreference: ['on', 'true'].includes(String(formData.get('shoreCareerPreference') ?? '')),
     allowSearchIndexing: formData.get('allowSearchIndexing') === 'on',
+    acceptTerms: formData.get('acceptTerms') === 'on',
   }
   const profileType = PROFILE_TYPES.find((value) => value === formData.get('profileType'))
   const persona = PERSONAS.find((value) => value === formData.get('persona'))
@@ -354,7 +358,14 @@ export async function completeActivation(
   }
 
   const parsed = onboardingActivationSchema.safeParse({ ...rawValues, slug: username.slug })
-  if (!parsed.success) return validationFailure(previousState, formData, parsed.error)
+  // App Store 1.2 / Play UGC (Dec 2026): every new member confirms they are 18+ and accepts the Terms and Privacy
+  // Policy before their profile is created, whichever way they signed up (email, Google, Apple, the app).
+  const termsError = formData.get('acceptTerms') === 'on' ? null : TERMS_ACCEPTANCE_REQUIRED_MESSAGE
+  if (!parsed.success) {
+    const failure = validationFailure(previousState, formData, parsed.error)
+    return termsError ? { ...failure, fieldErrors: { ...failure.fieldErrors, acceptTerms: [termsError] } } : failure
+  }
+  if (termsError) return failureState(previousState, formData, { fieldErrors: { acceptTerms: [termsError] } })
   // Sign-up protection (owner 1 Dec): reserved words in the name or username (Google sign-ups included).
   const reserved = await reservedNameFieldErrors({ fullName: parsed.data.fullName, slug: parsed.data.slug, email: user.email })
   if (reserved) return failureState(previousState, formData, { fieldErrors: reserved })
@@ -386,6 +397,10 @@ export async function completeActivation(
   }
 
   await discardDgProfileForNonSeafarer(user.id, activation.persona)
+  // Best effort: the profile is saved; before migration 0123 there is nowhere to record it yet.
+  await termsAcceptanceRepository.record(user.id, 'web_onboarding').catch((error: unknown) => {
+    console.error('[terms_acceptance_record_failed]', { code: (error as { code?: string } | null)?.code ?? null })
+  })
   redirect(await homeOrReturnPath())
 }
 
