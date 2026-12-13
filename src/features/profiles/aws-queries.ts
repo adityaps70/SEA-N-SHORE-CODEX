@@ -160,13 +160,18 @@ const productionQueries = createAwsProfileQueries({
   repository: cachedProductionRepository,
 })
 
-/** Mobile API: the same own-profile read (and cache) for a member resolved from a bearer token instead of cookies. */
-export function getAwsOwnProfileFor(user: AwsVerifiedUser) {
+/** Mobile API: the same profile reads (privacy and block rules, cache) for a member resolved from a bearer token. */
+export function profileQueriesFor(user: AwsVerifiedUser) {
   return createAwsProfileQueries({
     getVerifiedUser: async () => user,
     requireUser: async () => user,
     repository: cachedProductionRepository,
-  }).getAwsOwnProfile()
+  })
+}
+
+/** Mobile API: the same own-profile read (and cache) for a member resolved from a bearer token instead of cookies. */
+export function getAwsOwnProfileFor(user: AwsVerifiedUser) {
+  return profileQueriesFor(user).getAwsOwnProfile()
 }
 
 export const getAwsOwnProfile = productionQueries.getAwsOwnProfile

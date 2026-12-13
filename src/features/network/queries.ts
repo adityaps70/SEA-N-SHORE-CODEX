@@ -333,11 +333,16 @@ export async function getPeopleYouMayKnow(limit: number = PEOPLE_SUGGESTION_LIMI
  */
 export async function getPreferredFeedAuthorIds(authorIds: readonly string[]): Promise<Set<string>> {
   const user = await requireAwsUser()
-  const graph = await loadViewerGraphWith(user.id, authorIds)
+  return getPreferredFeedAuthorIdsFor(user.id, authorIds)
+}
+
+/** The same, for a viewer already identified (the mobile API's bearer-token member). */
+export async function getPreferredFeedAuthorIdsFor(viewerId: string, authorIds: readonly string[]): Promise<Set<string>> {
+  const graph = await loadViewerGraphWith(viewerId, authorIds)
   const preferred = new Set(graph.followedIds)
 
   for (const connection of graph.connections) {
-    if (connection.status === 'accepted') preferred.add(counterpartyId(user.id, connection))
+    if (connection.status === 'accepted') preferred.add(counterpartyId(viewerId, connection))
   }
 
   return preferred

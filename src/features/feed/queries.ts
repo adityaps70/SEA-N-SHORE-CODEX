@@ -2,7 +2,7 @@ import { organizationsMemberCanPostFor, type AccessContext } from '@/features/ac
 import { getAccessContext } from '@/features/access/server'
 import { requireAwsUser, type AwsVerifiedUser } from '@/features/auth/aws-queries'
 import { communityRepository } from '@/features/community/repository'
-import { getPreferredFeedAuthorIds } from '@/features/network/queries'
+import { getPreferredFeedAuthorIds, getPreferredFeedAuthorIdsFor } from '@/features/network/queries'
 import { resolveFeedMediaUrls } from './media'
 import { feedAuthorAvatarPath, feedPhotoTagAvatarPaths, feedPostMediaPaths, hiddenPostPaths, mapFeedPost, mapHiddenPost, organizationLogoUrl, type FeedCommentRow, type FeedPostRow } from './mappers'
 import { postPermissions } from './post-permissions'
@@ -509,6 +509,19 @@ const productionQueries = createFeedQueries({
   getPreferredAuthorIds: getPreferredFeedAuthorIds,
   resolveMediaUrls: resolveFeedMediaUrls,
 })
+
+/**
+ * Mobile API: the same feed reads (every visibility, block, mute, hide and moderation rule) for a member resolved
+ * from a bearer token instead of cookies.
+ */
+export function feedQueriesFor(user: AwsVerifiedUser) {
+  return createFeedQueries({
+    requireUser: async () => user,
+    repository: feedRepository,
+    getPreferredAuthorIds: (authorIds) => getPreferredFeedAuthorIdsFor(user.id, authorIds),
+    resolveMediaUrls: resolveFeedMediaUrls,
+  })
+}
 
 export const getFeedPage = productionQueries.getFeedPage
 export const getTopFeedPage = productionQueries.getTopFeedPage
