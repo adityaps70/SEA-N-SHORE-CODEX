@@ -128,7 +128,8 @@ export async function resolveCognitoPrincipalFromAccessToken(
   }
 }
 
-const resolveProductionCognitoPrincipal = createCognitoPrincipalResolver({
+/** Exported for the mobile API, which receives the same Cognito access token as a bearer token. */
+export const resolveProductionCognitoPrincipal = createCognitoPrincipalResolver({
   getUser: async (accessToken) => {
     const environment = getCognitoEnvironment()
     const api = createCognitoApi({
