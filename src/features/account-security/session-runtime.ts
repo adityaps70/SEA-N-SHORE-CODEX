@@ -3,6 +3,7 @@ import { COGNITO_COOKIE_NAMES } from '@/lib/auth/cognito-cookies'
 import { wasRenewedInRequest } from '@/lib/auth/session-renewed-header'
 import { query } from '@/lib/db/client'
 import { cacheClearHub } from '@/lib/cache/runtime'
+import { mobileCognitoClientId } from '@/features/mobile-api/mobile-client'
 import { accountSecurityKey, hashSessionIp } from './keys'
 import { sessionRequestContext } from './request-context'
 import { createSessionControls } from './session-controls'
@@ -16,6 +17,7 @@ export const sessionGuard = createSessionGuard({
   repository: sessionRepository,
   hashIp: (ip) => hashSessionIp(ip, accountSecurityKey('session-ip')),
   clearHub: cacheClearHub,
+  appClientId: () => mobileCognitoClientId(),
 })
 
 export const sessionControls = createSessionControls({ repository: sessionRepository, guard: sessionGuard })

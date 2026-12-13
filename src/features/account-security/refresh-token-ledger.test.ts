@@ -95,3 +95,18 @@ describe('refresh recovery seal (owner 19 Nov)', () => {
   })
 })
 
+
+// Mobile app (13 Dec): app sign-ins last up to 180 days unused, so the app's ledger keeps retired tokens as long.
+describe('refresh token ledger: retention', () => {
+  const token = `eyJhbGciOiJub25lIn0.${Buffer.from(JSON.stringify({ origin_jti: 'origin-unit-0002', jti: 'jti-unit-0002' })).toString('base64url')}.signature`
+
+  it('prunes retired rows after 30 days by default and after the given days for the app', async () => {
+    for (const [retentionDays, expected] of [[undefined, 30], [180, 180]] as const) {
+      const query = vi.fn<(text: string, values?: readonly unknown[]) => Promise<Array<Record<string, unknown>>>>(async () => [])
+      const ledger = createRefreshTokenLedger({ query: query as never, retentionDays })
+      await ledger.record({ previousRefreshToken: 'old-token', authentication: { accessToken: token, idToken: 'id', refreshToken: 'new-token', expiresIn: 3600 } as never })
+      const prune = query.mock.calls.find(([text]) => /delete from public\.auth_refresh_tokens/.test(text))
+      expect(prune?.[1]?.[1]).toBe(expected)
+    }
+  })
+})

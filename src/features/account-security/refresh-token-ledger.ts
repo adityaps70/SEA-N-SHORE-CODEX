@@ -60,12 +60,18 @@ export function createRefreshTokenLedger(input: {
   query: AccountQuery
   /** Owner (19 Nov): the 'refresh-recovery' key. Without it nothing is kept for recovery and `recover` finds nothing. */
   recoveryKey?: Buffer | null
+  /**
+   * How long retired token rows are kept: REFRESH_LEDGER_RETENTION_DAYS for the website; the mobile app's ledger keeps
+   * them as long as an app sign-in can last unused (180 days), so a stolen old token still ends that sign-in.
+   */
+  retentionDays?: number
   now?: () => number
   warn?: (tag: string, context: Record<string, string>) => void
 }): RefreshTokenLedger {
   const warn = input.warn ?? ((tag, context) => console.warn(tag, context))
   const now = input.now ?? Date.now
   const recoveryKey = input.recoveryKey ?? null
+  const retentionDays = input.retentionDays ?? REFRESH_LEDGER_RETENTION_DAYS
 
   function failed(stage: string, error: unknown) {
     if (isMissingSchema(error)) return
@@ -230,7 +236,7 @@ export function createRefreshTokenLedger(input: {
           `delete from public.auth_refresh_tokens
            where origin_hash = $1
              and superseded_at < now() - make_interval(days => $2::int)`,
-          [originHash, REFRESH_LEDGER_RETENTION_DAYS],
+          [originHash, retentionDays],
         )
       } catch (error) {
         failed('record', error)
