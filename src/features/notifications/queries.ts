@@ -71,6 +71,15 @@ export function jobAlertMatchMessage(details: unknown) {
 
 export const PLAN_TRIAL_ENDING_MESSAGE = 'Your free Pro trial ends soon. Choose a plan to keep it — the first payment is only taken on the day the trial ends.'
 
+/**
+ * A free trial reminder: an auto-pay trial's notice carries its own words (the first payment's amount and date, from
+ * billing/trial-emails.ts) in details.message; an old no-payment trial's notice has none and keeps the message above.
+ */
+export function planTrialEndingMessage(details: unknown) {
+  const value = (details && typeof details === 'object' ? details : {}) as { terms?: unknown; message?: unknown }
+  return value.terms === 'mandate' && typeof value.message === 'string' && value.message.trim() ? value.message.trim() : PLAN_TRIAL_ENDING_MESSAGE
+}
+
 type NotificationRepository = Pick<ReturnType<typeof createNotificationRepository>, 'listRecent' | 'countUnread'>
   & Partial<Pick<ReturnType<typeof createNotificationRepository>, 'listPostPreviews'>>
 type ProfileSummary = { id: string; slug: string; fullName: string; avatarUrl?: string | null }
@@ -198,7 +207,7 @@ function mapNotifications(
       message: row.notification_type === 'event_cancelled'
         ? EVENT_CANCELLED_MESSAGE
         : row.notification_type === 'plan_trial_ending'
-          ? PLAN_TRIAL_ENDING_MESSAGE
+          ? planTrialEndingMessage(row.details)
           : row.notification_type === 'job_alert_match'
             ? jobAlertMatchMessage(row.details)
           : row.notification_type === 'organization_review_decided'

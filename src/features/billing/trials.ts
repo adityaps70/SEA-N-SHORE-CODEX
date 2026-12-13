@@ -1,5 +1,5 @@
 import type { PlanTrials2027 } from '@/features/site-settings/schemas'
-import { chargeAmountForCycle } from './plan-coupons'
+import { chargeAmountForCycle, hasStoredDiscount } from './plan-coupons'
 import {
   addDays,
   mandateTrialEndsAt,
@@ -316,31 +316,43 @@ export async function recordMandateTrial(store: BillingStore, checkout: Checkout
 }
 
 /**
- * What a reminder needs to word itself (the wording is unchanged here): the trial's terms and, for an auto-pay trial,
- * the first payment the mandate will take (its amount, interval and date).
+ * What a reminder needs to word itself: the trial's terms and, for an auto-pay trial, the first payment the mandate
+ * will take (its amount, interval and date; `discounted` for a 1–99% coupon's first payment, `couponFreeTime` when a
+ * free-time coupon runs on after the trial, so the first payment is later than the trial end). The wording lives in
+ * trial-emails.ts (auto-pay trials) and trialReminderCopy below (no-payment trials).
  */
 export type TrialReminder = {
   trial: TrialRecord
   days: 7 | 1
   daysLeft: number
   terms: TrialTerms
-  firstCharge: { amountMinor: number; interval: BillingInterval; on: string | null } | null
+  firstCharge: { amountMinor: number; interval: BillingInterval; on: string | null; discounted: boolean; couponFreeTime: boolean } | null
 }
 
 /**
- * Which reminders a still-running trial is due for at `now` (7 days and 1 day before it ends). An auto-pay trial whose
- * mandate is closed (cancelled, ended or replaced: no charge is coming), or whose checkout is not known, gets none.
+ * Which reminders a still-open trial is due for at `now`: 7 days and 1 day before the day it is about.
+ * - 'no_payment' (old terms, unchanged): before the trial ends.
+ * - 'mandate' (Terms: "We email you 7 days and 1 day before" the first payment): before the mandate's first charge,
+ *   which is the trial end, or later when a free-time coupon runs on after the trial. Its trial record stays open past
+ *   the trial end until that charge succeeds (closeTrialRecord), so the sweep still reaches it. A mandate that is closed
+ *   (cancelled, ended or replaced: no charge is coming), or a checkout that is not known, gets none.
  */
 export function dueTrialReminders(trial: TrialRecord, now: Date, context: { checkout?: CheckoutRecord | null } = {}): TrialReminder[] {
   if (trial.endedAt) return []
-  const endsAt = new Date(trial.endsAt)
-  if (endsAt.getTime() <= now.getTime()) return []
   const checkout = trial.terms === 'mandate' ? context.checkout ?? null : null
   if (trial.terms === 'mandate' && (!checkout || checkout.id !== trial.checkoutId || CLOSED_CHECKOUT_STATUSES.includes(checkout.status))) return []
   const firstCharge = checkout
-    ? { amountMinor: chargeAmountForCycle(checkout, 1), interval: checkout.interval, on: checkout.nextChargeAt ?? checkout.startsAt ?? checkout.trialUntil ?? null }
+    ? {
+      amountMinor: chargeAmountForCycle(checkout, 1),
+      interval: checkout.interval,
+      on: trialFirstChargeOn(checkout),
+      discounted: hasStoredDiscount(checkout),
+      couponFreeTime: Boolean(checkout.couponFreeUntil && (!checkout.trialUntil || Date.parse(checkout.couponFreeUntil) > Date.parse(checkout.trialUntil))),
+    }
     : null
-  const daysLeft = trialDaysLeft(now, endsAt)
+  const target = new Date(trial.terms === 'mandate' && firstCharge?.on ? firstCharge.on : trial.endsAt)
+  if (Number.isNaN(target.getTime()) || target.getTime() <= now.getTime()) return []
+  const daysLeft = trialDaysLeft(now, target)
   const due: TrialReminder[] = []
   for (const days of TRIAL_REMINDER_DAYS) {
     const sentAt = days === 7 ? trial.reminder7dSentAt : trial.reminder1dSentAt
@@ -351,6 +363,15 @@ export function dueTrialReminders(trial: TrialRecord, now: Date, context: { chec
   return due.length ? [due[due.length - 1]!] : []
 }
 
+/**
+ * The first payment of an auto-pay trial's mandate: the date the ledger set when it was approved (the later of the
+ * trial end and a free-time coupon's end), else the scheduled start fixed at checkout, else the trial end.
+ */
+export function trialFirstChargeOn(checkout: Pick<CheckoutRecord, 'nextChargeAt' | 'startsAt' | 'trialUntil'>) {
+  return checkout.nextChargeAt ?? checkout.startsAt ?? checkout.trialUntil ?? null
+}
+
+/** The reminder of a 'no_payment' trial (old terms): today's wording, word for word. */
 export function trialReminderCopy(trial: TrialRecord, reminder: Pick<TrialReminder, 'days' | 'daysLeft'>) {
   const plan = PLAN_LABELS[trial.planCode]
   const when = reminder.daysLeft <= 1 ? 'tomorrow' : `in ${reminder.daysLeft} days`

@@ -1,9 +1,11 @@
 import { DEFAULT_PUBLIC_SITE_URL } from '@/config/public-site'
 import { formatMoney } from '@/features/payments/currency'
 import type { ChargeNoticeEmail } from './charge-notice'
-import { autoPaySetupLines, type FirstChargeNotice } from './checkout-messages'
+import { AUTHORIZATION_DONE_LINE, autoPaySetupLines, type FirstChargeNotice } from './checkout-messages'
 import { hasStoredDiscount, type ChargePricing } from './plan-coupons'
 import { INTERVAL_LABELS, PLAN_LABELS, type BillingInterval, type PaidPlanCode } from './plans'
+import { trialIsMonthLong, trialSetupEmail, trialSetupLines, type TrialSetupInput } from './trial-emails'
+import { trialFirstChargeOn } from './trials'
 
 /**
  * Owner (7 Dec): the "auto-pay is set up" email, once per mandate, sent by the hourly billing job after Cashfree
@@ -20,6 +22,12 @@ export type SetupConfirmationInput = {
     startsAt: string | null
     nextChargeAt: string | null
     paymentMethod: string | null
+    /** Auto-pay free trials (PR 3): a trial checkout's free-until date; the email is then worded as the trial start. */
+    trialUntil?: string | null
+    /** A free-time coupon's end (on a trial checkout it runs on after the trial). */
+    couponFreeUntil?: string | null
+    /** When the checkout started (a trial's free-until date was fixed then): "free month" against a test trial. */
+    createdAt?: string | null
   }
   /** The first charge the billing job raised on a mandate it charges itself (Part B): when Cashfree takes it. */
   firstScheduledFor: string | null
@@ -39,8 +47,44 @@ function formatDate(value: string | null, timeZone = 'Asia/Kolkata') {
   return new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone }).format(date)
 }
 
+/**
+ * Auto-pay free trials (PR 3): a trial checkout whose first payment is still to come gets the trial-start wording
+ * (trial-emails.ts); null for every other checkout, and for a trial whose first payment was already taken (today's
+ * wording then tells it in the past).
+ */
+function trialSetup(input: SetupConfirmationInput): TrialSetupInput | null {
+  const { checkout } = input
+  if (!checkout.trialUntil || input.firstPaidAt) return null
+  const merchant = checkout.chargeMode === 'merchant'
+  const firstChargeOn = (merchant ? input.firstScheduledFor : null) ?? trialFirstChargeOn({ ...checkout, trialUntil: checkout.trialUntil })
+  if (!firstChargeOn) return null
+  const discounted = hasStoredDiscount(checkout)
+  const bankAccount = ['enach', 'pnach'].includes(checkout.paymentMethod ?? '')
+  const firstChargeAmountMinor = discounted ? checkout.couponAmountMinor : checkout.amountMinor
+  // A 1–99% coupon: the limit line of "What you'll see" (the full price shows; we take the discounted price).
+  const discountLine = discounted
+    ? autoPaySetupLines({
+      amountLabel: formatMoney(firstChargeAmountMinor, 'INR'), on: null, discounted: true, discountPayments: checkout.couponPayments,
+      limitLabel: formatMoney(checkout.amountMinor, 'INR'), per: INTERVAL_LABELS[checkout.interval].per,
+    }, false, { method: checkout.paymentMethod, after: true })[0]!
+    : null
+  return {
+    planCode: checkout.planCode,
+    interval: checkout.interval,
+    amountMinor: checkout.amountMinor,
+    firstChargeAmountMinor,
+    firstChargeOn,
+    discountLine,
+    couponFreeTime: Boolean(checkout.couponFreeUntil && Date.parse(checkout.couponFreeUntil) > Date.parse(checkout.trialUntil)),
+    bankAccount,
+    monthLong: trialIsMonthLong(checkout.createdAt, checkout.trialUntil),
+  }
+}
+
 /** The lines of the email (pure: the job and its tests both use it). */
 export function setupConfirmationLines(input: SetupConfirmationInput): string[] {
+  const trial = trialSetup(input)
+  if (trial) return trialSetupLines(trial, AUTHORIZATION_DONE_LINE)
   const { checkout } = input
   const discounted = hasStoredDiscount(checkout)
   const merchant = checkout.chargeMode === 'merchant'
@@ -63,6 +107,8 @@ export function setupConfirmationLines(input: SetupConfirmationInput): string[] 
 }
 
 export function setupConfirmationEmail(input: SetupConfirmationInput): ChargeNoticeEmail {
+  const trial = trialSetup(input)
+  if (trial) return trialSetupEmail({ ...trial, siteUrl: input.siteUrl }, AUTHORIZATION_DONE_LINE)
   const plan = PLAN_LABELS[input.checkout.planCode]
   const which = INTERVAL_LABELS[input.checkout.interval].adjective.toLowerCase()
   const siteUrl = (input.siteUrl || process.env.NEXT_PUBLIC_SITE_URL || DEFAULT_PUBLIC_SITE_URL).trim().replace(/\/+$/, '')
