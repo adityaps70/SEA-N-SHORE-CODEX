@@ -30,6 +30,8 @@ const repository = () => createSubscriptionRepository({ query: (text, values) =>
 
 const STARTED = '2027-01-05T04:30:00.000Z'
 const FREE_UNTIL = '2027-02-05T04:30:00.000Z'
+/** The instant a timestamp string names (null stays null), whatever offset it was written with. */
+const instant = (value: string | null | undefined) => (value ? Date.parse(value) : null)
 
 let paidMember = ''
 let pausedMember = ''
@@ -153,14 +155,19 @@ describe('Admin › Billing › Free trials list (auto-pay trials, migration 012
 
   it('joins an auto-pay trial to its checkout, its own cashfree access row and its first successful charge', async () => {
     const row = (await repository().listTrialsForAdmin(200, { terms: 'mandate' })).find((entry) => entry.trial.id === paidTrial)!
-    expect(row.checkout).toMatchObject({ id: paidCheckout, status: 'cancelled', paymentMethod: 'upi', trialUntil: expect.stringMatching(/^2027-02-05T04:30:00/) })
+    expect(row.checkout).toMatchObject({ id: paidCheckout, status: 'cancelled', paymentMethod: 'upi' })
+    // Compared as instants: the database session may report timestamps with a local offset on a non-UTC machine.
+    expect(instant(row.checkout!.trialUntil)).toBe(instant(FREE_UNTIL))
     expect(row.access).toMatchObject({ status: 'active', billingProvider: 'cashfree', providerSubscriptionId: row.checkout!.providerSubscriptionId, cancelAtPeriodEnd: true })
     // Not the AUTH payment, not the earlier failed attempt, not the duplicate: the first successful charge.
-    expect(row.firstCharge).toMatchObject({ paymentType: 'CHARGE', status: 'success', paidAt: expect.stringMatching(/^2027-02-05T06:00:00/) })
+    expect(row.firstCharge).toMatchObject({ paymentType: 'CHARGE', status: 'success' })
+    expect(instant(row.firstCharge!.paidAt)).toBe(instant('2027-02-05T06:00:00.000Z'))
     expect(row.pausedAt).toBeNull()
 
     const summary = adminTrialSummary(row, { now: new Date('2027-02-07T00:00:00.000Z'), refundWindow48h: true })
-    expect(summary.autoPay).toMatchObject({ firstChargeOn: expect.stringMatching(/^2027-02-05T04:30:00/), autoRenewOffAt: expect.stringMatching(/^2027-02-06T02:00:00/), refundMarker: true })
+    expect(summary.autoPay).toMatchObject({ refundMarker: true })
+    expect(instant(summary.autoPay!.firstChargeOn)).toBe(instant(FREE_UNTIL))
+    expect(instant(summary.autoPay!.autoRenewOffAt)).toBe(instant('2027-02-06T02:00:00.000Z'))
     expect(adminTrialSummary(row, { now: new Date('2027-02-07T00:00:00.000Z'), refundWindow48h: false }).autoPay?.refundMarker).toBe(false)
   })
 
