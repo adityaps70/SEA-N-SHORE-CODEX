@@ -21,6 +21,10 @@ describe('0123 message reports and terms acceptance migration', () => {
     expect(sql).toMatch(/source in \('web_onboarding', 'app'\)/)
   })
 
+  it('marks app sign-ins on auth_sessions (180-day app sign-in, folded in 13 Dec)', () => {
+    expect(sql).toMatch(/alter table public\.auth_sessions\s+add column if not exists app_client boolean not null default false;/)
+  })
+
   it('is safe to run twice and never drops data', () => {
     expect(sql).not.toMatch(/drop table|drop column|truncate|delete from/i)
     for (const statement of sql.match(/add constraint[^;]+;/gi) ?? []) {

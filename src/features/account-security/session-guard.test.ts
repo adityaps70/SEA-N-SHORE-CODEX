@@ -201,3 +201,31 @@ describe('session guard: a renewal is seen on the first request that carries it 
     expect(warn).toHaveBeenCalledWith('[auth_session_renewal_seen_unavailable]', { stage: 'mark' })
   })
 })
+
+describe('session guard: 180 days for the mobile app (owner and Architecture, 13 Dec)', () => {
+  const DAY = 24 * 60 * 60 * 1000
+  const APP = 'appclientid1234567890abcd'
+  const WEB = 'webclientid1234567890abcd'
+
+  it('keeps an app sign-in for 180 days unused, and the website at 30', async () => {
+    const now = 400 * DAY
+    for (const [clientId, idleDays, expected] of [
+      [APP, 100, 'active'], [APP, 181, 'revoked'], [WEB, 31, 'revoked'], [WEB, 29, 'active'],
+    ] as const) {
+      const repository = fakeRepository({ lastSeenAt: new Date(now - idleDays * DAY) })
+      const guard = createSessionGuard({ repository, now: () => now, appClientId: () => APP })
+      const token = accessToken({ origin_jti: `origin-idle-${clientId}-${idleDays}`, client_id: clientId })
+      await expect(guard.check({ accessToken: token, profileId: PROFILE, context }), `${clientId} ${idleDays}`).resolves.toMatchObject({ status: expected })
+      expect(repository.findOrCreate).toHaveBeenCalledWith(expect.objectContaining({ appClient: clientId === APP }))
+    }
+  })
+
+  it('treats every sign-in as the website\'s until the app client is configured', async () => {
+    const now = 400 * DAY
+    const repository = fakeRepository({ lastSeenAt: new Date(now - 100 * DAY) })
+    const guard = createSessionGuard({ repository, now: () => now, appClientId: () => null })
+    const token = accessToken({ origin_jti: 'origin-idle-unset', client_id: APP })
+    await expect(guard.check({ accessToken: token, profileId: PROFILE, context })).resolves.toMatchObject({ status: 'revoked', reason: 'idle' })
+    expect(repository.findOrCreate).toHaveBeenCalledWith(expect.objectContaining({ appClient: false }))
+  })
+})

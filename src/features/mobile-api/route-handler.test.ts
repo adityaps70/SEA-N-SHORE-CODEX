@@ -88,3 +88,37 @@ describe('withMobileAuth', () => {
     log.mockRestore()
   })
 })
+
+describe('withMobileAuth: recent sign-in for sensitive actions (Architecture, 13 Dec)', () => {
+  const NOW = 1_765_000_000_000
+  const bearer = (authTimeSeconds: number) =>
+    `eyJhbGciOiJSUzI1NiJ9.${Buffer.from(JSON.stringify({ auth_time: authTimeSeconds, client_id: 'abcdefghijklmnopqrstuvwxyz' })).toString('base64url')}.c2lnbmF0dXJl`
+
+  function sensitive(authTimeSeconds: number | null) {
+    const handler = vi.fn(async () => mobileJson({ ok: true }))
+    const route = withMobileAuth(async () => signedIn, handler, { recentSignIn: true, now: () => NOW })
+    const headers: Record<string, string> = authTimeSeconds === null ? {} : { authorization: `Bearer ${bearer(authTimeSeconds)}` }
+    return { response: route(new Request('https://seanshore.net/api/mobile/v1/me/email', { method: 'POST', headers }), undefined), handler }
+  }
+
+  it('runs when the member signed in within 10 minutes', async () => {
+    const { response, handler } = sensitive(NOW / 1000 - 9 * 60)
+    expect((await response).status).toBe(200)
+    expect(handler).toHaveBeenCalled()
+  })
+
+  it('asks for a fresh sign-in after 10 minutes, however recently the tokens were refreshed', async () => {
+    for (const authTime of [NOW / 1000 - 11 * 60, NOW / 1000 - 100 * 24 * 60 * 60, null]) {
+      const { response, handler } = sensitive(authTime)
+      const result = await response
+      expect(result.status).toBe(403)
+      expect(await body(result)).toEqual({ error: { code: 'recent_sign_in_required', message: 'For your security, sign in again to continue.' } })
+      expect(handler).not.toHaveBeenCalled()
+    }
+  })
+
+  it('leaves ordinary routes alone', async () => {
+    const { response } = call(signedIn)
+    expect((await response).status).toBe(200)
+  })
+})

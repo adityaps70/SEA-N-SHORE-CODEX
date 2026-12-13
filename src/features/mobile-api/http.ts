@@ -28,6 +28,8 @@ export type MobileErrorCode =
   | 'app_check_failed'
   // Terms acceptance
   | 'terms_changed'
+  // A sensitive action (billing, two-step, email change) after an old sign-in: sign in again first
+  | 'recent_sign_in_required'
 
 const NO_STORE = 'private, no-store'
 

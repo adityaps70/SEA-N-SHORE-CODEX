@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { decodeAccessTokenClaims } from '@/lib/auth/access-token-claims'
 import type { SessionRequestContext } from './request-context'
-import { SESSION_LIST_WINDOW_DAYS, type SessionRepository, type SessionSignInMethod } from './session-repository'
+import { APP_SESSION_IDLE_DAYS, SESSION_LIST_WINDOW_DAYS, type SessionRepository, type SessionSignInMethod } from './session-repository'
 
 /**
  * Round H (H3): the revoked-session check, run where the verified user is resolved (getAwsVerifiedUser), so every
@@ -19,6 +19,11 @@ import { SESSION_LIST_WINDOW_DAYS, type SessionRepository, type SessionSignInMet
  *
  * Round I (I3): a sign-in also ends when it has not been used for 30 days (idle), or when one of its refresh tokens
  * was used again after it had been exchanged for a newer one (refresh_reuse, see refresh-token-ledger).
+ *
+ * Mobile app (owner and Architecture, 13 Dec): a sign-in from the app's own Cognito client (the access token's
+ * client_id, vouched for by Cognito) ends only after 180 days unused, because seafarers can be offline for weeks.
+ * The website stays at 30. The row records that it is an app sign-in (auth_sessions.app_client) so Settings › Account
+ * lists it for as long as it can still be used.
  *
  * Owner (19 Nov, refresh recovery): the first request that carries a renewal's new access token marks that renewal
  * seen (auth_sessions.renewal_seen_at), because the device evidently received it; from then on the old refresh token
@@ -43,6 +48,8 @@ export const SESSION_CHECK_CACHE_MS = 30 * 1000
 export const SESSION_TOUCH_INTERVAL_MS = 5 * 60 * 1000
 /** Round I (I3): the sliding session. A sign-in not used for this long is refused. */
 export const SESSION_IDLE_LIMIT_MS = SESSION_LIST_WINDOW_DAYS * 24 * 60 * 60 * 1000
+/** Mobile app: the idle limit for sign-ins from the app's own client. */
+export const APP_SESSION_IDLE_LIMIT_MS = APP_SESSION_IDLE_DAYS * 24 * 60 * 60 * 1000
 const MAX_ENTRIES = 2000
 
 export function sessionOriginHash(originJti: string) {
@@ -80,6 +87,9 @@ export function createSessionGuard(input: {
   cacheTtlMs?: number
   touchIntervalMs?: number
   idleLimitMs?: number
+  appIdleLimitMs?: number
+  /** Mobile app: the app's own Cognito client id (AWS_COGNITO_MOBILE_CLIENT_ID), or null until it is set. */
+  appClientId?: () => string | null
   hashIp?: (ip: string | null) => string | null
   warn?: (tag: string, context: Record<string, string>) => void
   /**
@@ -93,6 +103,7 @@ export function createSessionGuard(input: {
   const cacheTtlMs = input.cacheTtlMs ?? SESSION_CHECK_CACHE_MS
   const touchIntervalMs = input.touchIntervalMs ?? SESSION_TOUCH_INTERVAL_MS
   const idleLimitMs = input.idleLimitMs ?? SESSION_IDLE_LIMIT_MS
+  const appIdleLimitMs = input.appIdleLimitMs ?? APP_SESSION_IDLE_LIMIT_MS
   const warn = input.warn ?? ((tag, context) => console.warn(tag, context))
   const cache = new Map<string, CacheEntry>()
   input.clearHub?.register({
@@ -161,6 +172,8 @@ export function createSessionGuard(input: {
 
       try {
         const context = await request.context()
+        const appClientId = input.appClientId?.() ?? null
+        const appClient = Boolean(appClientId) && decodeAccessTokenClaims(request.accessToken).clientId === appClientId
         const row = await input.repository.findOrCreate({
           profileId: request.profileId,
           originHash,
@@ -169,6 +182,7 @@ export function createSessionGuard(input: {
           city: context.city,
           country: context.country,
           ipHash: input.hashIp ? input.hashIp(context.ip) : null,
+          appClient,
         })
         // A sign-in that belongs to another profile is never accepted for this one.
         const idleFor = timestamp - row.lastSeenAt.getTime()
@@ -176,7 +190,7 @@ export function createSessionGuard(input: {
           ? 'signed_out'
           : row.reuseDetected
             ? 'refresh_reuse'
-            : idleFor > idleLimitMs
+            : idleFor > (appClient ? appIdleLimitMs : idleLimitMs)
               ? 'idle'
               : null
         if (!ended && idleFor >= touchIntervalMs) await input.repository.touch(row.id)
