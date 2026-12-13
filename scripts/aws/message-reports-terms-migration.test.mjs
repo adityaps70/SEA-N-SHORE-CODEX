@@ -77,8 +77,8 @@ assert.match(script, /rollback-transaction/)
 assert.match(script, /pg_advisory_xact_lock/)
 assert.match(script, /sea_n_shore_applied_migrations/)
 // Prerequisites: refuses to run unless they are applied (ledger for 0055 and 0075, catalog for the older ones).
-assert.match(script, /for prerequisite in 0055_community_groups_tagging 0075_learning_round_c; do\n\s+already_applied "\$prerequisite" \|\| \{ echo "Migration \$prerequisite is not applied yet; refusing migration\." >&2; exit 1; \}/)
-assert.ok(script.includes('[[ "$PREREQUISITE_TABLES" == "3" ]]'), 'profiles, content_reports and moderation_actions must exist')
+assert.match(script, /for prerequisite in 0055_community_groups_tagging 0075_learning_round_c 0088_site_fixes_round_h_release_2_seo; do\n\s+already_applied "\$prerequisite" \|\| \{ echo "Migration \$prerequisite is not applied yet; refusing migration\." >&2; exit 1; \}/)
+assert.ok(script.includes('[[ "$PREREQUISITE_TABLES" == "4" ]]'), 'profiles, content_reports, moderation_actions and auth_sessions must exist')
 assert.ok(script.includes('[[ "$PREREQUISITE_CHECKS" == "3" ]]'), 'the three checks 0123 widens must exist')
 assert.ok(script.includes('[[ "$APP_ROLE" == "1" ]]'), 'the app role (0066) must exist')
 const prerequisites = script.slice(script.indexOf('for prerequisite in'), script.indexOf('PENDING=()'))
@@ -88,7 +88,7 @@ for (const name of migrations) {
   assert.ok(script.slice(script.indexOf('PREVIEW_MIGRATIONS=('), script.indexOf('CONCURRENT_INDEX_MIGRATIONS=(')).includes(`"infra/aws/database/migrations/${name}.sql"`), `${name} is previewed`)
 }
 // After apply: checked in the catalog only (pg_constraint, information_schema, pg_roles), never member rows.
-for (const [name, count] of [['TARGET_CHECKS', 2], ['REASON_CHECK', 1], ['TERMS_COLUMNS', 4], ['TERMS_CONSTRAINTS', 4], ['TERMS_APP_ACCESS', 1]]) {
+for (const [name, count] of [['TARGET_CHECKS', 2], ['REASON_CHECK', 1], ['TERMS_COLUMNS', 4], ['TERMS_CONSTRAINTS', 4], ['TERMS_APP_ACCESS', 1], ['APP_CLIENT_COLUMN', 1]]) {
   assert.ok(script.includes(`[[ "$${name}" == "${count}" ]]`), `${name} is checked after apply`)
 }
 const afterApply = script.slice(script.indexOf('# Checks after apply'), script.indexOf('echo "MESSAGE_REPORTS_TERMS_MIGRATION_APPLY_VERIFIED=true"'))
@@ -97,13 +97,14 @@ for (const query of afterApply.matchAll(/read_count "([^"]+)"/g)) {
   assert.doesNotMatch(query[1], /FROM public\./, 'no after-apply check reads a member table')
 }
 
-// 0123 exactly as reviewed: three widened checks and one new table. No row rewritten, no table or column dropped.
+// 0123 exactly as reviewed: three widened checks, one new table and one new column (auth_sessions.app_client). No row rewritten, no table or column dropped.
 const sql = fs.readFileSync('infra/aws/database/migrations/0123_message_reports_terms_acceptance.sql', 'utf8')
 assert.deepEqual(statementsOf(sql).map(norm), [
   "alter table public.content_reports drop constraint if exists content_reports_target_type_check, add constraint content_reports_target_type_check check ( target_type in ('post', 'comment', 'job', 'event', 'profile', 'group', 'course_review', 'message') );",
   "alter table public.moderation_actions drop constraint if exists moderation_actions_target_type_check, add constraint moderation_actions_target_type_check check ( target_type in ('post', 'comment', 'job', 'event', 'profile', 'group', 'course_review', 'message') );",
   "alter table public.content_reports drop constraint if exists content_reports_reason_check, add constraint content_reports_reason_check check ( reason in ( 'spam', 'scam', 'misinformation', 'harassment', 'hate_or_abuse', 'unsafe_or_illegal', 'recruitment_fee', 'fake_company', 'misleading_salary', 'false_vacancy', 'suspicious_communication', 'inappropriate_content', 'impersonation', 'spam_or_scam', 'fake_profile', 'sexual_content', 'threats_or_violence', 'other' ) );",
   "create table if not exists public.terms_acceptances ( profile_id uuid not null references public.profiles(id) on delete cascade, terms_version text not null, accepted_at timestamptz not null default now(), source text not null, primary key (profile_id, terms_version), constraint terms_acceptances_version_check check (terms_version ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'), constraint terms_acceptances_source_check check (source in ('web_onboarding', 'app')) );",
+  "alter table public.auth_sessions add column if not exists app_client boolean not null default false;",
 ])
 assert.doesNotMatch(statementsOf(sql).join('\n'), /\bupdate\s+public\.|\bdelete\s+from\b|\btruncate\b|\bdrop\s+(table|column|index|not\s+null)\b/i, '0123 rewrites no rows and drops no table, column or index')
 assert.doesNotMatch(sql, /[^\x00-\x7f]/, '0123 is plain ASCII for the Data API')

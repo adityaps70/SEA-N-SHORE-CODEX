@@ -159,16 +159,17 @@ index_state() {
   printf '%s\n' "${state:-absent}"
 }
 
-# Prerequisites (0123's header): 0055 (the 'group' target type) and 0075 (the 'course_review' target type) through
-# the ledger; the older 0001, 0026, 0029, 0030 and 0066 through the catalog (tables, constraints, the app role).
+# Prerequisites (0123's header): 0055 (the 'group' target type), 0075 (the 'course_review' target type) and 0088
+# (public.auth_sessions, for app_client) through the ledger; the older 0001, 0026, 0029, 0030 and 0066 through the
+# catalog (tables, constraints, the app role).
 LEDGER_EXISTS="$(read_count "SELECT count(*)::bigint FROM information_schema.tables WHERE table_schema='public' AND table_name='sea_n_shore_applied_migrations'")"
 [[ "$LEDGER_EXISTS" == "1" ]] || { echo "The migration ledger is missing; refusing migration." >&2; exit 1; }
 already_applied() { [[ "$(read_count "SELECT count(*)::bigint FROM public.sea_n_shore_applied_migrations WHERE name='$1'")" == "1" ]]; }
-for prerequisite in 0055_community_groups_tagging 0075_learning_round_c; do
+for prerequisite in 0055_community_groups_tagging 0075_learning_round_c 0088_site_fixes_round_h_release_2_seo; do
   already_applied "$prerequisite" || { echo "Migration $prerequisite is not applied yet; refusing migration." >&2; exit 1; }
 done
-PREREQUISITE_TABLES="$(read_count "SELECT count(*)::bigint FROM pg_class WHERE oid IN (to_regclass('public.profiles'), to_regclass('public.content_reports'), to_regclass('public.moderation_actions'))")"
-[[ "$PREREQUISITE_TABLES" == "3" ]] || { echo "Expected public.profiles, content_reports and moderation_actions (0001, 0026), found $PREREQUISITE_TABLES; refusing migration." >&2; exit 1; }
+PREREQUISITE_TABLES="$(read_count "SELECT count(*)::bigint FROM pg_class WHERE oid IN (to_regclass('public.profiles'), to_regclass('public.content_reports'), to_regclass('public.moderation_actions'), to_regclass('public.auth_sessions'))")"
+[[ "$PREREQUISITE_TABLES" == "4" ]] || { echo "Expected public.profiles, content_reports, moderation_actions and auth_sessions (0001, 0026, 0088), found $PREREQUISITE_TABLES; refusing migration." >&2; exit 1; }
 PREREQUISITE_CHECKS="$(read_count "SELECT count(*)::bigint FROM pg_constraint WHERE contype = 'c' AND ((conrelid = 'public.content_reports'::regclass AND conname IN ('content_reports_target_type_check', 'content_reports_reason_check')) OR (conrelid = 'public.moderation_actions'::regclass AND conname = 'moderation_actions_target_type_check'))")"
 [[ "$PREREQUISITE_CHECKS" == "3" ]] || { echo "Expected the three report checks 0123 widens (0026, 0029, 0030, 0075), found $PREREQUISITE_CHECKS; refusing migration." >&2; exit 1; }
 APP_ROLE="$(read_count "SELECT count(*)::bigint FROM pg_roles WHERE rolname = 'sea_n_shore_app'")"
@@ -312,8 +313,8 @@ for migration in "${MIGRATIONS[@]}"; do
 done
 
 # Checks after apply (catalog only, never member rows): both target-type checks allow 'message', the reason check
-# allows the two new reasons, and terms_acceptances exists with its key, checks and foreign key, readable and writable
-# by the app role.
+# allows the two new reasons, terms_acceptances exists with its key, checks and foreign key, readable and writable
+# by the app role, and auth_sessions has app_client (boolean, not null, default false).
 TARGET_CHECKS="$(read_count "SELECT count(*)::bigint FROM pg_constraint WHERE contype = 'c' AND convalidated AND conname IN ('content_reports_target_type_check', 'moderation_actions_target_type_check') AND conrelid IN ('public.content_reports'::regclass, 'public.moderation_actions'::regclass) AND pg_get_constraintdef(oid) LIKE '%''message''%' AND pg_get_constraintdef(oid) LIKE '%''course_review''%'")"
 [[ "$TARGET_CHECKS" == "2" ]] || { echo "Expected both target-type checks to allow 'message' after apply, found $TARGET_CHECKS." >&2; exit 1; }
 REASON_CHECK="$(read_count "SELECT count(*)::bigint FROM pg_constraint WHERE contype = 'c' AND convalidated AND conrelid = 'public.content_reports'::regclass AND conname = 'content_reports_reason_check' AND pg_get_constraintdef(oid) LIKE '%''sexual_content''%' AND pg_get_constraintdef(oid) LIKE '%''threats_or_violence''%' AND pg_get_constraintdef(oid) LIKE '%''fake_profile''%'")"
@@ -324,6 +325,8 @@ TERMS_CONSTRAINTS="$(read_count "SELECT count(*)::bigint FROM pg_constraint WHER
 [[ "$TERMS_CONSTRAINTS" == "4" ]] || { echo "Expected the terms_acceptances key, two checks and cascading profile key after apply, found $TERMS_CONSTRAINTS." >&2; exit 1; }
 TERMS_APP_ACCESS="$(read_count "SELECT count(*)::bigint FROM pg_roles r WHERE r.rolname = 'sea_n_shore_app' AND has_table_privilege(r.oid, 'public.terms_acceptances', 'SELECT') AND has_table_privilege(r.oid, 'public.terms_acceptances', 'INSERT')")"
 [[ "$TERMS_APP_ACCESS" == "1" ]] || { echo "Expected the app role to read and write terms_acceptances (0066 default privileges) after apply, found $TERMS_APP_ACCESS." >&2; exit 1; }
-echo "MESSAGE_REPORTS_TERMS_MIGRATION_SCHEMA target_checks=$TARGET_CHECKS reason_check=$REASON_CHECK terms_columns=$TERMS_COLUMNS terms_constraints=$TERMS_CONSTRAINTS app_access=$TERMS_APP_ACCESS"
+APP_CLIENT_COLUMN="$(read_count "SELECT count(*)::bigint FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'auth_sessions' AND column_name = 'app_client' AND data_type = 'boolean' AND is_nullable = 'NO' AND column_default = 'false'")"
+[[ "$APP_CLIENT_COLUMN" == "1" ]] || { echo "Expected the auth_sessions.app_client column (boolean, not null, default false) after apply, found $APP_CLIENT_COLUMN." >&2; exit 1; }
+echo "MESSAGE_REPORTS_TERMS_MIGRATION_SCHEMA target_checks=$TARGET_CHECKS reason_check=$REASON_CHECK terms_columns=$TERMS_COLUMNS terms_constraints=$TERMS_CONSTRAINTS app_access=$TERMS_APP_ACCESS app_client_column=$APP_CLIENT_COLUMN"
 
 echo "MESSAGE_REPORTS_TERMS_MIGRATION_APPLY_VERIFIED=true"
