@@ -31,8 +31,30 @@ export type BusinessDetails = {
   /** GST number. '' until confirmed. */
   gstin: string
   supportHours: string
+  /** General support questions (payments, accounts, help). */
   responseTime: string
+  /**
+   * Complaints, grievances and safety reports (owner, Dec 2026): one promise everywhere it is shown (Terms, Privacy,
+   * Contact, the app), matching App Store guideline 1.2's "timely responses". Shown through complaintHandlingText().
+   */
+  complaintHandling: {
+    acknowledgeWithin: string
+    resolveWithin: string
+    /** Report types acted on within urgentActionWithin, not just acknowledged. */
+    urgentReportTypes: string
+    urgentActionWithin: string
+  }
   grievanceOfficer: { name: string; email: string; phone: string }
+}
+
+/**
+ * The complaint promise as one sentence pair, the same on every page: "We acknowledge reports and complaints within 24
+ * hours and resolve them within 15 days. Reports of sexual content, impersonation, threats or scams are acted on within
+ * 24 hours."
+ */
+export function complaintHandlingText(handling: BusinessDetails['complaintHandling'] = BUSINESS.complaintHandling) {
+  return `We acknowledge reports and complaints ${handling.acknowledgeWithin} and resolve them ${handling.resolveWithin}. `
+    + `Reports of ${handling.urgentReportTypes} are acted on ${handling.urgentActionWithin}.`
 }
 
 /** The registered office as printed on GST invoices, on one line, with the country. */
@@ -54,6 +76,12 @@ export const BUSINESS: BusinessDetails = {
   gstin: '',
   supportHours: 'Monday to Saturday, 10:00–18:00 IST',
   responseTime: 'within 2 working days',
+  complaintHandling: {
+    acknowledgeWithin: 'within 24 hours',
+    resolveWithin: 'within 15 days',
+    urgentReportTypes: 'sexual content, impersonation, threats or scams',
+    urgentActionWithin: 'within 24 hours',
+  },
   grievanceOfficer: { name: '', email: '', phone: '' },
 }
 

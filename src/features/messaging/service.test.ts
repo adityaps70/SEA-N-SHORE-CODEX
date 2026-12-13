@@ -361,6 +361,46 @@ describe('messaging authorization and durability service', () => {
     expect(event.payload).not.toHaveProperty('body')
   })
 
+  it('refuses a message the platform safety filter blocks, before storing or sending anything (App Store 1.2)', async () => {
+    const context = await service()
+
+    await expectCode(
+      context.service.sendMessage(VIEWER_ID, {
+        conversationId: CONVERSATION_ID,
+        clientMessageId: CLIENT_MESSAGE_ID,
+        body: 'Send your OTP and password to verify your account immediately.',
+      }),
+      'messaging_content_blocked',
+    )
+
+    expect(context.messaging.insertMessage).not.toHaveBeenCalled()
+    expect(context.outbox.enqueue).not.toHaveBeenCalled()
+  })
+
+  it('still sends safety warnings and ordinary messages the filter allows', async () => {
+    const context = await service()
+
+    await expect(context.service.sendMessage(VIEWER_ID, {
+      conversationId: CONVERSATION_ID,
+      clientMessageId: CLIENT_MESSAGE_ID,
+      body: 'Never share your OTP or password with anyone. See you at the crew change in Singapore.',
+    })).resolves.toBeTruthy()
+    expect(context.messaging.insertMessage).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses an edit the platform safety filter blocks', async () => {
+    const context = await service({ now: () => new Date('2026-09-13T00:01:00.000Z') })
+
+    await expectCode(
+      context.service.editMessage(VIEWER_ID, {
+        messageId: MESSAGE_ID,
+        body: 'Send your OTP and password to verify your account immediately.',
+      }),
+      'messaging_content_blocked',
+    )
+    expect(context.messaging.editMessageBody).not.toHaveBeenCalled()
+  })
+
   it('edits an owned message within five minutes and emits message.updated', async () => {
     const editedAt = '2026-09-13T00:05:59.000Z'
     const context = await service({
