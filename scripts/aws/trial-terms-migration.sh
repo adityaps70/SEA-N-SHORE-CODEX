@@ -82,7 +82,7 @@ if kind == 'concurrent':
 # The only statements allowed to relax a rule or rewrite rows, word for word. Each needs the owner's approval and
 # the same entry in the contract test's APPROVED list.
 ALLOWED = {norm(s) for s in [
-    # None: 0121 only adds two columns, a check constraint and a partial unique index.
+    # None: 0121 only adds three columns, a check constraint and a partial unique index.
 ]}
 for index, statement in enumerate(parts):
     code = '\n'.join(line for line in statement.splitlines() if not line.lstrip().startswith('--')).strip()
@@ -296,7 +296,7 @@ for migration in "${MIGRATIONS[@]}"; do
   already_applied "$name" || { echo "Ledger is missing $name after apply." >&2; exit 1; }
 done
 
-# Checks after apply (catalog only, never member rows): both columns, the two checks and the unique index exist.
+# Checks after apply (catalog only, never member rows): the three columns, the two checks and the unique index exist.
 TERMS_COLUMN="$(read_count "SELECT count(*)::bigint FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'plan_trials' AND column_name = 'terms' AND data_type = 'text' AND is_nullable = 'NO' AND column_default LIKE '%no_payment%'")"
 [[ "$TERMS_COLUMN" == "1" ]] || { echo "Expected the plan_trials.terms column (not null, default no_payment) after apply, found $TERMS_COLUMN." >&2; exit 1; }
 CHECKOUT_COLUMN="$(read_count "SELECT count(*)::bigint FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'plan_trials' AND column_name = 'checkout_id' AND data_type = 'uuid' AND is_nullable = 'YES'")"
@@ -305,6 +305,8 @@ TRIAL_CONSTRAINTS="$(read_count "SELECT count(*)::bigint FROM pg_constraint WHER
 [[ "$TRIAL_CONSTRAINTS" == "2" ]] || { echo "Expected the two plan_trials terms checks after apply, found $TRIAL_CONSTRAINTS." >&2; exit 1; }
 CHECKOUT_INDEX="$(read_count "SELECT count(*)::bigint FROM pg_index i WHERE i.indexrelid = to_regclass('public.plan_trials_checkout_id_key') AND i.indisunique AND i.indisvalid AND i.indisready")"
 [[ "$CHECKOUT_INDEX" == "1" ]] || { echo "Expected the plan_trials_checkout_id_key unique index after apply, found $CHECKOUT_INDEX." >&2; exit 1; }
-echo "TRIAL_TERMS_MIGRATION_SCHEMA terms_column=$TERMS_COLUMN checkout_column=$CHECKOUT_COLUMN constraints=$TRIAL_CONSTRAINTS checkout_index=$CHECKOUT_INDEX"
+TRIAL_UNTIL_COLUMN="$(read_count "SELECT count(*)::bigint FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'subscription_checkouts' AND column_name = 'trial_until' AND data_type = 'timestamp with time zone' AND is_nullable = 'YES' AND column_default IS NULL")"
+[[ "$TRIAL_UNTIL_COLUMN" == "1" ]] || { echo "Expected the subscription_checkouts.trial_until column (nullable, no default) after apply, found $TRIAL_UNTIL_COLUMN." >&2; exit 1; }
+echo "TRIAL_TERMS_MIGRATION_SCHEMA terms_column=$TERMS_COLUMN checkout_column=$CHECKOUT_COLUMN constraints=$TRIAL_CONSTRAINTS checkout_index=$CHECKOUT_INDEX trial_until_column=$TRIAL_UNTIL_COLUMN"
 
 echo "TRIAL_TERMS_MIGRATION_APPLY_VERIFIED=true"

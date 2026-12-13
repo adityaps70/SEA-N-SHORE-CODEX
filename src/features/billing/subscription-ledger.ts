@@ -1,6 +1,7 @@
 import type { CashfreeSubscriptionPayment } from './cashfree-subscriptions'
 import { chargeAttemptFromPaymentId, chargePaymentIdFor, chargeRetryPaymentIdFor } from './billing-config'
 import { chargeAmountForCycle } from './plan-coupons'
+import { recordMandateTrial } from './trials'
 import {
   addInterval,
   autoRenewAccessUntil,
@@ -268,9 +269,17 @@ async function activate(store: BillingStore, checkout: CheckoutRecord, update: M
     }
   }
 
+  // Auto-pay free trials (owner 10 Dec): approving a trial checkout's mandate starts the subject's one trial (the
+  // plan_trials row, terms 'mandate'), ending at the free-until date fixed when the checkout started.
+  const trialUntil = time(current.trialUntil)
+  if (trialUntil) await recordMandateTrial(store, current, { trialUntil, now, actor })
+
   // Plan coupons (owner 30 Nov): the coupon's free time is covered like a paid period, so access runs until the first
-  // payment, also after a free trial (whose end would otherwise be the last day of access).
-  const couponUntil = time(current.couponFreeUntil)
+  // payment, also after a free trial (whose end would otherwise be the last day of access). An auto-pay trial's free
+  // month is covered the same way, and a free-time coupon on a trial checkout starts where the trial ends (its free
+  // time ends later), so the later of the two is the first payment. Turning auto-renew off during the free time keeps
+  // the plan exactly until then (endMandate: access until paid through).
+  const couponUntil = later(trialUntil, time(current.couponFreeUntil))
   if (couponUntil && couponUntil.getTime() > now.getTime() && (!paidThrough || couponUntil.getTime() > paidThrough.getTime())) {
     paidThrough = couponUntil
     current = await store.updateCheckout(current.id, {

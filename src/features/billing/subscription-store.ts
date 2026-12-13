@@ -101,6 +101,8 @@ export function mapCheckout(row: Row): CheckoutRecord {
     couponAmountMinor: row.coupon_amount_minor === null || row.coupon_amount_minor === undefined ? null : num(row.coupon_amount_minor),
     couponPayments: row.coupon_payments === null || row.coupon_payments === undefined ? null : num(row.coupon_payments),
     adminTest: row.admin_test === true,
+    // Migration 0121; absent before it is applied (no trial checkout can exist then).
+    trialUntil: iso(row.trial_until),
     nextChargeAt: iso(row.next_charge_at),
     paidThroughAt: iso(row.paid_through_at),
     replacesCheckoutId: str(row.replaces_checkout_id),
@@ -149,6 +151,9 @@ export function mapTrial(row: Row): TrialRecord {
     extendedAt: iso(row.extended_at),
     reminder7dSentAt: iso(row.reminder_7d_sent_at),
     reminder1dSentAt: iso(row.reminder_1d_sent_at),
+    // Migration 0121: every trial without the column, or with the default, is an old 'no_payment' trial.
+    terms: row.terms === 'mandate' ? 'mandate' : 'no_payment',
+    checkoutId: row.terms === 'mandate' ? str(row.checkout_id) : null,
     createdAt: iso(row.created_at) ?? '',
     updatedAt: iso(row.updated_at) ?? '',
   }
@@ -240,15 +245,18 @@ function setClause<T extends object>(patch: T, columns: Record<keyof T, [string,
 /** Inserts a new checkout (mandate) row in `tx`, with its audit row. */
 export async function insertCheckout(tx: DatabaseQueryClient, input: CheckoutInsert): Promise<CheckoutRecord> {
   const { column, id } = subjectColumns(input.subject)
+  // Auto-pay free trials (migration 0121): the column is named only for a trial checkout, so every other checkout is
+  // saved exactly as before (also while the migration is not applied yet).
+  const trialUntil = input.trialUntil ?? null
   const result = await tx.query<Row>(
     `insert into public.subscription_checkouts (
        id, ${column}, created_by, plan_code, plan_price_id, billing_interval, amount_minor, currency,
        provider, provider_environment, provider_subscription_id, status, starts_at, replaces_checkout_id, coupon_free_until,
-       charge_mode, coupon_amount_minor, coupon_payments, admin_test
+       charge_mode, coupon_amount_minor, coupon_payments, admin_test${trialUntil ? ', trial_until' : ''}
      )
      values ($1::uuid, $2::uuid, $3::uuid, $4::text, $5::uuid, $6::text, $7::bigint, 'INR',
        'cashfree', $8::text, $9::text, 'created', $10::timestamptz, $11::uuid, $12::timestamptz,
-       $13::text, $14::bigint, $15::int, $16::boolean)
+       $13::text, $14::bigint, $15::int, $16::boolean${trialUntil ? ', $17::timestamptz' : ''})
      returning *`,
     [
       input.id, id, input.createdBy, input.price.planCode, input.price.id, input.price.interval, input.price.amountMinor,
@@ -260,6 +268,7 @@ export async function insertCheckout(tx: DatabaseQueryClient, input: CheckoutIns
       input.chargeMode === 'merchant' ? input.couponPayments ?? null : null,
       // Owner (2 Dec): a checkout with an admin-only test price is marked (only it may be charged every day).
       input.price.adminOnly === true,
+      ...(trialUntil ? [trialUntil.toISOString()] : []),
     ],
   )
   const checkout = mapCheckout(result.rows[0]!)
@@ -284,6 +293,7 @@ export async function insertCheckout(tx: DatabaseQueryClient, input: CheckoutIns
         ? { chargeMode: 'merchant', couponAmountMinor: checkout.couponAmountMinor, couponPayments: checkout.couponPayments }
         : {}),
       ...(checkout.adminTest ? { adminTest: true } : {}),
+      ...(checkout.trialUntil ? { trialUntil: checkout.trialUntil } : {}),
     },
   })
   return checkout
@@ -500,11 +510,14 @@ export function createSqlBillingStore(tx: DatabaseQueryClient): BillingStore {
 
     async insertTrial(input) {
       const { column, id } = subjectColumns(input.subject)
+      // Migration 0121: an old 'no_payment' trial is saved exactly as before (terms from the column default); only an
+      // auto-pay trial names terms and checkout_id.
+      const mandate = input.terms === 'mandate'
       const row = await one(
-        `insert into public.plan_trials (${column}, plan_code, started_by, started_at, ends_at)
-         values ($1::uuid, $2::text, $3::uuid, $4::timestamptz, $5::timestamptz)
+        `insert into public.plan_trials (${column}, plan_code, started_by, started_at, ends_at${mandate ? ', terms, checkout_id' : ''})
+         values ($1::uuid, $2::text, $3::uuid, $4::timestamptz, $5::timestamptz${mandate ? `, 'mandate', $6::uuid` : ''})
          returning *`,
-        [id, input.planCode, input.startedBy, input.startedAt, input.endsAt],
+        [id, input.planCode, input.startedBy, input.startedAt, input.endsAt, ...(mandate ? [input.checkoutId] : [])],
       )
       return mapTrial(row!)
     },

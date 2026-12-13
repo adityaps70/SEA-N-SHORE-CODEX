@@ -22,7 +22,7 @@ const statementsOf = (sql) => sql.split('-- statement-breakpoint')
 // The only statements that may relax a rule or rewrite rows, word for word, each approved by the owner. The runner's
 // ALLOWED list holds the same statements.
 const APPROVED = [
-  // None: 0121 only adds two columns, a check constraint and a partial unique index.
+  // None: 0121 only adds three columns, a check constraint and a partial unique index.
 ]
 
 assert.ok(['plan', 'migrate-once'].includes(guard))
@@ -77,13 +77,14 @@ assert.match(script, /already_applied 0119_setup_email_sent/, 'the trial terms c
 for (const name of migrations) {
   assert.ok(script.slice(script.indexOf('PREVIEW_MIGRATIONS=('), script.indexOf('CONCURRENT_INDEX_MIGRATIONS=(')).includes(`"infra/aws/database/migrations/${name}.sql"`), `${name} is previewed`)
 }
-// After apply: both columns, both checks and the unique index exist, checked in the catalog (never member rows).
-for (const name of ['TERMS_COLUMN', 'CHECKOUT_COLUMN', 'CHECKOUT_INDEX']) {
+// After apply: the three columns, both checks and the unique index exist, checked in the catalog (never member rows).
+for (const name of ['TERMS_COLUMN', 'CHECKOUT_COLUMN', 'CHECKOUT_INDEX', 'TRIAL_UNTIL_COLUMN']) {
   assert.ok(script.includes(`[[ "$${name}" == "1" ]]`), `${name} is checked after apply`)
 }
 assert.ok(script.includes('[[ "$TRIAL_CONSTRAINTS" == "2" ]]'), 'both terms checks are checked after apply')
 assert.ok(script.includes("column_name = 'terms' AND data_type = 'text' AND is_nullable = 'NO' AND column_default LIKE '%no_payment%'"))
 assert.ok(script.includes("conname IN ('plan_trials_terms_check', 'plan_trials_terms_checkout_check') AND contype = 'c' AND convalidated"))
+assert.ok(script.includes("table_name = 'subscription_checkouts' AND column_name = 'trial_until' AND data_type = 'timestamp with time zone' AND is_nullable = 'YES' AND column_default IS NULL"))
 
 // Owner (10 Dec): every existing trial keeps its terms ('no_payment', through the column default, no UPDATE); an
 // auto-pay trial is 'mandate' with the checkout whose mandate started it. Nothing dropped, no row rewritten.
@@ -93,6 +94,7 @@ assert.deepEqual(statementsOf(sql).map(norm), [
   'alter table public.plan_trials add column if not exists checkout_id uuid references public.subscription_checkouts(id);',
   "do $$ begin if not exists ( select 1 from pg_constraint where conname = 'plan_trials_terms_checkout_check' and conrelid = 'public.plan_trials'::regclass ) then alter table public.plan_trials add constraint plan_trials_terms_checkout_check check ( (terms = 'no_payment' and checkout_id is null) or (terms = 'mandate' and checkout_id is not null) ); end if; end $$;",
   'create unique index if not exists plan_trials_checkout_id_key on public.plan_trials (checkout_id) where checkout_id is not null;',
+  'alter table public.subscription_checkouts add column if not exists trial_until timestamptz;',
 ])
 assert.doesNotMatch(statementsOf(sql).join('\n'), /\bupdate\b|\bdelete\b|\bdrop\s+(table|column|constraint|index|not\s+null)\b/i, '0121 rewrites and drops nothing')
 assert.doesNotMatch(sql, /[^\x00-\x7f]/, '0121 is plain ASCII for the Data API')

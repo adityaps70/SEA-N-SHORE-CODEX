@@ -8,7 +8,7 @@ import { DEFAULT_BLOCKED_EMAIL_DOMAINS, DEFAULT_RESERVED_WORDS, nameWords, norma
  * content). Pure, safe to import from client and server code.
  */
 
-export const SITE_SETTING_KEYS = ['grievance_officer', 'about_page', 'social_handles', 'signup_protection', 'partial_discount_coupons'] as const
+export const SITE_SETTING_KEYS = ['grievance_officer', 'about_page', 'social_handles', 'signup_protection', 'partial_discount_coupons', 'plan_trials_2027'] as const
 export type SiteSettingKey = (typeof SITE_SETTING_KEYS)[number]
 
 const optionalText = (max: number, message: string) => z.string().trim().max(max, { error: message })
@@ -167,12 +167,47 @@ export type SignupProtection = z.infer<typeof signupProtectionSchema>
 export const partialDiscountCouponsSchema = z.object({ enabledForMembers: z.boolean() })
 export type PartialDiscountCoupons = z.infer<typeof partialDiscountCouponsSchema>
 
+/** The shortest and longest test trial (days). A mandate's first charge must be at least ~26 hours after setup. */
+export const TEST_TRIAL_DAYS_MIN = 2
+export const TEST_TRIAL_DAYS_MAX = 31
+const UUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+const uuidList = z.array(z.string().trim().toLowerCase().regex(UUID_TEXT, { error: 'Use the account’s id, like 3f2a…-…' }))
+  .max(50, { error: 'Keep the list under 50 accounts.' })
+  .transform((values) => [...new Set(values)])
+
+/**
+ * Auto-pay free trials from 1 January 2027 (owner, 10 Dec). The switch date itself is fixed in code
+ * (billing/plans.ts MANDATE_TRIALS_FROM); these are the owner's switches around it, all off / empty by default:
+ * - earlyAccessProfileIds / earlyAccessCompanyIds: the members and organizations (the owner's test account and test
+ *   organization) offered the auto-pay trial before the switch date.
+ * - testTrialDays: before the switch date only, an early-access trial lasts this many days instead of one month
+ *   (at least 2: a mandate's first charge must be more than a day after it is set up).
+ * - refundWindow48h: the 48-hour refund exception, stored only (wording and admin read it later).
+ * - trialsOutsideIndia: members and organizations outside India are offered the auto-pay trial too.
+ * A failed read is the default, which offers nobody anything early.
+ */
+export const planTrials2027Schema = z.object({
+  earlyAccessProfileIds: uuidList.default([]),
+  earlyAccessCompanyIds: uuidList.default([]),
+  testTrialDays: z.number()
+    .int({ error: 'Enter a whole number of days.' })
+    .min(TEST_TRIAL_DAYS_MIN, { error: `Use at least ${TEST_TRIAL_DAYS_MIN} days.` })
+    .max(TEST_TRIAL_DAYS_MAX, { error: `Use at most ${TEST_TRIAL_DAYS_MAX} days.` })
+    .nullable()
+    .default(null),
+  refundWindow48h: z.boolean().default(false),
+  trialsOutsideIndia: z.boolean().default(false),
+})
+export type PlanTrials2027 = z.infer<typeof planTrials2027Schema>
+
 export const SITE_SETTING_SCHEMAS = {
   grievance_officer: grievanceOfficerSchema,
   about_page: aboutPageSchema,
   social_handles: socialHandlesSchema,
   signup_protection: signupProtectionSchema,
   partial_discount_coupons: partialDiscountCouponsSchema,
+  plan_trials_2027: planTrials2027Schema,
 } as const satisfies Record<SiteSettingKey, z.ZodType>
 
 export type SiteSettingValue<K extends SiteSettingKey> = z.infer<(typeof SITE_SETTING_SCHEMAS)[K]>
@@ -190,6 +225,8 @@ export const SITE_SETTING_DEFAULTS: { [K in SiteSettingKey]: SiteSettingValue<K>
   },
   // Off until the owner switches it on after the supervised live test.
   partial_discount_coupons: { enabledForMembers: false },
+  // Nobody early, no test length, no refund exception, nobody outside India: the owner turns each on.
+  plan_trials_2027: { earlyAccessProfileIds: [], earlyAccessCompanyIds: [], testTrialDays: null, refundWindow48h: false, trialsOutsideIndia: false },
 }
 
 /** A stored value read through its schema; anything that no longer validates reads as the default. */

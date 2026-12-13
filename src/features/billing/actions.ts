@@ -261,7 +261,9 @@ export async function startPlanTrialAction(input: { target: PlanCheckoutTarget }
         ok: false,
         error: error.code === 'already_used'
           ? 'The free trial can only be used once, and this one has already been used.'
-          : 'A plan is already active here, so there is nothing to try for free.',
+          : error.code === 'plan_current'
+            ? 'A plan is already active here, so there is nothing to try for free.'
+            : 'This free trial can’t be started here any more. Refresh the page to see the current offer.',
       }
     }
     console.error('plan_trial_start_failed', { message: error instanceof Error ? error.message : null })

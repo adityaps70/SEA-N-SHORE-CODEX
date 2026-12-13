@@ -54,7 +54,7 @@ describe('billing page view', () => {
 
   it('offers the free trial only to a subject that never had one and has no plan', () => {
     expect(view({}).trial).toEqual({ months: 3, canStart: true, endsOn: null, daysLeft: null })
-    const used = view({ trial: { id: 't1', subject: { kind: 'profile', profileId }, planCode: 'creator_pro', startedBy: profileId, startedAt: '2026-01-01T00:00:00.000Z', endsAt: '2026-04-01T00:00:00.000Z', endedAt: '2026-04-01T00:00:00.000Z', endedReason: 'expired', extendedBy: null, extendedAt: null, reminder7dSentAt: null, reminder1dSentAt: null, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-04-01T00:00:00.000Z' } })
+    const used = view({ trial: { id: 't1', subject: { kind: 'profile', profileId }, planCode: 'creator_pro', startedBy: profileId, startedAt: '2026-01-01T00:00:00.000Z', endsAt: '2026-04-01T00:00:00.000Z', endedAt: '2026-04-01T00:00:00.000Z', endedReason: 'expired', extendedBy: null, extendedAt: null, reminder7dSentAt: null, reminder1dSentAt: null, terms: 'no_payment', checkoutId: null, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-04-01T00:00:00.000Z' } })
     expect(used.trial.canStart).toBe(false)
     expect(view({ access: access(), accessIsCurrent: true, checkout: checkout() }).trial.canStart).toBe(false)
   })

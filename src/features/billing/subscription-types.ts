@@ -63,6 +63,12 @@ export type CheckoutRecord = {
   couponPayments?: number | null
   /** Owner (2 Dec): made with an admin-only test price (the only kind of checkout that may be charged every day). */
   adminTest?: boolean
+  /**
+   * Auto-pay free trials (owner 10 Dec, subscription_checkouts.trial_until, migration 0121): set on a trial checkout to
+   * the free-until date fixed when the checkout started (also its first charge date at Cashfree); null (or absent) on
+   * every other checkout. The plan_trials row is written when the mandate is approved.
+   */
+  trialUntil?: string | null
   nextChargeAt: string | null
   paidThroughAt: string | null
   replacesCheckoutId: string | null
@@ -150,6 +156,12 @@ export const TRIAL_BILLING_PROVIDER = 'trial'
 
 export type TrialEndedReason = 'expired' | 'converted' | 'admin_ended'
 
+/**
+ * plan_trials.terms (migration 0121): 'no_payment' for the old trial (no payment details; every trial started before
+ * the switch date), 'mandate' for the auto-pay trial started by an approved mandate (checkoutId is then set).
+ */
+export type TrialTerms = 'no_payment' | 'mandate'
+
 /** A row of public.plan_trials: the one free trial a member or organization ever gets. */
 export type TrialRecord = {
   id: string
@@ -164,11 +176,16 @@ export type TrialRecord = {
   extendedAt: string | null
   reminder7dSentAt: string | null
   reminder1dSentAt: string | null
+  terms: TrialTerms
+  /** The checkout whose approved mandate started a 'mandate' trial; null for a 'no_payment' trial. */
+  checkoutId: string | null
   createdAt: string
   updatedAt: string
 }
 
+/** A 'mandate' trial needs its checkoutId; without terms it is a 'no_payment' trial (the column default). */
 export type TrialInsert = Pick<TrialRecord, 'subject' | 'planCode' | 'startedBy' | 'startedAt' | 'endsAt'>
+  & ({ terms?: 'no_payment'; checkoutId?: null } | { terms: 'mandate'; checkoutId: string })
 export type TrialPatch = Partial<Pick<TrialRecord, 'endsAt' | 'endedAt' | 'endedReason' | 'extendedBy' | 'extendedAt' | 'reminder7dSentAt' | 'reminder1dSentAt'>>
 
 export type CheckoutInsert = {
@@ -186,6 +203,8 @@ export type CheckoutInsert = {
   chargeMode?: CheckoutChargeMode
   couponAmountMinor?: number | null
   couponPayments?: number | null
+  /** Auto-pay free trials: the fixed free-until date of a trial checkout (it equals startsAt without a coupon). */
+  trialUntil?: Date | null
 }
 
 /**

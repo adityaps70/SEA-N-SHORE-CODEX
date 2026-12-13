@@ -1,19 +1,28 @@
+import type { PlanTrials2027 } from '@/features/site-settings/schemas'
+import { chargeAmountForCycle } from './plan-coupons'
 import {
   addDays,
+  mandateTrialEndsAt,
+  MANDATE_TRIALS_FROM,
   trialDaysLeft,
   trialEndsAt,
   planForSubject,
   PLAN_LABELS,
   TRIAL_MONTHS,
   TRIAL_REMINDER_DAYS,
+  type BillingInterval,
   type BillingSubject,
 } from './plans'
 import {
+  CLOSED_CHECKOUT_STATUSES,
+  CURRENT_ACCESS_STATUSES,
   TRIAL_BILLING_PROVIDER,
   type AccessRecord,
   type BillingStore,
+  type CheckoutRecord,
   type LedgerActor,
   type TrialRecord,
+  type TrialTerms,
 } from './subscription-types'
 
 /**
@@ -30,12 +39,34 @@ import {
  * when Cashfree approves that mandate the ledger converts the trialing row in place
  * (attachAccess never shortens access). When the trial ends without a plan the row
  * expires like any lapsed plan and Pro-only content is hidden, never deleted.
+ *
+ * Auto-pay trials (owner, 10 Dec): from MANDATE_TRIALS_FROM (1 Jan 2027 00:00 IST), and before it for the early-access
+ * test subjects, a trial is one month and starts only once an auto-pay mandate is approved at checkout
+ * (subscription-service.startCheckout with `trial`). Its plan_trials row has terms 'mandate' and the checkout's id; the
+ * access row is the mandate's own 'cashfree' row, covered until the free-until date like coupon free time
+ * (subscription-ledger.activate), and the first payment is taken by Cashfree on that date. Trials started on the old
+ * terms ('no_payment') keep them.
  */
 
+/**
+ * Why a trial cannot start: already_used / plan_current (eligibility), outside_india (the auto-pay trial is not
+ * offered outside India while that switch is off), mandate_required (only the auto-pay trial is offered now; the
+ * no-payment trial can no longer be started), mandate_not_offered (the auto-pay trial is not offered yet).
+ */
+export type TrialUnavailableReason = 'already_used' | 'plan_current' | 'outside_india' | 'mandate_required' | 'mandate_not_offered'
+
 export class TrialNotAvailableError extends Error {
-  constructor(readonly code: 'already_used' | 'plan_current') {
+  constructor(readonly code: TrialUnavailableReason) {
     super(`trial_${code}`)
     this.name = 'TrialNotAvailableError'
+  }
+}
+
+/** Admin: an auto-pay trial's end is the mandate's first charge date at Cashfree, so it is never moved or ended here. */
+export class TrialManagedByMandateError extends Error {
+  constructor() {
+    super('trial_managed_by_mandate')
+    this.name = 'TrialManagedByMandateError'
   }
 }
 
@@ -82,6 +113,51 @@ export function trialEligibility(input: { trial: TrialRecord | null; currentAcce
   return { eligible: true as const, reason: null }
 }
 
+export type TrialOffer =
+  /** The auto-pay trial: it ends (and the first payment is taken) at endsAt, fixed when the checkout starts. */
+  | { kind: 'mandate'; endsAt: Date }
+  /** The old trial: no payment details, TRIAL_MONTHS of the plan from now. */
+  | { kind: 'no_payment'; endsAt: Date }
+  | { kind: 'none'; reason: 'already_used' | 'plan_current' | 'outside_india' }
+
+/** Is this member / organization one of the early-access test subjects (plan_trials_2027)? */
+export function isEarlyAccessSubject(subject: BillingSubject, settings: Pick<PlanTrials2027, 'earlyAccessProfileIds' | 'earlyAccessCompanyIds'>) {
+  const id = (subject.kind === 'profile' ? subject.profileId : subject.companyId).toLowerCase()
+  const list = subject.kind === 'profile' ? settings.earlyAccessProfileIds : settings.earlyAccessCompanyIds
+  return list.some((entry) => entry.toLowerCase() === id)
+}
+
+/**
+ * Which free trial this subject is offered at `now`. Pure: the checkout, the old trial start and the billing page all
+ * use it.
+ * - One trial ever, and never while a plan is current (trialEligibility): none.
+ * - From MANDATE_TRIALS_FROM, or before it for an early-access subject: the auto-pay trial, one calendar month from
+ *   now. An early-access subject before the date gets settings.testTrialDays days instead when that is set (2-31).
+ *   Outside India, while settings.trialsOutsideIndia is off: none.
+ * - Before the date, for everyone else: the no-payment trial exactly as today, whatever their country.
+ */
+export function trialOffer(input: {
+  subject: BillingSubject
+  now: Date
+  settings: Pick<PlanTrials2027, 'earlyAccessProfileIds' | 'earlyAccessCompanyIds' | 'testTrialDays' | 'trialsOutsideIndia'>
+  outsideIndia: boolean
+  trial: TrialRecord | null
+  currentAccess: AccessRecord | null
+}): TrialOffer {
+  const eligibility = trialEligibility({ trial: input.trial, currentAccess: input.currentAccess })
+  if (!eligibility.eligible) return { kind: 'none', reason: eligibility.reason }
+  const beforeSwitch = input.now.getTime() < MANDATE_TRIALS_FROM.getTime()
+  const early = isEarlyAccessSubject(input.subject, input.settings)
+  if (beforeSwitch && !early) return { kind: 'no_payment', endsAt: trialEndsAt(input.now, planForSubject(input.subject)) }
+  if (input.outsideIndia && !input.settings.trialsOutsideIndia) return { kind: 'none', reason: 'outside_india' }
+  const testDays = beforeSwitch && early ? input.settings.testTrialDays : null
+  // The schema allows 2-31 days; clamped again so a first charge is never less than SCHEDULED_START_MIN_MS away.
+  const endsAt = typeof testDays === 'number' && Number.isFinite(testDays)
+    ? addDays(input.now, Math.min(31, Math.max(2, Math.round(testDays))))
+    : mandateTrialEndsAt(input.now)
+  return { kind: 'mandate', endsAt }
+}
+
 /** The trial's own access row, while it is still the row that grants the plan. */
 export async function trialAccess(store: BillingStore, trial: TrialRecord, now: Date) {
   const current = await store.getCurrentAccess(trial.subject, now)
@@ -91,16 +167,29 @@ export async function trialAccess(store: BillingStore, trial: TrialRecord, now: 
 }
 
 /**
- * Starts the subject's free trial: TRIAL_MONTHS of the plan from now, no payment details.
- * Throws TrialNotAvailableError when they already had one or already have a current plan.
+ * Starts the subject's no-payment free trial: TRIAL_MONTHS of the plan from now, no payment details.
+ * Throws TrialNotAvailableError when they already had one or already have a current plan, and ('mandate_required')
+ * whenever the no-payment trial is not what they are offered: from MANDATE_TRIALS_FROM for everyone, and before it for
+ * the early-access subjects in `settings` (default: nobody early).
  */
-export async function startTrial(store: BillingStore, input: { subject: BillingSubject; actor: LedgerActor; now: Date }) {
+export async function startTrial(store: BillingStore, input: {
+  subject: BillingSubject
+  actor: LedgerActor
+  now: Date
+  settings?: Pick<PlanTrials2027, 'earlyAccessProfileIds' | 'earlyAccessCompanyIds' | 'testTrialDays' | 'trialsOutsideIndia'>
+}) {
   await store.lockSubject(input.subject)
-  const eligibility = trialEligibility({
+  const offer = trialOffer({
+    subject: input.subject,
+    now: input.now,
+    settings: input.settings ?? { earlyAccessProfileIds: [], earlyAccessCompanyIds: [], testTrialDays: null, trialsOutsideIndia: false },
+    // The country rule is only about the auto-pay trial; the no-payment trial never depended on it.
+    outsideIndia: false,
     trial: await store.getTrial(input.subject),
     currentAccess: await store.getCurrentAccess(input.subject, input.now),
   })
-  if (!eligibility.eligible) throw new TrialNotAvailableError(eligibility.reason)
+  if (offer.kind === 'none') throw new TrialNotAvailableError(offer.reason)
+  if (offer.kind !== 'no_payment') throw new TrialNotAvailableError('mandate_required')
 
   const plan = planForSubject(input.subject)
   const endsAt = trialEndsAt(input.now, plan)
@@ -130,6 +219,7 @@ export async function startTrial(store: BillingStore, input: { subject: BillingS
 /** Admin: move the end of a running trial (later or earlier, never before now). */
 export async function extendTrial(store: BillingStore, input: { trialId: string; endsAt: Date; actor: LedgerActor; now: Date }) {
   const trial = await store.getTrialById(input.trialId)
+  if (trial?.terms === 'mandate') throw new TrialManagedByMandateError()
   if (!trial || trial.endedAt) throw new TrialNotRunningError()
   await store.lockSubject(trial.subject)
   const access = await trialAccess(store, trial, input.now)
@@ -151,6 +241,7 @@ export async function extendTrial(store: BillingStore, input: { trialId: string;
 /** Admin: end a running trial now. The account returns to the free plan at once. */
 export async function endTrial(store: BillingStore, input: { trialId: string; actor: LedgerActor; now: Date }) {
   const trial = await store.getTrialById(input.trialId)
+  if (trial?.terms === 'mandate') throw new TrialManagedByMandateError()
   if (!trial || trial.endedAt) throw new TrialNotRunningError()
   await store.lockSubject(trial.subject)
   const access = await trialAccess(store, trial, input.now)
@@ -162,32 +253,99 @@ export async function endTrial(store: BillingStore, input: { trialId: string; ac
 }
 
 /**
- * Closes the plan_trials record of a trial whose end date has passed: 'converted' when
- * the subject moved on to a Cashfree mandate, otherwise 'expired' (the access row was or
- * will be expired by expireLapsedAccess). Idempotent.
+ * Closes the plan_trials record of a trial whose end date has passed. Idempotent.
+ * - 'no_payment' (old terms, unchanged): 'converted' when the subject moved on to a Cashfree mandate, otherwise
+ *   'expired' (the access row was or will be expired by expireLapsedAccess).
+ * - 'mandate': 'converted' once its checkout has a successful charge (the first payment, taken when the trial ends);
+ *   'expired' once the mandate is closed (cancelled, ended or replaced) or its access has lapsed (a failed first charge
+ *   after its grace). Otherwise it stays open: the first charge may still be on its way.
  */
 export async function closeTrialRecord(store: BillingStore, trial: TrialRecord, now: Date) {
   if (trial.endedAt || Date.parse(trial.endsAt) > now.getTime()) return trial
-  const current = await store.getCurrentAccess(trial.subject, now)
-  const converted = Boolean(current && current.billingProvider !== TRIAL_BILLING_PROVIDER)
+  let converted: boolean
+  if (trial.terms === 'mandate') {
+    await store.lockSubject(trial.subject)
+    const outcome = await mandateTrialOutcome(store, trial, now)
+    if (outcome === 'open') return trial
+    converted = outcome === 'converted'
+  } else {
+    const current = await store.getCurrentAccess(trial.subject, now)
+    converted = Boolean(current && current.billingProvider !== TRIAL_BILLING_PROVIDER)
+  }
   const updated = await store.updateTrial(trial.id, { endedAt: iso(now), endedReason: converted ? 'converted' : 'expired' })
-  await auditTrial(store, { type: 'system' }, updated, 'trial_closed', { reason: updated.endedReason })
+  await auditTrial(store, { type: 'system' }, updated, 'trial_closed', { reason: updated.endedReason, terms: updated.terms })
   return updated
 }
 
-export type TrialReminder = { trial: TrialRecord; days: 7 | 1; daysLeft: number }
+async function mandateTrialOutcome(store: BillingStore, trial: TrialRecord, now: Date): Promise<'converted' | 'expired' | 'open'> {
+  const checkout = trial.checkoutId ? await store.getCheckout(trial.checkoutId) : null
+  if (!checkout) return 'expired'
+  // Nothing is charged on a trial checkout before the trial ends, so any successful charge is its first payment.
+  if (await store.hasSuccessfulChargeAfter(checkout.id, new Date(trial.startedAt))) return 'converted'
+  if (CLOSED_CHECKOUT_STATUSES.includes(checkout.status)) return 'expired'
+  const access = await store.getAccessByProviderSubscriptionId(checkout.providerSubscriptionId)
+  const end = access?.periodEndsAt ? Date.parse(access.periodEndsAt) : null
+  const current = Boolean(access && CURRENT_ACCESS_STATUSES.includes(access.status) && (end === null || end > now.getTime()))
+  return current ? 'open' : 'expired'
+}
 
-/** Which reminders a still-running trial is due for at `now` (7 days and 1 day before it ends). */
-export function dueTrialReminders(trial: TrialRecord, now: Date): TrialReminder[] {
+/**
+ * Auto-pay free trials: called by the ledger, under the subject's lock, when a trial checkout's mandate is approved.
+ * Writes the subject's one plan_trials row (terms 'mandate', this checkout, ending at its fixed free-until date).
+ * When the subject already has a trial (a race: two trial checkouts, or another trial started meanwhile), nothing is
+ * written and 'trial_already_used' is audited; the checkout carries on (its first charge date is fixed at Cashfree).
+ */
+export async function recordMandateTrial(store: BillingStore, checkout: CheckoutRecord, input: { trialUntil: Date; now: Date; actor: LedgerActor }) {
+  const existing = await store.getTrial(checkout.subject)
+  if (existing) {
+    if (existing.checkoutId === checkout.id) return existing
+    await auditTrial(store, input.actor, existing, 'trial_already_used', { checkoutId: checkout.id, existingTerms: existing.terms })
+    return null
+  }
+  const trial = await store.insertTrial({
+    subject: checkout.subject,
+    planCode: checkout.planCode,
+    startedBy: checkout.createdBy,
+    startedAt: iso(input.now),
+    endsAt: iso(input.trialUntil),
+    terms: 'mandate',
+    checkoutId: checkout.id,
+  })
+  await auditTrial(store, input.actor, trial, 'trial_started', { terms: 'mandate', checkoutId: checkout.id })
+  return trial
+}
+
+/**
+ * What a reminder needs to word itself (the wording is unchanged here): the trial's terms and, for an auto-pay trial,
+ * the first payment the mandate will take (its amount, interval and date).
+ */
+export type TrialReminder = {
+  trial: TrialRecord
+  days: 7 | 1
+  daysLeft: number
+  terms: TrialTerms
+  firstCharge: { amountMinor: number; interval: BillingInterval; on: string | null } | null
+}
+
+/**
+ * Which reminders a still-running trial is due for at `now` (7 days and 1 day before it ends). An auto-pay trial whose
+ * mandate is closed (cancelled, ended or replaced: no charge is coming), or whose checkout is not known, gets none.
+ */
+export function dueTrialReminders(trial: TrialRecord, now: Date, context: { checkout?: CheckoutRecord | null } = {}): TrialReminder[] {
   if (trial.endedAt) return []
   const endsAt = new Date(trial.endsAt)
   if (endsAt.getTime() <= now.getTime()) return []
+  const checkout = trial.terms === 'mandate' ? context.checkout ?? null : null
+  if (trial.terms === 'mandate' && (!checkout || checkout.id !== trial.checkoutId || CLOSED_CHECKOUT_STATUSES.includes(checkout.status))) return []
+  const firstCharge = checkout
+    ? { amountMinor: chargeAmountForCycle(checkout, 1), interval: checkout.interval, on: checkout.nextChargeAt ?? checkout.startsAt ?? checkout.trialUntil ?? null }
+    : null
   const daysLeft = trialDaysLeft(now, endsAt)
   const due: TrialReminder[] = []
   for (const days of TRIAL_REMINDER_DAYS) {
     const sentAt = days === 7 ? trial.reminder7dSentAt : trial.reminder1dSentAt
     if (sentAt || daysLeft > days) continue
-    due.push({ trial, days, daysLeft })
+    due.push({ trial, days, daysLeft, terms: trial.terms, firstCharge })
   }
   // Only the most urgent window: a trial started with 5 days left gets the 1-day reminder later, not both at once.
   return due.length ? [due[due.length - 1]!] : []
