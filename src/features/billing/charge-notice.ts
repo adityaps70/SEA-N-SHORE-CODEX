@@ -23,7 +23,7 @@ export const CHARGE_NOTICE_FROM = 'Sea N Shore <billing@mail.seanshore.in>'
 export type ChargeNoticeEmail = { subject: string; text: string; html: string }
 
 /** Sends one notice; false when the address is on the do-not-email list (nothing was sent). */
-export type ChargeNoticeMailer = (input: ChargeNoticeEmail & { to: string; idempotencyKey: string; category?: 'billing_charge_notice' | 'billing_setup_email' }) => Promise<boolean>
+export type ChargeNoticeMailer = (input: ChargeNoticeEmail & { to: string; idempotencyKey: string; category?: 'billing_charge_notice' | 'billing_setup_email' | 'billing_trial_reminder' }) => Promise<boolean>
 
 function escapeHtml(value: string) {
   return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;')

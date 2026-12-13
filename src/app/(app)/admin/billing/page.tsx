@@ -4,11 +4,17 @@ import { notFound } from 'next/navigation'
 import { AdminChip, AdminEmptyState, AdminFilterBar, AdminPageHeader, AdminPanel, formatAdminDate, type AdminChipTone } from '@/features/admin/components/admin-ui'
 import { subscriptionChargeMode } from '@/features/billing/billing-config'
 import { adminPaymentStatus, paymentMethodLabel } from '@/features/billing/billing-view'
-import { AdminCancelSubscription, AdminTrialControls, PlanPriceEditor } from '@/features/billing/components/admin-billing-controls'
+import { AdminCancelSubscription, PlanPriceEditor } from '@/features/billing/components/admin-billing-controls'
 import { AdminTestPriceForm, AdminTestPriceSwitchOff } from '@/features/billing/components/admin-test-price-controls'
-import { INTERVAL_LABELS, PLAN_LABELS, PAID_PLAN_CODES, BILLING_INTERVALS, TRIAL_MONTHS, trialDaysLeft } from '@/features/billing/plans'
+import { EarlyAccessManager, PlanTrialSwitch, TestTrialDaysForm, type EarlyAccessListEntry } from '@/features/billing/components/admin-trial-settings'
+import { AdminTrialsList } from '@/features/billing/components/admin-trials-list'
+import { INTERVAL_LABELS, PLAN_LABELS, PAID_PLAN_CODES, BILLING_INTERVALS, TRIAL_MONTHS } from '@/features/billing/plans'
 import { subscriptionRepository } from '@/features/billing/subscription-repository'
 import { subscriptionService } from '@/features/billing/subscription-service'
+import { adminTrialSummary, formatSwitchMoment, mandateTrialsInEffect, parseTrialTypeFilter, TRIAL_TYPE_FILTERS } from '@/features/billing/trial-admin'
+import { trialAdminRepository } from '@/features/billing/trial-admin-repository'
+import { loadPlanTrialSettings } from '@/features/billing/trial-offer'
+import { TEST_TRIAL_DAYS_MAX, TEST_TRIAL_DAYS_MIN } from '@/features/site-settings/schemas'
 import { formatMoney, minorToPriceInput } from '@/features/payments/currency'
 import { requireAdminAccess } from '@/features/admin/admin-access'
 
@@ -33,6 +39,31 @@ function first(value: string | string[] | undefined) {
   return Array.isArray(value) ? value[0] : value
 }
 
+/** This page's link with the subscription status filter and the trial type filter (?trials=) kept together. */
+function billingHref(filters: { status: string | null; trials: string | null }) {
+  const query = new URLSearchParams()
+  if (filters.status) query.set('status', filters.status)
+  if (filters.trials) query.set('trials', filters.trials)
+  const text = query.toString()
+  return text ? `/admin/billing?${text}` : '/admin/billing'
+}
+
+async function earlyAccessEntries(settings: { earlyAccessProfileIds: string[]; earlyAccessCompanyIds: string[] }): Promise<EarlyAccessListEntry[]> {
+  try {
+    const accounts = await trialAdminRepository.describeAccounts({ profileIds: settings.earlyAccessProfileIds, companyIds: settings.earlyAccessCompanyIds })
+    return accounts.map((account) => ({
+      ...account,
+      href: account.name === null ? null : account.kind === 'profile' ? `/admin/users/${account.id}` : '/admin/organizations',
+    }))
+  } catch {
+    // The ids still show (and can be removed) when the names cannot be read.
+    return [
+      ...settings.earlyAccessProfileIds.map((id) => ({ kind: 'profile' as const, id, name: 'Name could not be loaded', href: null })),
+      ...settings.earlyAccessCompanyIds.map((id) => ({ kind: 'company' as const, id, name: 'Name could not be loaded', href: null })),
+    ]
+  }
+}
+
 /**
  * Plan prices, subscriptions and subscription payments. Price changes create a new
  * price row (existing subscribers keep theirs). Plans can still be given without
@@ -47,18 +78,25 @@ export default async function AdminBillingPage({ searchParams }: { searchParams?
   }
   const params = (await searchParams) ?? {}
   const status = first(params.status) ?? null
-  const [prices, history, subscriptions, payments, configuration, trials, testPrices] = await Promise.all([
+  const trialType = parseTrialTypeFilter(first(params.trials))
+  const trialTypeParam = TRIAL_TYPE_FILTERS.find((filter) => filter.value === trialType)?.param ?? null
+  const [prices, history, subscriptions, payments, configuration, trials, testPrices, trialSettings] = await Promise.all([
     subscriptionRepository.listActivePrices(),
     subscriptionRepository.listPriceHistory(40),
     subscriptionRepository.listSubscriptionsForAdmin({ status, limit: 100 }),
     subscriptionRepository.listRecentPaymentsForAdmin(50),
     subscriptionService.isConfigured().catch(() => ({ configured: false as const, environment: null })),
-    subscriptionRepository.listTrialsForAdmin(200).catch(() => []),
+    subscriptionRepository.listTrialsForAdmin(200, { terms: trialType }).catch(() => []),
     subscriptionRepository.listAdminTestPrices().catch(() => []),
+    // A failed read shows (and acts as) the defaults: nobody early, every switch off.
+    loadPlanTrialSettings(),
   ])
   const chargeMode = subscriptionChargeMode()
   const now = new Date()
-  const runningTrials = trials.filter((row) => row.access?.status === 'trialing' && !row.trial.endedAt && Date.parse(row.trial.endsAt) > now.getTime())
+  const trialRows = trials.map((row) => ({ row, summary: adminTrialSummary(row, { now, refundWindow48h: trialSettings.refundWindow48h }) }))
+  const runningTrials = trialRows.filter(({ summary }) => summary.running).length
+  const switched = mandateTrialsInEffect(now)
+  const earlyAccess = await earlyAccessEntries(trialSettings)
 
   return (
     <div className="space-y-6">
@@ -148,51 +186,71 @@ export default async function AdminBillingPage({ searchParams }: { searchParams?
         ) : null}
       </AdminPanel>
 
+      {/* Owner (10 Dec): auto-pay free trials from 1 Jan 2027, and the switches around that date. */}
       <AdminPanel>
         <div className="border-b border-mist-100 px-4 py-3">
-          <h3 className="font-semibold text-navy-950">Free trials</h3>
-          <p className="text-sm text-muted">{runningTrials.length} running. Every member and organization gets one trial, ever; extend or end a running one here.</p>
+          <h3 className="font-semibold text-navy-950">Free trials from 1 Jan 2027</h3>
+          <p className="text-sm text-muted">From this moment every new free trial is a one-month auto-pay trial: it starts once an auto-pay mandate is approved and the first payment is taken when it ends. Trials started before keep their terms. Every change here is recorded.</p>
         </div>
-        {trials.length ? (
-          <ul className="divide-y divide-mist-100" aria-label="Free trials">
-            {trials.map(({ trial, access, subjectName, subjectHref }) => {
-              const running = runningTrials.some((row) => row.trial.id === trial.id)
-              const outcome = running
-                ? { tone: 'info' as AdminChipTone, label: `Running · ${trialDaysLeft(now, new Date(trial.endsAt))} days left` }
-                : trial.endedReason === 'converted' || (access && access.billingProvider !== 'trial')
-                  ? { tone: 'success' as AdminChipTone, label: 'Converted to a paid plan' }
-                  : trial.endedReason === 'admin_ended'
-                    ? { tone: 'neutral' as AdminChipTone, label: 'Ended by the team' }
-                    : { tone: 'neutral' as AdminChipTone, label: 'Ended' }
-              return (
-                <li key={trial.id} className="grid gap-3 px-4 py-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] lg:items-start">
-                  <div className="min-w-0">
-                    <Link href={subjectHref} className="font-semibold text-ocean-700 hover:underline">{subjectName}</Link>
-                    <p className="text-sm text-navy-800">{PLAN_LABELS[trial.planCode]} · {TRIAL_MONTHS[trial.planCode]}-month trial</p>
-                    <div className="mt-1"><AdminChip tone={outcome.tone}>{outcome.label}</AdminChip></div>
-                  </div>
-                  <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-sm">
-                    <dt className="text-muted">Started</dt>
-                    <dd className="font-medium text-navy-950">{formatAdminDate(trial.startedAt)}</dd>
-                    <dt className="text-muted">{trial.endedAt && !running ? 'Ended' : 'Ends'}</dt>
-                    <dd className="font-medium text-navy-950">{formatAdminDate(trial.endedAt && !running ? trial.endedAt : trial.endsAt)}</dd>
-                    {trial.extendedAt ? (
-                      <>
-                        <dt className="text-muted">Extended</dt>
-                        <dd className="font-medium text-navy-950">{formatAdminDate(trial.extendedAt)}</dd>
-                      </>
-                    ) : null}
-                  </dl>
-                  <div className="lg:w-64">
-                    {running ? <AdminTrialControls trialId={trial.id} subjectName={subjectName} planLabel={PLAN_LABELS[trial.planCode]} endsOn={formatAdminDate(trial.endsAt)} /> : null}
-                  </div>
-                </li>
-              )
-            })}
-          </ul>
-        ) : (
-          <AdminEmptyState title="No free trials yet" description="Trials appear here as soon as a member or organization starts one." />
-        )}
+        <div className="space-y-5 px-4 py-4">
+          <dl className="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[12rem_minmax(0,1fr)]" data-testid="mandate-trials-switch-moment">
+            <dt className="text-muted">Switch moment</dt>
+            <dd className="font-medium text-navy-950">{formatSwitchMoment()}</dd>
+            <dt className="text-muted">In effect now</dt>
+            <dd className="font-medium text-navy-950">
+              <AdminChip tone={switched ? 'success' : 'neutral'}>{switched ? 'Yes: every new trial is an auto-pay trial' : 'Not yet: only early-access accounts get the auto-pay trial'}</AdminChip>
+            </dd>
+          </dl>
+          <PlanTrialSwitch
+            setting="trialsOutsideIndia"
+            enabled={trialSettings.trialsOutsideIndia}
+            label="Members outside India can start the auto-pay trial"
+            explanation="Outside India means: a member with neither country of residence nor nationality India, and at least one of them known; an organization whose country is not India. A country that is not known counts as India."
+          />
+          <PlanTrialSwitch
+            setting="refundWindow48h"
+            enabled={trialSettings.refundWindow48h}
+            label="48-hour refund after the first trial payment"
+            explanation="Shows the 48-hour refund sentence in Refunds & cancellation and marks eligible payments in the trials list. Refunds are made by hand."
+          />
+          <section className="space-y-2 border-t border-mist-100 pt-4" aria-labelledby="early-access-heading">
+            <h4 id="early-access-heading" className="text-sm font-semibold text-navy-950">Early access</h4>
+            <p className="text-sm text-muted">
+              {switched
+                ? `Early access ended on ${formatSwitchMoment()}. The list is kept for the record.`
+                : `These members and organizations are offered the auto-pay trial now, before ${formatSwitchMoment()}. Everyone else keeps the no-payment trial until then.`}
+            </p>
+            <EarlyAccessManager entries={earlyAccess} open={!switched} />
+          </section>
+          {switched ? null : (
+            <section className="border-t border-mist-100 pt-4">
+              <TestTrialDaysForm days={trialSettings.testTrialDays} min={TEST_TRIAL_DAYS_MIN} max={TEST_TRIAL_DAYS_MAX} />
+            </section>
+          )}
+        </div>
+      </AdminPanel>
+
+      <AdminPanel>
+        <div className="flex flex-col gap-2 border-b border-mist-100 px-4 py-3 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <h3 className="font-semibold text-navy-950">Free trials</h3>
+            <p className="text-sm text-muted">{runningTrials} running. Every member and organization gets one trial, ever; extend or end a running no-payment trial here. An auto-pay trial ends on its first payment date.</p>
+          </div>
+          <AdminFilterBar
+            label="Filter free trials by type"
+            options={TRIAL_TYPE_FILTERS.map((filter) => ({
+              href: billingHref({ status, trials: filter.param }),
+              label: filter.label,
+              active: filter.value === trialType,
+            }))}
+          />
+        </div>
+        <AdminTrialsList
+          rows={trialRows}
+          empty={trialType
+            ? { title: 'No trials of this type', description: 'Choose All trials to see every trial.' }
+            : { title: 'No free trials yet', description: 'Trials appear here as soon as a member or organization starts one.' }}
+        />
       </AdminPanel>
 
       <section className="space-y-3">
@@ -201,7 +259,7 @@ export default async function AdminBillingPage({ searchParams }: { searchParams?
           <AdminFilterBar
             label="Filter subscriptions by status"
             options={STATUS_FILTERS.map((filter) => ({
-              href: filter.value ? `/admin/billing?status=${filter.value}` : '/admin/billing',
+              href: billingHref({ status: filter.value, trials: trialTypeParam }),
               label: filter.label,
               active: (filter.value ?? null) === status,
             }))}
