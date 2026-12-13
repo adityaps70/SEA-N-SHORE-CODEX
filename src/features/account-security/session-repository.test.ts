@@ -60,3 +60,45 @@ describe('session repository: refresh recovery columns (owner 19 Nov, migration 
   })
 })
 
+
+describe('session repository: app sign-ins (mobile app, migration 0124)', () => {
+  function capture(answers: Array<Array<Record<string, unknown>> | Error>) {
+    const calls: Array<{ text: string; values: readonly unknown[] }> = []
+    return {
+      calls,
+      query: async (text: string, values: readonly unknown[] = []) => {
+        calls.push({ text, values })
+        const answer = answers.shift() ?? []
+        if (answer instanceof Error) throw answer
+        return answer
+      },
+    }
+  }
+  const missingColumn = Object.assign(new Error('column "app_client" does not exist'), { code: '42703' })
+
+  it('marks an app sign-in\'s row, and still writes it before 0124 is applied', async () => {
+    const db = capture([[], [ROW]])
+    await createSessionRepository({ query: db.query }).findOrCreate({ ...INPUT, appClient: true })
+    expect(db.calls[1]!.text).toMatch(/app_client\)\s+values \(\$1, \$2, \$3, \$4, \$5, \$6, \$7, true\)/)
+
+    const before = capture([[], missingColumn, [ROW]])
+    expect((await createSessionRepository({ query: before.query }).findOrCreate({ ...INPUT, appClient: true })).id).toBe('session-1')
+    expect(before.calls[2]!.text).not.toMatch(/app_client/)
+
+    const web = capture([[], [ROW]])
+    await createSessionRepository({ query: web.query }).findOrCreate(INPUT)
+    expect(web.calls[1]!.text).not.toMatch(/app_client/)
+  })
+
+  it('lists app sign-ins for 180 days and the rest for 30, and falls back to 30 before 0124', async () => {
+    const db = capture([[]])
+    await createSessionRepository({ query: db.query }).listActive('profile-1')
+    expect(db.calls[0]!.text).toMatch(/case when app_client then \$3::int else \$2::int end/)
+    expect(db.calls[0]!.values).toEqual(['profile-1', 30, 180])
+
+    const before = capture([missingColumn, []])
+    await createSessionRepository({ query: before.query }).listActive('profile-1')
+    expect(before.calls[1]!.text).not.toMatch(/app_client/)
+    expect(before.calls[1]!.values).toEqual(['profile-1', 30])
+  })
+})

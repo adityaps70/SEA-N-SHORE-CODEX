@@ -7,6 +7,7 @@ import { emitMetric } from '@/lib/observability/emf'
 import { accountSecurityKey } from '@/features/account-security/keys'
 import { createRefreshRenewalStore } from '@/features/account-security/refresh-renewals'
 import { createRefreshTokenLedger } from '@/features/account-security/refresh-token-ledger'
+import { APP_SESSION_IDLE_DAYS } from '@/features/account-security/session-repository'
 import { checkSessionForAccessToken, sessionControls } from '@/features/account-security/session-runtime'
 import { readBearerToken } from './auth'
 import { createMobileAuthFlows } from './auth-flows'
@@ -38,7 +39,12 @@ const exchangeRefreshToken = createRefreshExchange({
       return api.refresh(refreshToken)
     },
   },
-  ledger: createRefreshTokenLedger({ query: (text, values) => query(text, values), recoveryKey: accountSecurityKey('refresh-recovery') }),
+  // App sign-ins last up to 180 days unused, so their retired refresh tokens are kept as long (reuse detection).
+  ledger: createRefreshTokenLedger({
+    query: (text, values) => query(text, values),
+    recoveryKey: accountSecurityKey('refresh-recovery'),
+    retentionDays: APP_SESSION_IDLE_DAYS,
+  }),
   renew: createRefreshSingleFlight({
     shared: createRefreshRenewalStore({ query: (text, values) => query(text, values), key: accountSecurityKey('refresh-renewal') }),
   }),
