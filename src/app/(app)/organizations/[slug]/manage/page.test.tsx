@@ -50,7 +50,7 @@ const orgPrices = [
   testPrice({ id: 'oy', planCode: 'organization_pro', interval: 'year', amountMinor: 5000000 }),
 ]
 const emptyBilling = { access: null, accessIsCurrent: false, checkout: null, pendingCheckout: null, payments: [], trial: null }
-const freeOrganizationView = buildPlanBillingView({ plan: 'organization_pro', billing: emptyBilling, prices: orgPrices, configured: true })
+const freeOrganizationView = buildPlanBillingView({ plan: 'organization_pro', billing: emptyBilling, prices: orgPrices, configured: true, now: new Date('2026-12-13T06:30:00.000Z') })
 
 const NOW = new Date('2026-10-10T06:00:00.000Z')
 const subject = { kind: 'company' as const, companyId: 'c1' }
@@ -112,8 +112,16 @@ function access(role: string | null, plan = 'free') {
 const params = Promise.resolve({ slug: 'harbour-minds' })
 const section = (value: string) => Promise.resolve({ section: value })
 
-afterEach(() => cleanup())
+// Auto-pay free trials (PR 4): the trial wording follows the date (1 Jan 2027 00:00 IST); these tests describe the
+// offer before it unless they set another time.
+const BEFORE_SWITCH = new Date('2026-12-13T06:30:00.000Z')
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+})
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(BEFORE_SWITCH)
   vi.clearAllMocks()
   mocks.requireAwsUser.mockResolvedValue({ id: 'user-1' })
   mocks.getBySlug.mockResolvedValue(workspace)

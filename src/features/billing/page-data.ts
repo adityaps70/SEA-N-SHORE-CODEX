@@ -6,6 +6,7 @@ import { PLAN_LABELS, planForSubject, TEST_BILLING_INTERVAL, type BillingSubject
 import { subscriptionRepository, type SubscriptionRepository } from './subscription-repository'
 import { subscriptionService, type SubscriptionService } from './subscription-service'
 import type { CheckoutRecord } from './subscription-types'
+import { loadPlanTrialSettings, loadTrialOffer, subjectOutsideIndia, type TrialOfferView } from './trial-offer'
 
 /** Server-side data for the billing pages (Creator Pro and Organization Pro). */
 
@@ -24,11 +25,25 @@ export async function loadPlanBillingView(subject: BillingSubject, deps: {
    */
   viewerId?: string
   isPlatformAdmin?: (userId: string) => Promise<boolean>
+  /**
+   * Auto-pay free trials (PR 4): which trial the subject is offered (default: trial-offer.ts loadTrialOffer, reusing
+   * the billing read here). A failure falls back to trialOffer's rules with the default settings.
+   */
+  loadOffer?: (subject: BillingSubject, input: { now: Date; billing: Awaited<ReturnType<SubscriptionRepository['getSubjectBilling']>> }) => Promise<TrialOfferView>
 } = {}) {
   const repository = deps.repository ?? subscriptionRepository
   const service = deps.service ?? subscriptionService
   const now = deps.now ?? new Date()
   const plan = planForSubject(subject)
+  // Read alongside the billing state (the offer needs that state too); every read fails safe.
+  const settings = deps.loadOffer ? null : loadPlanTrialSettings()
+  const outsideIndia = deps.loadOffer ? null : subjectOutsideIndia(subject).catch(() => false)
+  const loadOffer = deps.loadOffer ?? ((offerSubject: BillingSubject, input: { now: Date; billing: Awaited<ReturnType<SubscriptionRepository['getSubjectBilling']>> }) => loadTrialOffer(offerSubject, {
+    now: input.now,
+    billing: input.billing,
+    settings: () => settings!,
+    outsideIndia: () => outsideIndia!,
+  }))
   const includeAdminTestPrice = deps.viewerId ? await (deps.isPlatformAdmin ?? canUsePlatformAdminAuthority)(deps.viewerId).catch(() => false) : false
   const [billing, prices, configuration, adminTestPrice] = await Promise.all([
     repository.getSubjectBilling(subject, now),
@@ -38,7 +53,11 @@ export async function loadPlanBillingView(subject: BillingSubject, deps: {
       ? repository.getActivePrice(plan, TEST_BILLING_INTERVAL, { includeAdminOnly: true }).catch(() => null)
       : Promise.resolve(null),
   ])
-  return buildPlanBillingView({ plan, billing, prices, configured: configuration.configured, now, adminTestPrice: adminTestPrice?.adminOnly ? adminTestPrice : null })
+  const offer = await loadOffer(subject, { now, billing }).catch((error: unknown) => {
+    console.error('billing_trial_offer_unavailable', { message: error instanceof Error ? error.message : null })
+    return null
+  })
+  return buildPlanBillingView({ plan, billing, prices, configured: configuration.configured, now, adminTestPrice: adminTestPrice?.adminOnly ? adminTestPrice : null, offer: offer?.offer ?? null })
 }
 
 /**

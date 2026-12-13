@@ -18,10 +18,14 @@ export type StartPlanCheckoutResult =
       firstCharge: FirstChargeNotice | null
       /** Plan coupons (owner 30 Nov): the coupon used for this checkout. */
       coupon?: { code: string; label: string } | null
+      /** Auto-pay free trials: the dates this trial checkout fixed (null / absent for a plain checkout). */
+      trial?: TrialCheckoutDates | null
     }
   | {
       ok: false
       error: string
+      /** Auto-pay free trials: the trial was refused (already used, outside India, not offered): refresh the offer. */
+      trialRefused?: boolean
       /** Ask for these, then call again with them. */
       needsContact?: { phone: boolean; email: boolean }
       /** subscriptions_unavailable: Cashfree has not switched auto-pay on for Sea N Shore yet (a trial can carry on). */
@@ -36,8 +40,17 @@ export type PreviewPlanCouponResult =
       ok: true; code: string; label: string; line: string; firstCharge: FirstChargeNotice | null
       /** Plan coupons, Part B: a percentage off the first payments (charged by Sea N Shore), not free time. */
       discount?: boolean
+      /** Auto-pay free trials: on a trial checkout, the first payment after the trial and the coupon's free time. */
+      trial?: TrialCheckoutDates | null
     }
-  | { ok: false; error: string }
+  | { ok: false; error: string; trialRefused?: boolean }
+
+/**
+ * Auto-pay free trials (PR 4), already formatted: the trial's end (null when not known, e.g. a coupon preview), the
+ * first payment (the trial's end, or a free-time coupon's later end) and the last day turning auto-renew off still
+ * stops it (plans.ts trialCancelBy).
+ */
+export type TrialCheckoutDates = { trialEndsOn: string | null; firstChargeOn: string; cancelBy: string }
 
 /**
  * The first real charge of a mandate whose first charge is scheduled for later: "₹999" on "1 Mar 2027". Plan coupons,

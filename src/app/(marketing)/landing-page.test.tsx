@@ -44,7 +44,12 @@ async function renderHome() {
   return render(await Home())
 }
 
+// Auto-pay free trials (PR 4): the trial badge follows the date (1 Jan 2027 00:00 IST); these tests describe the
+// offer before it unless they set another time.
+const BEFORE_SWITCH = new Date('2026-12-13T06:30:00.000Z')
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(BEFORE_SWITCH)
   mocks.cookies.clear()
   mocks.getVerifiedUser.mockResolvedValue(null)
   mocks.loadPublicPlanPrices.mockResolvedValue({ prices: SEEDED_PRICES, available: true })
@@ -54,6 +59,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
+  vi.useRealTimers()
 })
 
 const SECTION_IDS = ['jobs', 'passport', 'learn', 'events', 'feed', 'organizations', 'pricing'] as const
@@ -446,5 +452,17 @@ describe('landing page source contract', () => {
         expect(part.trim(), part).toMatch(/^(\.lp\b|html:has\(\.lp\))/)
       }
     }
+  })
+})
+
+describe('landing trial badge and FAQ from 1 Jan 2027 (auto-pay trials, PR 4)', () => {
+  it('shows "1 month free" and the auto-pay trial answer, computed on the request', async () => {
+    vi.setSystemTime(new Date('2026-12-31T18:30:00.000Z'))
+    await renderHome()
+    const pricing = document.getElementById('pricing') as HTMLElement
+    expect(within(pricing).getAllByText('1 month free')).toHaveLength(2)
+    expect(within(pricing).getAllByText('1 month free')[0]).toHaveClass('trial-badge')
+    expect(document.body).toHaveTextContent('Creator Pro and Organization Pro each come with a one-month free trial')
+    expect(document.body).not.toHaveTextContent(/no payment details|[23] months free|first [23] months are free/i)
   })
 })

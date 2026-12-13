@@ -4,13 +4,13 @@ import {
   BILLING_INTERVALS,
   INTERVAL_LABELS,
   intervalSaving,
-  trialBadge,
   type BillingInterval,
   type PaidPlanCode,
   type PublicBillingInterval,
 } from '@/features/billing/plans'
 import type { PlanPrice } from '@/features/billing/subscription-types'
 import { formatMoney } from '@/features/payments/currency'
+import { planCardTrialNote, trialBadge } from '@/features/billing/trial-copy'
 
 /**
  * The three Sea N Shore plans as cards. Shared by the signed-in /plans page and the
@@ -101,30 +101,34 @@ export function longerIntervalLines(prices: PlanPriceSummary) {
   })
 }
 
-/** "3 months free" pill for a paid plan card; light (teal on white) or dark (white on navy) card. */
-export function TrialBadge({ plan, dark = false }: { plan: PaidPlanCode; dark?: boolean }) {
+/**
+ * The free-trial pill for a paid plan card (trial-copy.ts: the old offer before 1 Jan 2027, "1 month free" from it);
+ * light (teal on white) or dark (white on navy) card.
+ */
+export function TrialBadge({ plan, dark = false, now }: { plan: PaidPlanCode; dark?: boolean; now?: Date }) {
   return (
     <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-bold ${dark ? 'bg-white/15 text-white' : 'bg-teal-50 text-teal-800'}`}>
-      {trialBadge(plan)}
+      {trialBadge(plan, now)}
     </span>
   )
 }
 
 /** Real prices from plan_prices; `unavailableText` is shown when they cannot be loaded. */
-function PriceBlock({ plan, prices, dark = false, unavailableText, compact = false }: { plan: PaidPlanCode; prices: PlanPriceSummary; dark?: boolean; unavailableText: string; compact?: boolean }) {
+function PriceBlock({ plan, prices, dark = false, unavailableText, compact = false, now }: { plan: PaidPlanCode; prices: PlanPriceSummary; dark?: boolean; unavailableText: string; compact?: boolean; now: Date }) {
+  const trialNote = planCardTrialNote(now)
   if (!hasAnyPrice(prices)) {
     return (
       <div className="mt-2">
-        <TrialBadge plan={plan} dark={dark} />
+        <TrialBadge plan={plan} dark={dark} now={now} />
         <p className={`mt-2 text-sm ${dark ? 'text-white/70' : 'text-muted'}`}>{unavailableText}</p>
-        <p className={`mt-1 text-xs ${dark ? 'text-white/60' : 'text-muted'}`}>Start with a free trial, no payment details needed.</p>
+        <p className={`mt-1 text-xs ${dark ? 'text-white/60' : 'text-muted'}`}>{trialNote}</p>
       </div>
     )
   }
   const longer = longerIntervalLines(prices)
   return (
     <div className="mt-2">
-      <TrialBadge plan={plan} dark={dark} />
+      <TrialBadge plan={plan} dark={dark} now={now} />
       {prices.month !== null ? (
         <p className={`mt-2 text-3xl font-bold ${compact ? 'max-md:text-2xl' : ''} ${dark ? 'text-white' : 'text-navy-950'}`}>
           {formatMoney(prices.month, 'INR')}<span className={`text-base font-semibold ${dark ? 'text-white/70' : 'text-muted'}`}> / month</span>
@@ -135,7 +139,7 @@ function PriceBlock({ plan, prices, dark = false, unavailableText, compact = fal
           {line.text}
         </p>
       ))}
-      <p className={`mt-1 text-xs ${dark ? 'text-white/60' : 'text-muted'}`}>Start with a free trial, no payment details needed.</p>
+      <p className={`mt-1 text-xs ${dark ? 'text-white/60' : 'text-muted'}`}>{trialNote}</p>
       <p className={`mt-1 text-xs ${dark ? 'text-white/60' : 'text-muted'}`}>Renews automatically. Cancel auto-renew any time.</p>
     </div>
   )
@@ -148,6 +152,7 @@ export function PlanCards({
   organizationAction,
   unavailablePriceText = 'Price shown at checkout',
   compactOnPhones = false,
+  now = new Date(),
 }: {
   prices: PlanPrice[]
   memberAction?: ReactNode
@@ -156,6 +161,11 @@ export function PlanCards({
   unavailablePriceText?: string
   /** Smaller cards below md (the signed-in /plans page, round 8); desktop is unchanged. */
   compactOnPhones?: boolean
+  /**
+   * The moment the trial wording is for (default: now). The pages that show these cards render on every request, so
+   * the badge and note switch to the auto-pay trial at 1 Jan 2027 00:00 IST without a deploy.
+   */
+  now?: Date
 }) {
   const creatorPrices = summarizePlanPrices(prices, 'creator_pro')
   const organizationPrices = summarizePlanPrices(prices, 'organization_pro')
@@ -185,7 +195,7 @@ export function PlanCards({
         </span>
         <p className={`mt-5 text-xs font-bold uppercase tracking-[0.16em] text-teal-700 ${eyebrow}`}>Independent creators</p>
         <h2 className={`mt-1 text-2xl font-bold text-navy-950 ${title}`}>Creator Pro</h2>
-        <PriceBlock plan="creator_pro" prices={creatorPrices} unavailableText={unavailablePriceText} compact={compact} />
+        <PriceBlock plan="creator_pro" prices={creatorPrices} unavailableText={unavailablePriceText} compact={compact} now={now} />
         <p className="mt-3 text-sm leading-6 text-muted">For recruiters, consultants, trainers, coaches and event organizers.</p>
         <FeatureList items={CREATOR_FEATURES} compact={compact} />
         <div className={`mt-auto pt-6 ${action}`}>{creatorAction}</div>
@@ -197,7 +207,7 @@ export function PlanCards({
         </span>
         <p className={`mt-5 text-xs font-bold uppercase tracking-[0.16em] text-teal-200 ${eyebrow}`}>Companies & institutions</p>
         <h2 className={`mt-1 text-2xl font-bold ${title}`}>Organization Pro</h2>
-        <PriceBlock plan="organization_pro" prices={organizationPrices} dark unavailableText={unavailablePriceText} compact={compact} />
+        <PriceBlock plan="organization_pro" prices={organizationPrices} dark unavailableText={unavailablePriceText} compact={compact} now={now} />
         <p className="mt-3 text-sm leading-6 text-white/70">
           For shipping companies, manning agencies, training institutes, colleges, survey companies, service companies and associations.
         </p>

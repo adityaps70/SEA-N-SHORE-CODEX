@@ -3,6 +3,8 @@ import Link from '@/components/navigation/intent-link'
 import { LegalList, LegalPage, LegalSection, RelatedPolicies, TextLink } from '@/components/legal/legal-page'
 import { BUSINESS, businessAddressLine, complaintHandlingText } from '@/config/business'
 import { metaDescription } from '@/lib/seo/meta'
+import { TRIAL_CANCEL_NOTICE_TEXT, trialReminderDaysText } from '@/features/billing/trial-copy'
+import { loadPlanTrialSettings } from '@/features/billing/trial-offer'
 
 // Round H (H5): a canonical address and a plain-text search description.
 export const metadata: Metadata = {
@@ -11,7 +13,12 @@ export const metadata: Metadata = {
   alternates: { canonical: '/terms' },
 }
 
-export default function TermsPage() {
+// Auto-pay free trials (PR 4): the free-trial item depends on the plan_trials_2027 site setting (trials outside India),
+// read on every request so an admin's change shows at once. A failed read is the default (switch off).
+export const dynamic = 'force-dynamic'
+
+export default async function TermsPage() {
+  const trialSettings = await loadPlanTrialSettings()
   return (
     <LegalPage
       eyebrow="Terms"
@@ -106,6 +113,10 @@ export default function TermsPage() {
           <li>Prices are in Indian rupees (INR) and include applicable taxes where this is stated at checkout. You see the exact amount before you pay.</li>
           <li>
             Creator Pro and Organization Pro renew automatically at the end of each monthly or yearly period, at the price shown when you subscribed, until you cancel auto-renew in Settings → Membership &amp; billing (or the organization&apos;s Plan &amp; billing). After you cancel, access continues until the end of the period already paid for.
+          </li>
+          <li data-testid="terms-free-trials">
+            <strong className="text-navy-950">Free trials.</strong> Each member and each organization can have one free trial of Creator Pro or Organization Pro, once. From 1 January 2027 a free trial lasts one month and starts only after you set up an auto-pay mandate at checkout, with UPI AutoPay, a card or a bank account. Setting it up may include a refundable ₹1 check. Before you approve, we show the date the trial ends and the price you will pay after it. If you do not cancel, the first payment is taken automatically on that date. We email you {trialReminderDaysText()} before. The plan then renews as described above. To cancel, turn off auto-renew in Settings → Membership &amp; billing (or the organization&apos;s Plan &amp; billing) {TRIAL_CANCEL_NOTICE_TEXT} the trial end date. You are not charged, and Pro stays on until that date. Cancelling the mandate in your UPI app or with your bank also stops the payment if done {TRIAL_CANCEL_NOTICE_TEXT}. Trials started before 1 January 2027 keep the terms they were started on. If auto-pay is not approved, no trial starts and you can try again.
+            {trialSettings.trialsOutsideIndia ? null : ' Free trials are open to members who live in India or hold Indian nationality, and to organizations based in India.'}
           </li>
           <li>
             For paid events and courses, {BUSINESS.brandName} acts as a marketplace: we collect the payment on behalf of the event organiser or trainer and pay them their share, minus a platform fee.

@@ -4,7 +4,7 @@ import { MobilePageBar } from '@/components/navigation/mobile-page-bar'
 import { ShieldCheck } from 'lucide-react'
 import { requireAwsUser } from '@/features/auth/aws-queries'
 import { getAccessContext } from '@/features/access/server'
-import { planPriceLine, trialOfferLabel } from '@/features/billing/billing-view'
+import { planPriceLine } from '@/features/billing/billing-view'
 import { CollapsiblePlanSection } from '@/features/billing/components/collapsible-plan-section'
 import { OrganizationProChooser } from '@/features/billing/components/organization-pro-chooser'
 import { CheckoutNotice, PlanBillingPanel } from '@/features/billing/components/plan-billing-panel'
@@ -15,6 +15,7 @@ import { loadCheckoutNotice, loadPlanBillingView } from '@/features/billing/page
 import { subscriptionRepository } from '@/features/billing/subscription-repository'
 import type { PlanPrice } from '@/features/billing/subscription-types'
 import { organizationRepository } from '@/features/organizations/repository'
+import { publicTrialOfferLabel } from '@/features/billing/trial-copy'
 
 export const metadata: Metadata = { title: 'Membership & billing · Settings' }
 
@@ -109,7 +110,7 @@ export default async function BillingSettingsPage({ searchParams }: { searchPara
       path={organizationPath}
       candidates={candidates}
       priceLine={planPriceLine(prices, 'organization_pro')}
-      trialLine={trialOfferLabel('organization_pro')}
+      trialLine={publicTrialOfferLabel('organization_pro')}
       highlight={wantsOrganizationPro}
     />
   )

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   user: { id: '33333333-3333-4333-8333-333333333333', cognitoSub: 'sub', email: 'meera@example.com' },
@@ -36,6 +36,7 @@ vi.mock('./subscription-service', async (importOriginal) => {
 import { cancelAutoRenewAction, checkPlanCheckoutAction, previewPlanCouponAction, reopenPlanCheckoutAction, restartPlanCheckoutAction, startPlanCheckoutAction } from './actions'
 import { AlreadySubscribedError, BillingGatewayError, BillingNotConfiguredError, ContactDetailsRequiredError, CouponRefusedError, NothingToCancelError, PlanPriceUnavailableError } from './subscription-service'
 import { autoPaySetupLines } from './checkout-messages'
+import { TrialNotAvailableError } from './trials'
 
 const companyId = '55555555-5555-4555-8555-555555555555'
 const checkoutId = '0f7e5b1c-1111-4111-8111-111111111111'
@@ -308,5 +309,104 @@ describe('admin-only daily test prices (owner 2 Dec)', () => {
     // A refused test price reads as an unavailable plan.
     mocks.startCheckout.mockRejectedValue(new PlanPriceUnavailableError())
     await expect(startPlanCheckoutAction({ target: { kind: 'personal' }, interval: 'day' })).resolves.toMatchObject({ ok: false, error: expect.stringContaining('isn’t available') })
+  })
+})
+
+describe('auto-pay free trials (PR 4)', () => {
+  // A trial started on 9 Jan 2027 at 10:00 IST is free until 9 Feb 2027, 10:00 IST (the service fixes it).
+  const TRIAL_UNTIL = '2027-02-09T04:30:00.000Z'
+
+  afterEach(() => vi.useRealTimers())
+
+  it('starts the trial checkout with the same authorization and returns the dates it fixed', async () => {
+    mocks.startCheckout.mockResolvedValue({ checkoutId, subscriptionSessionId: 's', mode: 'sandbox', amountMinor: 9900, interval: 'month', startsAt: TRIAL_UNTIL, coupon: null, trialUntil: TRIAL_UNTIL })
+    const result = await startPlanCheckoutAction({ target: { kind: 'personal' }, interval: 'month', trial: true })
+    expect(result).toMatchObject({
+      ok: true,
+      firstCharge: { amountLabel: '₹99', on: '9 Feb 2027', limitLabel: '₹99', per: 'per month' },
+      trial: { trialEndsOn: '9 Feb 2027', firstChargeOn: '9 Feb 2027', cancelBy: '7 Feb 2027' },
+    })
+    expect(mocks.startCheckout).toHaveBeenCalledWith(expect.objectContaining({ subject: { kind: 'profile', profileId: mocks.user.id }, interval: 'month', trial: true }))
+    expect(mocks.revalidatePath).toHaveBeenCalledWith('/settings/billing')
+  })
+
+  it('names the later first payment and its cancel-by day when a free-time coupon follows the trial', async () => {
+    mocks.startCheckout.mockResolvedValue({
+      checkoutId, subscriptionSessionId: 's', mode: 'sandbox', amountMinor: 9900, interval: 'month', startsAt: '2027-03-09T04:30:00.000Z',
+      coupon: { code: 'WELCOME1', label: '1 extra month free', freeUntil: '2027-03-09T04:30:00.000Z' }, trialUntil: TRIAL_UNTIL,
+    })
+    await expect(startPlanCheckoutAction({ target: { kind: 'personal' }, interval: 'month', trial: true, couponCode: 'WELCOME1' }))
+      .resolves.toMatchObject({ ok: true, trial: { trialEndsOn: '9 Feb 2027', firstChargeOn: '9 Mar 2027', cancelBy: '7 Mar 2027' } })
+  })
+
+  it('never passes `trial` for a plain checkout', async () => {
+    mocks.startCheckout.mockResolvedValue({ checkoutId, subscriptionSessionId: 's', mode: 'sandbox', amountMinor: 9900, interval: 'month', startsAt: null })
+    const result = await startPlanCheckoutAction({ target: { kind: 'personal' }, interval: 'month' })
+    expect(result).not.toHaveProperty('trial')
+    expect(mocks.startCheckout.mock.calls[0]![0]).not.toHaveProperty('trial')
+  })
+
+  it('checks the organization role and verification before a trial checkout, like any checkout', async () => {
+    mocks.access = accessWith('recruiter')
+    await expect(startPlanCheckoutAction({ target: { kind: 'organization', companyId }, interval: 'month', trial: true }))
+      .resolves.toEqual({ ok: false, error: 'Only the organization’s owner or an administrator can manage its plan.' })
+    mocks.access = accessWith('owner', false)
+    await expect(startPlanCheckoutAction({ target: { kind: 'organization', companyId }, interval: 'month', trial: true })).resolves.toMatchObject({ ok: false })
+    expect(mocks.startCheckout).not.toHaveBeenCalled()
+
+    mocks.access = accessWith('owner')
+    mocks.startCheckout.mockResolvedValue({ checkoutId, subscriptionSessionId: 's', mode: 'sandbox', amountMinor: 199900, interval: 'month', startsAt: TRIAL_UNTIL, coupon: null, trialUntil: TRIAL_UNTIL })
+    await expect(startPlanCheckoutAction({ target: { kind: 'organization', companyId }, interval: 'month', trial: true })).resolves.toMatchObject({ ok: true })
+    expect(mocks.startCheckout).toHaveBeenCalledWith(expect.objectContaining({ subject: { kind: 'company', companyId }, trial: true }))
+  })
+
+  it('maps every trial refusal to a plain message and asks the page to refresh the offer', async () => {
+    const refusal = async (code: TrialNotAvailableError['code'], target: { kind: 'personal' } | { kind: 'organization'; companyId: string } = { kind: 'personal' }) => {
+      mocks.startCheckout.mockRejectedValueOnce(new TrialNotAvailableError(code))
+      return startPlanCheckoutAction({ target, interval: 'month', trial: true })
+    }
+    await expect(refusal('already_used')).resolves.toEqual({ ok: false, trialRefused: true, error: 'You have already used your free trial, so you can’t start another. You can still choose a paid plan.' })
+    await expect(refusal('plan_current')).resolves.toEqual({ ok: false, trialRefused: true, error: 'A plan is already active here, so there is nothing to try for free.' })
+    await expect(refusal('outside_india')).resolves.toEqual({ ok: false, trialRefused: true, error: 'Free trials are open to members who live in India or hold Indian nationality, and to organizations based in India. You can still choose a paid plan.' })
+    await expect(refusal('mandate_not_offered')).resolves.toEqual({ ok: false, trialRefused: true, error: 'The free trial with auto-pay isn’t open yet. Refresh the page to see the current offer.' })
+    await expect(refusal('mandate_required')).resolves.toEqual({ ok: false, trialRefused: true, error: 'This free trial can’t be started here any more. Refresh the page to see the current offer.' })
+
+    mocks.access = accessWith('owner')
+    await expect(refusal('already_used', { kind: 'organization', companyId })).resolves.toMatchObject({ error: 'This organization has already used its free trial, so it can’t start another. You can still choose a paid plan.' })
+    await expect(refusal('outside_india', { kind: 'organization', companyId })).resolves.toMatchObject({ error: 'Free trials are open to organizations based in India. You can still choose a paid plan.' })
+  })
+
+  it('previews a coupon on the trial checkout with the combined free-until date, and maps a trial refusal', async () => {
+    mocks.previewCoupon.mockResolvedValueOnce({
+      ok: true, firstChargeAt: '2027-03-09T04:30:00.000Z',
+      terms: { code: 'WELCOME1', label: '1 extra month free', freeUntil: new Date('2027-03-09T04:30:00.000Z'), amountMinor: 9900 },
+    })
+    const preview = await previewPlanCouponAction({ target: { kind: 'personal' }, interval: 'month', code: 'welcome1', trial: true })
+    expect(preview).toMatchObject({ ok: true, firstCharge: { amountLabel: '₹99', on: '9 Mar 2027' }, trial: { trialEndsOn: null, firstChargeOn: '9 Mar 2027', cancelBy: '7 Mar 2027' } })
+    expect(mocks.previewCoupon).toHaveBeenCalledWith(expect.objectContaining({ trial: true, code: 'welcome1' }))
+
+    mocks.previewCoupon.mockRejectedValueOnce(new TrialNotAvailableError('already_used'))
+    await expect(previewPlanCouponAction({ target: { kind: 'personal' }, interval: 'month', code: 'WELCOME1', trial: true }))
+      .resolves.toMatchObject({ ok: false, trialRefused: true, error: expect.stringContaining('already used your free trial') })
+  })
+
+  it('turning auto-renew off during the trial: not charged on or before the cancel-by day, the payment may still come after it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const trialCheckout = checkoutRecord({ status: 'cancelled', trialUntil: TRIAL_UNTIL, couponFreeUntil: null, paidThroughAt: TRIAL_UNTIL })
+    mocks.cancelAutoRenew.mockResolvedValue({ changed: true, followUps: [], checkout: trialCheckout, access: { status: 'active', periodEndsAt: TRIAL_UNTIL } })
+
+    vi.setSystemTime(new Date('2027-02-07T18:00:00.000Z')) // 7 Feb 2027, 23:30 IST: the cancel-by day
+    await expect(cancelAutoRenewAction({ target: { kind: 'personal' } }))
+      .resolves.toEqual({ ok: true, message: 'Auto-renew is off. You won’t be charged. Pro stays on until 9 Feb 2027.' })
+
+    vi.setSystemTime(new Date('2027-02-07T18:31:00.000Z')) // 8 Feb 2027, 00:01 IST
+    await expect(cancelAutoRenewAction({ target: { kind: 'personal' } }))
+      .resolves.toEqual({ ok: true, message: 'Auto-renew is off. The first payment on 9 Feb 2027 may still be taken, because it was already sent to your bank. Pro stays on until 9 Feb 2027.' })
+
+    // After the first payment the trial is over: the usual message.
+    vi.setSystemTime(new Date('2027-02-20T06:00:00.000Z'))
+    mocks.cancelAutoRenew.mockResolvedValue({ changed: true, followUps: [], checkout: { ...trialCheckout, paidThroughAt: '2027-03-09T04:30:00.000Z' }, access: { status: 'active', periodEndsAt: '2027-03-09T04:30:00.000Z' } })
+    await expect(cancelAutoRenewAction({ target: { kind: 'personal' } }))
+      .resolves.toEqual({ ok: true, message: 'Auto-renew is off. Creator Pro stays active until 9 Mar 2027, and nothing more will be charged.' })
   })
 })

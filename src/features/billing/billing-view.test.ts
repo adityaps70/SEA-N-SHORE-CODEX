@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { autoPaySetupLines } from './checkout-messages'
-import { buildPlanBillingView, formatBillingDate, trialOfferLabel } from './billing-view'
+import { buildPlanBillingView, formatBillingDate } from './billing-view'
+import { noPaymentTrialOfferLabel } from './trial-copy'
 import { TRIAL_MONTHS } from './plans'
 import type { SubjectBilling } from './subscription-repository'
 import type { AccessRecord, CheckoutRecord, PaymentRecord } from './subscription-types'
@@ -53,7 +54,7 @@ describe('billing page view', () => {
   })
 
   it('offers the free trial only to a subject that never had one and has no plan', () => {
-    expect(view({}).trial).toEqual({ months: 3, canStart: true, endsOn: null, daysLeft: null })
+    expect(view({}).trial).toEqual({ months: 3, canStart: true, endsOn: null, daysLeft: null, offer: { kind: 'no_payment' } })
     const used = view({ trial: { id: 't1', subject: { kind: 'profile', profileId }, planCode: 'creator_pro', startedBy: profileId, startedAt: '2026-01-01T00:00:00.000Z', endsAt: '2026-04-01T00:00:00.000Z', endedAt: '2026-04-01T00:00:00.000Z', endedReason: 'expired', extendedBy: null, extendedAt: null, reminder7dSentAt: null, reminder1dSentAt: null, terms: 'no_payment', checkoutId: null, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-04-01T00:00:00.000Z' } })
     expect(used.trial.canStart).toBe(false)
     expect(view({ access: access(), accessIsCurrent: true, checkout: checkout() }).trial.canStart).toBe(false)
@@ -84,7 +85,7 @@ describe('billing page view', () => {
     expect(active.headline).toBe('Creator Pro')
     const organization = buildPlanBillingView({ plan: 'organization_pro', billing: billing({}), prices, configured: true, now: NOW })
     expect(organization.trialOffer).toBe(`Try Organization Pro free for ${TRIAL_MONTHS.organization_pro} months. No payment details needed.`)
-    expect(trialOfferLabel('creator_pro')).toContain(`${TRIAL_MONTHS.creator_pro} months`)
+    expect(noPaymentTrialOfferLabel('creator_pro')).toContain(`${TRIAL_MONTHS.creator_pro} months`)
   })
 
   it('lists every interval that has a price, including half-yearly', () => {
@@ -263,5 +264,98 @@ describe('billing page view, Plan coupons Part B (owner 1 Dec)', () => {
       'Your first real payment of ₹80 is taken about a day after you approve auto-pay.',
       'Paying from a bank account? There’s no ₹1 check. Your bank takes a few working days to approve the auto-pay. We’ll email you once it’s approved, and your first payment is taken after that.',
     ])
+  })
+})
+
+describe('auto-pay free trials on the billing page (PR 4)', () => {
+  // 9 Jan 2027, 10:00 IST: after the switch date.
+  const AFTER = new Date('2027-01-09T04:30:00.000Z')
+  const TRIAL_UNTIL = '2027-02-09T04:30:00.000Z'
+
+  function at(now: Date, input: Partial<SubjectBilling>, offer?: Parameters<typeof buildPlanBillingView>[0]['offer'], plan: 'creator_pro' | 'organization_pro' = 'creator_pro') {
+    return buildPlanBillingView({ plan, billing: billing(input), prices, configured: true, now, ...(offer !== undefined ? { offer } : {}) })
+  }
+
+  it("offers the auto-pay trial ('mandate') with the free-until date it would fix now, its cancel-by day and the button label", () => {
+    const free = at(AFTER, {}, { kind: 'mandate', endsAt: new Date(TRIAL_UNTIL) })
+    expect(free.trial).toMatchObject({ canStart: true, offer: { kind: 'mandate', freeUntil: '9 Feb 2027', cancelBy: '7 Feb 2027', testDays: null, buttonLabel: 'Start your 1-month free trial' } })
+    expect(free.trialOffer).toBe('Try Creator Pro free for 1 month. Auto-pay is set up at checkout; turn it off at least 2 days before the trial ends and you pay nothing.')
+    expect(free.autoPayTrial).toBeNull()
+    // The monthly price is the default after the trial; every interval stays on offer.
+    expect(free.prices.month).toEqual({ id: prices[0]!.id, amountMinor: 10000 })
+    expect(free.prices.year).toEqual({ id: 'y', amountMinor: 100000 })
+  })
+
+  it('words an early-access test trial in days', () => {
+    const now = new Date('2026-12-14T04:30:00.000Z')
+    const test = at(now, {}, { kind: 'mandate', endsAt: new Date('2026-12-21T04:30:00.000Z') })
+    expect(test.trial.offer).toMatchObject({ kind: 'mandate', testDays: 7, buttonLabel: 'Start your 7-day free trial', freeUntil: '21 Dec 2026', cancelBy: '19 Dec 2026' })
+    expect(test.trialOffer).toBe('Try Creator Pro free for 7 days. Auto-pay is set up at checkout; turn it off at least 2 days before the trial ends and you pay nothing.')
+  })
+
+  it("keeps today's no-payment offer ('no_payment') unchanged", () => {
+    const free = at(NOW, {}, { kind: 'no_payment', endsAt: new Date('2027-01-10T06:00:00.000Z') })
+    expect(free.trial).toMatchObject({ canStart: true, months: 3, offer: { kind: 'no_payment' } })
+    expect(free.trialOffer).toBe('Try Creator Pro free for 3 months. No payment details needed.')
+  })
+
+  it("offers no trial ('none'): outside India with the neutral line (organizations: their part only), already used and plan current without one", () => {
+    const outside = at(AFTER, {}, { kind: 'none', reason: 'outside_india' })
+    expect(outside.trial).toMatchObject({ canStart: false, offer: { kind: 'none', reason: 'outside_india', note: 'Free trials are open to members who live in India or hold Indian nationality, and to organizations based in India.' } })
+    expect(outside.trialOffer).toBeNull()
+    expect(outside.actions.choosePlan).toBe(true)
+    expect(at(AFTER, {}, { kind: 'none', reason: 'outside_india' }, 'organization_pro').trial.offer).toMatchObject({ note: 'Free trials are open to organizations based in India.' })
+    expect(at(AFTER, {}, { kind: 'none', reason: 'already_used' }).trial.offer).toEqual({ kind: 'none', reason: 'already_used', note: null })
+    expect(at(AFTER, {}, { kind: 'none', reason: 'plan_current' }).trialOffer).toBeNull()
+  })
+
+  it('without a loaded offer, uses the switch date: no-payment before 1 Jan 2027, auto-pay from it', () => {
+    expect(at(new Date('2026-12-31T18:29:59.000Z'), {}).trial.offer).toEqual({ kind: 'no_payment' })
+    expect(at(new Date('2026-12-31T18:30:00.000Z'), {}).trial.offer).toMatchObject({ kind: 'mandate', freeUntil: '1 Feb 2027', testDays: null })
+  })
+
+  function trialCheckout(overrides: Partial<CheckoutRecord> = {}) {
+    return checkout({ amountMinor: 9900, trialUntil: TRIAL_UNTIL, startsAt: TRIAL_UNTIL, nextChargeAt: TRIAL_UNTIL, paidThroughAt: TRIAL_UNTIL, ...overrides })
+  }
+
+  it('shows a running auto-pay trial: free until, the price after it, the first charge and the cancel-by day', () => {
+    const running = at(AFTER, { access: access({ periodEndsAt: '2027-02-12T04:30:00.000Z' }), accessIsCurrent: true, checkout: trialCheckout() }, { kind: 'none', reason: 'plan_current' })
+    expect(running).toMatchObject({
+      state: 'active',
+      headline: 'Creator Pro · Free trial until 9 Feb 2027',
+      statusLabel: 'Free trial — auto-pay on',
+      statusHelp: 'Free trial until 9 Feb 2027. Then ₹99 per month, taken automatically on 9 Feb 2027. To pay nothing, turn off auto-renew by 7 Feb 2027.',
+      autoPayTrial: { trialEndsOn: '9 Feb 2027', firstChargeOn: '9 Feb 2027', cancelBy: '7 Feb 2027', price: '₹99 per month', autoRenew: true, lateCancel: false },
+      actions: { cancelAutoRenew: true, switchToYearly: false, choosePlan: false },
+    })
+    expect(running.autoPayTrial!.cancelConfirm).toBe('You won’t be charged. Pro stays on until 9 Feb 2027, then your account moves to the free plan.')
+    // After the cancel-by day, turning it off may no longer stop the payment.
+    const late = at(new Date('2027-02-08T04:30:00.000Z'), { access: access({ periodEndsAt: '2027-02-12T04:30:00.000Z' }), accessIsCurrent: true, checkout: trialCheckout() })
+    expect(late.autoPayTrial!.cancelConfirm).toBe('The first payment on 9 Feb 2027 may still be taken, because it was already sent to your bank. Pro stays on until 9 Feb 2027.')
+  })
+
+  it('a free-time coupon after the trial moves the first charge and the cancel-by day, not the trial end', () => {
+    const running = at(AFTER, { access: access(), accessIsCurrent: true, checkout: trialCheckout({ couponFreeUntil: '2027-03-09T04:30:00.000Z', nextChargeAt: '2027-03-09T04:30:00.000Z', paidThroughAt: '2027-03-09T04:30:00.000Z' }) })
+    expect(running.statusHelp).toBe('Free trial until 9 Feb 2027. Then ₹99 per month, taken automatically on 9 Mar 2027. To pay nothing, turn off auto-renew by 7 Mar 2027.')
+  })
+
+  it('auto-renew turned off during the trial: not charged when turned off by the cancel-by day, may be charged after it', () => {
+    const early = at(AFTER, { access: access({ cancelAtPeriodEnd: true, periodEndsAt: TRIAL_UNTIL }), accessIsCurrent: true, checkout: trialCheckout({ status: 'cancelled', cancelledAt: '2027-02-07T18:00:00.000Z' }) })
+    expect(early).toMatchObject({
+      state: 'cancelling',
+      statusLabel: 'Auto-renew is off',
+      statusHelp: 'Auto-renew is off. You won’t be charged. Pro stays on until 9 Feb 2027.',
+      autoPayTrial: { autoRenew: false, lateCancel: false },
+      actions: { cancelAutoRenew: false, resumeAutoRenew: true },
+    })
+    const late = at(new Date('2027-02-08T06:00:00.000Z'), { access: access({ cancelAtPeriodEnd: true, periodEndsAt: TRIAL_UNTIL }), accessIsCurrent: true, checkout: trialCheckout({ status: 'cancelled', cancelledAt: '2027-02-07T18:31:00.000Z' }) })
+    expect(late.statusHelp).toBe('Auto-renew is off. The first payment on 9 Feb 2027 may still be taken, because it was already sent to your bank. Pro stays on until 9 Feb 2027.')
+    expect(late.autoPayTrial).toMatchObject({ lateCancel: true })
+  })
+
+  it('once the first payment is due the plan shows as an ordinary auto-renewing plan', () => {
+    const paid = at(new Date('2027-02-10T04:30:00.000Z'), { access: access(), accessIsCurrent: true, checkout: trialCheckout({ paidThroughAt: '2027-03-09T04:30:00.000Z', nextChargeAt: '2027-03-09T04:30:00.000Z' }) })
+    expect(paid.autoPayTrial).toBeNull()
+    expect(paid.statusLabel).toBe('Active — renews automatically')
   })
 })
