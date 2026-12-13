@@ -5,6 +5,8 @@ import {
   accountIdFromText,
   adminTrialSummary,
   autoRenewOffAt,
+  CHARGED_AFTER_AUTO_RENEW_OFF_LABEL,
+  chargedAfterAutoRenewOff,
   firstChargeOn,
   formatIstTime,
   formatSwitchMoment,
@@ -117,6 +119,23 @@ describe('the 48-hour refund marker', () => {
   })
 })
 
+describe('charged after auto-renew was turned off (owner 13 Dec)', () => {
+  const at = (hours: number) => new Date(Date.parse(PAID) + hours * 3600_000).toISOString()
+
+  it('marks a first payment taken after auto-renew had been turned off, and nothing else', () => {
+    expect(CHARGED_AFTER_AUTO_RENEW_OFF_LABEL).toBe('Charged after auto-renew was turned off')
+    expect(chargedAfterAutoRenewOff({ firstPaidAt: PAID, autoRenewOffAt: at(-1) })).toBe(true)
+    expect(chargedAfterAutoRenewOff({ firstPaidAt: PAID, autoRenewOffAt: at(-24 * 3) })).toBe(true)
+    expect(chargedAfterAutoRenewOff({ firstPaidAt: PAID, autoRenewOffAt: at(-0.001) })).toBe(true)
+    // At or after the payment: the 48-hour marker's case, not this one.
+    expect(chargedAfterAutoRenewOff({ firstPaidAt: PAID, autoRenewOffAt: at(0) })).toBe(false)
+    expect(chargedAfterAutoRenewOff({ firstPaidAt: PAID, autoRenewOffAt: at(1) })).toBe(false)
+    expect(chargedAfterAutoRenewOff({ firstPaidAt: null, autoRenewOffAt: at(-1) })).toBe(false)
+    expect(chargedAfterAutoRenewOff({ firstPaidAt: PAID, autoRenewOffAt: null })).toBe(false)
+    expect(chargedAfterAutoRenewOff({ firstPaidAt: 'not a time', autoRenewOffAt: at(-1) })).toBe(false)
+  })
+})
+
 describe('pasted account ids', () => {
   it('takes the id from the id itself or an admin link, in lower case', () => {
     expect(accountIdFromText(` ${MEMBER.toUpperCase()} `)).toBe(MEMBER)
@@ -133,7 +152,7 @@ describe('what the trials list shows', () => {
   it('shows a running auto-pay trial with its mandate facts and no extend / end', () => {
     const summary = adminTrialSummary(row(), { now: during, refundWindow48h: true })
     expect(summary).toMatchObject({ terms: 'mandate', typeLabel: 'Auto-pay trial', running: true, canChange: false, outcome: { label: 'Running · 16 days left', tone: 'info' } })
-    expect(summary.autoPay).toEqual({ freeUntil: FREE_UNTIL, firstChargeOn: FREE_UNTIL, firstCharge: null, firstPaidAt: null, autoRenewOffAt: null, refundMarker: false })
+    expect(summary.autoPay).toEqual({ freeUntil: FREE_UNTIL, firstChargeOn: FREE_UNTIL, firstCharge: null, firstPaidAt: null, autoRenewOffAt: null, refundMarker: false, chargedAfterOff: false })
   })
 
   it('marks a paid trial whose auto-renew was turned off within 48 hours, only while the switch is on', () => {
@@ -144,11 +163,35 @@ describe('what the trials list shows', () => {
     })
     expect(adminTrialSummary(paid, { now: after, refundWindow48h: true })).toMatchObject({
       running: false, outcome: { label: 'First payment taken', tone: 'success' },
-      autoPay: { firstPaidAt: PAID, firstChargeOn: FREE_UNTIL, autoRenewOffAt: '2027-02-06T05:00:00.000Z', refundMarker: true },
+      autoPay: { firstPaidAt: PAID, firstChargeOn: FREE_UNTIL, autoRenewOffAt: '2027-02-06T05:00:00.000Z', refundMarker: true, chargedAfterOff: false },
     })
     expect(adminTrialSummary(paid, { now: after, refundWindow48h: false }).autoPay?.refundMarker).toBe(false)
     const late = { ...paid, checkout: checkout({ status: 'cancelled', cancelledAt: '2027-02-08T06:00:01.000Z' }) }
     expect(adminTrialSummary(late, { now: after, refundWindow48h: true }).autoPay?.refundMarker).toBe(false)
+  })
+
+  it('marks a first payment taken after auto-renew had been turned off, whatever the 48-hour switch says (owner 13 Dec)', () => {
+    const charged = row({
+      trial: trial({ endedAt: PAID, endedReason: 'converted' }),
+      // Turned off on 4 Feb, after the pre-debit notice; Cashfree still took the payment on 5 Feb.
+      checkout: checkout({ status: 'cancelled', cancelledAt: '2027-02-04T10:00:00.000Z' }),
+      firstCharge: payment(),
+    })
+    for (const refundWindow48h of [true, false]) {
+      expect(adminTrialSummary(charged, { now: after, refundWindow48h })).toMatchObject({
+        outcome: { label: 'First payment taken' },
+        autoPay: { firstPaidAt: PAID, autoRenewOffAt: '2027-02-04T10:00:00.000Z', refundMarker: false, chargedAfterOff: true },
+      })
+    }
+    // Paused before the payment (the mandate_paused audit time) counts too.
+    const paused = row({ checkout: checkout({ status: 'paused' }), firstCharge: payment(), pausedAt: '2027-02-04T10:00:00.000Z' })
+    expect(adminTrialSummary(paused, { now: after, refundWindow48h: false }).autoPay?.chargedAfterOff).toBe(true)
+    // Turned off before the payment and nothing was taken: no marker.
+    const stopped = row({ checkout: checkout({ status: 'cancelled', cancelledAt: '2027-02-04T10:00:00.000Z' }), access: access({ status: 'cancelled' }) })
+    expect(adminTrialSummary(stopped, { now: after, refundWindow48h: true }).autoPay?.chargedAfterOff).toBe(false)
+    // A failed payment after auto-renew was off: no marker either.
+    const failed = row({ checkout: checkout({ status: 'cancelled', cancelledAt: '2027-02-04T10:00:00.000Z' }), firstCharge: payment({ status: 'failed', paidAt: null }) })
+    expect(adminTrialSummary(failed, { now: after, refundWindow48h: true }).autoPay?.chargedAfterOff).toBe(false)
   })
 
   it('shows a failed first payment as waiting, and one turned off before the payment as such (never marked)', () => {

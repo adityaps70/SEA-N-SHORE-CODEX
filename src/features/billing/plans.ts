@@ -68,8 +68,19 @@ export function mandateTrialEndsAt(start: Date) {
   return addInterval(start, 'month', MANDATE_TRIAL_MONTHS)
 }
 
-/** Days before a trial ends on which a "choose a plan" reminder goes out. */
+/**
+ * Days before a no-payment trial (old terms) ends on which a "choose a plan" reminder goes out. Those trials keep the
+ * terms they were started on, so this stays [7, 1].
+ */
 export const TRIAL_REMINDER_DAYS = [7, 1] as const
+
+/**
+ * Owner (13 Dec): days before an auto-pay (mandate) trial's first payment on which its reminder goes out: "We email you
+ * 7 days and 3 days before." The second reminder moved from 1 day to 3 days so it reaches members before the cancel-by
+ * day (TRIAL_CANCEL_NOTICE_DAYS). The 3-day window reuses plan_trials.reminder_1d_sent_at (no migration): a trial is
+ * either 'mandate' or 'no_payment', never both, so the column always means "the second, later reminder was sent".
+ */
+export const MANDATE_TRIAL_REMINDER_DAYS = [7, 3] as const
 
 /**
  * Owner (13 Dec): Cashfree cannot reliably stop a first payment once its pre-debit notice has gone out (about a day

@@ -5,6 +5,7 @@ import { applyCancellation, applyMandatePayment, applyMandateUpdate } from './su
 import {
   closeTrialRecord, dueTrialReminders, endTrial, extendTrial, isEarlyAccessSubject, startTrial, TrialManagedByMandateError,
   TrialNotAvailableError, trialEligibility, trialOffer, trialReminderCopy,
+  reminderSentPatch, trialReminderDedupeKey, trialReminderWindows,
 } from './trials'
 import { createMemoryBillingStore, testPrice } from './testing/memory-billing-store'
 
@@ -96,6 +97,9 @@ describe('free trials', () => {
     expect(dueTrialReminders(trial, weekBefore)).toMatchObject([{ days: 7, daysLeft: 7 }])
     const sent7 = await memory.store.updateTrial(trial.id, { reminder7dSentAt: weekBefore.toISOString() })
     expect(dueTrialReminders(sent7, addDays(endsAt, -6))).toEqual([])
+    // Old trials keep their terms (owner 13 Dec): no 3-day reminder, still the 1-day one.
+    expect(dueTrialReminders(sent7, addDays(endsAt, -3))).toEqual([])
+    expect(dueTrialReminders(sent7, addDays(endsAt, -2))).toEqual([])
     expect(dueTrialReminders(sent7, addDays(endsAt, -1))).toMatchObject([{ days: 1, daysLeft: 1 }])
     const sent1 = await memory.store.updateTrial(trial.id, { reminder1dSentAt: addDays(endsAt, -1).toISOString() })
     expect(dueTrialReminders(sent1, addDays(endsAt, -0.5))).toEqual([])
@@ -259,7 +263,29 @@ describe('auto-pay (mandate) trial records (owner 10 Dec)', () => {
     expect(dueTrialReminders(trial, weekBefore, { checkout: await memory.store.getCheckout(checkout.id) })).toEqual([])
   })
 
-  it('reminds 7 days and 1 day before the first payment, which a free-month coupon moves past the trial end', async () => {
+  it('owner 13 Dec: reminds an auto-pay trial 7 days and 3 days before its first payment, once each, never at 1 day', async () => {
+    const { memory, checkout, trial } = await approved()
+    const live = await memory.store.getCheckout(checkout.id)
+    expect(trialReminderWindows('mandate')).toEqual([7, 3])
+    expect(trialReminderWindows('no_payment')).toEqual([7, 1])
+    expect(dueTrialReminders(trial, addDays(TRIAL_UNTIL, -8), { checkout: live })).toEqual([])
+    expect(dueTrialReminders(trial, addDays(TRIAL_UNTIL, -7), { checkout: live })).toMatchObject([{ days: 7, daysLeft: 7 }])
+    const sent7 = await memory.store.updateTrial(trial.id, reminderSentPatch(7, addDays(TRIAL_UNTIL, -7)))
+    expect(dueTrialReminders(sent7, addDays(TRIAL_UNTIL, -6), { checkout: live })).toEqual([])
+    expect(dueTrialReminders(sent7, addDays(TRIAL_UNTIL, -3.5), { checkout: live })).toEqual([])
+    expect(dueTrialReminders(sent7, addDays(TRIAL_UNTIL, -3), { checkout: live })).toMatchObject([{ days: 3, daysLeft: 3 }])
+    // Only the most urgent window: approved with 5 days left, the 3-day reminder comes later, not both at once.
+    expect(dueTrialReminders(trial, addDays(TRIAL_UNTIL, -5), { checkout: live })).toMatchObject([{ days: 7, daysLeft: 5 }])
+    expect(dueTrialReminders(trial, addDays(TRIAL_UNTIL, -2), { checkout: live })).toMatchObject([{ days: 3, daysLeft: 2 }])
+    const sent3 = await memory.store.updateTrial(trial.id, reminderSentPatch(3, addDays(TRIAL_UNTIL, -3)))
+    expect(sent3).toMatchObject({ reminder1dSentAt: addDays(TRIAL_UNTIL, -3).toISOString() })
+    expect(dueTrialReminders(sent3, addDays(TRIAL_UNTIL, -1), { checkout: live })).toEqual([])
+    // Its in-app key never collides with an old trial's 1-day key.
+    expect(trialReminderDedupeKey(trial, 3)).toBe(`plan_trial_ending:3d:${trial.id}`)
+    expect(trialReminderDedupeKey(trial, 1)).toBe(`plan_trial_ending:1d:${trial.id}`)
+  })
+
+  it('reminds 7 days and 3 days before the first payment, which a free-month coupon moves past the trial end', async () => {
     const memory = createMemoryBillingStore(() => AFTER)
     const couponUntil = new Date('2027-03-05T06:00:00.000Z')
     const checkout = memory.seedCheckout({
@@ -273,6 +299,7 @@ describe('auto-pay (mandate) trial records (owner 10 Dec)', () => {
 
     // Not before the trial end: nothing is charged then.
     expect(dueTrialReminders(trial, addDays(TRIAL_UNTIL, -7), { checkout: live })).toEqual([])
+    expect(dueTrialReminders(trial, addDays(TRIAL_UNTIL, -3), { checkout: live })).toEqual([])
     expect(dueTrialReminders(trial, addDays(TRIAL_UNTIL, -1), { checkout: live })).toEqual([])
     // The trial end has passed; the record stays open until the first payment, which is still to come.
     const stillOpen = await closeTrialRecord(memory.store, trial, addDays(TRIAL_UNTIL, 1))
@@ -283,8 +310,13 @@ describe('auto-pay (mandate) trial records (owner 10 Dec)', () => {
       firstCharge: { amountMinor: 10000, interval: 'month', on: couponUntil.toISOString(), discounted: false, couponFreeTime: true },
     }])
     const sent7 = await memory.store.updateTrial(trial.id, { reminder7dSentAt: addDays(couponUntil, -7).toISOString() })
-    expect(dueTrialReminders(sent7, addDays(couponUntil, -2), { checkout: live })).toEqual([])
-    expect(dueTrialReminders(sent7, addDays(couponUntil, -1), { checkout: live })).toMatchObject([{ days: 1, daysLeft: 1 }])
+    expect(dueTrialReminders(sent7, addDays(couponUntil, -4), { checkout: live })).toEqual([])
+    expect(dueTrialReminders(sent7, addDays(couponUntil, -3), { checkout: live })).toMatchObject([{ days: 3, daysLeft: 3 }])
+    // The 3-day window is kept in reminder_1d_sent_at: once sent, nothing more (no 1-day reminder for an auto-pay trial).
+    const sent3 = await memory.store.updateTrial(trial.id, reminderSentPatch(3, addDays(couponUntil, -3)))
+    expect(sent3.reminder1dSentAt).toBe(addDays(couponUntil, -3).toISOString())
+    expect(dueTrialReminders(sent3, addDays(couponUntil, -1), { checkout: live })).toEqual([])
+    expect(dueTrialReminders(sent3, addDays(couponUntil, -0.1), { checkout: live })).toEqual([])
     expect(dueTrialReminders(sent7, addDays(couponUntil, 0.1), { checkout: live })).toEqual([])
     // A closed record gets none.
     expect(dueTrialReminders({ ...sent7, endedAt: addDays(couponUntil, -2).toISOString(), endedReason: 'expired' }, addDays(couponUntil, -1), { checkout: live })).toEqual([])

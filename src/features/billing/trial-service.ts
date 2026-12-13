@@ -4,13 +4,13 @@ import { createSesV2Client } from '@/features/newsletter/ses-client'
 import { emailSuppressions } from '@/lib/email/suppression'
 import { logBillingEvent } from './cashfree-subscriptions'
 import { syncPlanContentVisibility } from './plan-visibility'
-import { TRIAL_REMINDER_DAYS, type BillingSubject } from './plans'
+import { MANDATE_TRIAL_REMINDER_DAYS, TRIAL_REMINDER_DAYS, type BillingSubject } from './plans'
 import { subscriptionRepository, type SubscriptionRepository } from './subscription-repository'
 import { createSqlBillingStore } from './subscription-store'
 import type { BillingStore, CheckoutRecord, LedgerActor, TrialRecord } from './subscription-types'
 import type { PlanTrials2027 } from '@/features/site-settings/schemas'
 import { loadPlanTrialSettings } from './trial-offer'
-import { closeTrialRecord, dueTrialReminders, endTrial, extendTrial, startTrial, trialReminderCopy, type TrialReminder } from './trials'
+import { closeTrialRecord, dueTrialReminders, endTrial, extendTrial, reminderSentPatch, startTrial, trialReminderCopy, trialReminderDedupeKey, type TrialReminder } from './trials'
 import { createChargeNoticeMailer, type ChargeNoticeMailer } from './charge-notice'
 import { mandateTrialReminderCopy } from './trial-emails'
 
@@ -20,9 +20,9 @@ import { mandateTrialReminderCopy } from './trial-emails'
  * sends the "ends in 7 days / tomorrow" reminders (in-app now; by email too once SES
  * production sending is enabled for the newsletter sender).
  *
- * Auto-pay trials (PR 3): the reminders go 7 days and 1 day before the mandate's first payment (the trial end, or
- * later with a free-time coupon after the trial), worded with its amount and date (trial-emails.ts), by email through
- * the billing emails' path (the charge notices' Resend sender, to each recipient's verified address) and in-app. The
+ * Auto-pay trials (PR 3; owner 13 Dec): the reminders go 7 days and 3 days before the mandate's first payment (the
+ * trial end, or later with a free-time coupon after the trial), worded with its amount, its date and the cancel-by
+ * date (trial-emails.ts), by email through the billing emails' path (the charge notices' Resend sender, to each recipient's verified address) and in-app. The
  * Terms promise the email, so a reminder is only marked sent once the emails went out: with no email path, or when a
  * send fails, nothing is marked and the next run tries again (Resend's idempotency key per trial, window and
  * recipient stops a double email).
@@ -136,7 +136,8 @@ export function createTrialService(deps: {
   }
 
   async function markSent(trial: TrialRecord, reminder: TrialReminder, at: Date) {
-    await transaction((tx) => storeFor(tx).updateTrial(trial.id, reminder.days === 7 ? { reminder7dSentAt: at.toISOString() } : { reminder1dSentAt: at.toISOString() }))
+    // The second window (old trial: 1 day, auto-pay trial: 3 days) is kept in reminder_1d_sent_at (trials.ts).
+    await transaction((tx) => storeFor(tx).updateTrial(trial.id, reminderSentPatch(reminder.days, at)))
   }
 
   /**
@@ -145,7 +146,8 @@ export function createTrialService(deps: {
    * and the next run tries again). Logs carry ids and counts, never an address or a name.
    */
   async function remindMandate(trial: TrialRecord, reminder: TrialReminder, at: Date) {
-    if (!reminder.firstCharge?.on) return false
+    // An auto-pay trial's windows are 7 and 3 days (trials.ts trialReminderWindows); 1 is an old trial's only.
+    if (reminder.days === 1 || !reminder.firstCharge?.on) return false
     const send = await billingMailer().catch(() => null)
     if (!send) {
       log('billing_trial_reminder_mailer_unavailable', { trialId: trial.id, days: reminder.days })
@@ -160,7 +162,7 @@ export function createTrialService(deps: {
       firstCharge: { ...reminder.firstCharge, on: reminder.firstCharge.on },
       siteUrl: deps.siteUrl,
     })
-    const dedupeKey = trialReminderCopy(trial, reminder).dedupeKey
+    const dedupeKey = trialReminderDedupeKey(trial, reminder.days)
     const recipients = await repository.listChargeNoticeRecipients(trial.subject)
     let skipped = 0
     for (const recipient of recipients) {
@@ -192,7 +194,7 @@ export function createTrialService(deps: {
   /** Hourly (from the billing sweep): close ended trial records, send due reminders. Idempotent. */
   async function sweep(at: Date = now()) {
     const summary = { closed: 0, reminders: 0, failures: 0 }
-    const horizon = Math.max(...TRIAL_REMINDER_DAYS)
+    const horizon = Math.max(...TRIAL_REMINDER_DAYS, ...MANDATE_TRIAL_REMINDER_DAYS)
     for (const trial of await repository.listOpenTrials(at, horizon)) {
       try {
         let open = trial

@@ -8,10 +8,15 @@ import {
   TRIAL_CANCEL_NOTICE_TEXT,
   trialReminderDaysText,
 } from './trial-copy'
+import { MANDATE_TRIAL_REMINDER_DAYS, TRIAL_REMINDER_DAYS } from './plans'
 
 describe('trial-copy (auto-pay trials, PR 4)', () => {
-  it('words the reminder days from TRIAL_REMINDER_DAYS, so moving one changes every sentence', () => {
-    expect(trialReminderDaysText()).toBe('7 days and 1 day')
+  it('words the reminder days from MANDATE_TRIAL_REMINDER_DAYS (owner 13 Dec: 7 and 3), so moving one changes every sentence', () => {
+    expect(MANDATE_TRIAL_REMINDER_DAYS).toEqual([7, 3])
+    expect(trialReminderDaysText()).toBe('7 days and 3 days')
+    // The no-payment trials keep their terms: 7 days and 1 day.
+    expect(TRIAL_REMINDER_DAYS).toEqual([7, 1])
+    expect(trialReminderDaysText(TRIAL_REMINDER_DAYS)).toBe('7 days and 1 day')
     expect(trialReminderDaysText([7, 3])).toBe('7 days and 3 days')
     expect(trialReminderDaysText([14, 7, 1])).toBe('14 days, 7 days and 1 day')
     expect(TRIAL_CANCEL_NOTICE_TEXT).toBe('at least 2 days before')

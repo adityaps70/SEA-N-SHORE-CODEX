@@ -71,8 +71,8 @@ describe('the "auto-pay is set up" email (owner 7 Dec)', () => {
           '1. Free until 9 Feb 2027.',
           '2. Then ₹99 per month, taken automatically by auto-pay on 9 Feb 2027.',
           '3. Cashfree took ₹1 to check your auto-pay. It’s refunded in 3–5 working days.',
-          '4. To pay nothing, turn off auto-renew before 9 Feb 2027 in Settings → Membership & billing. Pro stays on until then.',
-          '5. We’ll email you 7 days and 1 day before the first payment.',
+          '4. To pay nothing, turn off auto-renew by 7 Feb 2027 in Settings → Membership & billing. Pro stays on until 9 Feb 2027.',
+          '5. We’ll email you 7 days and 3 days before the first payment.',
         ].join('\n'),
         'https://seanshore.example/settings/billing',
         'You get this email because you set up auto-pay for this plan on Sea N Shore.',
@@ -84,8 +84,8 @@ describe('the "auto-pay is set up" email (owner 7 Dec)', () => {
       expect(setupConfirmationLines({ checkout: { ...trial, paymentMethod: 'enach' }, firstScheduledFor: null, firstPaidAt: null })).toEqual([
         'Free until 9 Feb 2027.',
         'Then ₹99 per month, taken automatically by auto-pay on 9 Feb 2027.',
-        'To pay nothing, turn off auto-renew before 9 Feb 2027 in Settings → Membership & billing. Pro stays on until then.',
-        'We’ll email you 7 days and 1 day before the first payment.',
+        'To pay nothing, turn off auto-renew by 7 Feb 2027 in Settings → Membership & billing. Pro stays on until 9 Feb 2027.',
+        'We’ll email you 7 days and 3 days before the first payment.',
       ])
     })
 
@@ -98,8 +98,8 @@ describe('the "auto-pay is set up" email (owner 7 Dec)', () => {
         'Free until 9 Mar 2027: your free month, then your coupon’s free time.',
         'Then ₹9,999 per year, taken automatically by auto-pay on 9 Mar 2027.',
         'Cashfree took ₹1 to check your auto-pay. It’s refunded in 3–5 working days.',
-        'To pay nothing, turn off auto-renew before 9 Mar 2027 in the organization’s Plan & billing. Pro stays on until then.',
-        'We’ll email you 7 days and 1 day before the first payment.',
+        'To pay nothing, turn off auto-renew by 7 Mar 2027 in the organization’s Plan & billing. Pro stays on until 9 Mar 2027.',
+        'We’ll email you 7 days and 3 days before the first payment.',
       ])
     })
 
@@ -110,8 +110,8 @@ describe('the "auto-pay is set up" email (owner 7 Dec)', () => {
         'Then ₹79, your discounted price, taken automatically by auto-pay on 9 Feb 2027.',
         'Your UPI app shows up to ₹99 per month (the full price). We only take ₹79 for the first 3 payments and email you before each one.',
         'Cashfree took ₹1 to check your auto-pay. It’s refunded in 3–5 working days.',
-        'To pay nothing, turn off auto-renew before 9 Feb 2027 in Settings → Membership & billing. Pro stays on until then.',
-        'We’ll email you 7 days and 1 day before the first payment.',
+        'To pay nothing, turn off auto-renew by 7 Feb 2027 in Settings → Membership & billing. Pro stays on until 9 Feb 2027.',
+        'We’ll email you 7 days and 3 days before the first payment.',
       ])
     })
 

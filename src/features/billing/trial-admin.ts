@@ -85,6 +85,22 @@ export function withinRefundWindow(input: { enabled: boolean; firstPaidAt: strin
   return off >= paid && off - paid <= REFUND_WINDOW_MS
 }
 
+/**
+ * Owner (13 Dec): an auto-pay trial whose first payment succeeded although auto-renew had already been turned off
+ * before it (Cashfree could not stop a payment whose pre-debit notice had gone out). Shown whatever the 48-hour refund
+ * switch says, and only a marker: there is no refund button. Equal times are not "after" (withinRefundWindow covers
+ * auto-renew turned off at or after the payment).
+ */
+export function chargedAfterAutoRenewOff(input: { firstPaidAt: string | null; autoRenewOffAt: string | null }) {
+  const paid = time(input.firstPaidAt)
+  const off = time(input.autoRenewOffAt)
+  if (paid === null || off === null) return false
+  return off < paid
+}
+
+/** The list's words for chargedAfterAutoRenewOff. */
+export const CHARGED_AFTER_AUTO_RENEW_OFF_LABEL = 'Charged after auto-renew was turned off'
+
 const UUID_IN_TEXT = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
 
 /**
@@ -134,6 +150,8 @@ export type AdminTrialSummary = {
     autoRenewOffAt: string | null
     /** refundWindow48h is on and auto-renew was turned off within 48 hours of the first payment. */
     refundMarker: boolean
+    /** The first payment succeeded after auto-renew had been turned off (chargedAfterAutoRenewOff), switch or not. */
+    chargedAfterOff: boolean
   }
 }
 
@@ -191,6 +209,7 @@ export function adminTrialSummary(row: Pick<AdminTrialRow, 'trial' | 'access' | 
       firstPaidAt,
       autoRenewOffAt: offAt,
       refundMarker: withinRefundWindow({ enabled: input.refundWindow48h, firstPaidAt, autoRenewOffAt: offAt }),
+      chargedAfterOff: chargedAfterAutoRenewOff({ firstPaidAt, autoRenewOffAt: offAt }),
     },
   }
 }
