@@ -1,6 +1,9 @@
 import { z } from 'zod'
 import type { CognitoAuthActionState, createCognitoAuthActions } from '@/features/auth/cognito-actions'
 import { AUTH_EMAIL_RATE_LIMITED_MESSAGE } from '@/lib/errors/user-messages'
+import type { AppSignUpMode } from './app-integrity/config'
+import { INTEGRITY_CHALLENGE_TTL_MS } from './app-integrity/challenge'
+import { appIntegrityProofSchema, type VerifyAppIntegrity } from './app-integrity/verifier'
 import { mobileError, mobileJson, readMobileJsonBody } from './http'
 
 /**
@@ -12,9 +15,11 @@ import { mobileError, mobileJson, readMobileJsonBody } from './http'
  * continue" for a taken address; "If the account exists, a reset code is on its way").
  *
  * Sign-up's bot check: the website uses Cloudflare Turnstile, which only runs in a web page, and the app shows no web
- * pages but legal and help ones. Until the owner chooses the app's own bot check, app sign-up is refused with
- * 503 `not_available` wherever Turnstile is configured (staging and production), and the app sends people to the
- * website to create their account. Nothing is weaker than on the website.
+ * pages but legal and help ones. The app's own check is Apple App Attest / Google Play Integrity (owner, 13 Dec 2026;
+ * app-integrity/): the app fetches a one-time challenge, has Apple or Google vouch for it together with the sign-up
+ * email, and sends that proof with the sign-up. It sits behind MOBILE_APP_SIGN_UP_ENABLED, which stays off until the
+ * store accounts exist; while it is off, app sign-up is refused with 503 `not_available` wherever Turnstile is
+ * configured (staging and production), and the app sends people to the website. Nothing is weaker than on the website.
  */
 type AccountActions = Pick<
   ReturnType<typeof createCognitoAuthActions>,
@@ -22,20 +27,28 @@ type AccountActions = Pick<
 >
 
 export type MobileAccountFlowsDependencies = {
-  /** The website's account actions on the app's Cognito client, for this request; null until that client exists. */
-  actions: (request: Request) => AccountActions | null
-  /** False while app sign-ups cannot pass a bot check (see above). */
-  appSignUpAllowed: () => boolean
+  /**
+   * The website's account actions on the app's Cognito client, for this request; null until that client exists.
+   * `appVerified`: this sign-up passed App Attest / Play Integrity, which stands in for Turnstile at the sign-up gate.
+   */
+  actions: (request: Request, options?: { appVerified?: boolean }) => AccountActions | null
+  /** Whether and how the app may create accounts (see above). */
+  signUpMode: () => AppSignUpMode
+  /** A fresh one-time challenge, or null when the key is missing. */
+  issueChallenge: () => string | null
+  verifyAppIntegrity: VerifyAppIntegrity
+  log?: (tag: string, context: Record<string, string>) => void
 }
 
 export const MOBILE_ACCOUNT_MESSAGES = {
   signUpOnWebsite: 'Create your account on the Sea N Shore website for now, then sign in here.',
   notAvailable: 'This isn’t available in the app yet.',
+  appCheckFailed: 'We couldn’t confirm this is the Sea N Shore app from the App Store or Google Play. Update the app and try again, or create your account on the website.',
 } as const
 
 const email = z.string().trim().toLowerCase().email().max(254)
 const text = (max: number) => z.string().max(max)
-const signUpBody = z.object({ fullName: text(200), email: text(320), password: text(200) })
+const signUpBody = z.object({ fullName: text(200), email: text(320), password: text(200), appCheck: appIntegrityProofSchema.optional() })
 const emailBody = z.object({ email })
 const confirmBody = z.object({ email, code: text(20) })
 const resetBody = z.object({ email, code: text(20), password: text(200) })
@@ -54,28 +67,61 @@ function refusal(result: CognitoAuthActionState) {
 }
 
 export function createMobileAccountFlows(dependencies: MobileAccountFlowsDependencies) {
+  const log = dependencies.log ?? ((tag, context) => console.warn(tag, context))
+
   async function run<T>(
     request: Request,
     schema: z.ZodType<T>,
     invalidMessage: string,
     work: (actions: AccountActions, body: T) => Promise<Response>,
+    options?: (body: T) => Promise<{ appVerified?: boolean } | Response>,
   ): Promise<Response> {
     const read = await readMobileJsonBody(request)
     if (!read.ok) return read.response
     const parsed = schema.safeParse(read.body)
     if (!parsed.success) return mobileError(400, 'invalid_request', invalidMessage)
-    const actions = dependencies.actions(request)
+    const actionOptions = options ? await options(parsed.data) : undefined
+    if (actionOptions instanceof Response) return actionOptions
+    const actions = dependencies.actions(request, actionOptions)
     if (!actions) return mobileError(503, 'not_available', MOBILE_ACCOUNT_MESSAGES.notAvailable)
     return work(actions, parsed.data)
   }
 
   return {
-    /** POST /api/mobile/v1/auth/sign-up `{ fullName, email, password }` → `{ next: 'confirm_email', message }`. */
+    /**
+     * POST /api/mobile/v1/auth/app-check → `{ challenge, expiresIn }`: the one-time challenge for a sign-up's proof.
+     * 503 `not_available` (with the "create your account on the website" message) while app sign-up is off, so the
+     * app knows before showing the form.
+     */
+    async appCheck() {
+      const mode = dependencies.signUpMode()
+      if (mode === 'off') return mobileError(503, 'not_available', MOBILE_ACCOUNT_MESSAGES.signUpOnWebsite)
+      if (mode === 'open') return mobileJson({ challenge: null, expiresIn: 0 })
+      const challenge = dependencies.issueChallenge()
+      if (!challenge) return mobileError(503, 'not_available', MOBILE_ACCOUNT_MESSAGES.signUpOnWebsite)
+      return mobileJson({ challenge, expiresIn: INTEGRITY_CHALLENGE_TTL_MS / 1000 })
+    },
+
+    /**
+     * POST /api/mobile/v1/auth/sign-up `{ fullName, email, password, appCheck }` → `{ next: 'confirm_email', message }`.
+     * `appCheck` is Apple's attestation or Google's token over the challenge and this email (app-integrity/verifier).
+     */
     async signUp(request: Request) {
-      if (!dependencies.appSignUpAllowed()) return mobileError(503, 'not_available', MOBILE_ACCOUNT_MESSAGES.signUpOnWebsite)
+      const mode = dependencies.signUpMode()
+      if (mode === 'off') return mobileError(503, 'not_available', MOBILE_ACCOUNT_MESSAGES.signUpOnWebsite)
       return run(request, signUpBody, 'Enter your full name, email and a password.', async (actions, body) => {
-        const result = await actions.signUp({}, form(body))
+        const result = await actions.signUp({}, form({ fullName: body.fullName, email: body.email, password: body.password }))
         return result.error ? refusal(result) : mobileJson({ next: 'confirm_email', message: result.message ?? 'Check your email to continue.' })
+      }, async (body) => {
+        if (mode === 'open') return {}
+        if (!body.appCheck) return mobileError(403, 'app_check_failed', MOBILE_ACCOUNT_MESSAGES.appCheckFailed)
+        const verdict = await dependencies.verifyAppIntegrity(body.appCheck, body.email.trim().toLowerCase())
+        if (!verdict.ok) {
+          // The reason is a short fixed code (never the token, the email or Google's answer).
+          log('[mobile_app_check_failed]', { platform: body.appCheck.platform, reason: verdict.reason })
+          return mobileError(403, 'app_check_failed', MOBILE_ACCOUNT_MESSAGES.appCheckFailed)
+        }
+        return { appVerified: true }
       })
     },
 
