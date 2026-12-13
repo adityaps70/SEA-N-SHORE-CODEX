@@ -22,10 +22,10 @@ describe('/privacy: apps, age and complaints (Dec 2026)', () => {
     expect(screen.getByRole('heading', { name: 'Only for people aged 18 and over' })).toBeVisible()
   })
 
-  it('answers grievances within the same 24 hours promised everywhere, and explains what deletion keeps', () => {
+  it('makes the same complaint promise as everywhere else, and explains what deletion keeps', () => {
     render(<PrivacyPage />)
 
-    expect(screen.getByText(/with the subject "Grievance"/)).toHaveTextContent('We respond within 24 hours.')
+    expect(screen.getByText(/with the subject "Grievance"/)).toHaveTextContent('We acknowledge reports and complaints within 24 hours and resolve them within 15 days. Reports of sexual content, impersonation, threats or scams are acted on within 24 hours.')
     expect(screen.getByText(/We keep only the records the law requires us to keep/)).toBeVisible()
   })
 })

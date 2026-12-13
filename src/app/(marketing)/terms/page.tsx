@@ -1,7 +1,7 @@
 import type { Metadata } from 'next'
 import Link from '@/components/navigation/intent-link'
 import { LegalList, LegalPage, LegalSection, RelatedPolicies, TextLink } from '@/components/legal/legal-page'
-import { BUSINESS, businessAddressLine } from '@/config/business'
+import { BUSINESS, businessAddressLine, complaintHandlingText } from '@/config/business'
 import { metaDescription } from '@/lib/seo/meta'
 
 // Round H (H5): a canonical address and a plain-text search description.
@@ -69,8 +69,8 @@ export default function TermsPage() {
         <LegalList>
           <li>Posts, comments, profiles, jobs, events and communities have a <strong className="text-navy-950">Report</strong> option, and a conversation can be reported from its menu.</li>
           <li>You can <strong className="text-navy-950">block</strong> a member from their profile, from a conversation or from a post&apos;s menu. Blocked members can&apos;t message you, and you no longer see each other&apos;s profiles, posts or activity. Manage the list in Settings → Blocked &amp; muted.</li>
-          <li>We review reports and act on them <strong className="text-navy-950">{BUSINESS.complaintResponseTime}</strong>. Action can include removing the content and suspending or closing the account responsible.</li>
-          <li>For any other complaint, write to <TextLink href={`mailto:${BUSINESS.email}`}>{BUSINESS.email}</TextLink> with the subject &quot;Grievance&quot;. We respond {BUSINESS.complaintResponseTime}.</li>
+          <li><strong className="text-navy-950">{complaintHandlingText()}</strong> Action can include removing the content and suspending or closing the account responsible.</li>
+          <li>For any other complaint, write to <TextLink href={`mailto:${BUSINESS.email}`}>{BUSINESS.email}</TextLink> with the subject &quot;Grievance&quot;.</li>
         </LegalList>
       </LegalSection>
 

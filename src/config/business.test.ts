@@ -4,6 +4,7 @@ import {
   BUSINESS,
   OPERATOR_LINE,
   businessAddressLine,
+  complaintHandlingText,
   businessRegistrations,
   grievanceContact,
   operatorLine,
@@ -31,8 +32,12 @@ describe('business details (the one source of truth for policy pages and footers
     expect(BUSINESS.supportHours).toBe('Monday to Saturday, 10:00–18:00 IST')
   })
 
-  it('promises one response time for complaints, grievances and safety reports (Dec 2026)', () => {
-    expect(BUSINESS.complaintResponseTime).toBe('within 24 hours')
+  it('makes one complaint promise everywhere: acknowledge in 24 hours, resolve in 15 days, urgent reports in 24 hours', () => {
+    expect(complaintHandlingText()).toBe(
+      'We acknowledge reports and complaints within 24 hours and resolve them within 15 days. '
+      + 'Reports of sexual content, impersonation, threats or scams are acted on within 24 hours.',
+    )
+    expect(BUSINESS.responseTime).toBe('within 2 working days')
   })
 
   it('never invents registration numbers that are not known yet', () => {

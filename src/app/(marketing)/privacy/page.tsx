@@ -1,6 +1,6 @@
 import type { Metadata } from 'next'
 import { LegalList, LegalPage, LegalSection, RelatedPolicies, TextLink } from '@/components/legal/legal-page'
-import { BUSINESS, businessAddressLine, grievanceContact } from '@/config/business'
+import { BUSINESS, businessAddressLine, complaintHandlingText, grievanceContact } from '@/config/business'
 import { metaDescription } from '@/lib/seo/meta'
 
 // Round H (H5): a canonical address and a plain-text search description.
@@ -79,7 +79,7 @@ export default function PrivacyPage() {
             For any other request about your personal data, or a complaint, write to{' '}
             {grievance.name ? <>{grievance.name}, Grievance Officer, at </> : null}
             <TextLink href={`mailto:${grievance.email}`}>{grievance.email}</TextLink>
-            {grievance.phone ? <> or call {grievance.phone}</> : null} with the subject &quot;Grievance&quot;. We respond {BUSINESS.complaintResponseTime}.
+            {grievance.phone ? <> or call {grievance.phone}</> : null} with the subject &quot;Grievance&quot;. {complaintHandlingText()}
           </li>
         </LegalList>
       </LegalSection>

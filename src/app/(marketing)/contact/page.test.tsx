@@ -49,6 +49,19 @@ describe('/contact', () => {
   })
 })
 
+describe('/contact complaint promise (Dec 2026, owner)', () => {
+  it('acknowledges complaints in 24 hours and resolves them in 15 days, while general questions stay at 2 working days', async () => {
+    await renderPage()
+    const replies = screen.getByRole('heading', { name: 'When we reply' }).closest('section')!
+    expect(within(replies).getByText(/We reply within 2 working days/)).toBeVisible()
+    expect(within(replies).getByText(
+      'We acknowledge reports and complaints within 24 hours and resolve them within 15 days. Reports of sexual content, impersonation, threats or scams are acted on within 24 hours.',
+    )).toBeVisible()
+    const selfService = screen.getByRole('heading', { name: 'Help you can get straight away' }).closest('section')!
+    expect(within(selfService).getByText(/Safety or content problem\?/)).toHaveTextContent('resolve them within 15 days')
+  })
+})
+
 describe('/contact form (round H, H7)', () => {
   it('shows a labelled form with a hidden honeypot for visitors, nothing prefilled', async () => {
     await renderPage()

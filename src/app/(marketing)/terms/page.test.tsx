@@ -49,11 +49,12 @@ describe('TermsPage safety terms (App Store 1.2 / Google Play UGC, Dec 2026)', (
     expect(screen.getByText(/suspend or permanently close an account/)).toBeVisible()
   })
 
-  it('explains reporting and blocking and promises action within 24 hours', () => {
+  it('explains reporting and blocking: acknowledged in 24 hours, resolved in 15 days, urgent reports acted on in 24 hours', () => {
     render(<TermsPage />)
 
     const reporting = screen.getByRole('heading', { name: 'Reporting, blocking and how fast we act' }).closest('section')!
-    expect(within(reporting).getByText(/We review reports and act on them/)).toHaveTextContent('within 24 hours')
+    expect(within(reporting).getByText(/We acknowledge reports and complaints within 24 hours and resolve them within 15 days/)).toBeVisible()
+    expect(within(reporting).getByText(/Reports of sexual content, impersonation, threats or scams are acted on within 24 hours/)).toBeVisible()
     expect(within(reporting).getByText(/Settings → Blocked & muted/)).toBeVisible()
   })
 
