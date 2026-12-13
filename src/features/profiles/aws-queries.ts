@@ -147,16 +147,27 @@ export function ownProfileCacheTags(profileId: string, profile: unknown): string
   return companyId ? [`p:${profileId}`, `co:${companyId}`] : [`p:${profileId}`]
 }
 
+const cachedProductionRepository: ProfileRepository = {
+  ...productionRepository,
+  getOwnProfile: (profileId: string) => ownProfileCache.getOrLoad(
+    profileId, () => productionRepository.getOwnProfile(profileId), (profile) => ownProfileCacheTags(profileId, profile),
+  ),
+}
+
 const productionQueries = createAwsProfileQueries({
   getVerifiedUser: getAwsVerifiedUser,
   requireUser: requireAwsUser,
-  repository: {
-    ...productionRepository,
-    getOwnProfile: (profileId: string) => ownProfileCache.getOrLoad(
-      profileId, () => productionRepository.getOwnProfile(profileId), (profile) => ownProfileCacheTags(profileId, profile),
-    ),
-  },
+  repository: cachedProductionRepository,
 })
+
+/** Mobile API: the same own-profile read (and cache) for a member resolved from a bearer token instead of cookies. */
+export function getAwsOwnProfileFor(user: AwsVerifiedUser) {
+  return createAwsProfileQueries({
+    getVerifiedUser: async () => user,
+    requireUser: async () => user,
+    repository: cachedProductionRepository,
+  }).getAwsOwnProfile()
+}
 
 export const getAwsOwnProfile = productionQueries.getAwsOwnProfile
 export const getAwsPublicProfileBySlug = productionQueries.getAwsPublicProfileBySlug
