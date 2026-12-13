@@ -1,10 +1,32 @@
 import { chargeAttemptFromPaymentId, SCHEDULED_START_MIN_MS } from './billing-config'
 import type { FirstChargeNotice } from './checkout-messages'
 import { chargeAmountForCycle, discountProgressLine, hasStoredDiscount } from './plan-coupons'
-import { BILLING_INTERVALS, INTERVAL_LABELS, PLAN_LABELS, TRIAL_MONTHS, trialDaysLeft, yearlySaving, type BillingInterval, type PaidPlanCode } from './plans'
+import {
+  BILLING_INTERVALS,
+  INTERVAL_LABELS,
+  MANDATE_TRIALS_FROM,
+  PLAN_LABELS,
+  TRIAL_MONTHS,
+  mandateTrialEndsAt,
+  pastTrialCancelBy,
+  trialCancelBy,
+  trialDaysLeft,
+  trialEndsAt,
+  yearlySaving,
+  type BillingInterval,
+  type PaidPlanCode,
+} from './plans'
 import type { SubjectBilling } from './subscription-repository'
 import { DUPLICATE_CYCLE_RAW_STATUS, TRIAL_BILLING_PROVIDER, type CheckoutRecord, type PaymentRecord, type PlanPrice } from './subscription-types'
-import { trialEligibility } from './trials'
+import {
+  cancelledMandateTrialLine,
+  mandateTrialButtonLabel,
+  mandateTrialOfferLabel,
+  noPaymentTrialOfferLabel,
+  outsideIndiaTrialNote,
+  runningMandateTrialLines,
+} from './trial-copy'
+import { trialEligibility, type TrialOffer } from './trials'
 import { formatMoney } from '@/features/payments/currency'
 
 /**
@@ -43,7 +65,10 @@ export type PlanBillingView = {
    * "Creator Pro · Free trial until 15 Jan 2027" during the trial, otherwise the plan's name.
    */
   headline: string
-  /** Round H (H7): "Try Creator Pro free for 3 months …" while a free trial can still be started (TRIAL_MONTHS). */
+  /**
+   * Round H (H7): the free-trial offer in one line while a trial can still be started (trial-copy.ts): the no-payment
+   * trial's, or from 1 Jan 2027 (and for early access) the auto-pay trial's.
+   */
   trialOffer: string | null
   configured: boolean
   prices: Record<BillingInterval, { id: string; amountMinor: number } | null>
@@ -87,14 +112,21 @@ export type PlanBillingView = {
   /** When the last paid plan ended (for Free after a paid plan). */
   endedOn: string | null
   trial: {
-    /** Months of free trial this plan offers. */
+    /** Months of the no-payment free trial this plan offers (TRIAL_MONTHS). */
     months: number
-    /** A free trial can be started now (never had one, no current plan). */
+    /** A free trial can be started now (offer is not 'none'). */
     canStart: boolean
-    /** While the trial runs: when it ends and how many days are left. */
+    /** While a no-payment trial runs: when it ends and how many days are left. */
     endsOn: string | null
     daysLeft: number | null
+    /** Auto-pay free trials (PR 4): which trial this subject is offered now (trials.ts trialOffer). */
+    offer: PlanTrialOfferView
   }
+  /**
+   * Auto-pay free trials (PR 4): a running auto-pay trial (the mandate's free time before its first payment), with
+   * auto-renew on or off. Null otherwise (also for an old no-payment trial, which is state 'trialing').
+   */
+  autoPayTrial: AutoPayTrialView | null
   actions: {
     choosePlan: boolean
     /** When choosing now, the new plan starts on this date (end of the current one). */
@@ -110,6 +142,36 @@ export type PlanBillingView = {
    * (page-data.ts). Null for everyone else.
    */
   adminTestPrice?: { amountMinor: number; label: string } | null
+}
+
+/** The free trial on offer, worded for the billing page. */
+export type PlanTrialOfferView =
+  /**
+   * The auto-pay trial. freeUntil: the free-until date it would fix if started now (the checkout fixes it again when it
+   * starts); testDays: an early-access test trial of that many days (null: one month); buttonLabel: "Start your 1-month
+   * free trial".
+   */
+  | { kind: 'mandate'; freeUntil: string; cancelBy: string; testDays: number | null; buttonLabel: string }
+  /** The old no-payment trial (before 1 Jan 2027): today's UI. */
+  | { kind: 'no_payment' }
+  /** No trial button. note: the neutral outside-India line, else null. */
+  | { kind: 'none'; reason: 'already_used' | 'plan_current' | 'outside_india'; note: string | null }
+
+export type AutoPayTrialView = {
+  /** The free-until date fixed when the trial started (checkout.trialUntil). */
+  trialEndsOn: string
+  /** The first payment: the end of the trial, or of a free-time coupon's free time added after it. */
+  firstChargeOn: string
+  firstChargeAt: string
+  /** The last day turning auto-renew off still stops the first payment (plans.ts trialCancelBy). */
+  cancelBy: string
+  /** What the first payment and those after it are: "₹99 per month". */
+  price: string
+  autoRenew: boolean
+  /** Auto-renew was turned off after the cancel-by day: the first payment may still be taken. */
+  lateCancel: boolean
+  /** What "Turn off auto-renew?" says now (before or after the cancel-by day). */
+  cancelConfirm: string
 }
 
 const PAYMENT_METHOD_LABELS: Record<string, string> = {
@@ -146,9 +208,78 @@ export function formatBillingDate(value: string | null | undefined, timeZone = '
   return new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone }).format(date)
 }
 
-/** Round H (H7): the free-trial offer, from the same TRIAL_MONTHS the Pricing page uses. */
-export function trialOfferLabel(plan: PaidPlanCode) {
-  return `Try ${PLAN_LABELS[plan]} free for ${TRIAL_MONTHS[plan]} months. No payment details needed.`
+const DAY_MS = 24 * 60 * 60 * 1000
+
+function laterIso(a: string | null | undefined, b: string | null | undefined) {
+  const times = [a, b].filter((value): value is string => Boolean(value) && !Number.isNaN(Date.parse(value as string)))
+  if (!times.length) return null
+  return times.reduce((best, value) => (Date.parse(value) > Date.parse(best) ? value : best))
+}
+
+/**
+ * The offer when the page did not load one (trial-offer.ts loadTrialOffer): trialOffer's rules with the default
+ * settings (nobody early, nobody outside India).
+ */
+export function defaultTrialOffer(input: { plan: PaidPlanCode; eligibility: ReturnType<typeof trialEligibility>; now: Date }): TrialOffer {
+  if (!input.eligibility.eligible) return { kind: 'none', reason: input.eligibility.reason }
+  return input.now.getTime() < MANDATE_TRIALS_FROM.getTime()
+    ? { kind: 'no_payment', endsAt: trialEndsAt(input.now, input.plan) }
+    : { kind: 'mandate', endsAt: mandateTrialEndsAt(input.now) }
+}
+
+/** An early-access test trial's length in days (null: the normal one calendar month). */
+export function mandateTrialTestDays(endsAt: Date, now: Date) {
+  if (Math.abs(endsAt.getTime() - mandateTrialEndsAt(now).getTime()) < 60_000) return null
+  return Math.max(1, Math.round((endsAt.getTime() - now.getTime()) / DAY_MS))
+}
+
+function trialOfferView(plan: PaidPlanCode, offer: TrialOffer, now: Date): PlanTrialOfferView {
+  if (offer.kind === 'mandate') {
+    const testDays = mandateTrialTestDays(offer.endsAt, now)
+    return {
+      kind: 'mandate',
+      freeUntil: formatBillingDate(offer.endsAt.toISOString()) ?? '',
+      cancelBy: formatBillingDate(trialCancelBy(offer.endsAt).toISOString()) ?? '',
+      testDays,
+      buttonLabel: mandateTrialButtonLabel(testDays),
+    }
+  }
+  if (offer.kind === 'no_payment') return { kind: 'no_payment' }
+  return { kind: 'none', reason: offer.reason, note: offer.reason === 'outside_india' ? outsideIndiaTrialNote(plan) : null }
+}
+
+function trialOfferLine(plan: PaidPlanCode, offer: PlanTrialOfferView) {
+  if (offer.kind === 'mandate') return mandateTrialOfferLabel(plan, offer.testDays)
+  if (offer.kind === 'no_payment') return noPaymentTrialOfferLabel(plan)
+  return null
+}
+
+/**
+ * A running auto-pay trial: a trial checkout (trialUntil) whose free time (the trial, then any free-time coupon) has
+ * not ended yet. Its first payment is the end of that free time.
+ */
+function autoPayTrialOf(checkout: CheckoutRecord, cancelAtPeriodEnd: boolean, now: Date): AutoPayTrialView | null {
+  if (!checkout.trialUntil) return null
+  const firstChargeAt = laterIso(checkout.trialUntil, checkout.couponFreeUntil)
+  if (!firstChargeAt || Date.parse(firstChargeAt) <= now.getTime()) return null
+  const first = new Date(firstChargeAt)
+  const firstChargeOn = formatBillingDate(firstChargeAt) ?? ''
+  const trialEndsOn = formatBillingDate(checkout.trialUntil) ?? firstChargeOn
+  const cancelBy = formatBillingDate(trialCancelBy(first).toISOString()) ?? ''
+  const cancelledAt = checkout.cancelledAt && !Number.isNaN(Date.parse(checkout.cancelledAt)) ? new Date(checkout.cancelledAt) : now
+  const lateNow = pastTrialCancelBy(now, first)
+  return {
+    trialEndsOn,
+    firstChargeOn,
+    firstChargeAt,
+    cancelBy,
+    price: discountedPriceLabel(checkout, 0),
+    autoRenew: !cancelAtPeriodEnd,
+    lateCancel: cancelAtPeriodEnd && pastTrialCancelBy(cancelledAt, first),
+    cancelConfirm: lateNow
+      ? `The first payment on ${firstChargeOn} may still be taken, because it was already sent to your bank. Pro stays on until ${firstChargeOn}.`
+      : `You won’t be charged. Pro stays on until ${firstChargeOn}, then your account moves to the free plan.`,
+  }
 }
 
 function priceLabel(amountMinor: number, interval: BillingInterval) {
@@ -242,6 +373,11 @@ export function buildPlanBillingView(input: {
   now?: Date
   /** Owner (2 Dec): the plan's admin-only test price, only ever passed for a platform administrator. */
   adminTestPrice?: PlanPrice | null
+  /**
+   * Auto-pay free trials (PR 4): the subject's offer (trial-offer.ts loadTrialOffer, with the site setting and the
+   * country rule). Without it: trialOffer's rules with the default settings.
+   */
+  offer?: TrialOffer | null
 }): PlanBillingView {
   const now = input.now ?? new Date()
   // Owner (2 Dec): an admin-only test price is never one of the member prices shown here.
@@ -260,11 +396,13 @@ export function buildPlanBillingView(input: {
   const trialRecord = billing.trial ?? null
   const trialRunning = current && current.billingProvider === TRIAL_BILLING_PROVIDER ? current : null
   const trialEnds = trialRunning?.periodEndsAt ? new Date(trialRunning.periodEndsAt) : null
+  const offer = trialOfferView(plan, input.offer ?? defaultTrialOffer({ plan, eligibility: trialEligibility({ trial: trialRecord, currentAccess: current }), now }), now)
   const trial: PlanBillingView['trial'] = {
     months: TRIAL_MONTHS[plan],
-    canStart: trialEligibility({ trial: trialRecord, currentAccess: current }).eligible,
+    canStart: offer.kind !== 'none',
     endsOn: trialEnds ? formatBillingDate(trialEnds.toISOString()) : null,
     daysLeft: trialEnds ? trialDaysLeft(now, trialEnds) : null,
+    offer,
   }
   const pendingSource = billing.pendingCheckout
   const pendingFirst = pendingSource ? pendingFirstCharge(pendingSource) : null
@@ -292,7 +430,8 @@ export function buildPlanBillingView(input: {
     plan,
     planLabel,
     headline: planLabel,
-    trialOffer: trial.canStart ? trialOfferLabel(plan) : null,
+    trialOffer: trialOfferLine(plan, offer),
+    autoPayTrial: null as AutoPayTrialView | null,
     configured: input.configured,
     prices: Object.fromEntries(BILLING_INTERVALS.map((interval) => {
       const price = memberPrices.find((entry) => entry.planCode === plan && entry.interval === interval && entry.active) ?? null
@@ -395,6 +534,37 @@ export function buildPlanBillingView(input: {
       : {}),
   }
   const monthlyNow = checkout.interval === 'month'
+
+  // Auto-pay free trials (PR 4): the mandate's free month (and any free-time coupon after it), before the first payment.
+  const autoPayTrial = current.status === 'past_due' ? null : autoPayTrialOf(checkout, current.cancelAtPeriodEnd, now)
+  if (autoPayTrial) {
+    const trialDetails = { ...details, renewsOn: autoPayTrial.autoRenew ? autoPayTrial.firstChargeOn : null, accessUntil: autoPayTrial.firstChargeOn, paidThrough: null }
+    if (!autoPayTrial.autoRenew) {
+      return {
+        ...base,
+        autoPayTrial,
+        state: 'cancelling',
+        headline: `${planLabel} · Free trial until ${autoPayTrial.trialEndsOn}`,
+        statusLabel: 'Auto-renew is off',
+        statusHelp: cancelledMandateTrialLine({ firstChargeOn: autoPayTrial.firstChargeOn, lateCancel: autoPayTrial.lateCancel }),
+        current: trialDetails,
+        endedOn: null,
+        actions: { choosePlan: false, chooseStartsOn: autoPayTrial.firstChargeOn, cancelAutoRenew: false, switchToYearly: false, resumeAutoRenew: true, updatePaymentMethod: false },
+      }
+    }
+    return {
+      ...base,
+      autoPayTrial,
+      state: 'active',
+      headline: `${planLabel} · Free trial until ${autoPayTrial.trialEndsOn}`,
+      statusLabel: 'Free trial — auto-pay on',
+      statusHelp: runningMandateTrialLines({ trialEndsOn: autoPayTrial.trialEndsOn, price: autoPayTrial.price, firstChargeOn: autoPayTrial.firstChargeOn, cancelBy: autoPayTrial.cancelBy }).join(' '),
+      current: trialDetails,
+      endedOn: null,
+      // No switch to yearly during the free month: the trial belongs to this mandate.
+      actions: { choosePlan: false, chooseStartsOn: autoPayTrial.firstChargeOn, cancelAutoRenew: true, switchToYearly: false, resumeAutoRenew: false, updatePaymentMethod: false },
+    }
+  }
 
   if (current.cancelAtPeriodEnd) {
     const until = paidThrough ?? accessUntil

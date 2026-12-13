@@ -30,8 +30,16 @@ function card(name: string) {
   return screen.getByRole('heading', { level: 2, name }).closest('article') as HTMLElement
 }
 
-afterEach(() => cleanup())
+// Auto-pay free trials (PR 4): the trial wording follows the date (1 Jan 2027 00:00 IST); these tests describe the
+// offer before it unless they set another time.
+const BEFORE_SWITCH = new Date('2026-12-13T06:30:00.000Z')
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+})
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(BEFORE_SWITCH)
   vi.clearAllMocks()
   mocks.listActivePrices.mockResolvedValue(PRICES)
   mocks.getVerifiedUser.mockResolvedValue(null)
@@ -116,5 +124,21 @@ describe('/pricing (public checkout page for the payment gateway)', () => {
     const source = readFileSync('src/app/(marketing)/pricing/page.tsx', 'utf8')
     expect(source).not.toMatch(/require(Aws)?User/)
     expect(source).toContain('PlanCards')
+  })
+})
+
+describe('/pricing trial wording switches at 1 Jan 2027 00:00 IST (auto-pay trials, PR 4)', () => {
+  it('shows today’s badges until 23:59 IST on 31 Dec 2026 and the one-month auto-pay trial from midnight, on the next request', async () => {
+    vi.setSystemTime(new Date('2026-12-31T18:29:00.000Z'))
+    render(await PricingPage())
+    expect(card('Creator Pro')).toHaveTextContent('3 months free')
+    cleanup()
+
+    vi.setSystemTime(new Date('2026-12-31T18:30:00.000Z'))
+    render(await PricingPage())
+    expect(within(card('Creator Pro')).getByText('1 month free')).toHaveClass('rounded-full')
+    expect(within(card('Organization Pro')).getByText('1 month free')).toBeInTheDocument()
+    expect(within(card('Creator Pro')).getByText('Start with a 1-month free trial. Auto-pay is set up at checkout; turn it off at least 2 days before the trial ends and you pay nothing.')).toBeInTheDocument()
+    expect(document.body).not.toHaveTextContent(/no payment details|[23] months free/i)
   })
 })

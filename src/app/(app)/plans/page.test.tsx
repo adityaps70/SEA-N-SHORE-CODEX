@@ -39,8 +39,16 @@ async function renderPlans() {
   return screen.getByRole('heading', { level: 2, name: 'Organization Pro' }).closest('article') as HTMLElement
 }
 
-afterEach(() => cleanup())
+// Auto-pay free trials (PR 4): the trial wording follows the date (1 Jan 2027 00:00 IST); these tests describe the
+// offer before it unless they set another time.
+const BEFORE_SWITCH = new Date('2026-12-13T06:30:00.000Z')
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+})
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(BEFORE_SWITCH)
   vi.clearAllMocks()
   mocks.requireAwsUser.mockResolvedValue({ id: 'user-1' })
   mocks.listActivePrices.mockResolvedValue([
@@ -159,5 +167,17 @@ describe('/plans "Get Organization Pro" goes straight to the right place', () =>
     const toggle = screen.getByText('Verification and payment are separate', { selector: 'summary' }).closest('details') as HTMLElement
     expect(toggle).toHaveClass('md:hidden')
     expect(toggle).not.toHaveAttribute('open')
+  })
+})
+
+describe('/plans trial wording from 1 Jan 2027 (auto-pay trials, PR 4)', () => {
+  it('shows the one-month auto-pay trial badge and note', async () => {
+    vi.setSystemTime(new Date('2027-01-01T00:00:00.000Z'))
+    mocks.getAccessContext.mockResolvedValue(access([]))
+    mocks.listUserOrganizations.mockResolvedValue([])
+    const organization = await renderPlans()
+    expect(organization).toHaveTextContent('1 month free')
+    expect(screen.getAllByText('Start with a 1-month free trial. Auto-pay is set up at checkout; turn it off at least 2 days before the trial ends and you pay nothing.')).toHaveLength(2)
+    expect(document.body).not.toHaveTextContent(/no payment details|[23] months free/i)
   })
 })

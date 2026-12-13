@@ -11,11 +11,13 @@ import {
   type CheckPlanCheckoutResult,
   type FirstChargeNotice,
   type PlanCheckoutTarget,
+  type TrialCheckoutDates,
 } from '../checkout-messages'
 import { BILLING_INTERVALS, INTERVAL_LABELS, intervalSaving, type BillingInterval } from '../plans'
 import type { PlanPriceSummary } from './plan-cards'
 import { openSubscriptionCheckout, type SubscriptionRedirectTarget } from './subscription-sdk'
 import { AutoPaySetupBox, AutoPaySetupList } from './auto-pay-setup'
+import { mandateTrialCheckoutLine } from '../trial-copy'
 import { buttonClass } from '@/components/ui/interactive-styles'
 import { formatMoney } from '@/features/payments/currency'
 
@@ -53,6 +55,12 @@ export type PlanCheckoutProps = {
   pollIntervalMs?: number
   /** Plan coupons (owner 30 Nov): offer a coupon code field (the main plan chooser only). */
   allowCoupon?: boolean
+  /**
+   * Auto-pay free trials (PR 4): this checkout starts the subject's free trial. freeUntil / cancelBy: the dates it
+   * would fix if started now (the server fixes them again on the click and the confirmation shows those);
+   * buttonLabel: "Start your 1-month free trial". The plan after the trial uses the interval chosen here.
+   */
+  trial?: { freeUntil: string; cancelBy: string; buttonLabel: string } | null
 }
 
 /** confirm: the first charge is scheduled for later, so the ₹1 check is explained before Cashfree opens. */
@@ -82,7 +90,7 @@ export function PlanCheckout(props: PlanCheckoutProps) {
   const [needs, setNeeds] = useState<{ phone: boolean; email: boolean }>({ phone: false, email: false })
   const [phone, setPhone] = useState('')
   const [email, setEmail] = useState('')
-  const [checkout, setCheckout] = useState<{ id: string; session: string; mode: 'sandbox' | 'production'; firstCharge: FirstChargeNotice | null } | null>(null)
+  const [checkout, setCheckout] = useState<{ id: string; session: string; mode: 'sandbox' | 'production'; firstCharge: FirstChargeNotice | null; trial: TrialCheckoutDates | null } | null>(null)
   const [status, setStatus] = useState<CheckPlanCheckoutResult | null>(null)
   const [checking, setChecking] = useState(false)
   const [windowProblem, setWindowProblem] = useState<string | null>(null)
@@ -91,7 +99,7 @@ export function PlanCheckout(props: PlanCheckoutProps) {
   const [couponInput, setCouponInput] = useState('')
   // discount: Plan coupons Part B (a percentage off the first payments), not free time. firstCharge: the code's first
   // payment for the chosen interval, from the server, for "What you'll see when you set up auto-pay".
-  const [coupon, setCoupon] = useState<{ code: string; label: string; line: string; discount: boolean; firstCharge: FirstChargeNotice | null } | null>(null)
+  const [coupon, setCoupon] = useState<{ code: string; label: string; line: string; discount: boolean; firstCharge: FirstChargeNotice | null; trial: TrialCheckoutDates | null } | null>(null)
   const [couponError, setCouponError] = useState<string | null>(null)
   const [couponChecking, setCouponChecking] = useState(false)
   const firstFieldRef = useRef<HTMLInputElement>(null)
@@ -186,7 +194,7 @@ export function PlanCheckout(props: PlanCheckoutProps) {
     setPhase('starting')
     let result: Awaited<ReturnType<typeof startPlanCheckoutAction>>
     try {
-      result = await startPlanCheckoutAction({ target: props.target, interval, ...(contact ?? {}), ...(coupon ? { couponCode: coupon.code } : {}) })
+      result = await startPlanCheckoutAction({ target: props.target, interval, ...(contact ?? {}), ...(coupon ? { couponCode: coupon.code } : {}), ...(props.trial ? { trial: true } : {}) })
     } catch {
       result = { ok: false, error: 'We couldn’t reach Sea N Shore. Check your connection and try again. No money was taken.' }
     }
@@ -203,6 +211,13 @@ export function PlanCheckout(props: PlanCheckoutProps) {
         if (contact) setError(result.error)
         return
       }
+      if (result.trialRefused) {
+        // The offer changed (already used, outside India, not open yet): show the message and the current offer.
+        setPhase('choose')
+        setError(result.error)
+        startTransition(() => router.refresh())
+        return
+      }
       if (result.reason === 'subscriptions_unavailable' && props.trialEndsOn) {
         setPhase('choose')
         setError(null)
@@ -213,7 +228,7 @@ export function PlanCheckout(props: PlanCheckoutProps) {
       setError(result.error)
       return
     }
-    const next = { id: result.checkoutId, session: result.subscriptionSessionId, mode: result.mode, firstCharge: result.firstCharge ?? null }
+    const next = { id: result.checkoutId, session: result.subscriptionSessionId, mode: result.mode, firstCharge: result.firstCharge ?? null, trial: result.trial ?? null }
     setCheckout(next)
     // Owner (30 Nov): with a scheduled first charge Cashfree shows ₹1. Say so first; the member then opens Cashfree
     // with their own click (which also keeps the new tab from being blocked as a pop-up).
@@ -234,9 +249,9 @@ export function PlanCheckout(props: PlanCheckoutProps) {
     setCouponChecking(true)
     setCouponError(null)
     try {
-      const result = await previewPlanCouponAction({ target: props.target, interval: forInterval, code: trimmed })
+      const result = await previewPlanCouponAction({ target: props.target, interval: forInterval, code: trimmed, ...(props.trial ? { trial: true } : {}) })
       if (result.ok) {
-        setCoupon({ code: result.code, label: result.label, line: result.line, discount: Boolean(result.discount), firstCharge: result.firstCharge })
+        setCoupon({ code: result.code, label: result.label, line: result.line, discount: Boolean(result.discount), firstCharge: result.firstCharge, trial: result.trial ?? null })
       } else {
         setCoupon(null)
         setCouponError(result.error)
@@ -271,7 +286,14 @@ export function PlanCheckout(props: PlanCheckoutProps) {
 
   const amount = props.prices[interval] ?? null
   const priceText = amount !== null ? `${formatMoney(amount, 'INR')} ${INTERVAL_LABELS[interval].per}` : null
-  const setup = setupFor({ amount, interval, startsOn: props.startsOn ?? null, couponFirstCharge: coupon ? coupon.firstCharge : undefined })
+  const setup = setupFor({ amount, interval, startsOn: props.trial?.freeUntil ?? props.startsOn ?? null, couponFirstCharge: coupon ? coupon.firstCharge : undefined })
+  // Auto-pay free trials: the price taken after the free time (a Part B coupon's discounted first payments first).
+  const afterTrialPrice = coupon?.discount && coupon.firstCharge?.discounted && priceText
+    ? `${coupon.firstCharge.amountLabel} ${INTERVAL_LABELS[interval].per}${coupon.firstCharge.discountPayments ? ` for ${coupon.firstCharge.discountPayments === 1 ? 'the first payment' : `the first ${coupon.firstCharge.discountPayments} payments`}` : ''}, then ${priceText}`
+    : priceText
+  const trialDatesNow: TrialCheckoutDates | null = props.trial
+    ? { trialEndsOn: props.trial.freeUntil, firstChargeOn: coupon?.trial?.firstChargeOn ?? props.trial.freeUntil, cancelBy: coupon?.trial?.cancelBy ?? props.trial.cancelBy }
+    : null
 
   if (phase === 'done' && status) {
     const tone = status.state === 'active'
@@ -301,6 +323,7 @@ export function PlanCheckout(props: PlanCheckoutProps) {
   if (phase === 'confirm' && checkout?.firstCharge) {
     return (
       <div className="space-y-3" role="status">
+        {checkout.trial && afterTrialPrice ? <TrialTerms dates={checkout.trial} price={afterTrialPrice} /> : null}
         <AutoPaySetupBox notice={checkout.firstCharge} authorization testId="authorization-notice" />
         <div className="flex flex-col gap-2">
           <button type="button" onClick={() => { void open('_blank') }} className={primaryButton}>
@@ -499,6 +522,7 @@ export function PlanCheckout(props: PlanCheckoutProps) {
         <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-950">{props.blockedMessage}</p>
       ) : (
         <div className="space-y-2">
+          {trialDatesNow && afterTrialPrice ? <TrialTerms dates={trialDatesNow} price={afterTrialPrice} /> : null}
           {setup ? <AutoPaySetupBox notice={setup.notice} authorization={setup.authorization} testId="auto-pay-setup" /> : null}
           <button type="button" onClick={() => { void begin() }} disabled={busy || amount === null} aria-busy={busy || undefined} className={primaryButton}>
             <Lock aria-hidden="true" className="size-4" />
@@ -506,11 +530,13 @@ export function PlanCheckout(props: PlanCheckoutProps) {
               ? 'Setting up auto-pay…'
               : phase === 'opening'
                 ? 'Opening Cashfree…'
-                : props.submitLabel ?? `Set up auto-pay${coupon ? ` · ${coupon.label}` : priceText ? ` · ${priceText}` : ''}`}
+                : props.submitLabel ?? props.trial?.buttonLabel ?? `Set up auto-pay${coupon ? ` · ${coupon.label}` : priceText ? ` · ${priceText}` : ''}`}
           </button>
           <p className="text-xs leading-5 text-muted">
             {/* The ₹1 check, the limit and the first payment are in the box above (owner 7 Dec). */}
-            {coupon?.discount
+            {trialDatesNow
+              ? `You approve a secure auto-pay mandate with UPI AutoPay, a card or your bank account through our payment partner, Cashfree. Nothing is taken before ${trialDatesNow.firstChargeOn} except the refundable check described above. One free trial per ${props.target.kind === 'organization' ? 'organization' : 'member'}.`
+              : coupon?.discount
               ? 'Each payment is then taken automatically at the price above. Cancel auto-renew any time; your plan stays active until the end of the period you paid for.'
               : coupon
               ? 'Nothing more is taken before your free time ends, and you can cancel auto-renew any time before then.'
@@ -548,6 +574,26 @@ export function savingLabel(prices: PlanPriceSummary, interval: BillingInterval)
 export function listWithOr(items: string[]) {
   if (items.length <= 1) return items[0] ?? ''
   return `${items.slice(0, -1).join(', ')} or ${items[items.length - 1]}`
+}
+
+/**
+ * Auto-pay free trials (PR 4), before approval: "Free until 9 Feb 2027. Then ₹99 per month, taken automatically. Turn
+ * off auto-renew by 7 Feb 2027 and you pay nothing." With a free-time coupon the first payment is later: the trial's own
+ * end is named too.
+ */
+function TrialTerms({ dates, price }: { dates: TrialCheckoutDates; price: string }) {
+  return (
+    <div className="rounded-2xl border border-teal-200 bg-teal-50/70 p-4" data-testid="trial-terms">
+      <p className="text-sm font-semibold leading-6 text-navy-950">
+        {mandateTrialCheckoutLine({ freeUntil: dates.firstChargeOn, price, cancelBy: dates.cancelBy })}
+      </p>
+      {dates.trialEndsOn && dates.trialEndsOn !== dates.firstChargeOn ? (
+        <p className="mt-1 text-sm leading-6 text-navy-800">
+          Your free trial ends on {dates.trialEndsOn} and your coupon’s free time follows it, so the first payment is on {dates.firstChargeOn}.
+        </p>
+      ) : null}
+    </div>
+  )
 }
 
 /** Auto-pay is not available yet, but the free trial carries on: a calm note, no button. */

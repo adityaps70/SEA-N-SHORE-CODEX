@@ -71,6 +71,35 @@ export function mandateTrialEndsAt(start: Date) {
 /** Days before a trial ends on which a "choose a plan" reminder goes out. */
 export const TRIAL_REMINDER_DAYS = [7, 1] as const
 
+/**
+ * Owner (13 Dec): Cashfree cannot reliably stop a first payment once its pre-debit notice has gone out (about a day
+ * before), so a member pays nothing only by turning auto-renew off at least this many calendar days (IST) before the
+ * first payment of an auto-pay trial.
+ */
+export const TRIAL_CANCEL_NOTICE_DAYS = 2
+
+const IST_OFFSET_MS = 330 * 60_000
+
+/** 00:00 IST of the India calendar day that `at` falls on. */
+function istDayStart(at: Date) {
+  const shifted = at.getTime() + IST_OFFSET_MS
+  return new Date(shifted - (((shifted % DAY_MS) + DAY_MS) % DAY_MS) - IST_OFFSET_MS)
+}
+
+/**
+ * The last day (00:00 IST of it; show it as a date only) on which turning auto-renew off stops an auto-pay trial's
+ * first payment: TRIAL_CANCEL_NOTICE_DAYS calendar days before the first payment, e.g. 7 Feb 2027 for a 9 Feb 2027
+ * charge. With a free-time coupon stacked after the trial, `firstChargeAt` is the coupon's (later) first charge.
+ */
+export function trialCancelBy(firstChargeAt: Date) {
+  return new Date(istDayStart(firstChargeAt).getTime() - TRIAL_CANCEL_NOTICE_DAYS * DAY_MS)
+}
+
+/** True once the cancel-by day (IST) is over: turning auto-renew off now may no longer stop the first payment. */
+export function pastTrialCancelBy(now: Date, firstChargeAt: Date) {
+  return now.getTime() >= trialCancelBy(firstChargeAt).getTime() + DAY_MS
+}
+
 export const RENEWAL_GRACE_DAYS = 3
 /** Before the first charge of a new mandate: access until the first charge date + grace. */
 export const FIRST_CHARGE_FALLBACK_DAYS = 4
@@ -163,11 +192,6 @@ export function trialEndsAt(start: Date, plan: PaidPlanCode) {
 /** Whole days left in a trial (rounded up), never below zero. */
 export function trialDaysLeft(now: Date, endsAt: Date) {
   return Math.max(0, Math.ceil((endsAt.getTime() - now.getTime()) / DAY_MS))
-}
-
-/** "3 months free" for the plan cards. */
-export function trialBadge(plan: PaidPlanCode) {
-  return `${TRIAL_MONTHS[plan]} months free`
 }
 
 /** Access end for an auto-renewing plan that is paid through `paidThrough`. */

@@ -16,6 +16,9 @@ import {
   firstChargeAccessUntil,
   formatRupeesShort,
   pastDueAccessUntil,
+  pastTrialCancelBy,
+  TRIAL_CANCEL_NOTICE_DAYS,
+  trialCancelBy,
   yearlySaving,
 } from './plans'
 import { formatMoney } from '@/features/payments/currency'
@@ -134,5 +137,23 @@ describe('subscription webhook parsing', () => {
   it('ignores types it does not need and bad JSON', () => {
     expect(parseSubscriptionWebhook(JSON.stringify({ type: 'SUBSCRIPTION_PAYMENT_NOTIFICATION_INITIATED', data: {} }))?.event).toBeNull()
     expect(parseSubscriptionWebhook('{')).toBeNull()
+  })
+})
+
+describe('trialCancelBy (owner 13 Dec: turn auto-renew off at least 2 days before the first payment)', () => {
+  it('is the India calendar day TRIAL_CANCEL_NOTICE_DAYS before the first payment, whatever its time of day', () => {
+    expect(TRIAL_CANCEL_NOTICE_DAYS).toBe(2)
+    // 9 Feb 2027 at 10:00 IST, at 00:00 IST and at 23:59 IST: the cancel-by day is 7 Feb 2027 (starting 00:00 IST).
+    for (const charge of ['2027-02-09T04:30:00.000Z', '2027-02-08T18:30:00.000Z', '2027-02-09T18:29:00.000Z']) {
+      expect(trialCancelBy(new Date(charge)).toISOString()).toBe('2027-02-06T18:30:00.000Z')
+    }
+    // Across a month end.
+    expect(trialCancelBy(new Date('2027-03-01T04:30:00.000Z')).toISOString()).toBe('2027-02-26T18:30:00.000Z')
+  })
+
+  it('is over only once the cancel-by day has ended in India', () => {
+    const charge = new Date('2027-02-09T04:30:00.000Z')
+    expect(pastTrialCancelBy(new Date('2027-02-07T18:29:59.000Z'), charge)).toBe(false) // 7 Feb, 23:59:59 IST
+    expect(pastTrialCancelBy(new Date('2027-02-07T18:30:00.000Z'), charge)).toBe(true) // 8 Feb, 00:00 IST
   })
 })

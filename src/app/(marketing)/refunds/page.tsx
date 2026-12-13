@@ -2,6 +2,8 @@ import type { Metadata } from 'next'
 import { LegalList, LegalPage, LegalSection, RelatedPolicies, TextLink } from '@/components/legal/legal-page'
 import { BUSINESS } from '@/config/business'
 import { metaDescription } from '@/lib/seo/meta'
+import { TRIAL_CANCEL_NOTICE_TEXT } from '@/features/billing/trial-copy'
+import { loadPlanTrialSettings } from '@/features/billing/trial-offer'
 
 // Round H (H5): a canonical address and a plain-text search description.
 export const metadata: Metadata = {
@@ -10,14 +12,19 @@ export const metadata: Metadata = {
   alternates: { canonical: '/refunds' },
 }
 
-export default function RefundsPage() {
+// Auto-pay free trials (PR 4): the free-trial item depends on the plan_trials_2027 site setting (the 48-hour refund
+// exception), read on every request so an admin's change shows at once. A failed read is the default (switch off).
+export const dynamic = 'force-dynamic'
+
+export default async function RefundsPage() {
   const mail = `mailto:${BUSINESS.email}`
+  const trialSettings = await loadPlanTrialSettings()
 
   return (
     <LegalPage
       eyebrow="Refunds & cancellation"
       title="Refund & cancellation policy"
-      updated="28 September 2026"
+      updated="13 December 2026"
       sections={[
         { href: '#event-tickets', label: 'Event tickets' },
         { href: '#courses', label: 'Courses' },
@@ -59,6 +66,11 @@ export default function RefundsPage() {
           </li>
           <li>After you cancel, access continues until the end of the period you have already paid for. You are not charged again.</li>
           <li>We do not refund partly used periods.</li>
+          <li data-testid="refunds-free-trials">
+            <strong className="text-navy-950">Free trials:</strong> cancel auto-renew {TRIAL_CANCEL_NOTICE_TEXT} the trial end date shown when you started, and you pay nothing. Pro stays on until that date. The ₹1 check taken when you set up auto-pay is refunded automatically.
+            {trialSettings.refundWindow48h ? ' If the first payment after a free trial was taken and you cancel auto-renew within 48 hours of it, write to us and we refund it in full. Otherwise that payment is treated like any other plan payment, so partly used periods are not refunded.' : null}
+            {' Charges made in error are refunded in full.'}
+          </li>
           <li>Charges made in error and duplicate charges are refunded in full.</li>
         </LegalList>
       </LegalSection>
