@@ -13,6 +13,19 @@ export type MobileErrorCode =
   | 'not_found'
   | 'invalid_request'
   | 'server_error'
+  // Sign-in (API v1, Dec 2026)
+  | 'invalid_credentials'
+  | 'email_not_confirmed'
+  | 'password_reset_required'
+  | 'password_change_required'
+  | 'mfa_code_invalid'
+  | 'challenge_expired'
+  | 'too_many_attempts'
+  | 'session_ended'
+  | 'temporarily_unavailable'
+  | 'not_available'
+  // Terms acceptance
+  | 'terms_changed'
 
 const NO_STORE = 'private, no-store'
 
@@ -27,10 +40,41 @@ export function mobileJson(body: Record<string, unknown>, init: { status?: numbe
 }
 
 export function mobileError(
-  status: 400 | 401 | 403 | 404 | 500,
+  status: 400 | 401 | 403 | 404 | 409 | 413 | 415 | 429 | 500 | 503,
   code: MobileErrorCode,
   message: string,
   headers?: HeadersInit,
 ) {
   return mobileJson({ error: { code, message } }, { status, headers })
+}
+
+/** Request bodies the mobile API reads are small JSON objects; anything larger is refused unread. */
+export const MOBILE_BODY_MAX_BYTES = 16 * 1024
+
+export type MobileBodyResult = { ok: true; body: unknown } | { ok: false; response: Response }
+
+/** The request's JSON body, or the mobile error to answer with (wrong type, too large, not JSON). */
+export async function readMobileJsonBody(request: Request): Promise<MobileBodyResult> {
+  const type = request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()
+  if (type !== 'application/json') {
+    return { ok: false, response: mobileError(415, 'invalid_request', 'Send the request as JSON.') }
+  }
+  const declared = Number(request.headers.get('content-length') ?? '0')
+  if (Number.isFinite(declared) && declared > MOBILE_BODY_MAX_BYTES) {
+    return { ok: false, response: mobileError(413, 'invalid_request', 'The request is too large.') }
+  }
+  let text: string
+  try {
+    text = await request.text()
+  } catch {
+    return { ok: false, response: mobileError(400, 'invalid_request', 'The request could not be read.') }
+  }
+  if (Buffer.byteLength(text, 'utf8') > MOBILE_BODY_MAX_BYTES) {
+    return { ok: false, response: mobileError(413, 'invalid_request', 'The request is too large.') }
+  }
+  try {
+    return { ok: true, body: JSON.parse(text) as unknown }
+  } catch {
+    return { ok: false, response: mobileError(400, 'invalid_request', 'The request is not valid JSON.') }
+  }
 }

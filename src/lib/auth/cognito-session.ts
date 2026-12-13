@@ -64,10 +64,14 @@ function isRefreshTokenReuse(error: unknown) {
   return error instanceof CognitoApiError && error.code === 'RefreshTokenReuseException'
 }
 
-export function createCognitoSessionManager(input: {
-  cookieStore: CookieStore
-  api: CognitoSessionApi
-  siteUrl: string
+/** What one refresh token exchange ended with. Any other failure (Cognito unreachable) is thrown. */
+export type RefreshExchangeResult =
+  | { kind: 'renewed'; authentication: CognitoAuthenticationResult & { refreshToken: string } }
+  /** `refused`: Cognito no longer accepts the token. `reused`: an old copy came back (ledger or Cognito). */
+  | { kind: 'ended'; reason: 'refused' | 'reused' }
+
+export type RefreshExchangeOptions = {
+  api: Pick<CognitoSessionApi, 'refresh'>
   ledger?: RefreshTokenLedger
   /** Round ARCH: counted (a metric, no member data) each time a reused refresh token is caught. */
   onRefreshReuse?: (source: RefreshReuseSource) => void
@@ -78,7 +82,14 @@ export function createCognitoSessionManager(input: {
    * token share one Cognito renewal, so every response sets the same new tokens. Without it, each request renews.
    */
   renew?: RefreshRenewal
-}) {
+}
+
+/**
+ * The refresh token exchange itself, with reuse detection and recovery, free of cookies: the web's session manager
+ * (below) writes its result to cookies, and the mobile API (Dec 2026) returns it as JSON to the app, which keeps its
+ * tokens in the device keychain. One implementation, so both follow the same rules.
+ */
+export function createRefreshExchange(input: RefreshExchangeOptions) {
   function reportReuse(source: RefreshReuseSource) {
     try {
       input.onRefreshReuse?.(source)
@@ -100,6 +111,60 @@ export function createCognitoSessionManager(input: {
       ? input.renew(refreshToken, () => input.api.refresh(refreshToken))
       : input.api.refresh(refreshToken)
   }
+
+  return async function exchangeRefreshToken(refreshToken: string): Promise<RefreshExchangeResult> {
+    if (input.ledger && (await input.ledger.check(refreshToken)) === 'reused') {
+      const ledger = input.ledger
+      // Owner (19 Nov): the device may never have received the renewal this token was exchanged for. If the ledger
+      // still holds it (once, and only while no request has carried its access token), renew from ITS refresh
+      // token, through the single renewal keyed on that token. The old token is never sent to Cognito here.
+      const recoverAndRenew = async () => {
+        const recovered = await ledger.recover(refreshToken).catch(() => null)
+        const recoveredRefreshToken = recovered?.refreshToken
+        if (!recoveredRefreshToken || recoveredRefreshToken === refreshToken) throw new CognitoApiError('NotAuthorizedException')
+        const authentication = await renewWith(recoveredRefreshToken)
+        await ledger.record({ previousRefreshToken: recoveredRefreshToken, authentication })
+        reportRecovered()
+        return { ...authentication, refreshToken: authentication.refreshToken ?? recoveredRefreshToken }
+      }
+      try {
+        // A device that wakes sends several requests with the same old token at once: they share this one recovery
+        // (keyed on the old token, here and on the other servers), so the second does not find it spent and end
+        // the sign-in. Only the request that made it records and counts it.
+        const authentication = input.renew ? await input.renew(refreshToken, recoverAndRenew) : await recoverAndRenew()
+        return { kind: 'renewed', authentication: { ...authentication, refreshToken: authentication.refreshToken ?? refreshToken } }
+      } catch {
+        // Nothing to recover, or any failure with the recovered token: the sign-in ends, as reuse always did.
+      }
+      await ledger.endReused(refreshToken).catch(() => undefined)
+      reportReuse('ledger')
+      return { kind: 'ended', reason: 'reused' }
+    }
+
+    try {
+      const authentication = await renewWith(refreshToken)
+      // With rotation on, Cognito returns a new refresh token; without it the same token is kept.
+      await input.ledger?.record({ previousRefreshToken: refreshToken, authentication })
+      return { kind: 'renewed', authentication: { ...authentication, refreshToken: authentication.refreshToken ?? refreshToken } }
+    } catch (error) {
+      if (isAuthorizationFailure(error)) return { kind: 'ended', reason: 'refused' }
+      if (isRefreshTokenReuse(error)) {
+        reportReuse('cognito')
+        // Our record of the sign-in ends too, so the session check agrees with Cognito. Never fails the request.
+        await input.ledger?.endSession?.(refreshToken).catch(() => undefined)
+        return { kind: 'ended', reason: 'reused' }
+      }
+      throw error
+    }
+  }
+}
+
+export function createCognitoSessionManager(input: RefreshExchangeOptions & {
+  cookieStore: CookieStore
+  api: CognitoSessionApi
+  siteUrl: string
+}) {
+  const exchangeRefreshToken = createRefreshExchange(input)
 
   const cookies = createCognitoCookieManager(input.cookieStore, input.siteUrl)
 
@@ -127,58 +192,15 @@ export function createCognitoSessionManager(input: {
       const refreshToken = input.cookieStore.get(COGNITO_COOKIE_NAMES.refresh)?.value
       if (!refreshToken) return false
 
-      if (input.ledger && (await input.ledger.check(refreshToken)) === 'reused') {
-        const ledger = input.ledger
-        // Owner (19 Nov): the device may never have received the renewal this token was exchanged for. If the ledger
-        // still holds it (once, and only while no request has carried its access token), renew from ITS refresh
-        // token, through the single renewal keyed on that token. The old token is never sent to Cognito here.
-        const recoverAndRenew = async () => {
-          const recovered = await ledger.recover(refreshToken).catch(() => null)
-          const recoveredRefreshToken = recovered?.refreshToken
-          if (!recoveredRefreshToken || recoveredRefreshToken === refreshToken) throw new CognitoApiError('NotAuthorizedException')
-          const authentication = await renewWith(recoveredRefreshToken)
-          await ledger.record({ previousRefreshToken: recoveredRefreshToken, authentication })
-          reportRecovered()
-          return { ...authentication, refreshToken: authentication.refreshToken ?? recoveredRefreshToken }
-        }
-        try {
-          // A device that wakes sends several requests with the same old token at once: they share this one recovery
-          // (keyed on the old token, here and on the other servers), so the second does not find it spent and end
-          // the sign-in. Only the request that made it records and counts it.
-          const authentication = input.renew ? await input.renew(refreshToken, recoverAndRenew) : await recoverAndRenew()
-          cookies.setAuthentication(authentication)
-          return true
-        } catch {
-          // Nothing to recover, or any failure with the recovered token: the sign-in ends, as reuse always did.
-        }
+      const result = await exchangeRefreshToken(refreshToken)
+      if (result.kind === 'ended') {
         cookies.clearCognitoCookies()
-        await ledger.endReused(refreshToken).catch(() => undefined)
-        reportReuse('ledger')
         return false
       }
-
-      try {
-        const authentication = await renewWith(refreshToken)
-        // Round I (I3): the refresh cookie is written again on every refresh, with a fresh 30-day Max-Age, so the
-        // sign-in lasts until 30 days pass without the site being opened. With rotation on, Cognito returns a new
-        // refresh token; without it the same token is kept.
-        cookies.setAuthentication({ ...authentication, refreshToken: authentication.refreshToken ?? refreshToken })
-        await input.ledger?.record({ previousRefreshToken: refreshToken, authentication })
-        return true
-      } catch (error) {
-        if (isAuthorizationFailure(error)) {
-          cookies.clearCognitoCookies()
-          return false
-        }
-        if (isRefreshTokenReuse(error)) {
-          cookies.clearCognitoCookies()
-          reportReuse('cognito')
-          // Our record of the sign-in ends too, so the session check agrees with Cognito. Never fails the request.
-          await input.ledger?.endSession?.(refreshToken).catch(() => undefined)
-          return false
-        }
-        throw error
-      }
+      // Round I (I3): the refresh cookie is written again on every refresh, with a fresh 30-day Max-Age, so the
+      // sign-in lasts until 30 days pass without the site being opened.
+      cookies.setAuthentication(result.authentication)
+      return true
     },
   }
 }
