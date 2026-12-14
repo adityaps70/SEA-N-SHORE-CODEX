@@ -31,6 +31,8 @@ export type AccountDeletionEffects = {
   notifyEventCancelled?: (input: { profileId: string; eventId: string; eventTitle: string }) => Promise<void>
   /** Removes another Cognito user that signed in to this profile (e.g. a mobile sign-in). */
   deleteOtherSignIn?: (username: string) => Promise<void>
+  /** Sign in with Apple: revokes one of the member's Apple refresh tokens (encrypted, as stored) at Apple. */
+  revokeAppleSignIn?: (encryptedRefreshToken: string) => Promise<void>
   /** Round ARCH (Phase 2): clears the public page of an organization the deletion left unclaimed. Never throws. */
   clearOrganizationPage?: (companyId: string) => Promise<void>
   log?: (message: string, details?: Record<string, unknown>) => void
@@ -87,7 +89,7 @@ export function createAccountDeletionService(input: {
     }
   }
 
-  /** After the commit: refunds, attendee notices and other sign-ins. Failures are logged for the team, never undone. */
+  /** After the commit: refunds, attendee notices, other sign-ins and Apple revocation. Failures are logged for the team, never undone. */
   async function afterCommit(result: AccountDeletionResult) {
     let refundFailures = 0
     for (const orderId of result.refundOrderIds ?? []) {
@@ -121,6 +123,21 @@ export function createAccountDeletionService(input: {
       }
     }
     if (signInFailures) log('account_deletion_sign_in_cleanup_incomplete', { failures: signInFailures })
+
+    // Apple requires the app's access to the member's Apple ID to be revoked when the account is deleted.
+    let appleFailures = 0
+    for (const token of result.appleRefreshTokens ?? []) {
+      if (!effects.revokeAppleSignIn) {
+        appleFailures = result.appleRefreshTokens?.length ?? 0
+        break
+      }
+      try {
+        await effects.revokeAppleSignIn(token)
+      } catch {
+        appleFailures += 1
+      }
+    }
+    if (appleFailures) log('account_deletion_apple_revoke_incomplete', { attempted: result.appleRefreshTokens?.length ?? 0, failures: appleFailures })
 
     for (const companyId of result.unmanagedCompanyIds ?? []) {
       if (!effects.clearOrganizationPage) break

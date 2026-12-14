@@ -1,5 +1,6 @@
 import { BUSINESS } from '@/config/business'
 import { MOBILE_API_VERSION } from './http'
+import { appleSignInConfig } from './apple/config'
 import { mobileCognitoClientId } from './mobile-client'
 
 /**
@@ -11,7 +12,9 @@ import { mobileCognitoClientId } from './mobile-client'
  * - `support`: the published contact details (Apple guideline 1.2), from the one business-details source.
  * - `signIn`: what the app needs to start Google sign-in, read from the server's settings so the sign-in domain is
  *   never built into the app (the sign-in domain moves in January; Architecture answer a, 13 Dec). `google` is
- *   null until the server has the sign-in domain, Google turned on and the app's own Cognito client.
+ *   null until the server has the sign-in domain, Google turned on and the app's own Cognito client. `apple` is true
+ *   once the server has its Sign in with Apple settings (apple/config.ts) and the app's client; the app shows the
+ *   Apple button only then.
  *
  * No secrets and nothing member-specific: this answer is public.
  */
@@ -45,7 +48,8 @@ export function mobileSignInConfig(environment: Environment = process.env) {
   const google = environment.AWS_COGNITO_GOOGLE_ENABLED === 'true' && domain && clientId
     ? { domain, clientId, redirectUri: MOBILE_AUTH_REDIRECT_URI }
     : null
-  return { google }
+  const apple = Boolean(clientId) && appleSignInConfig(environment) !== null
+  return { google, apple }
 }
 
 export function mobileConfig(siteOrigin: string, environment: Environment = process.env) {
