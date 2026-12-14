@@ -32,6 +32,12 @@ export type MobileErrorCode =
   | 'terms_changed'
   // A sensitive action (billing, two-step, email change) after an old sign-in: sign in again first
   | 'recent_sign_in_required'
+  // Network: the request or connection already exists
+  | 'conflict'
+  // Network: the daily connection-request limit, or the 7-day wait after a declined request
+  | 'limit_reached'
+  // A screen that needs the member's professional profile, before onboarding is finished
+  | 'onboarding_required'
 
 const NO_STORE = 'private, no-store'
 
