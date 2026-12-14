@@ -40,6 +40,8 @@ export type MobileErrorCode =
   | 'limit_reached'
   // Messages: the platform's safety filter refused the text (nothing was stored or sent)
   | 'content_blocked'
+  // A screen that needs the member's professional profile, before onboarding is finished
+  | 'onboarding_required'
 
 const NO_STORE = 'private, no-store'
 

@@ -1,10 +1,8 @@
-import { requireAwsUser } from '@/features/auth/aws-queries'
+import { requireAwsUser, type AwsVerifiedUser } from '@/features/auth/aws-queries'
 import {
-  getAwsNetworkProfiles,
-  getAwsOwnProfile,
-  getAwsPeopleSuggestions,
   getAwsProfileCards,
   getAwsPublicProfilesByIds,
+  profileQueriesFor,
 } from '@/features/profiles/aws-queries'
 import { peopleSuggestions as peopleSuggestionService } from '@/features/ranking/people-suggestions'
 import { peopleCandidateRepository } from '@/features/ranking/people-candidates'
@@ -139,14 +137,27 @@ export async function getNetworkHub(
   searchQuery = '',
   followView: NetworkFollowView = 'following',
 ): Promise<NetworkHubData> {
-  const user = await requireAwsUser()
+  return getNetworkHubFor(await requireAwsUser(), tab, searchQuery, followView)
+}
+
+/**
+ * The network hub for a member already identified (the website's signed-in member, or the mobile API's bearer-token
+ * member): the same lists, privacy and block rules, read with that member's profile queries.
+ */
+export async function getNetworkHubFor(
+  user: AwsVerifiedUser,
+  tab: NetworkTab,
+  searchQuery = '',
+  followView: NetworkFollowView = 'following',
+): Promise<NetworkHubData> {
+  const profileQueries = profileQueriesFor(user)
   const graph = await loadViewerGraph(user.id)
   const pending = graph.connections.filter((connection) => connection.status === 'pending')
   const incomingRequestCount = pending.filter((connection) => connection.requested_by !== user.id).length
   const normalizedSearch = searchQuery.trim()
 
   if (tab === 'discover' && !normalizedSearch) {
-    const profiles = await getPeopleSuggestions(PEOPLE_SUGGESTION_LIMITS.discover)
+    const profiles = await getPeopleSuggestionsFor(user, PEOPLE_SUGGESTION_LIMITS.discover)
     return {
       tab,
       profiles,
@@ -160,8 +171,8 @@ export async function getNetworkHub(
   if (tab === 'discover') {
     // A search on Discover (and the search page's People results) finds anyone, connections included.
     const [viewer, candidates] = await Promise.all([
-      getAwsOwnProfile(),
-      getAwsNetworkProfiles(60, normalizedSearch),
+      profileQueries.getAwsOwnProfile(),
+      profileQueries.getAwsNetworkProfiles(60, normalizedSearch),
     ])
     if (!viewer) throw new Error('Complete your professional profile to discover the network.')
 
@@ -193,7 +204,7 @@ export async function getNetworkHub(
   if (tab === 'connections') {
     const accepted = graph.connections.filter((connection) => connection.status === 'accepted')
     const ids = accepted.map((connection) => counterpartyId(user.id, connection))
-    const loaded = await getAwsPublicProfilesByIds(ids)
+    const loaded = await profileQueries.getAwsPublicProfilesByIds(ids)
     const profiles = withRelationship(
       user.id,
       profilesInIdOrder(loaded, ids),
@@ -218,7 +229,7 @@ export async function getNetworkHub(
     const ids = followView === 'followers'
       ? await networkRepository.loadFollowerIds(user.id)
       : [...graph.followedIds]
-    const loaded = await getAwsPublicProfilesByIds(ids)
+    const loaded = await profileQueries.getAwsPublicProfilesByIds(ids)
     const related = withRelationship(
       user.id,
       profilesInIdOrder(loaded, ids),
@@ -246,8 +257,8 @@ export async function getNetworkHub(
   const receivedIds = receivedConnections.map((connection) => counterpartyId(user.id, connection))
   const sentIds = sentConnections.map((connection) => counterpartyId(user.id, connection))
   const [receivedProfiles, sentProfiles] = await Promise.all([
-    getAwsPublicProfilesByIds(receivedIds),
-    getAwsPublicProfilesByIds(sentIds),
+    profileQueries.getAwsPublicProfilesByIds(receivedIds),
+    profileQueries.getAwsPublicProfilesByIds(sentIds),
   ])
 
   const orderedReceived = withRelationship(
@@ -281,11 +292,20 @@ const NO_RELATIONSHIP: RelationshipState = { following: false, connection: { kin
  * before the limit, so every returned member has no relationship with the viewer yet.
  */
 export async function getPeopleSuggestions(limit: number = PEOPLE_SUGGESTION_LIMITS.rail, section: PeopleSection | null = null): Promise<NetworkProfile[]> {
-  const user = await requireAwsUser()
+  return getPeopleSuggestionsFor(await requireAwsUser(), limit, section)
+}
+
+/** People you may know for a member already identified (the website's, or the mobile API's bearer-token member). */
+export async function getPeopleSuggestionsFor(
+  user: AwsVerifiedUser,
+  limit: number = PEOPLE_SUGGESTION_LIMITS.rail,
+  section: PeopleSection | null = null,
+): Promise<NetworkProfile[]> {
+  const profileQueries = profileQueriesFor(user)
   if (await isRankingEnabled('people', user.id)) {
     // Round G (G2): precomputed suggestions with reasons, exclusions re-checked live.
     const picked = await peopleSuggestionService.list(user.id, { limit, section })
-    const cards = await getAwsProfileCards(picked.map((item) => item.candidateId))
+    const cards = await profileQueries.getAwsProfileCards(picked.map((item) => item.candidateId))
     const byId = new Map(cards.map((profile) => [profile.id, profile]))
     const profiles = picked.flatMap((item) => {
       const profile = byId.get(item.candidateId)
@@ -295,7 +315,7 @@ export async function getPeopleSuggestions(limit: number = PEOPLE_SUGGESTION_LIM
     void incrementRankingMetric('pymk.cards_listed', profiles.length, user.id)
     return profiles
   }
-  const profiles = await getAwsPeopleSuggestions(limit)
+  const profiles = await profileQueries.getAwsPeopleSuggestions(limit)
   return profiles.map((profile) => ({ ...profile, relationship: NO_RELATIONSHIP }))
 }
 
