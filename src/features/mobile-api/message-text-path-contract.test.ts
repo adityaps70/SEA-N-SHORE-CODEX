@@ -1,0 +1,32 @@
+import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { join, relative } from 'node:path'
+import { describe, expect, it } from 'vitest'
+
+/**
+ * The edge firewall's cross-site-scripting body rule is relaxed only for exact app paths agreed with Architecture
+ * (Dec 2026), with every id in the JSON body. For messages that is POST /api/mobile/v1/messages: message text must
+ * reach the server through that one route file and no other.
+ */
+const ROOT = join(process.cwd(), 'src/app/api/mobile/v1')
+
+function routeFiles(dir: string): string[] {
+  return readdirSync(dir).flatMap((name) => {
+    const path = join(dir, name)
+    if (statSync(path).isDirectory()) return routeFiles(path)
+    return name === 'route.ts' ? [path] : []
+  })
+}
+
+describe('message text path (edge firewall exemption)', () => {
+  it('sends message text only from POST /api/mobile/v1/messages', () => {
+    const senders = routeFiles(ROOT).filter((file) => readFileSync(file, 'utf8').includes('mobileMessages.send('))
+    expect(senders.map((file) => relative(ROOT, file))).toEqual(['messages/route.ts'])
+    const source = readFileSync(join(ROOT, 'messages/route.ts'), 'utf8')
+    expect(source).toMatch(/export const POST = withMobileAuth\(verifyMobileRequest, async \(\{ user, request \}\) => mobileMessages\.send\(user, request\)\)/)
+  })
+
+  it('keeps the conversation routes free of message text', () => {
+    const thread = readFileSync(join(ROOT, 'messages/[conversationId]/route.ts'), 'utf8')
+    expect(thread).not.toMatch(/export const (POST|PUT|PATCH)/)
+  })
+})

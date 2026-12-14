@@ -12,15 +12,19 @@ import { mobileError, mobileJson, readMobileJsonBody } from './http'
  * idempotent sends (clientMessageId) and read receipts are all the website's.
  *
  * GET    /messages                          the inbox and the unread count
- * POST   /messages { targetProfileId }      open (or reuse) the conversation with a member
+ * POST   /messages { conversationId, clientMessageId, body, replyToMessageId? }   send text
+ * POST   /messages/conversations { targetProfileId }   open (or reuse) the conversation with a member
  * GET    /messages/:id[?before=|?after=]    a page of the thread (older with `before`, newer with `after`); every
  *                                          answer carries `newest`, the token to ask for what arrives next
- * POST   /messages/:id { clientMessageId, body, replyToMessageId? }   send text
  * POST   /messages/:id/read { messageId }   mark read up to that message
  * DELETE /messages/:id                      delete the conversation for this member only
  * GET    /messages/attachments/:messageId   a short-lived link to an attachment
  *
  * Attachments are not sent from the app yet; received ones are listed and opened through the link route.
+ *
+ * Sending is the one exact path POST /api/mobile/v1/messages with every id in the JSON body: the only messages path
+ * the edge firewall exempts from its cross-site-scripting body rule (agreed with Architecture, Dec 2026). Message
+ * text must never be sent to any other path.
  */
 export type MobileMessagePerson = { id: string; slug: string | null; fullName: string; headline: string | null; avatarUrl: string | null }
 export type MobileConversation = {
@@ -163,6 +167,7 @@ async function guarded(run: () => Promise<Response>) {
 
 const startBody = z.object({ targetProfileId: uuid }).strict()
 const sendBody = z.object({
+  conversationId: uuid,
   clientMessageId: uuid,
   body: z.string().max(5000),
   replyToMessageId: uuid.optional(),
@@ -239,15 +244,14 @@ export function createMobileMessages(deps: MobileMessagesDependencies) {
       })
     },
 
-    async send(user: AwsVerifiedUser, conversationId: string, request: Request) {
-      if (!uuid.safeParse(conversationId).success) return mobileError(404, 'not_found', 'This conversation isn’t available.')
+    async send(user: AwsVerifiedUser, request: Request) {
       const body = await readMobileJsonBody(request)
       if (!body.ok) return body.response
       const parsed = sendBody.safeParse(body.body)
       if (!parsed.success || !parsed.data.body.trim()) return mobileError(400, 'invalid_request', 'Enter a message before sending.')
       return guarded(async () => {
         const row = await deps.service.sendMessage(user.id, {
-          conversationId,
+          conversationId: parsed.data.conversationId,
           clientMessageId: parsed.data.clientMessageId,
           body: parsed.data.body,
           ...(parsed.data.replyToMessageId ? { replyToMessageId: parsed.data.replyToMessageId } : {}),
