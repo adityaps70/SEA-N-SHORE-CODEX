@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createCognitoLogoutUrl, createCognitoOAuth, verifyOAuthState } from './cognito-oauth'
+import {
+  CognitoOAuthExchangeError,
+  createCognitoLogoutUrl,
+  createCognitoOAuth,
+  exchangeCognitoAuthorizationCode,
+  verifyOAuthState,
+} from './cognito-oauth'
 
 describe('Cognito Google OAuth with PKCE', () => {
   const config = {
@@ -92,5 +98,47 @@ describe('Cognito Google OAuth with PKCE', () => {
       code: 'authorization-code-is-secret',
       verifier: 'verifier-is-secret',
     })).rejects.toThrow('Cognito OAuth exchange failed.')
+  })
+
+  it('marks a code Cognito turned down as refused, and a failure to reach Cognito as not refused', async () => {
+    const input = {
+      domain: config.domain,
+      clientId: 'mobileclient1234',
+      redirectUri: 'net.seanshore.app://auth/callback',
+      code: 'authorization-code',
+      verifier: 'pkce-verifier',
+    }
+    const refused = await exchangeCognitoAuthorizationCode(input, vi.fn(async () => new Response(
+      JSON.stringify({ error: 'invalid_grant' }), { status: 400 },
+    ))).catch((error: unknown) => error)
+    expect(refused).toBeInstanceOf(CognitoOAuthExchangeError)
+    expect((refused as CognitoOAuthExchangeError).refused).toBe(true)
+
+    for (const transport of [
+      vi.fn(async () => { throw new TypeError('fetch failed') }),
+      vi.fn(async () => new Response('<html>busy</html>', { status: 503 })),
+      vi.fn(async () => new Response(JSON.stringify({ error: 'invalid_client' }), { status: 400 })),
+    ]) {
+      const error = await exchangeCognitoAuthorizationCode(input, transport).catch((caught: unknown) => caught)
+      expect(error).toBeInstanceOf(CognitoOAuthExchangeError)
+      expect((error as CognitoOAuthExchangeError).refused).toBe(false)
+    }
+  })
+
+  it('sends the redirect it is given (the app’s own), for the app’s client', async () => {
+    const transport = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = new URLSearchParams(String(init?.body))
+      expect(body.get('client_id')).toBe('mobileclient1234')
+      expect(body.get('redirect_uri')).toBe('net.seanshore.app://auth/callback')
+      return new Response(JSON.stringify({ access_token: 'a', refresh_token: 'r', expires_in: 3600 }), { status: 200 })
+    })
+    await expect(exchangeCognitoAuthorizationCode({
+      domain: config.domain,
+      clientId: 'mobileclient1234',
+      redirectUri: 'net.seanshore.app://auth/callback',
+      code: 'authorization-code',
+      verifier: 'pkce-verifier',
+    }, transport)).resolves.toEqual({ accessToken: 'a', refreshToken: 'r', expiresIn: 3600 })
+    expect(String(transport.mock.calls[0]?.[0])).toBe(`https://${config.domain}/oauth2/token`)
   })
 })

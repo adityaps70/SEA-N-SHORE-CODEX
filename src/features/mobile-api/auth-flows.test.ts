@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
-import { CognitoApiError } from '@/lib/auth/cognito-api'
+import { CognitoApiError, type CognitoAuthenticationResult } from '@/lib/auth/cognito-api'
+import { CognitoOAuthExchangeError } from '@/lib/auth/cognito-oauth'
 import { createMobileAuthFlows, MOBILE_AUTH_MESSAGES, type MobileAuthFlowsApi } from './auth-flows'
 import { sealSignInChallenge } from './sign-in-challenge'
 
@@ -10,7 +11,12 @@ const REFRESH = 'eyJjdHkiOiJKV1QifQ.cGxhY2Vob2xkZXI.aXY.Y2lwaGVy.dGFn'
 const NEW_REFRESH = 'eyJjdHkiOiJKV1QifQ.bmV3.aXY.Y2lwaGVy.dGFn'
 const NOW = Date.UTC(2026, 11, 13, 12, 0, 0)
 
-function setup(overrides: Partial<MobileAuthFlowsApi> = {}, options: { configured?: boolean; key?: Buffer | null } = {}) {
+type GoogleExchange = (input: { code: string; verifier: string }) => Promise<CognitoAuthenticationResult>
+
+function setup(
+  overrides: Partial<MobileAuthFlowsApi> = {},
+  options: { configured?: boolean; key?: Buffer | null; google?: boolean; googleExchange?: GoogleExchange } = {},
+) {
   const api: MobileAuthFlowsApi = {
     signIn: vi.fn(async () => ({ kind: 'authenticated' as const, authentication: { accessToken: ACCESS, idToken: 'id-token', refreshToken: REFRESH, expiresIn: 3600 } })),
     respondToSoftwareTokenMfa: vi.fn(async () => ({ accessToken: ACCESS, refreshToken: REFRESH, expiresIn: 3600 })),
@@ -21,15 +27,18 @@ function setup(overrides: Partial<MobileAuthFlowsApi> = {}, options: { configure
   const exchangeRefreshToken = vi.fn(async () => ({ kind: 'renewed' as const, authentication: { accessToken: ACCESS, refreshToken: NEW_REFRESH, expiresIn: 3600 } }))
   const endDeviceSession = vi.fn(async () => undefined)
   const log = vi.fn()
+  const googleExchange: GoogleExchange = options.googleExchange
+    ?? vi.fn(async () => ({ accessToken: ACCESS, idToken: 'id-token', refreshToken: REFRESH, expiresIn: 3600 }))
   const flows = createMobileAuthFlows({
     api: () => (options.configured === false ? null : api),
     exchangeRefreshToken,
+    googleExchange: () => (options.google === false ? null : googleExchange),
     challengeKey: () => key,
     endDeviceSession,
     now: () => NOW,
     log,
   })
-  return { flows, api, key, exchangeRefreshToken, endDeviceSession, log }
+  return { flows, api, key, exchangeRefreshToken, endDeviceSession, log, googleExchange }
 }
 
 function post(path: string, body: unknown, headers: Record<string, string> = {}) {
@@ -135,6 +144,67 @@ describe('POST /api/mobile/v1/auth/sign-in', () => {
     const response = await flows.signIn(post('sign-in', { email: 'member@example.com', password: 'placeholder' }))
     expect(response.status).toBe(503)
     expect((await json(response)).error?.code).toBe('not_available')
+  })
+})
+
+describe('POST /api/mobile/v1/auth/google', () => {
+  const CODE = '3f2b8c1e-0d4a-4c55-9a77-1b2c3d4e5f60'
+  const VERIFIER = 'Vb9c2Fj4kLm8NpQrStUvWxYz0123456789-._~abcdEF'
+
+  it('exchanges the code and verifier and answers with the same tokens as a password sign-in', async () => {
+    const { flows, googleExchange } = setup()
+    const response = await flows.google(post('google', { code: CODE, codeVerifier: VERIFIER }))
+    expect(response.status).toBe(200)
+    expect(response.headers.get('cache-control')).toBe('private, no-store')
+    expect(googleExchange).toHaveBeenCalledWith({ code: CODE, verifier: VERIFIER })
+    const body = await json(response)
+    expect(body.tokens).toEqual({ tokenType: 'Bearer', accessToken: ACCESS, refreshToken: REFRESH, expiresIn: 3600 })
+    expect(JSON.stringify(body)).not.toContain('id-token')
+  })
+
+  it('answers sign_in_failed for a code Cognito turns down, and keeps retrying for anything else', async () => {
+    const refused = setup({}, { googleExchange: vi.fn(async (): Promise<CognitoAuthenticationResult> => { throw new CognitoOAuthExchangeError(true) }) })
+    const refusedResponse = await refused.flows.google(post('google', { code: CODE, codeVerifier: VERIFIER }))
+    expect(refusedResponse.status).toBe(401)
+    expect((await json(refusedResponse)).error).toEqual({ code: 'sign_in_failed', message: MOBILE_AUTH_MESSAGES.googleFailed })
+
+    const down = setup({}, { googleExchange: vi.fn(async (): Promise<CognitoAuthenticationResult> => { throw new CognitoOAuthExchangeError(false) }) })
+    const downResponse = await down.flows.google(post('google', { code: CODE, codeVerifier: VERIFIER }))
+    expect(downResponse.status).toBe(503)
+    expect((await json(downResponse)).error?.code).toBe('temporarily_unavailable')
+    expect(JSON.stringify(down.log.mock.calls)).not.toContain(CODE)
+    expect(JSON.stringify(down.log.mock.calls)).not.toContain(VERIFIER)
+  })
+
+  it('refuses a malformed code or verifier without calling Cognito', async () => {
+    const { flows, googleExchange } = setup()
+    for (const body of [
+      {},
+      { code: CODE },
+      { code: CODE, codeVerifier: 'too-short' },
+      { code: 'not a code', codeVerifier: VERIFIER },
+      { code: CODE, codeVerifier: `${VERIFIER}!` },
+    ]) {
+      const response = await flows.google(post('google', body))
+      expect(response.status).toBe(400)
+    }
+    expect(googleExchange).not.toHaveBeenCalled()
+  })
+
+  it('answers not_available when the server has no Google sign-in for the app', async () => {
+    for (const options of [{ google: false }, { configured: false }]) {
+      const { flows, googleExchange } = setup({}, options)
+      const response = await flows.google(post('google', { code: CODE, codeVerifier: VERIFIER }))
+      expect(response.status).toBe(503)
+      expect((await json(response)).error?.code).toBe('not_available')
+      expect(googleExchange).not.toHaveBeenCalled()
+    }
+  })
+
+  it('treats an exchange without a refresh token as a temporary failure', async () => {
+    const { flows } = setup({}, { googleExchange: vi.fn(async () => ({ accessToken: ACCESS, expiresIn: 3600 })) })
+    const response = await flows.google(post('google', { code: CODE, codeVerifier: VERIFIER }))
+    expect(response.status).toBe(503)
   })
 })
 
