@@ -130,7 +130,8 @@ resource "aws_cognito_user_pool_client" "web" {
 # (src/features/mobile-api/mobile-client.ts). The same token settings as the web client: no secret, password and SRP
 # sign-in run by the server, refresh token rotation on (60-second grace), 3650 days, with the app's 180-day idle
 # limit enforced by the server (APP_SESSION_IDLE_DAYS). Google sign-in returns to the app's own scheme
-# (MOBILE_AUTH_REDIRECT_URI). Sign in with Apple (ALLOW_CUSTOM_AUTH and its Lambdas) is January. The staging deploy
+# (MOBILE_AUTH_REDIRECT_URI) or, for the staff test APK (owner 14 Dec), the preview build's scheme, so the store
+# app id net.seanshore.app stays free. Sign in with Apple (ALLOW_CUSTOM_AUTH and its Lambdas) is January. The staging deploy
 # passes this client's id to the web task as AWS_COGNITO_MOBILE_CLIENT_ID (.github/workflows/aws-staging-deploy.yml).
 resource "aws_cognito_user_pool_client" "mobile" {
   name         = "${local.name_prefix}-mobile"
@@ -154,7 +155,7 @@ resource "aws_cognito_user_pool_client" "mobile" {
   allowed_oauth_flows_user_pool_client = true
   allowed_oauth_flows                  = ["code"]
   allowed_oauth_scopes                 = ["openid", "email", "profile", "aws.cognito.signin.user.admin"]
-  callback_urls                        = ["net.seanshore.app://auth/callback"]
+  callback_urls                        = ["net.seanshore.app://auth/callback", "net.seanshore.app.preview://auth/callback"]
 
   access_token_validity  = 60
   id_token_validity      = 60

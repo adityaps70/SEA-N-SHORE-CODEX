@@ -203,7 +203,7 @@ Last updated: 14 Dec 2026.
 ## Mobile app edge (approved 14 Dec; built, not applied)
 - **What** (`scripts/aws/mobile-edge-infra.sh`, plan checked by `scripts/aws/check-mobile-edge-plan.py`):
   - a Cognito "mobile" app client: no secret, password and SRP sign-in, refresh token rotation, Google sign-in back to
-    the app only;
+    the app only (the store app's scheme, and the staff test APK's `net.seanshore.app.preview`);
   - CloudFront `/api/mobile/*`: the Authorization header reaches the app (`mobile_api` cache policy, https-only);
   - WAF: `PerBearerRateLimit` (1,000 requests per 5 minutes per token, about $1 a month), `PerIpRateLimit` skips
     requests with a bearer token (as it skips the session cookie; `PerIpCeiling` still applies), and the body-XSS block

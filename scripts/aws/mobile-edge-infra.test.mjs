@@ -97,16 +97,19 @@ test('post-apply evidence reads the live client, web ACL, distribution and a req
   }
   assert.match(script, /aws cloudfront wait distribution-deployed --id "\$CF_ID"/)
   assert.match(script, /grep -qi '\^www-authenticate: Bearer error="invalid_token"'/)
-  assert.match(script, /\.CallbackURLs == \["net\.seanshore\.app:\/\/auth\/callback"\]/)
+  assert.match(script, /\(\.CallbackURLs \| sort\) == \["net\.seanshore\.app\.preview:\/\/auth\/callback", "net\.seanshore\.app:\/\/auth\/callback"\]/)
   assert.match(script, /\.Statement\.RateBasedStatement\.Limit == 1000/)
   // The client id is printed for the deploy PR: it is public (the app ships it), and matches the app's check.
   assert.match(script, /\[\[ "\$MOBILE_CLIENT_ID" =~ \^\[a-z0-9\]\{10,128\}\$ \]\]\n/)
   assert.match(script, /echo "AWS_COGNITO_MOBILE_CLIENT_ID=\$MOBILE_CLIENT_ID"/)
 })
 
-test('Terraform: the mobile client is the web client\'s twin for the app (no secret, the app\'s callback only)', () => {
+test('Terraform: the mobile client is the web client\'s twin for the app (no secret, the app\'s and the preview APK\'s callbacks only)', () => {
   const callback = mobileConfig.match(/export const MOBILE_AUTH_REDIRECT_URI = '([^']+)'/)[1]
-  assert.match(mobileClient, new RegExp(`callback_urls\\s+= \\["${callback.replace(/[/.]/g, '\\$&')}"\\]\n`))
+  // The store app's callback is the one the server hands the app; the staff test APK (net.seanshore.app.preview,
+  // owner 14 Dec) has its own, so the store app id stays free.
+  assert.equal(callback, 'net.seanshore.app://auth/callback')
+  assert.match(mobileClient, /callback_urls\s+= \["net\.seanshore\.app:\/\/auth\/callback", "net\.seanshore\.app\.preview:\/\/auth\/callback"\]\n/)
   assert.match(mobileClient, /generate_secret\s+= false\n/)
   assert.match(mobileClient, /explicit_auth_flows = \[\n    "ALLOW_USER_PASSWORD_AUTH",\n    "ALLOW_USER_SRP_AUTH",\n  \]/)
   assert.match(mobileClient, /refresh_token_rotation \{\n    feature                    = "ENABLED"\n    retry_grace_period_seconds = 60\n  \}/)
@@ -215,7 +218,7 @@ const clientAfter = () => ({
   enable_propagate_additional_user_context_data: false, explicit_auth_flows: ['ALLOW_USER_SRP_AUTH', 'ALLOW_USER_PASSWORD_AUTH'],
   refresh_token_rotation: [{ feature: 'ENABLED', retry_grace_period_seconds: 60 }], supported_identity_providers: ['COGNITO', 'Google'],
   allowed_oauth_flows_user_pool_client: true, allowed_oauth_flows: ['code'], allowed_oauth_scopes: ['openid', 'email', 'profile', 'aws.cognito.signin.user.admin'],
-  callback_urls: ['net.seanshore.app://auth/callback'], logout_urls: null, default_redirect_uri: null, access_token_validity: 60, id_token_validity: 60, refresh_token_validity: 3650,
+  callback_urls: ['net.seanshore.app.preview://auth/callback', 'net.seanshore.app://auth/callback'], logout_urls: null, default_redirect_uri: null, access_token_validity: 60, id_token_validity: 60, refresh_token_validity: 3650,
   token_validity_units: [{ access_token: 'minutes', id_token: 'minutes', refresh_token: 'days' }], analytics_configuration: [], auth_session_validity: 3,
 })
 const policyAfter = () => ({
@@ -257,7 +260,7 @@ test('the classifier accepts exactly the approved plan', async () => {
   const accepted = await classify(validPlan())
   assert.equal(accepted.ok, true, accepted.output)
   for (const line of [
-    'MOBILE_CLIENT_PLANNED=create|no-secret|password,srp|rotation=60|refresh=3650d|callback=app',
+    'MOBILE_CLIENT_PLANNED=create|no-secret|password,srp|rotation=60|refresh=3650d|callback=app,preview',
     'MOBILE_API_CACHE_POLICY_PLANNED=create|Authorization,x-sns-viewer-host|ttl=0/0/300',
     'APP_DISTRIBUTION_PLANNED=update|+/api/mobile/*|https-only|all-methods|mobile_api',
     'WAF_PLANNED=update|+PerBearerRateLimit|PerIpRateLimit+bearer-exclusion|body-xss+mobile-exemption|other-rules-unchanged',
@@ -298,6 +301,9 @@ test('the classifier refuses anything outside the approved plan', async () => {
     ['day-long access tokens', edit(CLIENT, (c) => (c.after.access_token_validity = 1440)), /60 minutes/],
     ['revocation off', edit(CLIENT, (c) => (c.after.enable_token_revocation = false)), /revocation/],
     ['a web callback', edit(CLIENT, (c) => c.after.callback_urls.push('https://evil.example/cb')), /return only to net\.seanshore\.app/],
+    ['the preview callback only', edit(CLIENT, (c) => (c.after.callback_urls = ['net.seanshore.app.preview://auth/callback'])), /return only to/],
+    ['the store callback only', edit(CLIENT, (c) => (c.after.callback_urls = ['net.seanshore.app://auth/callback'])), /return only to/],
+    ['a look-alike preview scheme', edit(CLIENT, (c) => (c.after.callback_urls[0] = 'net.seanshore.app.previews://auth/callback')), /return only to/],
     ['a logout URL', edit(CLIENT, (c) => (c.after.logout_urls = ['https://seanshore.net'])), /return only to/],
     ['the implicit flow', edit(CLIENT, (c) => c.after.allowed_oauth_flows.push('implicit')), /authorization code flow/],
     ['an extra scope', edit(CLIENT, (c) => c.after.allowed_oauth_scopes.push('phone')), /OAuth scopes/],
