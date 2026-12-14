@@ -1,4 +1,5 @@
 import { createCognitoApi } from '@/lib/auth/cognito-api'
+import { exchangeCognitoAuthorizationCode } from '@/lib/auth/cognito-oauth'
 import { createRefreshExchange } from '@/lib/auth/cognito-session'
 import { createRefreshSingleFlight } from '@/lib/auth/refresh-single-flight'
 import { query } from '@/lib/db/client'
@@ -11,6 +12,7 @@ import { APP_SESSION_IDLE_DAYS } from '@/features/account-security/session-repos
 import { checkSessionForAccessToken, sessionControls } from '@/features/account-security/session-runtime'
 import { readBearerToken } from './auth'
 import { createMobileAuthFlows } from './auth-flows'
+import { mobileSignInConfig } from './config'
 import { mobileCognitoClientId } from './mobile-client'
 import { verifyMobileRequest } from './production-auth'
 
@@ -70,9 +72,17 @@ async function endDeviceSession(request: Request) {
   }
 }
 
+/** The app's Google code exchange, on the settings GET /config hands the app (null there means null here). */
+function googleExchange() {
+  const google = mobileSignInConfig().google
+  if (!google) return null
+  return (input: { code: string; verifier: string }) => exchangeCognitoAuthorizationCode({ ...google, ...input })
+}
+
 export const mobileAuthFlows = createMobileAuthFlows({
   api: mobileCognitoApi,
   exchangeRefreshToken,
+  googleExchange,
   challengeKey: () => accountSecurityKey('mobile-sign-in-challenge'),
   endDeviceSession,
 })

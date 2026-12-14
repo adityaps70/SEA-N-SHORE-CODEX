@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { CognitoOAuthExchangeError } from '@/lib/auth/cognito-oauth'
 import { CognitoApiError, type CognitoAuthenticationResult, type CognitoSignInResult } from '@/lib/auth/cognito-api'
 import type { RefreshExchangeResult } from '@/lib/auth/cognito-session'
 import { normalizeAuthenticatorCode } from '@/features/auth/mfa-sign-in'
@@ -7,8 +8,9 @@ import { openSignInChallenge, sealSignInChallenge } from './sign-in-challenge'
 
 /**
  * Mobile app (API v1, Dec 2026): email and password sign-in, the authenticator-code step, token refresh and sign-out
- * for the native app. Google sign-in does not come here: the app runs Cognito's hosted sign-in itself (PKCE, the
- * "mobile" app client), and Sign in with Apple comes in a later PR.
+ * for the native app. Google sign-in: the app runs Cognito's hosted sign-in in the system browser (PKCE, the "mobile"
+ * app client) and sends the code it gets back here, so the server makes the exchange and answers with the same tokens
+ * as a password sign-in. Sign in with Apple comes in a later PR.
  *
  * The same rules as the web:
  * - Wrong email or wrong password get the same answer (`invalid_credentials`), so the API never says whether an
@@ -33,6 +35,11 @@ export type MobileAuthFlowsDependencies = {
   /** The Cognito API for the app's own client; null when the mobile client is not configured yet. */
   api: () => MobileAuthFlowsApi | null
   exchangeRefreshToken: (refreshToken: string) => Promise<RefreshExchangeResult>
+  /**
+   * Exchanges the code from the app's Google sign-in (hosted sign-in, PKCE) at Cognito, for the app's client and its
+   * registered redirect; null when the server has no Google sign-in for the app (GET /config then offers none).
+   */
+  googleExchange?: () => ((input: { code: string; verifier: string }) => Promise<CognitoAuthenticationResult>) | null
   /** The key that seals the authenticator-code step; null when the server secret is missing (that step then fails closed). */
   challengeKey: () => Buffer | null
   /** Signs out this device's session row, from its (still valid) access token. Never throws. */
@@ -48,6 +55,11 @@ const mfaBody = z.object({ challenge: z.string().min(1).max(8192), code: z.strin
 const refreshToken = z.string().regex(/^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]*){4}$/).max(8192)
 const refreshBody = z.object({ refreshToken })
 const signOutBody = z.object({ refreshToken: refreshToken.optional() })
+// Cognito's codes are UUIDs; the verifier is RFC 7636's (43 to 128 unreserved characters).
+const googleBody = z.object({
+  code: z.string().regex(/^[A-Za-z0-9_-]{8,512}$/),
+  codeVerifier: z.string().regex(/^[A-Za-z0-9._~-]{43,128}$/),
+})
 
 export const MOBILE_AUTH_MESSAGES = {
   invalidRequest: 'Enter your email and password.',
@@ -62,6 +74,7 @@ export const MOBILE_AUTH_MESSAGES = {
   sessionEnded: 'Your sign-in has ended. Please sign in again.',
   unavailable: 'Sea N Shore can’t be reached right now. Please try again in a moment.',
   notAvailable: 'Signing in from the app isn’t available yet.',
+  googleFailed: 'Google sign-in didn’t finish. Please try again.',
 } as const
 
 type Tokens = CognitoAuthenticationResult & { refreshToken: string }
@@ -136,6 +149,33 @@ export function createMobileAuthFlows(dependencies: MobileAuthFlowsDependencies)
       }
       const tokens = result.authentication
       if (!tokens.refreshToken) return unavailable('sign_in', new Error('no_refresh_token'))
+      return tokensResponse({ ...tokens, refreshToken: tokens.refreshToken })
+    },
+
+    /**
+     * POST /api/mobile/v1/auth/google `{ code, codeVerifier }`: tokens. A code Cognito turns down (used, expired, or
+     * from another sign-in) answers 401 `sign_in_failed`: the app starts Google sign-in again. Nothing about the code is
+     * logged.
+     */
+    async google(request: Request): Promise<Response> {
+      const read = await readMobileJsonBody(request)
+      if (!read.ok) return read.response
+      const parsed = googleBody.safeParse(read.body)
+      if (!parsed.success) return mobileError(400, 'invalid_request', MOBILE_AUTH_MESSAGES.googleFailed)
+
+      const exchange = dependencies.googleExchange?.() ?? null
+      if (!exchange || !dependencies.api()) return mobileError(503, 'not_available', MOBILE_AUTH_MESSAGES.notAvailable)
+
+      let tokens: CognitoAuthenticationResult
+      try {
+        tokens = await exchange({ code: parsed.data.code, verifier: parsed.data.codeVerifier })
+      } catch (error) {
+        if (error instanceof CognitoOAuthExchangeError && error.refused) {
+          return mobileError(401, 'sign_in_failed', MOBILE_AUTH_MESSAGES.googleFailed)
+        }
+        return unavailable('google', error)
+      }
+      if (!tokens.refreshToken) return unavailable('google', new Error('no_refresh_token'))
       return tokensResponse({ ...tokens, refreshToken: tokens.refreshToken })
     },
 

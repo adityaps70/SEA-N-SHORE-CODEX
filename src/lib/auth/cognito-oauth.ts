@@ -76,53 +76,76 @@ export function createCognitoOAuth(
       code: string
       verifier: string
     }): Promise<CognitoAuthenticationResult> {
-      let response: Response
-      try {
-        response = await transport(`https://${domain}/oauth2/token`, {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/x-www-form-urlencoded',
-          },
-          body: new URLSearchParams({
-            grant_type: 'authorization_code',
-            client_id: config.clientId,
-            code: input.code,
-            redirect_uri: redirectUri,
-            code_verifier: input.verifier,
-          }).toString(),
-        })
-      } catch {
-        throw new Error('Cognito OAuth exchange failed.')
-      }
-
-      let payload: {
-        access_token?: unknown
-        id_token?: unknown
-        refresh_token?: unknown
-        expires_in?: unknown
-      } = {}
-      try {
-        payload = await response.json()
-      } catch {
-        throw new Error('Cognito OAuth exchange failed.')
-      }
-
-      if (
-        !response.ok
-        || typeof payload.access_token !== 'string'
-        || typeof payload.expires_in !== 'number'
-      ) {
-        throw new Error('Cognito OAuth exchange failed.')
-      }
-
-      return {
-        accessToken: payload.access_token,
-        ...(typeof payload.id_token === 'string' ? { idToken: payload.id_token } : {}),
-        ...(typeof payload.refresh_token === 'string'
-          ? { refreshToken: payload.refresh_token }
-          : {}),
-        expiresIn: payload.expires_in,
-      }
+      return exchangeCognitoAuthorizationCode(
+        { domain, clientId: config.clientId, redirectUri, code: input.code, verifier: input.verifier },
+        transport,
+      )
     },
+  }
+}
+
+/**
+ * A failed code exchange. `refused` is true when Cognito answered and turned the code down (used, expired, or a wrong
+ * verifier or redirect: OAuth's `invalid_grant`); false when Cognito could not be reached or answered something else.
+ * The message never carries the code, the verifier or Cognito's answer.
+ */
+export class CognitoOAuthExchangeError extends Error {
+  constructor(readonly refused: boolean) {
+    super('Cognito OAuth exchange failed.')
+    this.name = 'CognitoOAuthExchangeError'
+  }
+}
+
+/** Exchanges an authorization code (PKCE, no client secret) at the pool's /oauth2/token for this client and redirect. */
+export async function exchangeCognitoAuthorizationCode(
+  input: { domain: string; clientId: string; redirectUri: string; code: string; verifier: string },
+  transport: typeof fetch = fetch,
+): Promise<CognitoAuthenticationResult> {
+  let response: Response
+  try {
+    response = await transport(`https://${normalizedDomain(input.domain)}/oauth2/token`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+      },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        client_id: input.clientId,
+        code: input.code,
+        redirect_uri: input.redirectUri,
+        code_verifier: input.verifier,
+      }).toString(),
+    })
+  } catch {
+    throw new CognitoOAuthExchangeError(false)
+  }
+
+  let payload: {
+    access_token?: unknown
+    id_token?: unknown
+    refresh_token?: unknown
+    expires_in?: unknown
+    error?: unknown
+  } = {}
+  try {
+    payload = await response.json()
+  } catch {
+    throw new CognitoOAuthExchangeError(false)
+  }
+
+  if (!response.ok) {
+    throw new CognitoOAuthExchangeError(response.status === 400 && payload.error === 'invalid_grant')
+  }
+  if (typeof payload.access_token !== 'string' || typeof payload.expires_in !== 'number') {
+    throw new CognitoOAuthExchangeError(false)
+  }
+
+  return {
+    accessToken: payload.access_token,
+    ...(typeof payload.id_token === 'string' ? { idToken: payload.id_token } : {}),
+    ...(typeof payload.refresh_token === 'string'
+      ? { refreshToken: payload.refresh_token }
+      : {}),
+    expiresIn: payload.expires_in,
   }
 }
