@@ -26,7 +26,30 @@ export type AccountDeletionResult = {
   otherSignInUsernames?: string[]
   /** Round ARCH (Phase 2): organizations left without a manager (now unclaimed): their public page is cleared after the commit. */
   unmanagedCompanyIds?: string[]
+  /**
+   * Sign in with Apple (Dec 2026): Apple's refresh tokens (encrypted) for this member's Cognito users. Their rows are
+   * removed in the deletion transaction; after the commit each token is revoked at Apple, as Apple requires.
+   */
+  appleRefreshTokens?: string[]
   plan?: AccountDeletionPlan
+}
+
+/**
+ * Sign in with Apple: removes the member's apple_sign_ins rows (migration 0123) and returns their encrypted refresh
+ * tokens. Checked by name first: before 0123 has run there is nothing to remove, and a missing table must not abort
+ * the deletion's transaction.
+ */
+async function takeAppleSignIns(query: Query, usernames: string[]): Promise<string[]> {
+  if (!usernames.length) return []
+  const exists = await query(`select to_regclass('public.apple_sign_ins') is not null as present`)
+  if (exists[0]?.present !== true) return []
+  const rows = await query(
+    `delete from public.apple_sign_ins
+     where cognito_username = any($1::text[])
+     returning refresh_token_ciphertext`,
+    [usernames],
+  )
+  return rows.flatMap((row) => (typeof row.refresh_token_ciphertext === 'string' ? [row.refresh_token_ciphertext] : []))
 }
 
 /** Events the deletion takes away: personal ones ($1) and those of organizations losing their only manager ($2). */
@@ -360,6 +383,9 @@ async function cleanupAccount(query: Query, profileId: string, currentSub: strin
     [profileId],
   )
   const owned = await removeOwnedContent(query, profileId, plan.strippedCompanyIds)
+  const appleRefreshTokens = await takeAppleSignIns(query, [...new Set(signIns.flatMap((row) => (
+    typeof row.provider_username === 'string' && row.provider_username.trim() ? [row.provider_username.trim()] : []
+  )))])
 
   const mediaRows = await query(
     `select storage_path
@@ -822,6 +848,7 @@ async function cleanupAccount(query: Query, profileId: string, currentSub: strin
         ? [row.provider_username.trim()]
         : []
     )),
+    appleRefreshTokens,
     plan,
   }
 }

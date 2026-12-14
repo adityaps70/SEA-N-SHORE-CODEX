@@ -10,6 +10,12 @@
 --      check reads the client from the access token, and this column keeps an app sign-in on the Settings > Account
 --      list for as long as it can be used, so it can be signed out. The 0111 trigger on auth_sessions notifies only on
 --      revoked_at, reuse_detected_at and profile_id, so this column sends no cache clears.
+--   5. public.apple_sign_ins (owner, 14 Dec 2026: Sign in with Apple, folded into 0123 because it has not run yet): one
+--      row per Apple user of the app, naming the Cognito user it signs in as and holding Apple's refresh token,
+--      encrypted by the app server (AES-256-GCM; never in clear), so that deleting the account can revoke the app's
+--      access at Apple, as Apple requires. Rows are removed by the account deletion. Looked up by Apple user (the
+--      key) and by Cognito user (the index, for the deletion). A new, empty table: the index is built inside the
+--      transaction.
 --
 -- Numbered 0123 (owner, 13 Dec 2026): 0117, 0118 and 0121 are reserved by other sessions, 0122 is used. Needs 0026,
 -- 0029, 0030, 0055 and 0075 (content_reports / moderation_actions), 0001 (public.profiles) and 0088
@@ -18,11 +24,13 @@
 -- Until it is applied the code keeps working: a message report is stored as a report on the sender's profile with the
 -- message reference in its details, a new reason is stored as its nearest existing one, review flags on messages are
 -- skipped, and terms acceptance is not recorded (the onboarding tick-box is still required). App sign-ins are written
--- without app_client, still last 180 days, and are listed in Settings > Account for 30 days after their last use.
+-- without app_client, still last 180 days, and are listed in Settings > Account for 30 days after their last use. Sign in
+-- with Apple answers "not available" (the app shows no Apple button) until apple_sign_ins exists.
 --
 -- Additive and safe to run more than once: each constraint is dropped if it exists and added again with a wider list;
--- the column has a constant default (a catalog change; no row is rewritten).
--- Reversible: restore the previous lists (after removing rows that use the new values), drop the table and the column.
+-- the column has a constant default (a catalog change; no row is rewritten); the tables and the index are created if
+-- they do not exist.
+-- Reversible: restore the previous lists (after removing rows that use the new values), drop the tables and the column.
 -- statement-breakpoint
 alter table public.content_reports
   drop constraint if exists content_reports_target_type_check,
@@ -73,3 +81,17 @@ create table if not exists public.terms_acceptances (
 -- statement-breakpoint
 alter table public.auth_sessions
   add column if not exists app_client boolean not null default false;
+-- statement-breakpoint
+create table if not exists public.apple_sign_ins (
+  apple_subject text primary key,
+  cognito_username text not null,
+  refresh_token_ciphertext text not null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  constraint apple_sign_ins_subject_check check (char_length(apple_subject) between 1 and 255),
+  constraint apple_sign_ins_username_check check (char_length(cognito_username) between 1 and 128),
+  constraint apple_sign_ins_token_check check (char_length(refresh_token_ciphertext) between 1 and 4096)
+);
+-- statement-breakpoint
+create index if not exists apple_sign_ins_cognito_username_idx
+  on public.apple_sign_ins (cognito_username);

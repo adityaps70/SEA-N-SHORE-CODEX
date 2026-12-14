@@ -157,6 +157,17 @@ describe('PlanCheckout', () => {
     await waitFor(() => expect(mocks.open).toHaveBeenLastCalledWith({ subscriptionSessionId: 's', mode: 'production', target: '_self' }))
   })
 
+  it('says nothing about another tab when the blocked new tab fell back to this one', async () => {
+    mocks.start.mockResolvedValue({ ok: true, checkoutId: 'c1', subscriptionSessionId: 's', mode: 'production' })
+    mocks.open.mockResolvedValue({ outcome: 'opened', target: '_self' })
+    render(<PlanCheckout {...base} />)
+    fireEvent.click(screen.getByRole('button', { name: /Set up auto-pay/ }))
+    await waitFor(() => expect(mocks.open).toHaveBeenCalledWith({ subscriptionSessionId: 's', mode: 'production', target: '_blank' }))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(screen.queryByText('Finish approving auto-pay')).not.toBeInTheDocument()
+    expect(mocks.check).not.toHaveBeenCalled()
+  })
+
   it('shows server errors and a blocked-script message without leaving the chooser', async () => {
     mocks.start.mockResolvedValueOnce({ ok: false, error: 'You already have this plan on auto-renew. Nothing new was set up.' })
     render(<PlanCheckout {...base} />)

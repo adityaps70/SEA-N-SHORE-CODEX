@@ -179,6 +179,33 @@ describe('account deletion repository', () => {
       expect(calls.some((call) => /savepoint/.test(call.sql))).toBe(false)
     })
 
+    it('takes the member’s Sign in with Apple rows for every Cognito user, so Apple can be told after the commit', async () => {
+      const { calls, query } = scenario()
+      const base = query.getMockImplementation()!
+      query.mockImplementation((async (sql: string, values?: readonly unknown[]) => {
+        if (/to_regclass\('public\.apple_sign_ins'\)/.test(sql)) return [{ present: true }]
+        if (/delete from public\.apple_sign_ins/.test(sql)) {
+          calls.push({ sql, values })
+          return [{ refresh_token_ciphertext: 'v1.sealed-1' }]
+        }
+        return base(sql, values)
+      }) as typeof base)
+      const repository = createAccountDeletionRepository({ transaction: transactionFor(query as TestQuery) })
+      const result = await repository.deleteAccountWithIdentity(profileId, vi.fn(async () => undefined), { currentSub: 'email-sub' })
+      const removed = calls.find((call) => /delete from public\.apple_sign_ins/.test(call.sql))
+      // The signed-in user's own link too: deleting the account ends every Apple sign-in to it.
+      expect(removed?.values).toEqual([['email-user', 'phone-user']])
+      expect(result.appleRefreshTokens).toEqual(['v1.sealed-1'])
+    })
+
+    it('touches no Apple table before migration 0123 has created it', async () => {
+      const { calls, query } = scenario()
+      const repository = createAccountDeletionRepository({ transaction: transactionFor(query as TestQuery) })
+      const result = await repository.deleteAccountWithIdentity(profileId, vi.fn(async () => undefined))
+      expect(calls.some((call) => /delete from public\.apple_sign_ins/.test(call.sql))).toBe(false)
+      expect(result.appleRefreshTokens).toEqual([])
+    })
+
     it('builds the delete-account screen plan from the same data without changing anything', async () => {
       const { calls, query } = scenario()
       const repository = createAccountDeletionRepository({ query: query as TestQuery })
