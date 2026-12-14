@@ -4,7 +4,10 @@ import { CognitoApiError, type CognitoAuthenticationResult, type CognitoSignInRe
 import type { RefreshExchangeResult } from '@/lib/auth/cognito-session'
 import { normalizeAuthenticatorCode } from '@/features/auth/mfa-sign-in'
 import { mobileError, mobileJson, readMobileJsonBody } from './http'
+import { MOBILE_AUTH_REDIRECT_URI, MOBILE_AUTH_REDIRECT_URIS } from './config'
 import { openSignInChallenge, sealSignInChallenge } from './sign-in-challenge'
+
+type MobileAuthRedirectUri = (typeof MOBILE_AUTH_REDIRECT_URIS)[number]
 
 /**
  * Mobile app (API v1, Dec 2026): email and password sign-in, the authenticator-code step, token refresh and sign-out
@@ -39,7 +42,7 @@ export type MobileAuthFlowsDependencies = {
    * Exchanges the code from the app's Google sign-in (hosted sign-in, PKCE) at Cognito, for the app's client and its
    * registered redirect; null when the server has no Google sign-in for the app (GET /config then offers none).
    */
-  googleExchange?: () => ((input: { code: string; verifier: string }) => Promise<CognitoAuthenticationResult>) | null
+  googleExchange?: () => ((input: { code: string; verifier: string; redirectUri: MobileAuthRedirectUri }) => Promise<CognitoAuthenticationResult>) | null
   /** The key that seals the authenticator-code step; null when the server secret is missing (that step then fails closed). */
   challengeKey: () => Buffer | null
   /** Signs out this device's session row, from its (still valid) access token. Never throws. */
@@ -59,6 +62,9 @@ const signOutBody = z.object({ refreshToken: refreshToken.optional() })
 const googleBody = z.object({
   code: z.string().regex(/^[A-Za-z0-9_-]{8,512}$/),
   codeVerifier: z.string().regex(/^[A-Za-z0-9._~-]{43,128}$/),
+  // The redirect the app's browser step used (the store app's or the staff test build's); the code exchange must
+  // repeat it. Older apps send none: the store app's.
+  redirectUri: z.enum(MOBILE_AUTH_REDIRECT_URIS).optional(),
 })
 
 export const MOBILE_AUTH_MESSAGES = {
@@ -169,7 +175,11 @@ export function createMobileAuthFlows(dependencies: MobileAuthFlowsDependencies)
 
       let tokens: CognitoAuthenticationResult
       try {
-        tokens = await exchange({ code: parsed.data.code, verifier: parsed.data.codeVerifier })
+        tokens = await exchange({
+          code: parsed.data.code,
+          verifier: parsed.data.codeVerifier,
+          redirectUri: parsed.data.redirectUri ?? MOBILE_AUTH_REDIRECT_URI,
+        })
       } catch (error) {
         if (error instanceof CognitoOAuthExchangeError && error.refused) {
           return mobileError(401, 'sign_in_failed', MOBILE_AUTH_MESSAGES.googleFailed)

@@ -48,7 +48,12 @@ describe('GET /api/mobile/v1/config', () => {
     const payload = await (await GET()).json() as Record<string, unknown>
 
     expect(payload.signIn).toEqual({
-      google: { domain: 'auth.seanshore.net', clientId: 'abcdefghijklmnopqrstuvwxyz', redirectUri: 'net.seanshore.app://auth/callback' },
+      google: {
+        domain: 'auth.seanshore.net',
+        clientId: 'abcdefghijklmnopqrstuvwxyz',
+        redirectUri: 'net.seanshore.app://auth/callback',
+        redirectUris: ['net.seanshore.app://auth/callback', 'net.seanshore.app.preview://auth/callback'],
+      },
       apple: false,
     })
   })

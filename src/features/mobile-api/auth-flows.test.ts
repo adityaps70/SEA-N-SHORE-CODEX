@@ -11,7 +11,7 @@ const REFRESH = 'eyJjdHkiOiJKV1QifQ.cGxhY2Vob2xkZXI.aXY.Y2lwaGVy.dGFn'
 const NEW_REFRESH = 'eyJjdHkiOiJKV1QifQ.bmV3.aXY.Y2lwaGVy.dGFn'
 const NOW = Date.UTC(2026, 11, 13, 12, 0, 0)
 
-type GoogleExchange = (input: { code: string; verifier: string }) => Promise<CognitoAuthenticationResult>
+type GoogleExchange = (input: { code: string; verifier: string; redirectUri: string }) => Promise<CognitoAuthenticationResult>
 
 function setup(
   overrides: Partial<MobileAuthFlowsApi> = {},
@@ -156,10 +156,23 @@ describe('POST /api/mobile/v1/auth/google', () => {
     const response = await flows.google(post('google', { code: CODE, codeVerifier: VERIFIER }))
     expect(response.status).toBe(200)
     expect(response.headers.get('cache-control')).toBe('private, no-store')
-    expect(googleExchange).toHaveBeenCalledWith({ code: CODE, verifier: VERIFIER })
+    expect(googleExchange).toHaveBeenCalledWith({ code: CODE, verifier: VERIFIER, redirectUri: 'net.seanshore.app://auth/callback' })
     const body = await json(response)
     expect(body.tokens).toEqual({ tokenType: 'Bearer', accessToken: ACCESS, refreshToken: REFRESH, expiresIn: 3600 })
     expect(JSON.stringify(body)).not.toContain('id-token')
+  })
+
+  it('repeats the staff test build’s redirect in the exchange, and refuses any other redirect', async () => {
+    const { flows, googleExchange } = setup()
+    const preview = await flows.google(post('google', { code: CODE, codeVerifier: VERIFIER, redirectUri: 'net.seanshore.app.preview://auth/callback' }))
+    expect(preview.status).toBe(200)
+    expect(googleExchange).toHaveBeenCalledWith({ code: CODE, verifier: VERIFIER, redirectUri: 'net.seanshore.app.preview://auth/callback' })
+
+    for (const redirectUri of ['https://evil.example/cb', 'net.seanshore.app://auth/callback/x', 'other.app://auth/callback', '']) {
+      const response = await flows.google(post('google', { code: CODE, codeVerifier: VERIFIER, redirectUri }))
+      expect(response.status, redirectUri).toBe(400)
+    }
+    expect(googleExchange).toHaveBeenCalledTimes(1)
   })
 
   it('answers sign_in_failed for a code Cognito turns down, and keeps retrying for anything else', async () => {
