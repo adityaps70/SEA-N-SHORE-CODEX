@@ -26,6 +26,8 @@ export type MobileErrorCode =
   | 'not_available'
   // Google sign-in: Cognito turned the app's code down (start again)
   | 'sign_in_failed'
+  // Sign in with Apple: the email belongs to an account Apple can't sign in to (use email and password)
+  | 'account_exists'
   // App sign-up's bot check (App Attest / Play Integrity)
   | 'app_check_failed'
   // Terms acceptance

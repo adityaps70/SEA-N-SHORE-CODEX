@@ -94,16 +94,16 @@ for (const name of migrations) {
   assert.ok(script.slice(script.indexOf('PREVIEW_MIGRATIONS=('), script.indexOf('CONCURRENT_INDEX_MIGRATIONS=(')).includes(`"infra/aws/database/migrations/${name}.sql"`), `${name} is previewed`)
 }
 // After apply: checked in the catalog only (pg_constraint, information_schema, pg_roles), never member rows.
-for (const [name, count] of [['TARGET_CHECKS', 2], ['REASON_CHECK', 1], ['TERMS_COLUMNS', 4], ['TERMS_CONSTRAINTS', 4], ['TERMS_APP_ACCESS', 1], ['APP_CLIENT_COLUMN', 1]]) {
+for (const [name, count] of [['TARGET_CHECKS', 2], ['REASON_CHECK', 1], ['TERMS_COLUMNS', 4], ['TERMS_CONSTRAINTS', 4], ['TERMS_APP_ACCESS', 1], ['APP_CLIENT_COLUMN', 1], ['APPLE_COLUMNS', 5], ['APPLE_CONSTRAINTS', 4], ['APPLE_INDEX', 1], ['APPLE_APP_ACCESS', 1]]) {
   assert.ok(script.includes(`[[ "$${name}" == "${count}" ]]`), `${name} is checked after apply`)
 }
 const afterApply = script.slice(script.indexOf('# Checks after apply'), script.indexOf('echo "MESSAGE_REPORTS_TERMS_MIGRATION_APPLY_VERIFIED=true"'))
 for (const query of afterApply.matchAll(/read_count "([^"]+)"/g)) {
-  assert.match(query[1], /\bFROM (pg_constraint|information_schema\.columns|pg_roles)\b/, `after-apply check reads the catalog only: ${query[1].slice(0, 60)}`)
+  assert.match(query[1], /\bFROM (pg_constraint|information_schema\.columns|pg_roles|pg_indexes)\b/, `after-apply check reads the catalog only: ${query[1].slice(0, 60)}`)
   assert.doesNotMatch(query[1], /FROM public\./, 'no after-apply check reads a member table')
 }
 
-// 0123 exactly as reviewed: three widened checks, one new table and one new column (auth_sessions.app_client). No row rewritten, no table or column dropped.
+// 0123 exactly as reviewed: three widened checks, two new tables (terms_acceptances; apple_sign_ins with its index) and one new column (auth_sessions.app_client). No row rewritten, no table or column dropped.
 const sql = fs.readFileSync('infra/aws/database/migrations/0123_message_reports_terms_acceptance.sql', 'utf8')
 assert.deepEqual(statementsOf(sql).map(norm), [
   "alter table public.content_reports drop constraint if exists content_reports_target_type_check, add constraint content_reports_target_type_check check ( target_type in ('post', 'comment', 'job', 'event', 'profile', 'group', 'course_review', 'message') );",
@@ -111,6 +111,8 @@ assert.deepEqual(statementsOf(sql).map(norm), [
   "alter table public.content_reports drop constraint if exists content_reports_reason_check, add constraint content_reports_reason_check check ( reason in ( 'spam', 'scam', 'misinformation', 'harassment', 'hate_or_abuse', 'unsafe_or_illegal', 'recruitment_fee', 'fake_company', 'misleading_salary', 'false_vacancy', 'suspicious_communication', 'inappropriate_content', 'impersonation', 'spam_or_scam', 'fake_profile', 'sexual_content', 'threats_or_violence', 'other' ) );",
   "create table if not exists public.terms_acceptances ( profile_id uuid not null references public.profiles(id) on delete cascade, terms_version text not null, accepted_at timestamptz not null default now(), source text not null, primary key (profile_id, terms_version), constraint terms_acceptances_version_check check (terms_version ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'), constraint terms_acceptances_source_check check (source in ('web_onboarding', 'app')) );",
   "alter table public.auth_sessions add column if not exists app_client boolean not null default false;",
+  "create table if not exists public.apple_sign_ins ( apple_subject text primary key, cognito_username text not null, refresh_token_ciphertext text not null, created_at timestamptz not null default now(), updated_at timestamptz not null default now(), constraint apple_sign_ins_subject_check check (char_length(apple_subject) between 1 and 255), constraint apple_sign_ins_username_check check (char_length(cognito_username) between 1 and 128), constraint apple_sign_ins_token_check check (char_length(refresh_token_ciphertext) between 1 and 4096) );",
+  "create index if not exists apple_sign_ins_cognito_username_idx on public.apple_sign_ins (cognito_username);",
 ])
 assert.doesNotMatch(statementsOf(sql).join('\n'), /\bupdate\s+public\.|\bdelete\s+from\b|\btruncate\b|\bdrop\s+(table|column|index|not\s+null)\b/i, '0123 rewrites no rows and drops no table, column or index')
 assert.doesNotMatch(sql, /[^\x00-\x7f]/, '0123 is plain ASCII for the Data API')
