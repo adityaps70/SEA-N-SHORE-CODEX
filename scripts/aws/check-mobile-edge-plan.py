@@ -2,7 +2,7 @@
 """Mobile app (owner 14 Dec): the only changes scripts/aws/mobile-edge-infra.sh may make.
 
   - create aws_cognito_user_pool_client.mobile, exactly as approved (no secret; password and SRP sign-in; refresh token
-    rotation with a 60-second grace; 3650 days; token revocation on; Google code flow back to the app's scheme only);
+    rotation with a 60-second grace; 3650 days; token revocation on; Google code flow back to the app's and the preview APK's schemes only);
   - create aws_cloudfront_cache_policy.mobile_api (Authorization and x-sns-viewer-host in the key, no cookies, all query
     strings, TTL 0/0/300);
   - update aws_cloudfront_distribution.app in place, adding only a last /api/mobile/* behavior (all methods,
@@ -27,6 +27,9 @@ ALL_VIEWER_EXCEPT_HOST = 'b689b0a8-53d0-40ab-baf2-68738e2966ac'
 FUNCTION_ARN = 'arn:aws:cloudfront::310356785722:function/sea-n-shore-staging-canonical-host-redirect'
 ALL_METHODS = ['DELETE', 'GET', 'HEAD', 'OPTIONS', 'PATCH', 'POST', 'PUT']
 APP_CALLBACK = 'net.seanshore.app://auth/callback'
+# The staff test APK (owner 14 Dec): its own app id, so the store id stays free.
+PREVIEW_CALLBACK = 'net.seanshore.app.preview://auth/callback'
+APP_CALLBACKS = sorted([APP_CALLBACK, PREVIEW_CALLBACK])
 
 IP_RULE = 'PerIpRateLimit'
 XSS_RULE = 'BlockManagedBodyXssExceptProfileMedia'
@@ -139,15 +142,15 @@ def check_client(change):
         refuse('access and ID tokens must last 60 minutes')
     if after.get('enable_token_revocation') is not True or after.get('prevent_user_existence_errors') != 'ENABLED':
         refuse('token revocation and user-existence protection must be on')
-    if after.get('callback_urls') != [APP_CALLBACK] or (after.get('logout_urls') or []) != []:
-        refuse('Google sign-in may return only to ' + APP_CALLBACK)
+    if sorted(after.get('callback_urls') or []) != APP_CALLBACKS or (after.get('logout_urls') or []) != []:
+        refuse('Google sign-in may return only to ' + ' and '.join(APP_CALLBACKS))
     if after.get('allowed_oauth_flows') != ['code'] or after.get('allowed_oauth_flows_user_pool_client') is not True:
         refuse('only the authorization code flow is allowed')
     if sorted(after.get('allowed_oauth_scopes') or []) != ['aws.cognito.signin.user.admin', 'email', 'openid', 'profile']:
         refuse('the OAuth scopes must be the web client\'s')
     if idps not in (['COGNITO'], ['COGNITO', 'Google']):
         refuse('the identity providers may be only Cognito and Google')
-    print('MOBILE_CLIENT_PLANNED=create|no-secret|password,srp|rotation=60|refresh=3650d|callback=app')
+    print('MOBILE_CLIENT_PLANNED=create|no-secret|password,srp|rotation=60|refresh=3650d|callback=app,preview')
 
 
 def check_policy(change):

@@ -2,7 +2,8 @@
 # Mobile app (owner 14 Dec; approved at about $1 a month for the new WAF rule): the minimum edge setup for the Android
 # test build.
 # - A Cognito "mobile" app client: no secret, password and SRP sign-in, refresh token rotation (60-second grace,
-#   3650 days), Google sign-in back to the app's scheme only. The deploy passes its id as AWS_COGNITO_MOBILE_CLIENT_ID
+#   3650 days), Google sign-in back to the app's scheme, or the staff
+#   preview APK's (net.seanshore.app.preview), only. The deploy passes its id as AWS_COGNITO_MOBILE_CLIENT_ID
 #   (a follow-up PR, with the id this runner prints).
 # - CloudFront /api/mobile/*: the Authorization header reaches the origin (mobile_api cache policy).
 # - WAF: PerBearerRateLimit (1,000 requests per 5 minutes per token), PerIpRateLimit skips bearer requests, and the
@@ -166,7 +167,7 @@ jq -e '
     and .IdTokenValidity == 60 and .TokenValidityUnits.IdToken == "minutes"
     and .EnableTokenRevocation == true
     and .PreventUserExistenceErrors == "ENABLED"
-    and .CallbackURLs == ["net.seanshore.app://auth/callback"]
+    and (.CallbackURLs | sort) == ["net.seanshore.app.preview://auth/callback", "net.seanshore.app://auth/callback"]
     and ((.LogoutURLs // []) == [])
     and .AllowedOAuthFlows == ["code"]
     and .AllowedOAuthFlowsUserPoolClient == true
