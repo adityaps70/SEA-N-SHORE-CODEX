@@ -67,6 +67,7 @@ resource "aws_wafv2_web_acl" "edge" {
           }
         }
 
+        # Exempt only a POST to /profile (multipart image uploads, above).
         statement {
           not_statement {
             statement {
@@ -95,6 +96,77 @@ resource "aws_wafv2_web_acl" "edge" {
                     text_transformation {
                       priority = 0
                       type     = "NONE"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        # Mobile app (owner 14 Dec; Architecture answer b, 13 Dec): and a JSON POST with a bearer token to one of the
+        # app's text routes, exact paths with every id in the JSON body. The text still goes through the moderation
+        # filter. messages and reports exist (src/app/api/mobile/v1); posts and comments are reserved for the app's
+        # next routes.
+        statement {
+          not_statement {
+            statement {
+              and_statement {
+                statement {
+                  byte_match_statement {
+                    field_to_match {
+                      method {}
+                    }
+                    positional_constraint = "EXACTLY"
+                    search_string         = "POST"
+                    text_transformation {
+                      priority = 0
+                      type     = "NONE"
+                    }
+                  }
+                }
+
+                statement {
+                  regex_match_statement {
+                    field_to_match {
+                      uri_path {}
+                    }
+                    regex_string = "^/api/mobile/v1/(messages|reports|posts|comments)$"
+                    text_transformation {
+                      priority = 0
+                      type     = "NONE"
+                    }
+                  }
+                }
+
+                statement {
+                  byte_match_statement {
+                    field_to_match {
+                      single_header {
+                        name = "authorization"
+                      }
+                    }
+                    positional_constraint = "STARTS_WITH"
+                    search_string         = "bearer "
+                    text_transformation {
+                      priority = 0
+                      type     = "LOWERCASE"
+                    }
+                  }
+                }
+
+                statement {
+                  byte_match_statement {
+                    field_to_match {
+                      single_header {
+                        name = "content-type"
+                      }
+                    }
+                    positional_constraint = "STARTS_WITH"
+                    search_string         = "application/json"
+                    text_transformation {
+                      priority = 0
+                      type     = "LOWERCASE"
                     }
                   }
                 }
@@ -168,6 +240,28 @@ resource "aws_wafv2_web_acl" "edge" {
                     text_transformation {
                       priority = 0
                       type     = "NONE"
+                    }
+                  }
+                }
+              }
+            }
+            # Mobile app (owner 14 Dec): requests with a bearer token (the app's signed-in requests) are not counted
+            # here either, for the same reason as the cookie above (a whole ship crew shares one address).
+            # PerBearerRateLimit limits each token and PerIpCeiling stays the hard limit per address.
+            statement {
+              not_statement {
+                statement {
+                  byte_match_statement {
+                    field_to_match {
+                      single_header {
+                        name = "authorization"
+                      }
+                    }
+                    positional_constraint = "STARTS_WITH"
+                    search_string         = "bearer "
+                    text_transformation {
+                      priority = 0
+                      type     = "LOWERCASE"
                     }
                   }
                 }
@@ -275,6 +369,58 @@ resource "aws_wafv2_web_acl" "edge" {
     visibility_config {
       cloudwatch_metrics_enabled = true
       metric_name                = "${local.name_prefix}-ip-ceiling"
+      sampled_requests_enabled   = true
+    }
+  }
+
+  # Mobile app (owner 14 Dec, approved at about $1 a month): requests with a bearer token (the app's signed-in requests)
+  # are limited per token (the Authorization header) at 1,000 requests per 5 minutes, as PerSessionRateLimit limits the
+  # website's session cookie; PerIpRateLimit skips them and PerIpCeiling still applies. Counted on every path, so a
+  # bearer header never lifts a request out of every per-client limit.
+  rule {
+    name     = "PerBearerRateLimit"
+    priority = 23
+    action {
+      block {}
+    }
+
+    statement {
+      rate_based_statement {
+        aggregate_key_type    = "CUSTOM_KEYS"
+        evaluation_window_sec = 300
+        limit                 = 1000
+
+        custom_key {
+          header {
+            name = "authorization"
+            text_transformation {
+              priority = 0
+              type     = "NONE"
+            }
+          }
+        }
+
+        scope_down_statement {
+          byte_match_statement {
+            field_to_match {
+              single_header {
+                name = "authorization"
+              }
+            }
+            positional_constraint = "STARTS_WITH"
+            search_string         = "bearer "
+            text_transformation {
+              priority = 0
+              type     = "LOWERCASE"
+            }
+          }
+        }
+      }
+    }
+
+    visibility_config {
+      cloudwatch_metrics_enabled = true
+      metric_name                = "${local.name_prefix}-bearer-rate-limit"
       sampled_requests_enabled   = true
     }
   }
@@ -406,6 +552,39 @@ resource "aws_cloudfront_cache_policy" "public_company_logo" {
       query_strings {
         items = ["v"]
       }
+    }
+  }
+}
+
+# Mobile app (owner 14 Dec): /api/mobile/*. CloudFront sends the Authorization header to the origin only when the cache
+# policy has it in the key (an origin request policy cannot forward it), and a policy that caches nothing may not key
+# on headers, so this one allows up to 5 minutes but, like the pages, stores only what the origin marks public: every
+# signed-in answer is `no-store` (src/features/mobile-api/http.ts); GET /config is public for 5 minutes. Keyed on the
+# token, so no answer is ever shared between two tokens, and on x-sns-viewer-host, as the pages are.
+resource "aws_cloudfront_cache_policy" "mobile_api" {
+  name        = "${local.name_prefix}-mobile-api"
+  comment     = "Mobile API: Authorization reaches the origin; only origin-marked public responses are stored."
+  min_ttl     = 0
+  default_ttl = 0
+  max_ttl     = 300
+
+  parameters_in_cache_key_and_forwarded_to_origin {
+    enable_accept_encoding_brotli = true
+    enable_accept_encoding_gzip   = true
+
+    cookies_config {
+      cookie_behavior = "none"
+    }
+
+    headers_config {
+      header_behavior = "whitelist"
+      headers {
+        items = ["Authorization", "x-sns-viewer-host"]
+      }
+    }
+
+    query_strings_config {
+      query_string_behavior = "all"
     }
   }
 }
@@ -612,6 +791,24 @@ resource "aws_cloudfront_distribution" "app" {
     cached_methods         = ["GET", "HEAD"]
     compress               = true
     cache_policy_id        = aws_cloudfront_cache_policy.public_company_logo.id
+
+    function_association {
+      event_type   = "viewer-request"
+      function_arn = aws_cloudfront_function.canonical_host_redirect.arn
+    }
+  }
+  # Mobile app (owner 14 Dec): the app's API. Like the default behavior, but the Authorization header reaches the origin
+  # (mobile_api cache policy) and plain http is refused rather than redirected (an app never follows a redirect for
+  # a POST). Everything else is forwarded by the same origin request policy.
+  ordered_cache_behavior {
+    path_pattern             = "/api/mobile/*"
+    target_origin_id         = "sea-n-shore-staging-alb"
+    viewer_protocol_policy   = "https-only"
+    allowed_methods          = ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]
+    cached_methods           = ["GET", "HEAD"]
+    compress                 = true
+    cache_policy_id          = aws_cloudfront_cache_policy.mobile_api.id
+    origin_request_policy_id = data.aws_cloudfront_origin_request_policy.all_viewer_except_host.id
 
     function_association {
       event_type   = "viewer-request"

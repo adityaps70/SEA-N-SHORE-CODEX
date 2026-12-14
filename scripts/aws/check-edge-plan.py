@@ -88,6 +88,15 @@ PUBLIC_LOGO_POLICY_ADDRESS = 'aws_cloudfront_cache_policy.public_company_logo'
 PUBLIC_LOGO_PATH = '/api/public/company-logo/*'
 PUBLIC_LOGO_QUERY_STRINGS = ['v']
 PUBLIC_LOGO_MAX_TTL = 3600
+# Mobile app (owner 14 Dec): the app's API gets the last ordered behavior. Like the default behavior it takes every
+# method and the managed AllViewerExceptHostHeader origin request policy, but refuses plain http (https-only), and its
+# own policy keys on (so forwards) only the bearer token and x-sns-viewer-host, never cookies, storing only what the
+# origin marks public (default TTL 0) for at most 5 minutes.
+MOBILE_API_POLICY_ADDRESS = 'aws_cloudfront_cache_policy.mobile_api'
+MOBILE_API_PATH = '/api/mobile/*'
+MOBILE_API_KEY_HEADERS = ['authorization', 'x-sns-viewer-host']
+MOBILE_API_MAX_TTL = 300
+ALL_METHODS = ['DELETE', 'GET', 'HEAD', 'OPTIONS', 'PATCH', 'POST', 'PUT']
 EXPECTED_ORDERED_BEHAVIORS = [
     ('/_next/static/*', 'optimized'),
     ('/_next/image*', 'next_image'),
@@ -95,6 +104,7 @@ EXPECTED_ORDERED_BEHAVIORS = [
     ('/landing/*', 'optimized'),
     ('/favicon.ico', 'optimized'),
     (PUBLIC_LOGO_PATH, 'public_logo'),
+    (MOBILE_API_PATH, 'mobile_api'),
 ]
 FORWARDED_HOST = 'd3prih0q6jofyr.cloudfront.net'
 # Round 14 (1.4): CloudFront reaches the ALB only over HTTPS on the origin hostname, sending the
@@ -483,6 +493,8 @@ def validate(plan, origin, certificate_arn='', template_path=None, origin_verify
             if actions not in [['create'], ['update'], ['no-op']]: errors.append('Media cache policy must be create/update/no-op')
         elif address == PUBLIC_LOGO_POLICY_ADDRESS:
             if actions not in [['create'], ['update'], ['no-op']]: errors.append('Public logo cache policy must be create/update/no-op')
+        elif address == MOBILE_API_POLICY_ADDRESS:
+            if actions not in [['create'], ['update'], ['no-op']]: errors.append('Mobile API cache policy must be create/update/no-op')
         elif actions != ['no-op']:
             errors.append('Forbidden infrastructure change: ' + address)
 
@@ -523,6 +535,9 @@ def validate(plan, origin, certificate_arn='', template_path=None, origin_verify
     logo_policy_change = changes.get(PUBLIC_LOGO_POLICY_ADDRESS, {}).get('change', {})
     if logo_policy_change:
         _validate_public_logo_policy(logo_policy_change.get('after') or {}, errors)
+    mobile_policy_change = changes.get(MOBILE_API_POLICY_ADDRESS, {}).get('change', {})
+    if mobile_policy_change:
+        _validate_mobile_api_policy(mobile_policy_change.get('after') or {}, errors)
     media = {
         'policy_created': media_policy_change.get('actions') == ['create'],
         'policy_id': (media_policy_change.get('after') or {}).get('id'),
@@ -588,7 +603,7 @@ def validate(plan, origin, certificate_arn='', template_path=None, origin_verify
             or (pages_policy_created and page_policy in [None, ''])
         )
         if b.get('viewer_protocol_policy') != 'redirect-to-https' or not page_policy_allowed or b.get('origin_request_policy_id') != ORIGIN_POLICY_ID: errors.append('HTTPS/cache policy mismatch')
-        if sorted(b.get('allowed_methods',[])) != ['DELETE','GET','HEAD','OPTIONS','PATCH','POST','PUT']: errors.append('Methods mismatch')
+        if sorted(b.get('allowed_methods',[])) != ALL_METHODS: errors.append('Methods mismatch')
         if b.get('lambda_function_association'): errors.append('Unexpected Lambda@Edge association')
         associations = b.get('function_association') or []
         if len(associations) != 1 or associations[0].get('event_type') != 'viewer-request':
@@ -598,7 +613,7 @@ def validate(plan, origin, certificate_arn='', template_path=None, origin_verify
             if arn != FUNCTION_ARN and not (arn in [None, ''] and function_created):
                 errors.append('Redirect association must reference the repository CloudFront function')
     if cf.get('custom_error_response'): errors.append('Unexpected cache/error override')
-    _validate_ordered_behaviors(cf, unknown, image_policy_change, image_policy_created, function_created, errors, media, bool(media_origins), logo_policy_change)
+    _validate_ordered_behaviors(cf, unknown, image_policy_change, image_policy_created, function_created, errors, media, bool(media_origins), logo_policy_change, mobile_policy_change)
     return errors
 
 
@@ -706,14 +721,48 @@ def _validate_public_logo_policy(after, errors):
         errors.append('Public logo cache policy must key only on the path and v (no cookies or headers), storing only origin-marked public responses for at most an hour (TTL 0/0/3600)')
 
 
-def _validate_ordered_behaviors(cf, unknown, image_policy_change, image_policy_created, function_created, errors, media=None, has_media_origin=False, logo_policy_change=None):
+def _validate_mobile_api_policy(after, errors):
+    params = (after.get('parameters_in_cache_key_and_forwarded_to_origin') or [{}])[0]
+    cookies = (params.get('cookies_config') or [{}])[0]
+    headers = (params.get('headers_config') or [{}])[0]
+    queries = (params.get('query_strings_config') or [{}])[0]
+    cookie_items = ((cookies.get('cookies') or [{}])[0] or {}).get('items') or []
+    header_items = ((headers.get('headers') or [{}])[0] or {}).get('items') or []
+    if (
+        after.get('min_ttl') != 0 or after.get('default_ttl') != 0 or after.get('max_ttl') != MOBILE_API_MAX_TTL
+        or cookies.get('cookie_behavior') != 'none' or cookie_items
+        or headers.get('header_behavior') != 'whitelist' or sorted(str(item).lower() for item in header_items) != MOBILE_API_KEY_HEADERS
+        or queries.get('query_string_behavior') != 'all'
+        or params.get('enable_accept_encoding_brotli') is not True or params.get('enable_accept_encoding_gzip') is not True
+    ):
+        errors.append('Mobile API cache policy must key only on Authorization, x-sns-viewer-host and the query (never cookies), storing only origin-marked public responses for at most 5 minutes (TTL 0/0/300), brotli and gzip on')
+
+
+def _validate_mobile_api_behavior(behavior, errors):
+    # Mobile app (owner 14 Dec): every method, https-only (an app never follows a redirect for a POST), the managed
+    # AllViewerExceptHostHeader origin request policy, compressed, no Lambda@Edge.
+    if (
+        behavior.get('target_origin_id') != 'sea-n-shore-staging-alb'
+        or behavior.get('viewer_protocol_policy') != 'https-only'
+        or sorted(behavior.get('allowed_methods') or []) != ALL_METHODS
+        or sorted(behavior.get('cached_methods') or []) != ['GET', 'HEAD']
+        or behavior.get('compress') is not True
+        or behavior.get('origin_request_policy_id') != ORIGIN_POLICY_ID
+        or behavior.get('lambda_function_association')
+    ):
+        errors.append('Mobile API behavior must take every method over https-only, compressed, with the AllViewerExceptHostHeader origin request policy: ' + MOBILE_API_PATH)
+
+
+def _validate_ordered_behaviors(cf, unknown, image_policy_change, image_policy_created, function_created, errors, media=None, has_media_origin=False, logo_policy_change=None, mobile_policy_change=None):
     media = media or {}
     logo_policy_change = logo_policy_change or {}
+    mobile_policy_change = mobile_policy_change or {}
     # Policies this repository manages: (id from the plan, created by this plan). A created policy's id is unknown
     # until apply, so only then may the behavior's cache_policy_id be empty or unknown.
     managed_policies = {
         'next_image': ((image_policy_change.get('after') or {}).get('id'), image_policy_created),
         'public_logo': ((logo_policy_change.get('after') or {}).get('id'), logo_policy_change.get('actions') == ['create']),
+        'mobile_api': ((mobile_policy_change.get('after') or {}).get('id'), mobile_policy_change.get('actions') == ['create']),
     }
     behaviors = cf.get('ordered_cache_behavior') or []
     if not behaviors:
@@ -757,7 +806,9 @@ def _validate_ordered_behaviors(cf, unknown, image_policy_change, image_policy_c
         policy_matches = bool(policy_id) and behavior.get('cache_policy_id') == policy_id
         if not policy_matches and not (policy_created and behavior.get('cache_policy_id') in [None, '']):
             errors.append('Cache policy mismatch for ' + path)
-        if (
+        if policy == 'mobile_api':
+            _validate_mobile_api_behavior(behavior, errors)
+        elif (
             behavior.get('target_origin_id') != 'sea-n-shore-staging-alb'
             or behavior.get('viewer_protocol_policy') != 'redirect-to-https'
             or sorted(behavior.get('allowed_methods') or []) != ['GET', 'HEAD']
