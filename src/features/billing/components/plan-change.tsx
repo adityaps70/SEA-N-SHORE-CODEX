@@ -112,7 +112,8 @@ export function UnfinishedCheckoutActions({ checkoutId }: { checkoutId: string }
       } else if (opened.outcome === 'error') {
         setBlocked(reopened)
         setNote({ tone: 'error', text: 'The Cashfree window didn’t open. Allow pop-ups for this site, or open it in this tab instead. No money was taken.' })
-      } else {
+      } else if (opened.target === '_blank') {
+        // ('_self': the new tab was blocked and this tab is on its way to Cashfree.)
         setNote({ tone: 'info', text: 'Complete the approval in the Cashfree window, then select “Check status”.' })
       }
     } catch {

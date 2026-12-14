@@ -184,7 +184,8 @@ export function PlanCheckout(props: PlanCheckoutProps) {
     if (opened.outcome === 'error') {
       setWindowProblem(`The Cashfree window didn’t open${opened.message ? ` (${opened.message.replace(/\.$/, '')})` : ''}. Allow pop-ups for this site, or open it in this tab instead. No money was taken.`)
     }
-    if (target === '_self' && opened.outcome === 'opened') return
+    // This tab is on its way to Cashfree: asked for, or because the browser blocked the new tab (same-tab fallback).
+    if (opened.outcome === 'opened' && opened.target === '_self') return
     setStatus({ state: 'waiting', title: 'Finish approving auto-pay', message: 'Complete the approval in the Cashfree tab. This page updates on its own once you’re done.' })
     setPhase('approving')
   }
