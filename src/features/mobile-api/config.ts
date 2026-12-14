@@ -12,7 +12,8 @@ import { mobileCognitoClientId } from './mobile-client'
  * - `support`: the published contact details (Apple guideline 1.2), from the one business-details source.
  * - `signIn`: what the app needs to start Google sign-in, read from the server's settings so the sign-in domain is
  *   never built into the app (the sign-in domain moves in January; Architecture answer a, 13 Dec). `google` is
- *   null until the server has the sign-in domain, Google turned on and the app's own Cognito client. `apple` is true
+ *   null until the server has the sign-in domain, Google turned on and the app's own Cognito client. `redirectUri` is
+ *   the store app's; `redirectUris` adds the staff test build's (older apps read only `redirectUri`). `apple` is true
  *   once the server has its Sign in with Apple settings (apple/config.ts) and the app's client; the app shows the
  *   Apple button only then.
  *
@@ -32,6 +33,15 @@ const LEGAL_PATHS = {
 /** The app's sign-in redirect (registered on the "mobile" Cognito client). */
 export const MOBILE_AUTH_REDIRECT_URI = 'net.seanshore.app://auth/callback'
 
+/**
+ * The staff test build's redirect (app ID net.seanshore.app.preview, its own URL scheme so it can sit next to the
+ * store app). Architecture registers it on the same "mobile" client (Dec 2026).
+ */
+export const MOBILE_PREVIEW_AUTH_REDIRECT_URI = 'net.seanshore.app.preview://auth/callback'
+
+/** Every redirect the app may use; POST /auth/google accepts exactly these. The store app's comes first. */
+export const MOBILE_AUTH_REDIRECT_URIS = [MOBILE_AUTH_REDIRECT_URI, MOBILE_PREVIEW_AUTH_REDIRECT_URI] as const
+
 type Environment = Readonly<Record<string, string | undefined>>
 
 /** A bare host name (e.g. auth.example.org): no scheme, path, port or user. */
@@ -46,7 +56,7 @@ export function mobileSignInConfig(environment: Environment = process.env) {
   const domain = signInDomain(environment.AWS_COGNITO_DOMAIN)
   const clientId = mobileCognitoClientId(environment)
   const google = environment.AWS_COGNITO_GOOGLE_ENABLED === 'true' && domain && clientId
-    ? { domain, clientId, redirectUri: MOBILE_AUTH_REDIRECT_URI }
+    ? { domain, clientId, redirectUri: MOBILE_AUTH_REDIRECT_URI, redirectUris: [...MOBILE_AUTH_REDIRECT_URIS] }
     : null
   const apple = Boolean(clientId) && appleSignInConfig(environment) !== null
   return { google, apple }

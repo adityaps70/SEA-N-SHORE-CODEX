@@ -76,7 +76,13 @@ async function endDeviceSession(request: Request) {
 function googleExchange() {
   const google = mobileSignInConfig().google
   if (!google) return null
-  return (input: { code: string; verifier: string }) => exchangeCognitoAuthorizationCode({ ...google, ...input })
+  return (input: { code: string; verifier: string; redirectUri: string }) => exchangeCognitoAuthorizationCode({
+    domain: google.domain,
+    clientId: google.clientId,
+    redirectUri: input.redirectUri,
+    code: input.code,
+    verifier: input.verifier,
+  })
 }
 
 export const mobileAuthFlows = createMobileAuthFlows({
