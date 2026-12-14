@@ -339,7 +339,16 @@ class SeanshoreDomainEdgeTests(unittest.TestCase):
 
 
 def ordered_behavior(path, cache_policy_id):
+    if path == guard.MOBILE_API_PATH:
+        return mobile_api_behavior(cache_policy_id=cache_policy_id)
     return {'path_pattern':path,'target_origin_id':'sea-n-shore-staging-alb','viewer_protocol_policy':'redirect-to-https','allowed_methods':['HEAD','GET'],'cached_methods':['GET','HEAD'],'compress':True,'cache_policy_id':cache_policy_id,'origin_request_policy_id':'','lambda_function_association':[],'function_association':[{'event_type':'viewer-request','function_arn':guard.FUNCTION_ARN}]}
+
+
+def mobile_api_behavior(**overrides):
+    # Mobile app (owner 14 Dec): every method over https-only, with the managed AllViewerExceptHostHeader policy.
+    behavior = {'path_pattern':guard.MOBILE_API_PATH,'target_origin_id':'sea-n-shore-staging-alb','viewer_protocol_policy':'https-only','allowed_methods':['GET','HEAD','OPTIONS','PUT','POST','PATCH','DELETE'],'cached_methods':['HEAD','GET'],'compress':True,'cache_policy_id':'mobile-policy-id','origin_request_policy_id':guard.ORIGIN_POLICY_ID,'lambda_function_association':[],'function_association':[{'event_type':'viewer-request','function_arn':guard.FUNCTION_ARN}]}
+    behavior.update(overrides)
+    return behavior
 
 
 def image_policy_after(cookie_behavior='none', headers=('Accept',), queries=('url','w','q')):
@@ -364,8 +373,26 @@ def logo_policy_change(actions=('no-op',), after=None):
     return {'address':guard.PUBLIC_LOGO_POLICY_ADDRESS,'mode':'managed','change':{'actions':list(actions),'after':after or public_logo_policy_after()}}
 
 
-def behavior_policy_id(policy, image_policy='image-policy-id', logo_policy='logo-policy-id'):
-    return {'optimized': guard.CACHING_OPTIMIZED_POLICY_ID, 'next_image': image_policy, 'public_logo': logo_policy}[policy]
+def mobile_api_policy_after(policy_id='mobile-policy-id', **overrides):
+    after = {
+        'id': policy_id, 'min_ttl': 0, 'default_ttl': 0, 'max_ttl': 300,
+        'parameters_in_cache_key_and_forwarded_to_origin': [{
+            'enable_accept_encoding_brotli': overrides.pop('brotli', True), 'enable_accept_encoding_gzip': overrides.pop('gzip', True),
+            'cookies_config': [{'cookie_behavior': overrides.pop('cookie_behavior', 'none'), 'cookies': overrides.pop('cookies', [])}],
+            'headers_config': [{'header_behavior': overrides.pop('header_behavior', 'whitelist'), 'headers': [{'items': list(overrides.pop('headers', ['Authorization', 'x-sns-viewer-host']))}]}],
+            'query_strings_config': [{'query_string_behavior': overrides.pop('query', 'all'), 'query_strings': []}],
+        }],
+    }
+    after.update(overrides)
+    return after
+
+
+def mobile_policy_change(actions=('no-op',), after=None):
+    return {'address':guard.MOBILE_API_POLICY_ADDRESS,'mode':'managed','change':{'actions':list(actions),'after':after or mobile_api_policy_after()}}
+
+
+def behavior_policy_id(policy, image_policy='image-policy-id', logo_policy='logo-policy-id', mobile_policy='mobile-policy-id'):
+    return {'optimized': guard.CACHING_OPTIMIZED_POLICY_ID, 'next_image': image_policy, 'public_logo': logo_policy, 'mobile_api': mobile_policy}[policy]
 
 
 class EdgeCachingTests(unittest.TestCase):
@@ -383,6 +410,7 @@ class EdgeCachingTests(unittest.TestCase):
             function_change(),
             {'address':guard.NEXT_IMAGE_POLICY_ADDRESS,'mode':'managed','change':{'actions':list(policy_actions),'after':policy_after or image_policy_after()}},
             logo_policy_change(),
+            mobile_policy_change(),
         ]}
 
     def expected(self, image_policy='image-policy-id'):
@@ -508,6 +536,7 @@ class PublicLogoCachingTests(unittest.TestCase):
         ]
         if include_policy:
             resources.append(logo_policy_change(policy_actions, policy_after))
+        resources.append(mobile_policy_change())
         return {'resource_changes':resources}
 
     def expected(self, logo_policy='logo-policy-id'):
@@ -520,7 +549,8 @@ class PublicLogoCachingTests(unittest.TestCase):
         return guard.validate(plan, ORIGIN_HOST, CERT_ARN, origin_verify=SECRET)
 
     def test_the_logo_behavior_is_last_and_only_for_the_public_logo_route(self):
-        self.assertEqual(guard.EXPECTED_ORDERED_BEHAVIORS[-1], ('/api/public/company-logo/*', 'public_logo'))
+        # Mobile app (owner 14 Dec): the logo behavior is the last cacheable one; only the mobile API follows it.
+        self.assertEqual(guard.EXPECTED_ORDERED_BEHAVIORS[-2:], [('/api/public/company-logo/*', 'public_logo'), ('/api/mobile/*', 'mobile_api')])
         self.assertNotIn('/api/company-logo/*', [path for path, _ in guard.EXPECTED_ORDERED_BEHAVIORS])
 
     def test_accepts_the_logo_policy_updated_or_created(self):
@@ -555,8 +585,9 @@ class PublicLogoCachingTests(unittest.TestCase):
 
     def test_refuses_dropping_moving_or_widening_the_logo_path(self):
         message = 'Ordered cache behaviors must be exactly the static asset and image paths'
-        self.assertIn(message, self.errors(self.plan(self.expected()[:-1])))
-        self.assertIn(message, self.errors(self.plan([self.expected()[-1]] + self.expected()[:-1])))
+        logo = self.logo_index()
+        self.assertIn(message, self.errors(self.plan(self.expected()[:logo] + self.expected()[logo + 1:])))
+        self.assertIn(message, self.errors(self.plan([self.expected()[logo]] + self.expected()[:logo] + self.expected()[logo + 1:])))
         wider = self.expected(); wider[self.logo_index()]['path_pattern'] = '/api/*'
         self.assertIn(message, self.errors(self.plan(wider)))
         signed_in = self.expected(); signed_in[self.logo_index()]['path_pattern'] = '/api/company-logo/*'
@@ -592,6 +623,143 @@ class PublicLogoCachingTests(unittest.TestCase):
         logo = logo[:logo.index('\n  }\n')]
         self.assertIn('cache_policy_id        = aws_cloudfront_cache_policy.public_company_logo.id', logo)
         self.assertNotIn('origin_request_policy_id', logo)
+        # Mobile app (owner 14 Dec): the mobile API behavior and its policy, exactly as check-edge-plan.py expects them.
+        self.assertEqual(paths[-1], guard.MOBILE_API_PATH)
+        mobile = tf[tf.index('path_pattern             = "/api/mobile/*"'):]
+        mobile = mobile[:mobile.index('\n  }\n')]
+        for needle in ['target_origin_id         = "sea-n-shore-staging-alb"\n', 'viewer_protocol_policy   = "https-only"\n',
+                       'allowed_methods          = ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]\n',
+                       'cached_methods           = ["GET", "HEAD"]\n', 'compress                 = true\n',
+                       'cache_policy_id          = aws_cloudfront_cache_policy.mobile_api.id\n',
+                       'origin_request_policy_id = data.aws_cloudfront_origin_request_policy.all_viewer_except_host.id\n',
+                       'event_type   = "viewer-request"\n', 'function_arn = aws_cloudfront_function.canonical_host_redirect.arn\n']:
+            self.assertIn(needle, mobile)
+        self.assertNotIn('lambda_function_association', mobile)
+        self.assertNotIn('trusted_key_groups', mobile)
+        self.assertIn('data "aws_cloudfront_origin_request_policy" "all_viewer_except_host" {\n  name = "Managed-AllViewerExceptHostHeader"\n}', tf)
+        policy = tf[tf.index('resource "aws_cloudfront_cache_policy" "mobile_api" {'):]
+        policy = policy[:policy.index('\n}\n')]
+        for needle in ['name        = "${local.name_prefix}-mobile-api"\n', 'min_ttl     = 0\n', 'default_ttl = 0\n', 'max_ttl     = 300\n',
+                       'enable_accept_encoding_brotli = true\n', 'enable_accept_encoding_gzip   = true\n',
+                       'cookie_behavior = "none"', 'header_behavior = "whitelist"', 'items = ["Authorization", "x-sns-viewer-host"]\n',
+                       'query_string_behavior = "all"']:
+            self.assertIn(needle, policy)
+        self.assertEqual(policy.count('items'), 1)
+        self.assertNotIn('cookies {', policy)
+
+
+class MobileApiTests(unittest.TestCase):
+    """Mobile app (owner 14 Dec): /api/mobile/* takes every method over https-only, keyed on the bearer token."""
+
+    def plan(self, behaviors=None, policy_actions=('no-op',), policy_after=None, unknown=None, include_policy=True):
+        cf = cloudfront_after()
+        cf['ordered_cache_behavior'] = behaviors if behaviors is not None else self.expected()
+        change = {'actions':['update'],'after':cf}
+        if unknown is not None:
+            change['after_unknown'] = {'ordered_cache_behavior':unknown}
+        resources = [
+            {'address':'aws_wafv2_web_acl.edge','mode':'managed','change':{'actions':['no-op'],'after':{'id':guard.WAF_ID}}},
+            {'address':'aws_cloudfront_distribution.app','mode':'managed','change':change},
+            function_change(),
+            {'address':guard.NEXT_IMAGE_POLICY_ADDRESS,'mode':'managed','change':{'actions':['no-op'],'after':image_policy_after()}},
+            logo_policy_change(),
+        ]
+        if include_policy:
+            resources.append(mobile_policy_change(policy_actions, policy_after))
+        return {'resource_changes':resources}
+
+    def expected(self, mobile_policy='mobile-policy-id', **mobile_overrides):
+        behaviors = [ordered_behavior(path, behavior_policy_id(policy, mobile_policy=mobile_policy)) for path, policy in guard.EXPECTED_ORDERED_BEHAVIORS]
+        behaviors[self.mobile_index()].update(mobile_overrides)
+        return behaviors
+
+    def mobile_index(self):
+        return [path for path, _ in guard.EXPECTED_ORDERED_BEHAVIORS].index(guard.MOBILE_API_PATH)
+
+    def errors(self, plan):
+        return guard.validate(plan, ORIGIN_HOST, CERT_ARN, origin_verify=SECRET)
+
+    behavior_message = 'Mobile API behavior must take every method over https-only, compressed, with the AllViewerExceptHostHeader origin request policy: /api/mobile/*'
+    policy_message = 'Mobile API cache policy must key only on Authorization, x-sns-viewer-host and the query (never cookies), storing only origin-marked public responses for at most 5 minutes (TTL 0/0/300), brotli and gzip on'
+
+    def test_the_mobile_behavior_is_last(self):
+        self.assertEqual(guard.EXPECTED_ORDERED_BEHAVIORS[-1], ('/api/mobile/*', 'mobile_api'))
+        self.assertEqual(guard.ORIGIN_POLICY_ID, 'b689b0a8-53d0-40ab-baf2-68738e2966ac')
+
+    def test_accepts_the_exact_mobile_behavior_and_policy(self):
+        self.assertEqual(self.errors(self.plan()), [])
+        self.assertEqual(self.errors(self.plan(policy_actions=('update',))), [])
+        created = self.expected(mobile_policy=None)
+        unknown = [{} for _ in created]
+        unknown[self.mobile_index()] = {'cache_policy_id': True, 'default_ttl': True, 'max_ttl': True, 'grpc_config': True}
+        self.assertEqual(self.errors(self.plan(created, policy_actions=('create',), policy_after=mobile_api_policy_after(policy_id=None), unknown=unknown)), [])
+        # Header names are case-insensitive in CloudFront.
+        self.assertEqual(self.errors(self.plan(policy_after=mobile_api_policy_after(headers=['x-sns-viewer-host', 'authorization']))), [])
+
+    def test_the_other_behaviors_keep_their_strict_check(self):
+        # The mobile exceptions apply to /api/mobile/* only.
+        message = 'Ordered behavior must be GET/HEAD, HTTPS, compressed, without origin request policy: /api/public/company-logo/*'
+        logo = [path for path, _ in guard.EXPECTED_ORDERED_BEHAVIORS].index(guard.PUBLIC_LOGO_PATH)
+        like_mobile = self.expected()
+        like_mobile[logo].update(viewer_protocol_policy='https-only', allowed_methods=list(guard.ALL_METHODS), origin_request_policy_id=guard.ORIGIN_POLICY_ID)
+        self.assertIn(message, self.errors(self.plan(like_mobile)))
+
+    def test_refuses_a_looser_or_different_mobile_behavior(self):
+        for overrides in [
+            {'viewer_protocol_policy': 'redirect-to-https'},
+            {'viewer_protocol_policy': 'allow-all'},
+            {'allowed_methods': ['GET', 'HEAD']},
+            {'allowed_methods': ['GET', 'HEAD', 'OPTIONS']},
+            {'cached_methods': ['GET', 'HEAD', 'OPTIONS']},
+            {'origin_request_policy_id': ''},
+            {'origin_request_policy_id': None},
+            {'origin_request_policy_id': 'some-other-origin-policy'},
+            {'compress': False},
+            {'target_origin_id': guard.MEDIA_ORIGIN_ID},
+            {'lambda_function_association': [{'event_type':'viewer-request','lambda_arn':'arn:aws:lambda:us-east-1:310356785722:function:x:1'}]},
+        ]:
+            self.assertIn(self.behavior_message, self.errors(self.plan(self.expected(**overrides))), repr(overrides))
+        for association in [[], [{'event_type':'viewer-response','function_arn':guard.FUNCTION_ARN}], [{'event_type':'viewer-request','function_arn':'arn:aws:cloudfront::310356785722:function/other'}]]:
+            self.assertIn('Ordered behavior must keep the canonical-host redirect: /api/mobile/*', self.errors(self.plan(self.expected(function_association=association))))
+        for policy in [guard.CACHE_POLICY_ID, guard.CACHING_OPTIMIZED_POLICY_ID, 'logo-policy-id', 'pages-policy-id']:
+            self.assertIn('Cache policy mismatch for /api/mobile/*', self.errors(self.plan(self.expected(mobile_policy=policy))))
+        self.assertIn('Cache policy mismatch for /api/mobile/*', self.errors(self.plan(include_policy=False)))
+        unknown = [{} for _ in self.expected()]
+        unknown[self.mobile_index()] = {'origin_request_policy_id': True}
+        self.assertIn('Unknown safety field in ordered behavior /api/mobile/*: origin_request_policy_id=true', self.errors(self.plan(unknown=unknown)))
+        unknown[self.mobile_index()] = {'cache_policy_id': True}
+        self.assertIn('Unknown safety field in ordered behavior /api/mobile/*: cache_policy_id=true', self.errors(self.plan(unknown=unknown)))
+
+    def test_refuses_dropping_moving_or_widening_the_mobile_path(self):
+        message = 'Ordered cache behaviors must be exactly the static asset and image paths'
+        self.assertIn(message, self.errors(self.plan(self.expected()[:-1])))
+        self.assertIn(message, self.errors(self.plan([self.expected()[-1]] + self.expected()[:-1])))
+        for path in ['/api/*', '/api/mobile*', '/*']:
+            wider = self.expected(); wider[self.mobile_index()]['path_pattern'] = path
+            self.assertIn(message, self.errors(self.plan(wider)))
+
+    def test_mobile_policy_keys_on_the_token_never_cookies_and_honours_the_origin(self):
+        for after in [
+            mobile_api_policy_after(headers=['x-sns-viewer-host']),
+            mobile_api_policy_after(headers=['Authorization']),
+            mobile_api_policy_after(headers=['Authorization', 'x-sns-viewer-host', 'Cookie']),
+            mobile_api_policy_after(headers=['Authorization', 'x-sns-viewer-host', 'Host']),
+            mobile_api_policy_after(header_behavior='none', headers=[]),
+            mobile_api_policy_after(cookie_behavior='all'),
+            mobile_api_policy_after(cookie_behavior='whitelist', cookies=[{'items': ['sns_cognito_access']}]),
+            mobile_api_policy_after(cookies=[{'items': ['sns_cognito_refresh']}]),
+            mobile_api_policy_after(query='none'),
+            mobile_api_policy_after(max_ttl=3600),
+            mobile_api_policy_after(max_ttl=0),
+            mobile_api_policy_after(default_ttl=60),
+            mobile_api_policy_after(min_ttl=1),
+            mobile_api_policy_after(brotli=False),
+            mobile_api_policy_after(gzip=False),
+        ]:
+            self.assertIn(self.policy_message, self.errors(self.plan(policy_actions=('update',), policy_after=after)))
+        # Checked on a no-op too: the live policy must already be exact.
+        self.assertIn(self.policy_message, self.errors(self.plan(policy_after=mobile_api_policy_after(cookie_behavior='all'))))
+        self.assertIn('Mobile API cache policy must be create/update/no-op', self.errors(self.plan(policy_actions=('delete', 'create'))))
 
 
 def media_origin(**overrides):
@@ -641,6 +809,7 @@ class SignedMediaTests(unittest.TestCase):
             function_change(),
             {'address':guard.NEXT_IMAGE_POLICY_ADDRESS,'mode':'managed','change':{'actions':['no-op'],'after':image_policy_after()}},
             logo_policy_change(),
+            mobile_policy_change(),
             {'address':guard.MEDIA_POLICY_ADDRESS,'mode':'managed','change':{'actions':list(policy_actions),'after':policy_after or media_policy_after()}},
             {'address':guard.MEDIA_KEY_GROUP_ADDRESS,'mode':'managed','change':{'actions':['no-op'],'after':{'id':'key-group-id'}}},
             {'address':guard.MEDIA_OAC_ADDRESS,'mode':'managed','change':{'actions':['no-op'],'after':{'id':'oac-id'}}},

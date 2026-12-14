@@ -14,7 +14,7 @@ How to read it:
 
 Run numbers are GitHub Actions runs, taken from the rearm commits on feat.
 
-Last updated: 9 Dec 2026.
+Last updated: 14 Dec 2026.
 
 ## Summary
 
@@ -31,6 +31,7 @@ Last updated: 9 Dec 2026.
 | Lambda Node.js 22 → 24 (January) | Stay on a supported runtime | Not started | Yes, the infra runners that own each Lambda |
 | Retire the pinned social worker image (8 Dec) | A rollback or recreate can't run September code | Not started | Yes (see below) |
 | Faster signed-out public pages (SEO audit, 9 Dec) | Real mobile visitors get the main content sooner | Steps 1–3 approved 9 Dec, being built; not live | Yes: a deploy, then an edge apply (see below) |
+| Mobile app edge (approved 14 Dec, about +$1 a month) | Staff can test the Android app before Christmas | Built, not applied | Yes: `mobile-edge-infra` apply, then a deploy (see below) |
 
 ## Round DB
 
@@ -198,6 +199,20 @@ Last updated: 9 Dec 2026.
   - CrUX is a 28-day average, so the field numbers move over about 4 weeks. PageSpeed lab numbers move at once.
 - **Cost:** steps 1–3 add nothing; invalidations stay within the 1,000 free paths a month. Origin Shield is the only item with a monthly cost.
 - **Split with the SEO session:** the "Sea N Shore SEO" session does page-level SEO and touches no infra or billing.
+
+## Mobile app edge (approved 14 Dec; built, not applied)
+- **What** (`scripts/aws/mobile-edge-infra.sh`, plan checked by `scripts/aws/check-mobile-edge-plan.py`):
+  - a Cognito "mobile" app client: no secret, password and SRP sign-in, refresh token rotation, Google sign-in back to
+    the app only;
+  - CloudFront `/api/mobile/*`: the Authorization header reaches the app (`mobile_api` cache policy, https-only);
+  - WAF: `PerBearerRateLimit` (1,000 requests per 5 minutes per token, about $1 a month), `PerIpRateLimit` skips
+    requests with a bearer token (as it skips the session cookie; `PerIpCeiling` still applies), and the body-XSS block
+    skips a JSON POST with a bearer token to the app's exact text routes (messages, reports, posts, comments).
+- **Order** (after the 16 Dec trial payment): the 0123 migration arm, this apply arm, a PR that passes the printed
+  client id to the web task as `AWS_COGNITO_MOBILE_CLIENT_ID`, then a deploy arm.
+- Apple sign-in, Play Integrity, `.well-known` and `auth.seanshore.net` stay in January.
+- `edge-recovery.sh` checks the new behavior and policy, and its live WAF check accepts the web ACL before and after
+  this apply.
 
 ## Recent CI-only changes (no AWS change)
 - **25-minute wait (8 Dec, #691):** every exact-head wait for AWS Infrastructure CI allows 25 minutes instead of 15.

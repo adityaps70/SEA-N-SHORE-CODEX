@@ -125,6 +125,50 @@ resource "aws_cognito_user_pool_client" "web" {
   depends_on = [aws_cognito_identity_provider.google]
 }
 
+# Mobile app (owner 14 Dec: the minimum app setup before Christmas; scripts/aws/mobile-edge-infra.sh). The app's own
+# client: refresh tokens belong to the client that issued them, so the app never uses the website's
+# (src/features/mobile-api/mobile-client.ts). The same token settings as the web client: no secret, password and SRP
+# sign-in run by the server, refresh token rotation on (60-second grace), 3650 days, with the app's 180-day idle
+# limit enforced by the server (APP_SESSION_IDLE_DAYS). Google sign-in returns to the app's own scheme
+# (MOBILE_AUTH_REDIRECT_URI). Sign in with Apple (ALLOW_CUSTOM_AUTH and its Lambdas) is January. The staging deploy
+# passes this client's id to the web task as AWS_COGNITO_MOBILE_CLIENT_ID (.github/workflows/aws-staging-deploy.yml).
+resource "aws_cognito_user_pool_client" "mobile" {
+  name         = "${local.name_prefix}-mobile"
+  user_pool_id = aws_cognito_user_pool.app.id
+
+  generate_secret               = false
+  prevent_user_existence_errors = "ENABLED"
+  enable_token_revocation       = true
+
+  explicit_auth_flows = [
+    "ALLOW_USER_PASSWORD_AUTH",
+    "ALLOW_USER_SRP_AUTH",
+  ]
+
+  refresh_token_rotation {
+    feature                    = "ENABLED"
+    retry_grace_period_seconds = 60
+  }
+
+  supported_identity_providers         = var.enable_google_identity_provider ? ["COGNITO", "Google"] : ["COGNITO"]
+  allowed_oauth_flows_user_pool_client = true
+  allowed_oauth_flows                  = ["code"]
+  allowed_oauth_scopes                 = ["openid", "email", "profile", "aws.cognito.signin.user.admin"]
+  callback_urls                        = ["net.seanshore.app://auth/callback"]
+
+  access_token_validity  = 60
+  id_token_validity      = 60
+  refresh_token_validity = 3650
+
+  token_validity_units {
+    access_token  = "minutes"
+    id_token      = "minutes"
+    refresh_token = "days"
+  }
+
+  depends_on = [aws_cognito_identity_provider.google]
+}
+
 resource "aws_secretsmanager_secret" "google_oauth" {
   name                    = "${local.name_prefix}/google-oauth"
   recovery_window_in_days = 7

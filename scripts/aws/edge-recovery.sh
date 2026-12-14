@@ -106,7 +106,7 @@ PY
 echo 'EDGE_PROVIDER_LOCK_VERIFIED=true'
 PLAN_EXIT=0
 terraform_plan_bounded "$RECOVERY_DIR/plan.log" -chdir="$APP_DIR" plan -input=false -no-color -lock-timeout=60s \
-  -target=aws_cloudfront_distribution.app -target=aws_wafv2_web_acl.edge -target=aws_cloudfront_function.canonical_host_redirect -target=aws_cloudfront_cache_policy.next_image -target=aws_cloudfront_cache_policy.public_pages -target=aws_cloudfront_cache_policy.media_cdn -target=aws_cloudfront_cache_policy.public_company_logo \
+  -target=aws_cloudfront_distribution.app -target=aws_wafv2_web_acl.edge -target=aws_cloudfront_function.canonical_host_redirect -target=aws_cloudfront_cache_policy.next_image -target=aws_cloudfront_cache_policy.public_pages -target=aws_cloudfront_cache_policy.media_cdn -target=aws_cloudfront_cache_policy.public_company_logo -target=aws_cloudfront_cache_policy.mobile_api \
   -var-file="$RECOVERY_DIR/variables.json" -out="$RECOVERY_DIR/edge.tfplan" \
   2> "$RECOVERY_DIR/plan.err" || PLAN_EXIT=$?
 if [[ "$PLAN_EXIT" != 0 ]]; then cat "$RECOVERY_DIR/plan.err" >&2; exit "$PLAN_EXIT"; fi
@@ -147,7 +147,8 @@ fi
 # Round P3 (B7): and the media cache policy. The media key group, public key and origin access
 # control come from media-cdn-infra.sh first, so here they must be no-ops like every dependency.
 # Request cuts (owner-approved 18 Nov): and the cookie-free public logo cache policy (check-edge-plan.py validates it).
-EDGE_ADDRESSES='["aws_cloudfront_cache_policy.media_cdn", "aws_cloudfront_cache_policy.next_image", "aws_cloudfront_cache_policy.public_company_logo", "aws_cloudfront_cache_policy.public_pages", "aws_cloudfront_distribution.app", "aws_cloudfront_function.canonical_host_redirect", "aws_wafv2_web_acl.edge"]'
+# Mobile app (owner 14 Dec): and the mobile API cache policy (check-edge-plan.py validates it).
+EDGE_ADDRESSES='["aws_cloudfront_cache_policy.media_cdn", "aws_cloudfront_cache_policy.mobile_api", "aws_cloudfront_cache_policy.next_image", "aws_cloudfront_cache_policy.public_company_logo", "aws_cloudfront_cache_policy.public_pages", "aws_cloudfront_distribution.app", "aws_cloudfront_function.canonical_host_redirect", "aws_wafv2_web_acl.edge"]'
 jq -e --argjson edge "$EDGE_ADDRESSES" '
   [.resource_changes[] | select(.mode == "managed") | select((.address | IN($edge[])) | not) | select(.change.actions != ["no-op"])] | length == 0
 ' "$RECOVERY_DIR/plan.json" >/dev/null || {
@@ -157,12 +158,13 @@ jq -e --argjson edge "$EDGE_ADDRESSES" '
 if [[ -n "$STATE_CF_ID" ]]; then
   jq -e --argjson edge "$EDGE_ADDRESSES" '
     [.resource_changes[] | select(.mode == "managed") | select(.address | IN($edge[])) | {address, actions: .change.actions}] as $changes
-    | ($changes | length) == 7
+    | ($changes | length) == 8
       and ([ $changes[].address ] | sort) == ($edge | sort)
       and ([ $changes[] | select(.address == "aws_cloudfront_cache_policy.media_cdn") ][0].actions as $mp | ($mp == ["no-op"] or $mp == ["update"] or $mp == ["create"]))
       and ([ $changes[] | select(.address == "aws_cloudfront_cache_policy.next_image") ][0].actions as $cp | ($cp == ["no-op"] or $cp == ["update"] or $cp == ["create"]))
       and ([ $changes[] | select(.address == "aws_cloudfront_cache_policy.public_pages") ][0].actions as $pp | ($pp == ["no-op"] or $pp == ["update"] or $pp == ["create"]))
       and ([ $changes[] | select(.address == "aws_cloudfront_cache_policy.public_company_logo") ][0].actions as $lp | ($lp == ["no-op"] or $lp == ["update"] or $lp == ["create"]))
+      and ([ $changes[] | select(.address == "aws_cloudfront_cache_policy.mobile_api") ][0].actions as $ap | ($ap == ["no-op"] or $ap == ["update"] or $ap == ["create"]))
       and ([ $changes[] | select(.address == "aws_cloudfront_distribution.app") ][0].actions as $cf | ($cf == ["no-op"] or $cf == ["update"]))
       and ([ $changes[] | select(.address == "aws_wafv2_web_acl.edge") ][0].actions as $waf | ($waf == ["no-op"] or $waf == ["update"]))
       and ([ $changes[] | select(.address == "aws_cloudfront_function.canonical_host_redirect") ][0].actions as $fn | ($fn == ["no-op"] or $fn == ["update"] or $fn == ["create"]))
@@ -176,12 +178,13 @@ if [[ -n "$STATE_CF_ID" ]]; then
 else
   jq -e --argjson edge "$EDGE_ADDRESSES" '
     [.resource_changes[] | select(.mode == "managed") | select(.address | IN($edge[])) | {address, actions: .change.actions}] as $changes
-    | ($changes | length) == 7
+    | ($changes | length) == 8
       and ([ $changes[].address ] | sort) == ($edge | sort)
       and ([ $changes[] | select(.address == "aws_cloudfront_cache_policy.media_cdn") ][0].actions as $mp | ($mp == ["no-op"] or $mp == ["create"]))
       and ([ $changes[] | select(.address == "aws_cloudfront_cache_policy.next_image") ][0].actions as $cp | ($cp == ["no-op"] or $cp == ["create"]))
       and ([ $changes[] | select(.address == "aws_cloudfront_cache_policy.public_pages") ][0].actions as $pp | ($pp == ["no-op"] or $pp == ["create"]))
       and ([ $changes[] | select(.address == "aws_cloudfront_cache_policy.public_company_logo") ][0].actions as $lp | ($lp == ["no-op"] or $lp == ["create"]))
+      and ([ $changes[] | select(.address == "aws_cloudfront_cache_policy.mobile_api") ][0].actions as $ap | ($ap == ["no-op"] or $ap == ["create"]))
       and ([ $changes[] | select(.address == "aws_cloudfront_distribution.app") ][0].actions == ["create"])
       and ([ $changes[] | select(.address == "aws_wafv2_web_acl.edge") ][0].actions as $waf | ($waf == ["no-op"] or $waf == ["update"]))
       and ([ $changes[] | select(.address == "aws_cloudfront_function.canonical_host_redirect") ][0].actions as $fn | ($fn == ["no-op"] or $fn == ["create"]))
@@ -235,15 +238,34 @@ state_id() { jq -r --arg type "$1" --arg name "$2" '.resources[] | select(.mode 
 MEDIA_POLICY_ID="$(state_id aws_cloudfront_cache_policy media_cdn)"
 LOGO_POLICY_ID="$(state_id aws_cloudfront_cache_policy public_company_logo)"
 [[ -n "$LOGO_POLICY_ID" && "$LOGO_POLICY_ID" != null ]]
+MOBILE_API_POLICY_ID="$(state_id aws_cloudfront_cache_policy mobile_api)"
+[[ -n "$MOBILE_API_POLICY_ID" && "$MOBILE_API_POLICY_ID" != null ]]
 MEDIA_KEY_GROUP_ID="$(state_id aws_cloudfront_key_group media_cdn)"
 MEDIA_OAC_ID="$(state_id aws_cloudfront_origin_access_control media)"
 for value in "$MEDIA_POLICY_ID" "$MEDIA_KEY_GROUP_ID" "$MEDIA_OAC_ID"; do [[ -n "$value" && "$value" != null ]]; done
-jq -e --arg fn "$EXPECTED_FUNCTION_ARN" --arg optimized 658327ea-f89d-4fab-a63d-7e88639e58f6 --arg image "$IMAGE_POLICY_ID" --arg pages "$PAGES_POLICY_ID" --arg media "$MEDIA_POLICY_ID" --arg logo "$LOGO_POLICY_ID" '
+jq -e --arg fn "$EXPECTED_FUNCTION_ARN" --arg optimized 658327ea-f89d-4fab-a63d-7e88639e58f6 --arg image "$IMAGE_POLICY_ID" --arg pages "$PAGES_POLICY_ID" --arg media "$MEDIA_POLICY_ID" --arg logo "$LOGO_POLICY_ID" --arg mobile "$MOBILE_API_POLICY_ID" '
   .Distribution.DistributionConfig as $config
   | $config.DefaultCacheBehavior.CachePolicyId == $pages
-    and ([$config.CacheBehaviors.Items[]? | [.PathPattern, .CachePolicyId]] == [["/m/*", $media], ["/_next/static/*", $optimized], ["/_next/image*", $image], ["/brand/*", $optimized], ["/landing/*", $optimized], ["/favicon.ico", $optimized], ["/api/public/company-logo/*", $logo]])
-    and all($config.CacheBehaviors.Items[]? | select(.PathPattern != "/m/*"); ((.GrpcConfig.Enabled // false) == false) and .ViewerProtocolPolicy == "redirect-to-https" and .AllowedMethods.Quantity == 2 and ((.OriginRequestPolicyId // "") == "") and .FunctionAssociations.Quantity == 1 and .FunctionAssociations.Items[0].FunctionARN == $fn and (.LambdaFunctionAssociations.Quantity // 0) == 0)
+    and ([$config.CacheBehaviors.Items[]? | [.PathPattern, .CachePolicyId]] == [["/m/*", $media], ["/_next/static/*", $optimized], ["/_next/image*", $image], ["/brand/*", $optimized], ["/landing/*", $optimized], ["/favicon.ico", $optimized], ["/api/public/company-logo/*", $logo], ["/api/mobile/*", $mobile]])
+    and all($config.CacheBehaviors.Items[]? | select(.PathPattern != "/m/*" and .PathPattern != "/api/mobile/*"); ((.GrpcConfig.Enabled // false) == false) and .ViewerProtocolPolicy == "redirect-to-https" and .AllowedMethods.Quantity == 2 and ((.OriginRequestPolicyId // "") == "") and .FunctionAssociations.Quantity == 1 and .FunctionAssociations.Items[0].FunctionARN == $fn and (.LambdaFunctionAssociations.Quantity // 0) == 0)
 ' "$RECOVERY_DIR/live.json" >/dev/null
+# Mobile app (owner 14 Dec): /api/mobile/* takes every method over https-only (never a redirect), with the managed
+# AllViewerExceptHostHeader origin request policy and the canonical-host redirect function, like the default behavior.
+jq -e --arg fn "$EXPECTED_FUNCTION_ARN" '
+  [.Distribution.DistributionConfig.CacheBehaviors.Items[]? | select(.PathPattern == "/api/mobile/*")] as $mobile
+  | ($mobile | length) == 1
+    and ($mobile[0] | .TargetOriginId == "sea-n-shore-staging-alb"
+      and .ViewerProtocolPolicy == "https-only"
+      and .AllowedMethods.Quantity == 7 and ((.AllowedMethods.Items | sort) == ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"])
+      and .AllowedMethods.CachedMethods.Quantity == 2 and ((.AllowedMethods.CachedMethods.Items | sort) == ["GET", "HEAD"])
+      and .Compress == true
+      and .OriginRequestPolicyId == "b689b0a8-53d0-40ab-baf2-68738e2966ac"
+      and ((.GrpcConfig.Enabled // false) == false)
+      and .FunctionAssociations.Quantity == 1 and .FunctionAssociations.Items[0].EventType == "viewer-request" and .FunctionAssociations.Items[0].FunctionARN == $fn
+      and ((.LambdaFunctionAssociations.Quantity // 0) == 0)
+      and ((.TrustedKeyGroups.Enabled // false) == false) and ((.TrustedSigners.Enabled // false) == false))
+' "$RECOVERY_DIR/live.json" >/dev/null
+echo 'EDGE_MOBILE_API_BEHAVIOR_VERIFIED=true'
 # Round P3 (B7): /m/* answers only signed requests (the media key group), from the private media
 # bucket through origin access control, with no viewer function.
 jq -e --arg group "$MEDIA_KEY_GROUP_ID" --arg oac "$MEDIA_OAC_ID" '
@@ -280,7 +302,7 @@ aws cloudfront get-cache-policy --id "$PAGES_POLICY_ID" --output json > "$RECOVE
 jq -e '.CachePolicy.CachePolicyConfig | .MinTTL == 0 and .DefaultTTL == 0 and .MaxTTL == 300
   and .ParametersInCacheKeyAndForwardedToOrigin.CookiesConfig.CookieBehavior == "whitelist"
   and ((.ParametersInCacheKeyAndForwardedToOrigin.CookiesConfig.Cookies.Items | sort) == ["sns_cognito_access", "sns_cognito_refresh"])
-  and ((.ParametersInCacheKeyAndForwardedToOrigin.HeadersConfig.Headers.Items | map(ascii_downcase) | sort) == ["next-router-prefetch", "next-router-segment-prefetch", "next-router-state-tree", "rsc"])
+  and ((.ParametersInCacheKeyAndForwardedToOrigin.HeadersConfig.Headers.Items | map(ascii_downcase) | sort) == ["next-router-prefetch", "next-router-segment-prefetch", "next-router-state-tree", "rsc", "x-sns-viewer-host"])
   and .ParametersInCacheKeyAndForwardedToOrigin.QueryStringsConfig.QueryStringBehavior == "all"' "$RECOVERY_DIR/live-pages-policy.json" >/dev/null
 echo 'EDGE_PAGE_CACHE_POLICY_VERIFIED=true'
 # Request cuts: the live public logo policy never keys on cookies or headers (only the path and v) and keeps what
@@ -292,6 +314,18 @@ jq -e '.CachePolicy.CachePolicyConfig | .MinTTL == 0 and .DefaultTTL == 0 and .M
   and .ParametersInCacheKeyAndForwardedToOrigin.QueryStringsConfig.QueryStringBehavior == "whitelist"
   and (.ParametersInCacheKeyAndForwardedToOrigin.QueryStringsConfig.QueryStrings.Items == ["v"])' "$RECOVERY_DIR/live-logo-policy.json" >/dev/null
 echo 'EDGE_PUBLIC_LOGO_CACHE_POLICY_VERIFIED=true'
+# Mobile app (owner 14 Dec): the live mobile API policy keys on (so forwards) only the bearer token and the viewer host,
+# never cookies, and keeps only what the origin marks public for at most 5 minutes.
+aws cloudfront get-cache-policy --id "$MOBILE_API_POLICY_ID" --output json > "$RECOVERY_DIR/live-mobile-api-policy.json"
+jq -e '.CachePolicy.CachePolicyConfig | .MinTTL == 0 and .DefaultTTL == 0 and .MaxTTL == 300
+  and .ParametersInCacheKeyAndForwardedToOrigin.EnableAcceptEncodingBrotli == true
+  and .ParametersInCacheKeyAndForwardedToOrigin.EnableAcceptEncodingGzip == true
+  and .ParametersInCacheKeyAndForwardedToOrigin.CookiesConfig.CookieBehavior == "none"
+  and .ParametersInCacheKeyAndForwardedToOrigin.HeadersConfig.HeaderBehavior == "whitelist"
+  and .ParametersInCacheKeyAndForwardedToOrigin.HeadersConfig.Headers.Quantity == 2
+  and ((.ParametersInCacheKeyAndForwardedToOrigin.HeadersConfig.Headers.Items | map(ascii_downcase) | sort) == ["authorization", "x-sns-viewer-host"])
+  and .ParametersInCacheKeyAndForwardedToOrigin.QueryStringsConfig.QueryStringBehavior == "all"' "$RECOVERY_DIR/live-mobile-api-policy.json" >/dev/null
+echo 'EDGE_MOBILE_API_CACHE_POLICY_VERIFIED=true'
 aws cloudfront describe-function --name sea-n-shore-staging-canonical-host-redirect --stage LIVE --output json > "$RECOVERY_DIR/live-function.json"
 jq -e --arg fn "$EXPECTED_FUNCTION_ARN" '.FunctionSummary | .FunctionMetadata.FunctionARN == $fn and .FunctionConfig.Runtime == "cloudfront-js-2.0"' "$RECOVERY_DIR/live-function.json" >/dev/null
 echo 'CANONICAL_HOST_REDIRECT_FUNCTION_LIVE=true'
@@ -340,7 +374,12 @@ custom = custom[0]
 assert custom['Priority'] == 15
 assert set(custom['Action']) == {'Block'}
 statements = custom['Statement']['AndStatement']['Statements']
-assert len(statements) == 2
+# Mobile app (owner 14 Dec; scripts/aws/mobile-edge-infra.sh): a third statement exempts a JSON POST with a bearer token
+# to the app's exact text routes. It comes only together with PerBearerRateLimit and the bearer skip on PerIpRateLimit.
+mobile_live = len(statements) == 3
+assert len(statements) in (2, 3)
+if mobile_live:
+    mobile_exemption = statements.pop()['NotStatement']['Statement']['AndStatement']['Statements']
 label_statements = [statement['LabelMatchStatement'] for statement in statements if 'LabelMatchStatement' in statement]
 not_statements = [statement['NotStatement'] for statement in statements if 'NotStatement' in statement]
 assert label_statements == [{
@@ -372,6 +411,31 @@ for statement in inner:
     else:
         raise AssertionError(f'Unexpected profile-media exception field: {field}')
 assert seen == {'method': 'POST', 'uri': '/profile'}
+
+def bearer_header(match):
+    assert match['FieldToMatch'] == {'SingleHeader': {'Name': 'authorization'}}
+    assert match['PositionalConstraint'] == 'STARTS_WITH'
+    assert decoded(match['SearchString']) == 'bearer '
+    assert match['TextTransformations'] == [{'Priority': 0, 'Type': 'LOWERCASE'}]
+
+if mobile_live:
+    assert len(mobile_exemption) == 4
+    method, path, bearer, content_type = mobile_exemption
+    method = method['ByteMatchStatement']
+    assert set(method['FieldToMatch']) == {'Method'} and method['PositionalConstraint'] == 'EXACTLY'
+    assert decoded(method['SearchString']) == 'POST' and method['TextTransformations'] == [{'Priority': 0, 'Type': 'NONE'}]
+    assert path['RegexMatchStatement'] == {
+        'RegexString': '^/api/mobile/v1/(messages|reports|posts|comments)$',
+        'FieldToMatch': {'UriPath': {}},
+        'TextTransformations': [{'Priority': 0, 'Type': 'NONE'}],
+    }
+    bearer_header(bearer['ByteMatchStatement'])
+    content_type = content_type['ByteMatchStatement']
+    assert content_type['FieldToMatch'] == {'SingleHeader': {'Name': 'content-type'}}
+    assert content_type['PositionalConstraint'] == 'STARTS_WITH'
+    assert decoded(content_type['SearchString']) == 'application/json'
+    assert content_type['TextTransformations'] == [{'Priority': 0, 'Type': 'LOWERCASE'}]
+    print('MOBILE_TEXT_ROUTE_XSS_EXEMPTION_VERIFIED=true')
 
 rate = [rule for rule in rules if rule['Name'] == 'PerIpRateLimit']
 assert len(rate) == 1
@@ -408,9 +472,11 @@ signed_out_only = False
 if scope is not None:
     if 'AndStatement' in scope:
         parts = scope['AndStatement']['Statements']
-        assert len(parts) == 2
+        assert len(parts) == (3 if mobile_live else 2)
         skips_signed_media(parts[0])
         skips_session_cookie(parts[1])
+        if mobile_live:
+            bearer_header(parts[2]['NotStatement']['Statement']['ByteMatchStatement'])
         signed_out_only = True
     else:
         skips_signed_media(scope)
@@ -433,6 +499,19 @@ if signed_out_only or ship_rules:
     ]
     assert 'CustomKeys' not in ship_rules['PerIpCeiling']['Statement']['RateBasedStatement']
     print('SHIP_IP_RATE_LIMITS_VERIFIED=true')
+bearer_rules = [rule for rule in rules if rule['Name'] == 'PerBearerRateLimit']
+if mobile_live or bearer_rules:
+    assert mobile_live and signed_out_only and len(bearer_rules) == 1
+    rule = bearer_rules[0]
+    assert rule['Priority'] == 23
+    assert set(rule['Action']) == {'Block'}
+    statement = rule['Statement']['RateBasedStatement']
+    assert statement['AggregateKeyType'] == 'CUSTOM_KEYS'
+    assert statement['Limit'] == 1000
+    assert statement['EvaluationWindowSec'] == 300
+    assert statement['CustomKeys'] == [{'Header': {'Name': 'authorization', 'TextTransformations': NO_TRANSFORM}}]
+    bearer_header(statement['ScopeDownStatement']['ByteMatchStatement'])
+    print('BEARER_RATE_LIMIT_VERIFIED=true')
 print('PROFILE_MEDIA_XSS_EXCEPTION_VERIFIED=true')
 PY
 
