@@ -1,0 +1,287 @@
+import { z } from 'zod'
+import type { AwsVerifiedUser } from '@/features/auth/aws-queries'
+import type { MessageAttachmentAccessResult } from '@/features/messaging/attachment-access'
+import { messagingErrorMessage } from '@/features/messaging/errors'
+import type { MessagingInboxItem, MessagingMessageDto } from '@/features/messaging/queries'
+import type { MessagingCursor, MessagingMessageRow, SendMessageInput } from '@/features/messaging/types'
+import { mobileError, mobileJson, readMobileJsonBody } from './http'
+
+/**
+ * Mobile app (API v1): Messages, read and sent with the website's own messaging code (features/messaging) for the
+ * member behind the bearer token: "Who can message me", blocks, the safety filter, the recruiter daily limit,
+ * idempotent sends (clientMessageId) and read receipts are all the website's.
+ *
+ * GET    /messages                          the inbox and the unread count
+ * POST   /messages { targetProfileId }      open (or reuse) the conversation with a member
+ * GET    /messages/:id[?before=|?after=]    a page of the thread (older with `before`, newer with `after`); every
+ *                                          answer carries `newest`, the token to ask for what arrives next
+ * POST   /messages/:id { clientMessageId, body, replyToMessageId? }   send text
+ * POST   /messages/:id/read { messageId }   mark read up to that message
+ * DELETE /messages/:id                      delete the conversation for this member only
+ * GET    /messages/attachments/:messageId   a short-lived link to an attachment
+ *
+ * Attachments are not sent from the app yet; received ones are listed and opened through the link route.
+ */
+export type MobileMessagePerson = { id: string; slug: string | null; fullName: string; headline: string | null; avatarUrl: string | null }
+export type MobileConversation = {
+  id: string
+  other: MobileMessagePerson
+  lastMessage: { id: string; body: string; fromViewer: boolean; at: string | null } | null
+  unread: boolean
+  /** The other member has read up to this message (for "Seen"). */
+  otherReadUpTo: string | null
+}
+export type MobileMessage = {
+  id: string
+  clientMessageId: string
+  fromViewer: boolean
+  body: string
+  createdAt: string
+  editedAt: string | null
+  deleted: boolean
+  replyTo: { messageId: string; fromViewer: boolean; body: string; attachmentName: string | null; deleted: boolean } | null
+  attachment: { name: string; mimeType: string; size: number; kind: 'image' | 'video' | 'file' } | null
+  reactions: { emoji: string; count: number; viewer: boolean }[]
+  /** The viewer reported it: the app hides it behind "You reported this message". */
+  reportedByViewer: boolean
+}
+
+const FALLBACK_NAME = 'Sea N Shore member'
+const PAGE_SIZE = 30
+const uuid = z.string().uuid()
+function newestToken(messages: MessagingMessageDto[], fallback: string | null) {
+  const last = messages.at(-1)
+  return last ? encodeCursor({ createdAt: last.createdAt, id: last.id }) : fallback
+}
+
+const cursorSchema = z.object({ createdAt: z.string().datetime(), id: uuid }).strict()
+
+export function encodeCursor(cursor: MessagingCursor) {
+  return Buffer.from(JSON.stringify({ createdAt: cursor.createdAt, id: cursor.id })).toString('base64url')
+}
+
+export function decodeCursor(value: string): MessagingCursor | null {
+  if (value.length > 200) return null
+  try {
+    const parsed = cursorSchema.safeParse(JSON.parse(Buffer.from(value, 'base64url').toString('utf8')))
+    return parsed.success ? parsed.data : null
+  } catch {
+    return null
+  }
+}
+
+export function toMobileConversation(item: MessagingInboxItem, viewerId: string): MobileConversation {
+  return {
+    id: item.conversationId,
+    other: { id: item.otherProfileId, slug: item.otherSlug ?? null, fullName: item.otherName ?? FALLBACK_NAME, headline: item.otherHeadline, avatarUrl: item.otherAvatarUrl },
+    lastMessage: item.lastMessageId
+      ? { id: item.lastMessageId, body: item.lastMessageBody ?? '', fromViewer: item.lastMessageSenderId === viewerId, at: item.lastMessageAt }
+      : null,
+    unread: item.unread,
+    otherReadUpTo: item.otherLastReadMessageId,
+  }
+}
+
+export function toMobileMessage(message: MessagingMessageDto, viewerId: string): MobileMessage {
+  const deleted = message.deletedAt !== null
+  const counts = new Map<string, { count: number; viewer: boolean }>()
+  for (const reaction of message.reactions ?? []) {
+    const entry = counts.get(reaction.emoji) ?? { count: 0, viewer: false }
+    entry.count += 1
+    if (reaction.profileId === viewerId) entry.viewer = true
+    counts.set(reaction.emoji, entry)
+  }
+  return {
+    id: message.id,
+    clientMessageId: message.clientMessageId,
+    fromViewer: message.senderProfileId === viewerId,
+    body: deleted ? '' : message.body,
+    createdAt: message.createdAt,
+    editedAt: message.editedAt,
+    deleted,
+    replyTo: message.replyTo
+      ? { messageId: message.replyTo.messageId, fromViewer: message.replyTo.senderProfileId === viewerId, body: message.replyTo.body, attachmentName: message.replyTo.attachmentName, deleted: message.replyTo.deleted }
+      : null,
+    attachment: message.attachment && !deleted
+      ? { name: message.attachment.name, mimeType: message.attachment.mimeType, size: message.attachment.size, kind: message.attachment.kind }
+      : null,
+    reactions: [...counts].map(([emoji, entry]) => ({ emoji, ...entry })),
+    reportedByViewer: message.reportedByViewer === true,
+  }
+}
+
+type ThreadPage = { messages: MessagingMessageDto[]; nextCursor: MessagingCursor | null }
+type Peer = { otherProfileId: string; otherName: string | null; otherHeadline: string | null; otherAvatarUrl: string | null; otherSlug: string | null }
+
+export type MobileMessagesDependencies = {
+  queriesFor: (user: AwsVerifiedUser) => {
+    getConversationInbox: (options: { limit?: number }) => Promise<MessagingInboxItem[]>
+    getUnreadMessageCount: () => Promise<number>
+    getConversationThread: (input: unknown) => Promise<ThreadPage>
+    getConversationMessagesAfter: (input: unknown) => Promise<ThreadPage>
+  }
+  peerFor: (user: AwsVerifiedUser, conversationId: string) => Promise<Peer | null>
+  recruiterLine: (conversationId: string, viewerId: string) => Promise<string | null>
+  service: {
+    startDirectConversation: (actorId: string, targetProfileId: string) => Promise<string>
+    sendMessage: (actorId: string, input: SendMessageInput) => Promise<MessagingMessageRow>
+    markConversationRead: (actorId: string, conversationId: string, messageId: string) => Promise<boolean>
+    deleteConversationForParticipant: (actorId: string, conversationId: string) => Promise<boolean>
+  }
+  hydrate: (row: MessagingMessageRow) => Promise<MessagingMessageDto>
+  countUnread: (viewerId: string) => Promise<number>
+  attachment: (user: AwsVerifiedUser, input: { messageId: string; download: boolean }) => Promise<MessageAttachmentAccessResult>
+}
+
+/** A messaging service code as the app's error; anything else is not the member's doing and goes to the 500 path. */
+function serviceFailure(error: unknown) {
+  const code = error instanceof Error ? error.message : ''
+  const message = messagingErrorMessage(code)
+  switch (code) {
+    case 'messaging_not_allowed': return mobileError(403, 'not_permitted', message)
+    case 'messaging_recruiter_daily_limit': return mobileError(429, 'limit_reached', message)
+    case 'messaging_not_participant':
+    case 'messaging_message_not_found':
+    case 'messaging_invalid_thread_request':
+    case 'messaging_invalid_catchup_request': return mobileError(404, 'not_found', 'This conversation isn’t available.')
+    case 'messaging_self_conversation':
+    case 'messaging_invalid_message': return mobileError(400, 'invalid_request', message)
+    case 'messaging_reply_unavailable':
+    case 'messaging_idempotency_conflict': return mobileError(409, 'conflict', message)
+    case 'messaging_content_blocked': return mobileError(400, 'content_blocked', message)
+  }
+  throw error
+}
+
+async function guarded(run: () => Promise<Response>) {
+  try {
+    return await run()
+  } catch (error) {
+    return serviceFailure(error)
+  }
+}
+
+const startBody = z.object({ targetProfileId: uuid }).strict()
+const sendBody = z.object({
+  clientMessageId: uuid,
+  body: z.string().max(5000),
+  replyToMessageId: uuid.optional(),
+}).strict()
+const readBody = z.object({ messageId: uuid }).strict()
+
+export function createMobileMessages(deps: MobileMessagesDependencies) {
+  return {
+    async inbox(user: AwsVerifiedUser) {
+      const queries = deps.queriesFor(user)
+      const [items, unreadCount] = await Promise.all([queries.getConversationInbox({ limit: 100 }), queries.getUnreadMessageCount()])
+      return mobileJson({ conversations: items.map((item) => toMobileConversation(item, user.id)), unreadCount })
+    },
+
+    async start(user: AwsVerifiedUser, request: Request) {
+      const body = await readMobileJsonBody(request)
+      if (!body.ok) return body.response
+      const parsed = startBody.safeParse(body.body)
+      if (!parsed.success) return mobileError(400, 'invalid_request', 'Choose a member to message.')
+      if (parsed.data.targetProfileId === user.id) return mobileError(400, 'invalid_request', messagingErrorMessage('messaging_self_conversation'))
+      return guarded(async () => {
+        const conversationId = await deps.service.startDirectConversation(user.id, parsed.data.targetProfileId)
+        return mobileJson({ conversationId })
+      })
+    },
+
+    async thread(user: AwsVerifiedUser, conversationId: string, request: Request) {
+      if (!uuid.safeParse(conversationId).success) return mobileError(404, 'not_found', 'This conversation isn’t available.')
+      const params = new URL(request.url).searchParams
+      const before = params.get('before')
+      const after = params.get('after')
+      if (before !== null && after !== null) return mobileError(400, 'invalid_request', 'Ask for older or newer messages, not both.')
+      // `after=` (empty) asks for everything from the start: a conversation that had no messages when it was opened.
+      const cursor = before !== null ? decodeCursor(before) : after ? decodeCursor(after) : null
+      if ((before !== null || after) && !cursor) return mobileError(400, 'invalid_request', 'This page link has expired. Reload the conversation.')
+      const queries = deps.queriesFor(user)
+
+      return guarded(async () => {
+        if (after !== null) {
+          // Newer messages, for a conversation already on screen (polled while it is open).
+          const page = await queries.getConversationMessagesAfter({ conversationId, limit: 50, ...(cursor ? { after: cursor } : {}) })
+          return mobileJson({
+            messages: page.messages.map((message) => toMobileMessage(message, user.id)),
+            newest: newestToken(page.messages, after || null),
+            more: page.nextCursor !== null,
+          })
+        }
+        const page = await queries.getConversationThread({ conversationId, limit: PAGE_SIZE, ...(cursor ? { cursor } : {}) })
+        const messages = page.messages.map((message) => toMobileMessage(message, user.id))
+        if (before !== null) return mobileJson({ messages, older: page.nextCursor ? encodeCursor(page.nextCursor) : null })
+        const newest = newestToken(page.messages, null)
+
+        // First page: who the conversation is with, and the recruiter reason line if a recruiter opened it that way.
+        const [peer, recruiterLine] = await Promise.all([
+          deps.peerFor(user, conversationId).catch(() => null),
+          deps.recruiterLine(conversationId, user.id).catch(() => null),
+        ])
+        return mobileJson({
+          conversation: {
+            id: conversationId,
+            other: {
+              id: peer?.otherProfileId ?? null,
+              slug: peer?.otherSlug ?? null,
+              fullName: peer?.otherName ?? FALLBACK_NAME,
+              headline: peer?.otherHeadline ?? null,
+              avatarUrl: peer?.otherAvatarUrl ?? null,
+            },
+            recruiterLine,
+          },
+          messages,
+          older: page.nextCursor ? encodeCursor(page.nextCursor) : null,
+          newest,
+        })
+      })
+    },
+
+    async send(user: AwsVerifiedUser, conversationId: string, request: Request) {
+      if (!uuid.safeParse(conversationId).success) return mobileError(404, 'not_found', 'This conversation isn’t available.')
+      const body = await readMobileJsonBody(request)
+      if (!body.ok) return body.response
+      const parsed = sendBody.safeParse(body.body)
+      if (!parsed.success || !parsed.data.body.trim()) return mobileError(400, 'invalid_request', 'Enter a message before sending.')
+      return guarded(async () => {
+        const row = await deps.service.sendMessage(user.id, {
+          conversationId,
+          clientMessageId: parsed.data.clientMessageId,
+          body: parsed.data.body,
+          ...(parsed.data.replyToMessageId ? { replyToMessageId: parsed.data.replyToMessageId } : {}),
+        })
+        const message = await deps.hydrate(row)
+        return mobileJson({ message: toMobileMessage(message, user.id), newest: newestToken([message], null) })
+      })
+    },
+
+    async read(user: AwsVerifiedUser, conversationId: string, request: Request) {
+      if (!uuid.safeParse(conversationId).success) return mobileError(404, 'not_found', 'This conversation isn’t available.')
+      const body = await readMobileJsonBody(request)
+      if (!body.ok) return body.response
+      const parsed = readBody.safeParse(body.body)
+      if (!parsed.success) return mobileError(400, 'invalid_request', 'Invalid message.')
+      return guarded(async () => {
+        await deps.service.markConversationRead(user.id, conversationId, parsed.data.messageId)
+        return mobileJson({ unreadCount: await deps.countUnread(user.id) })
+      })
+    },
+
+    async remove(user: AwsVerifiedUser, conversationId: string) {
+      if (!uuid.safeParse(conversationId).success) return mobileError(404, 'not_found', 'This conversation isn’t available.')
+      return guarded(async () => {
+        await deps.service.deleteConversationForParticipant(user.id, conversationId)
+        return mobileJson({ ok: true, unreadCount: await deps.countUnread(user.id).catch(() => null) })
+      })
+    },
+
+    async attachment(user: AwsVerifiedUser, messageId: string, request: Request) {
+      const download = new URL(request.url).searchParams.get('download') === '1'
+      const result = await deps.attachment(user, { messageId, download })
+      if (!result.ok) return mobileError(404, 'not_found', 'This attachment isn’t available.')
+      return mobileJson({ url: result.url, inline: result.inline })
+    },
+  }
+}

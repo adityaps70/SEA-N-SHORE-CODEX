@@ -1,4 +1,4 @@
-import { requireAwsUser } from '@/features/auth/aws-queries'
+import { requireAwsUser, type AwsVerifiedUser } from '@/features/auth/aws-queries'
 import { createMediaImageSrc } from '@/lib/images/media-image-src'
 import {
   isImageMessageAttachmentMime,
@@ -255,6 +255,15 @@ const productionMessagingQueries = createMessagingQueries({
   repository: messagingRepository,
   createReadUrl: createMediaImageSrc,
 })
+
+/** Mobile API: the same messaging reads for a member resolved from a bearer token instead of cookies. */
+export function messagingQueriesFor(user: AwsVerifiedUser) {
+  return createMessagingQueries({
+    requireUser: async () => user,
+    repository: messagingRepository,
+    createReadUrl: createMediaImageSrc,
+  })
+}
 
 export const getConversationInbox = productionMessagingQueries.getConversationInbox
 export const getUnreadMessageCount = productionMessagingQueries.getUnreadMessageCount
