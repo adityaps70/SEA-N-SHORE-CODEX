@@ -140,22 +140,24 @@ describe('mobile messages: thread', () => {
 describe('mobile messages: send, read, delete, attachments', () => {
   it('sends text as the bearer member and returns the stored message', async () => {
     const { messages, service } = setup()
-    const response = await messages.send(viewer, conversationId, json(`/${conversationId}`, { clientMessageId, body: 'On my way', replyToMessageId: messageId }))
+    const response = await messages.send(viewer, json('', { conversationId, clientMessageId, body: 'On my way', replyToMessageId: messageId }))
     expect(service.sendMessage).toHaveBeenCalledWith(viewer.id, { conversationId, clientMessageId, body: 'On my way', replyToMessageId: messageId })
     const body = await response.json()
     expect(body.message).toMatchObject({ fromViewer: true, body: 'On my way' })
     expect(typeof body.newest).toBe('string')
   })
 
-  it('refuses empty text, attachments and unknown fields before the service', async () => {
+  it('refuses empty text, attachments, unknown fields and a missing or bad conversation id before the service', async () => {
     const { messages, service } = setup()
     for (const body of [
-      { clientMessageId, body: '   ' },
-      { clientMessageId, body: 'hi', attachment: { storagePath: 'x', name: 'a', mimeType: 'image/png', size: 1 } },
-      { clientMessageId: 'nope', body: 'hi' },
-      { clientMessageId, body: 'x'.repeat(5001) },
+      { conversationId, clientMessageId, body: '   ' },
+      { conversationId, clientMessageId, body: 'hi', attachment: { storagePath: 'x', name: 'a', mimeType: 'image/png', size: 1 } },
+      { conversationId, clientMessageId: 'nope', body: 'hi' },
+      { conversationId, clientMessageId, body: 'x'.repeat(5001) },
+      { clientMessageId, body: 'no conversation' },
+      { conversationId: 'nope', clientMessageId, body: 'hi' },
     ]) {
-      expect((await messages.send(viewer, conversationId, json(`/${conversationId}`, body))).status).toBe(400)
+      expect((await messages.send(viewer, json('', body))).status).toBe(400)
     }
     expect(service.sendMessage).not.toHaveBeenCalled()
   })
@@ -169,7 +171,7 @@ describe('mobile messages: send, read, delete, attachments', () => {
   ])('answers %s as %i %s', async (code, status, mobileCode) => {
     const { messages, service } = setup()
     service.sendMessage.mockRejectedValueOnce(new Error(code))
-    const response = await messages.send(viewer, conversationId, json(`/${conversationId}`, { clientMessageId, body: 'hello' }))
+    const response = await messages.send(viewer, json('', { conversationId, clientMessageId, body: 'hello' }))
     expect(response.status).toBe(status)
     expect((await response.json()).error.code).toBe(mobileCode)
   })
