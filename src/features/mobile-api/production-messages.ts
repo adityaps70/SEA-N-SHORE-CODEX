@@ -1,0 +1,32 @@
+import { createMessageAttachmentAccess } from '@/features/messaging/attachment-access'
+import { createMessageAttachmentReadUrl } from '@/features/messaging/media'
+import { hydratedMessagingMessageDto, messagingQueriesFor } from '@/features/messaging/queries'
+import { getConversationPeerFor } from '@/features/messaging/recipient-queries'
+import { getRecruiterContact } from '@/features/messaging/recruiter-contact-queries'
+import { messagingRepository } from '@/features/messaging/repository'
+import { createProductionMessagingService } from '@/features/messaging/service'
+import { createMobileMessages } from './messages'
+
+const service = createProductionMessagingService()
+
+export const mobileMessages = createMobileMessages({
+  queriesFor: messagingQueriesFor,
+  peerFor: getConversationPeerFor,
+  recruiterLine: async (conversationId, viewerId) => (await getRecruiterContact(conversationId, viewerId))?.line ?? null,
+  service: {
+    startDirectConversation: (actorId, targetProfileId) => service.startDirectConversation(actorId, targetProfileId),
+    sendMessage: (actorId, input) => service.sendMessage(actorId, input),
+    markConversationRead: (actorId, conversationId, messageId) => service.markConversationRead(actorId, conversationId, messageId),
+    deleteConversationForParticipant: (actorId, conversationId) => service.deleteConversationForParticipant(actorId, conversationId),
+  },
+  hydrate: hydratedMessagingMessageDto,
+  countUnread: (viewerId) => messagingRepository.countUnreadMessages(viewerId),
+  // The website's attachment check (participant, not deleted, stored under the sender's own path for this
+  // conversation), for the bearer member.
+  attachment: (user, input) => createMessageAttachmentAccess({
+    requireUser: async () => user,
+    isAuthenticationError: () => false,
+    findMessageForParticipant: (profileId, messageId) => messagingRepository.findMessageAccessibleToParticipant(profileId, messageId),
+    createReadUrl: createMessageAttachmentReadUrl,
+  })(input),
+})
