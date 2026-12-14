@@ -323,7 +323,8 @@ done
 
 # Checks after apply (catalog only, never member rows): both target-type checks allow 'message', the reason check
 # allows the two new reasons, terms_acceptances exists with its key, checks and foreign key, readable and writable
-# by the app role, and auth_sessions has app_client (boolean, not null, default false).
+# by the app role, auth_sessions has app_client (boolean, not null, default false), and apple_sign_ins exists with its
+# key, three checks and Cognito-user index, readable, writable and removable by the app role.
 TARGET_CHECKS="$(read_count "SELECT count(*)::bigint FROM pg_constraint WHERE contype = 'c' AND convalidated AND conname IN ('content_reports_target_type_check', 'moderation_actions_target_type_check') AND conrelid IN ('public.content_reports'::regclass, 'public.moderation_actions'::regclass) AND pg_get_constraintdef(oid) LIKE '%''message''%' AND pg_get_constraintdef(oid) LIKE '%''course_review''%'")"
 [[ "$TARGET_CHECKS" == "2" ]] || { echo "Expected both target-type checks to allow 'message' after apply, found $TARGET_CHECKS." >&2; exit 1; }
 REASON_CHECK="$(read_count "SELECT count(*)::bigint FROM pg_constraint WHERE contype = 'c' AND convalidated AND conrelid = 'public.content_reports'::regclass AND conname = 'content_reports_reason_check' AND pg_get_constraintdef(oid) LIKE '%''sexual_content''%' AND pg_get_constraintdef(oid) LIKE '%''threats_or_violence''%' AND pg_get_constraintdef(oid) LIKE '%''fake_profile''%'")"
@@ -336,6 +337,14 @@ TERMS_APP_ACCESS="$(read_count "SELECT count(*)::bigint FROM pg_roles r WHERE r.
 [[ "$TERMS_APP_ACCESS" == "1" ]] || { echo "Expected the app role to read and write terms_acceptances (0066 default privileges) after apply, found $TERMS_APP_ACCESS." >&2; exit 1; }
 APP_CLIENT_COLUMN="$(read_count "SELECT count(*)::bigint FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'auth_sessions' AND column_name = 'app_client' AND data_type = 'boolean' AND is_nullable = 'NO' AND column_default = 'false'")"
 [[ "$APP_CLIENT_COLUMN" == "1" ]] || { echo "Expected the auth_sessions.app_client column (boolean, not null, default false) after apply, found $APP_CLIENT_COLUMN." >&2; exit 1; }
-echo "MESSAGE_REPORTS_TERMS_MIGRATION_SCHEMA target_checks=$TARGET_CHECKS reason_check=$REASON_CHECK terms_columns=$TERMS_COLUMNS terms_constraints=$TERMS_CONSTRAINTS app_access=$TERMS_APP_ACCESS app_client_column=$APP_CLIENT_COLUMN"
+APPLE_COLUMNS="$(read_count "SELECT count(*)::bigint FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'apple_sign_ins' AND is_nullable = 'NO' AND ((column_name IN ('apple_subject', 'cognito_username', 'refresh_token_ciphertext') AND data_type = 'text') OR (column_name IN ('created_at', 'updated_at') AND data_type = 'timestamp with time zone' AND column_default LIKE '%now()%'))")"
+[[ "$APPLE_COLUMNS" == "5" ]] || { echo "Expected the five apple_sign_ins columns after apply, found $APPLE_COLUMNS." >&2; exit 1; }
+APPLE_CONSTRAINTS="$(read_count "SELECT count(*)::bigint FROM pg_constraint WHERE conrelid = 'public.apple_sign_ins'::regclass AND convalidated AND ((contype = 'p') OR (contype = 'c' AND conname IN ('apple_sign_ins_subject_check', 'apple_sign_ins_username_check', 'apple_sign_ins_token_check')))")"
+[[ "$APPLE_CONSTRAINTS" == "4" ]] || { echo "Expected the apple_sign_ins key and three checks after apply, found $APPLE_CONSTRAINTS." >&2; exit 1; }
+APPLE_INDEX="$(read_count "SELECT count(*)::bigint FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'apple_sign_ins' AND indexname = 'apple_sign_ins_cognito_username_idx'")"
+[[ "$APPLE_INDEX" == "1" ]] || { echo "Expected the apple_sign_ins Cognito user index after apply, found $APPLE_INDEX." >&2; exit 1; }
+APPLE_APP_ACCESS="$(read_count "SELECT count(*)::bigint FROM pg_roles r WHERE r.rolname = 'sea_n_shore_app' AND has_table_privilege(r.oid, 'public.apple_sign_ins', 'SELECT') AND has_table_privilege(r.oid, 'public.apple_sign_ins', 'INSERT') AND has_table_privilege(r.oid, 'public.apple_sign_ins', 'UPDATE') AND has_table_privilege(r.oid, 'public.apple_sign_ins', 'DELETE')")"
+[[ "$APPLE_APP_ACCESS" == "1" ]] || { echo "Expected the app role to read, write and remove apple_sign_ins rows (0066 default privileges) after apply, found $APPLE_APP_ACCESS." >&2; exit 1; }
+echo "MESSAGE_REPORTS_TERMS_MIGRATION_SCHEMA target_checks=$TARGET_CHECKS reason_check=$REASON_CHECK terms_columns=$TERMS_COLUMNS terms_constraints=$TERMS_CONSTRAINTS app_access=$TERMS_APP_ACCESS app_client_column=$APP_CLIENT_COLUMN apple_columns=$APPLE_COLUMNS apple_constraints=$APPLE_CONSTRAINTS apple_index=$APPLE_INDEX apple_app_access=$APPLE_APP_ACCESS"
 
 echo "MESSAGE_REPORTS_TERMS_MIGRATION_APPLY_VERIFIED=true"

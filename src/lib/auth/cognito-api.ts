@@ -292,6 +292,36 @@ export function createCognitoApi(config: CognitoConfig, transport: Transport = f
     },
 
     /**
+     * Sign in with Apple (mobile app, Dec 2026): starts CUSTOM_AUTH for a user the server has already verified
+     * through Apple. Cognito's CreateAuthChallenge trigger answers with a one-time `challenge` (public), which the
+     * server signs (features/mobile-api/apple/proof.ts) and sends back with respondToCustomChallenge. Needs
+     * ALLOW_CUSTOM_AUTH on the client; the app's "mobile" client is the only one with it.
+     */
+    async startCustomAuth(username: string): Promise<{ session: string; username: string; challenge: string }> {
+      const response = await request<CognitoAuthenticationResponse>('InitiateAuth', {
+        AuthFlow: 'CUSTOM_AUTH',
+        ClientId: config.clientId,
+        AuthParameters: { USERNAME: username },
+      })
+      const challenge = response.ChallengeParameters?.challenge
+      if (response.ChallengeName !== 'CUSTOM_CHALLENGE' || !response.Session || !challenge) {
+        throw new CognitoApiError('UnexpectedResponse')
+      }
+      return { session: response.Session, username: response.ChallengeParameters?.USERNAME || username, challenge }
+    },
+
+    /** The answer to the CUSTOM_AUTH challenge: tokens, or the authenticator-app step for members who use one. */
+    async respondToCustomChallenge(input: { username: string; session: string; answer: string }): Promise<CognitoSignInResult> {
+      const response = await request<CognitoAuthenticationResponse>('RespondToAuthChallenge', {
+        ChallengeName: 'CUSTOM_CHALLENGE',
+        ClientId: config.clientId,
+        Session: input.session,
+        ChallengeResponses: { USERNAME: input.username, ANSWER: input.answer },
+      })
+      return mapSignInResult(response, input.username)
+    },
+
+    /**
      * Round I (I3): GetTokensFromRefreshToken, which works with refresh token rotation on (it then returns a new
      * refresh token and retires the old one after the grace period) and off (no new refresh token). Only when
      * Cognito does not offer that operation does it fall back to REFRESH_TOKEN_AUTH; an expired, revoked or

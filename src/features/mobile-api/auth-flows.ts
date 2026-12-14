@@ -79,7 +79,8 @@ export const MOBILE_AUTH_MESSAGES = {
 
 type Tokens = CognitoAuthenticationResult & { refreshToken: string }
 
-function tokensResponse(authentication: Tokens) {
+/** The one sign-in answer (password, Google, Apple, refresh): access and refresh token, never the ID token. */
+export function mobileTokensResponse(authentication: Tokens) {
   return mobileJson({
     tokens: {
       tokenType: 'Bearer',
@@ -149,7 +150,7 @@ export function createMobileAuthFlows(dependencies: MobileAuthFlowsDependencies)
       }
       const tokens = result.authentication
       if (!tokens.refreshToken) return unavailable('sign_in', new Error('no_refresh_token'))
-      return tokensResponse({ ...tokens, refreshToken: tokens.refreshToken })
+      return mobileTokensResponse({ ...tokens, refreshToken: tokens.refreshToken })
     },
 
     /**
@@ -176,7 +177,7 @@ export function createMobileAuthFlows(dependencies: MobileAuthFlowsDependencies)
         return unavailable('google', error)
       }
       if (!tokens.refreshToken) return unavailable('google', new Error('no_refresh_token'))
-      return tokensResponse({ ...tokens, refreshToken: tokens.refreshToken })
+      return mobileTokensResponse({ ...tokens, refreshToken: tokens.refreshToken })
     },
 
     /** POST /api/mobile/v1/auth/mfa `{ challenge, code }`: tokens. */
@@ -197,7 +198,7 @@ export function createMobileAuthFlows(dependencies: MobileAuthFlowsDependencies)
       try {
         const tokens = await api.respondToSoftwareTokenMfa({ ...challenge, code })
         if (!tokens.refreshToken) return unavailable('mfa', new Error('no_refresh_token'))
-        return tokensResponse({ ...tokens, refreshToken: tokens.refreshToken })
+        return mobileTokensResponse({ ...tokens, refreshToken: tokens.refreshToken })
       } catch (error) {
         const errorCode = cognitoCode(error)
         if (errorCode === 'CodeMismatchException') return mobileError(400, 'mfa_code_invalid', MOBILE_AUTH_MESSAGES.mfaWrongCode)
@@ -225,7 +226,7 @@ export function createMobileAuthFlows(dependencies: MobileAuthFlowsDependencies)
         return unavailable('refresh', error)
       }
       if (result.kind === 'ended') return mobileError(401, 'session_ended', MOBILE_AUTH_MESSAGES.sessionEnded)
-      return tokensResponse(result.authentication)
+      return mobileTokensResponse(result.authentication)
     },
 
     /**

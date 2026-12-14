@@ -25,6 +25,12 @@ describe('0123 message reports and terms acceptance migration', () => {
     expect(sql).toMatch(/alter table public\.auth_sessions\s+add column if not exists app_client boolean not null default false;/)
   })
 
+  it('keeps Sign in with Apple’s link and encrypted refresh token (folded in 14 Dec), found by Apple or Cognito user', () => {
+    expect(sql).toMatch(/create table if not exists public\.apple_sign_ins \(\s+apple_subject text primary key,\s+cognito_username text not null,\s+refresh_token_ciphertext text not null,/)
+    expect(sql).toMatch(/create index if not exists apple_sign_ins_cognito_username_idx\s+on public\.apple_sign_ins \(cognito_username\);/)
+    expect(sql).not.toMatch(/apple_sign_ins[^;]*refresh_token text/)
+  })
+
   it('is safe to run twice and never drops data', () => {
     expect(sql).not.toMatch(/drop table|drop column|truncate|delete from/i)
     for (const statement of sql.match(/add constraint[^;]+;/gi) ?? []) {

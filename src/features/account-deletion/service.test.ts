@@ -159,6 +159,28 @@ describe('account deletion service', () => {
     expect(log).toHaveBeenCalledWith('account_deletion_refunds_incomplete', { attempted: 2, failures: 1 })
   })
 
+  it('revokes each Sign in with Apple token at Apple after the commit, logging (never undoing) a failure', async () => {
+    const api = {
+      signIn: vi.fn(async () => ({ kind: 'authenticated' as const, authentication: { accessToken: 'fresh-token', expiresIn: 3600 } })),
+      deleteUser: vi.fn(async () => undefined),
+    }
+    const repository = {
+      deleteAccountWithIdentity: vi.fn(async (_id: string, deleteIdentity: () => Promise<void>) => {
+        await deleteIdentity()
+        return { mediaPaths: [], appleRefreshTokens: ['v1.sealed-1', 'v1.sealed-2'] }
+      }),
+      finalizeAccountDeletion: vi.fn(async () => ({ mediaPaths: [] as string[] })),
+    }
+    const log = vi.fn()
+    const revokeAppleSignIn = vi.fn(async (token: string) => { if (token === 'v1.sealed-2') throw new Error('apple down') })
+    const service = createAccountDeletionService({ api, repository, deleteMediaObject: vi.fn(), effects: { revokeAppleSignIn, log } })
+
+    await expect(service.deleteAccount({ profileId, email: 'captain@example.com', password: 'CorrectPassword123' })).resolves.toEqual({ ok: true })
+    expect(revokeAppleSignIn).toHaveBeenCalledWith('v1.sealed-1')
+    expect(revokeAppleSignIn).toHaveBeenCalledWith('v1.sealed-2')
+    expect(log).toHaveBeenCalledWith('account_deletion_apple_revoke_incomplete', { attempted: 2, failures: 1 })
+  })
+
   it('clears the public page of every organization the deletion left unclaimed, after the commit (Round ARCH, Phase 2)', async () => {
     const api = {
       signIn: vi.fn(async () => ({ kind: 'authenticated' as const, authentication: { accessToken: 'fresh-token', expiresIn: 3600 } })),

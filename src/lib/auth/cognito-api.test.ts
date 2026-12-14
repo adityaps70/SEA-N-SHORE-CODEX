@@ -459,6 +459,37 @@ describe('Cognito authenticator-app MFA (Round 14, 2.11)', () => {
     }])
   })
 
+  it('runs CUSTOM_AUTH for Sign in with Apple: the challenge from Cognito, then the server’s answer', async () => {
+    const { calls, transport } = recordingTransport({
+      InitiateAuth: { ChallengeName: 'CUSTOM_CHALLENGE', Session: 'custom-session', ChallengeParameters: { challenge: 'random-challenge', USERNAME: 'internal-user-1' } },
+      RespondToAuthChallenge: { AuthenticationResult: { AccessToken: 'access-3', RefreshToken: 'refresh-3', ExpiresIn: 3600 } },
+    })
+    const api = createCognitoApi(config, transport)
+
+    await expect(api.startCustomAuth('internal-user-1')).resolves.toEqual({ session: 'custom-session', username: 'internal-user-1', challenge: 'random-challenge' })
+    await expect(api.respondToCustomChallenge({ username: 'internal-user-1', session: 'custom-session', answer: 'v1.proof' })).resolves.toEqual({
+      kind: 'authenticated',
+      authentication: { accessToken: 'access-3', refreshToken: 'refresh-3', expiresIn: 3600 },
+    })
+    expect(calls).toEqual([
+      { operation: 'InitiateAuth', body: { AuthFlow: 'CUSTOM_AUTH', ClientId: config.clientId, AuthParameters: { USERNAME: 'internal-user-1' } } },
+      {
+        operation: 'RespondToAuthChallenge',
+        body: {
+          ChallengeName: 'CUSTOM_CHALLENGE',
+          ClientId: config.clientId,
+          Session: 'custom-session',
+          ChallengeResponses: { USERNAME: 'internal-user-1', ANSWER: 'v1.proof' },
+        },
+      },
+    ])
+  })
+
+  it('refuses a CUSTOM_AUTH start without Cognito’s challenge', async () => {
+    const { transport } = recordingTransport({ InitiateAuth: { ChallengeName: 'CUSTOM_CHALLENGE', Session: 's', ChallengeParameters: {} } })
+    await expect(createCognitoApi(config, transport).startCustomAuth('u')).rejects.toMatchObject({ code: 'UnexpectedResponse' })
+  })
+
   it('surfaces a wrong code as CodeMismatchException without echoing the code', async () => {
     const { transport } = recordingTransport({
       RespondToAuthChallenge: jsonResponse({ __type: 'CodeMismatchException', message: 'Invalid code received for user' }, 400),
