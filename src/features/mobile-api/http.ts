@@ -34,6 +34,12 @@ export type MobileErrorCode =
   | 'terms_changed'
   // A sensitive action (billing, two-step, email change) after an old sign-in: sign in again first
   | 'recent_sign_in_required'
+  // Messages and network: already done, or the message replied to is gone
+  | 'conflict'
+  // A daily limit (connection requests, a recruiter's new conversations) or a waiting period
+  | 'limit_reached'
+  // Messages: the platform's safety filter refused the text (nothing was stored or sent)
+  | 'content_blocked'
 
 const NO_STORE = 'private, no-store'
 

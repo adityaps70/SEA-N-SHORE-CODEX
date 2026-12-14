@@ -1,0 +1,213 @@
+import { describe, expect, it, vi } from 'vitest'
+import type { AwsVerifiedUser } from '@/features/auth/aws-queries'
+import type { MessagingInboxItem, MessagingMessageDto } from '@/features/messaging/queries'
+import type { MessagingMessageRow } from '@/features/messaging/types'
+import { createMobileMessages, decodeCursor, encodeCursor, toMobileMessage, type MobileMessagesDependencies } from './messages'
+
+const viewer: AwsVerifiedUser = { id: '00000000-0000-4000-8000-000000000001', cognitoSub: 'sub', email: 'viewer@example.org' }
+const otherId = '00000000-0000-4000-8000-000000000002'
+const conversationId = '00000000-0000-4000-8000-0000000000c1'
+const messageId = '00000000-0000-4000-8000-0000000000a1'
+const clientMessageId = '00000000-0000-4000-8000-0000000000b1'
+
+function dto(overrides: Partial<MessagingMessageDto> = {}): MessagingMessageDto {
+  return {
+    id: messageId, conversationId, senderProfileId: otherId, clientMessageId, body: 'Fair winds',
+    createdAt: '2026-12-14T08:00:00.000Z', editedAt: null, deletedAt: null, replyTo: null, attachment: null, reactions: [],
+    ...overrides,
+  }
+}
+
+const inboxItem: MessagingInboxItem = {
+  conversationId, otherProfileId: otherId, otherName: 'Anna Rao', otherHeadline: 'Chief Officer', otherAvatarUrl: null, otherSlug: 'anna',
+  lastMessageId: messageId, lastMessageBody: 'See you aboard', lastMessageSenderId: viewer.id, lastMessageAt: '2026-12-14T08:00:00.000Z',
+  otherLastReadMessageId: messageId, otherLastReadAt: '2026-12-14T08:01:00.000Z', unread: true,
+}
+
+function setup(overrides: Partial<MobileMessagesDependencies> = {}) {
+  const queries = {
+    getConversationInbox: vi.fn(async () => [inboxItem]),
+    getUnreadMessageCount: vi.fn(async () => 3),
+    getConversationThread: vi.fn(async () => ({ messages: [dto()], nextCursor: null as { createdAt: string; id: string } | null })),
+    getConversationMessagesAfter: vi.fn(async () => ({ messages: [] as MessagingMessageDto[], nextCursor: null })),
+  }
+  const service = {
+    startDirectConversation: vi.fn(async () => conversationId),
+    sendMessage: vi.fn(async () => ({ id: messageId }) as MessagingMessageRow),
+    markConversationRead: vi.fn(async () => true),
+    deleteConversationForParticipant: vi.fn(async () => true),
+  }
+  const deps: MobileMessagesDependencies = {
+    queriesFor: vi.fn(() => queries),
+    peerFor: vi.fn(async () => ({ otherProfileId: otherId, otherName: 'Anna Rao', otherHeadline: 'Chief Officer', otherAvatarUrl: null, otherSlug: 'anna' })),
+    recruiterLine: vi.fn(async () => null),
+    service,
+    hydrate: vi.fn(async () => dto({ senderProfileId: viewer.id, body: 'On my way' })),
+    countUnread: vi.fn(async () => 2),
+    attachment: vi.fn(async () => ({ ok: true as const, url: 'https://files.example/signed', inline: true })),
+    ...overrides,
+  }
+  return { messages: createMobileMessages(deps), deps, queries, service }
+}
+
+const url = (path: string) => `https://example.test/api/mobile/v1/messages${path}`
+const json = (path: string, body: unknown, method = 'POST') => new Request(url(path), { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+
+describe('mobile messages: inbox and start', () => {
+  it('lists conversations for the bearer member with the unread count', async () => {
+    const { messages, deps } = setup()
+    const response = await messages.inbox(viewer)
+    expect(deps.queriesFor).toHaveBeenCalledWith(viewer)
+    expect(await response.json()).toEqual({
+      conversations: [{
+        id: conversationId,
+        other: { id: otherId, slug: 'anna', fullName: 'Anna Rao', headline: 'Chief Officer', avatarUrl: null },
+        lastMessage: { id: messageId, body: 'See you aboard', fromViewer: true, at: '2026-12-14T08:00:00.000Z' },
+        unread: true,
+        otherReadUpTo: messageId,
+      }],
+      unreadCount: 3,
+    })
+    expect(response.headers.get('cache-control')).toBe('private, no-store')
+  })
+
+  it('opens a conversation, refuses yourself and strangers’ settings with the website’s words', async () => {
+    const { messages, service } = setup()
+    expect(await (await messages.start(viewer, json('', { targetProfileId: otherId }))).json()).toEqual({ conversationId })
+    expect(service.startDirectConversation).toHaveBeenCalledWith(viewer.id, otherId)
+
+    expect((await messages.start(viewer, json('', { targetProfileId: viewer.id }))).status).toBe(400)
+    expect((await messages.start(viewer, json('', { targetProfileId: otherId, contact: { reason: 'open_to_recruiters' } }))).status).toBe(400)
+
+    service.startDirectConversation.mockRejectedValueOnce(new Error('messaging_not_allowed'))
+    const refused = await messages.start(viewer, json('', { targetProfileId: otherId }))
+    expect(refused.status).toBe(403)
+    expect(await refused.json()).toEqual({ error: { code: 'not_permitted', message: 'This member isn’t accepting messages from you.' } })
+  })
+})
+
+describe('mobile messages: thread', () => {
+  it('returns the first page with the other member, the recruiter line and paging tokens', async () => {
+    const older = { createdAt: '2026-12-13T08:00:00.000Z', id: otherId }
+    const { messages, queries, deps } = setup()
+    queries.getConversationThread.mockResolvedValueOnce({ messages: [dto()], nextCursor: older })
+    vi.mocked(deps.recruiterLine).mockResolvedValueOnce('Contacted because you applied to Second Officer')
+    const body = await (await messages.thread(viewer, conversationId, new Request(url(`/${conversationId}`)))).json()
+    expect(queries.getConversationThread).toHaveBeenCalledWith({ conversationId, limit: 30 })
+    expect(body.conversation).toEqual({
+      id: conversationId,
+      other: { id: otherId, slug: 'anna', fullName: 'Anna Rao', headline: 'Chief Officer', avatarUrl: null },
+      recruiterLine: 'Contacted because you applied to Second Officer',
+    })
+    expect(body.messages[0]).toMatchObject({ id: messageId, fromViewer: false, body: 'Fair winds' })
+    expect(decodeCursor(body.older)).toEqual(older)
+    expect(decodeCursor(body.newest)).toEqual({ createdAt: '2026-12-14T08:00:00.000Z', id: messageId })
+  })
+
+  it('pages older with before= and polls newer with after=', async () => {
+    const { messages, queries } = setup()
+    const token = encodeCursor({ createdAt: '2026-12-13T08:00:00.000Z', id: otherId })
+    const older = await (await messages.thread(viewer, conversationId, new Request(url(`/${conversationId}?before=${token}`)))).json()
+    expect(queries.getConversationThread).toHaveBeenLastCalledWith({ conversationId, limit: 30, cursor: { createdAt: '2026-12-13T08:00:00.000Z', id: otherId } })
+    expect(older).not.toHaveProperty('conversation')
+
+    const newer = await (await messages.thread(viewer, conversationId, new Request(url(`/${conversationId}?after=${token}`)))).json()
+    expect(queries.getConversationMessagesAfter).toHaveBeenLastCalledWith({ conversationId, limit: 50, after: { createdAt: '2026-12-13T08:00:00.000Z', id: otherId } })
+    expect(newer).toEqual({ messages: [], newest: token, more: false })
+
+    await messages.thread(viewer, conversationId, new Request(url(`/${conversationId}?after=`)))
+    expect(queries.getConversationMessagesAfter).toHaveBeenLastCalledWith({ conversationId, limit: 50 })
+  })
+
+  it('refuses bad ids and tokens, and hides conversations the member is not in', async () => {
+    const { messages, queries } = setup()
+    expect((await messages.thread(viewer, 'nope', new Request(url('/nope')))).status).toBe(404)
+    expect((await messages.thread(viewer, conversationId, new Request(url(`/${conversationId}?before=junk`)))).status).toBe(400)
+    expect((await messages.thread(viewer, conversationId, new Request(url(`/${conversationId}?before=a&after=b`)))).status).toBe(400)
+    queries.getConversationThread.mockRejectedValueOnce(new Error('messaging_not_participant'))
+    const hidden = await messages.thread(viewer, conversationId, new Request(url(`/${conversationId}`)))
+    expect(hidden.status).toBe(404)
+    expect((await hidden.json()).error.code).toBe('not_found')
+  })
+
+  it('lets unexpected errors through to the route wrapper', async () => {
+    const { messages, queries } = setup()
+    queries.getConversationThread.mockRejectedValueOnce(new Error('connection reset'))
+    await expect(messages.thread(viewer, conversationId, new Request(url(`/${conversationId}`)))).rejects.toThrow('connection reset')
+  })
+})
+
+describe('mobile messages: send, read, delete, attachments', () => {
+  it('sends text as the bearer member and returns the stored message', async () => {
+    const { messages, service } = setup()
+    const response = await messages.send(viewer, conversationId, json(`/${conversationId}`, { clientMessageId, body: 'On my way', replyToMessageId: messageId }))
+    expect(service.sendMessage).toHaveBeenCalledWith(viewer.id, { conversationId, clientMessageId, body: 'On my way', replyToMessageId: messageId })
+    const body = await response.json()
+    expect(body.message).toMatchObject({ fromViewer: true, body: 'On my way' })
+    expect(typeof body.newest).toBe('string')
+  })
+
+  it('refuses empty text, attachments and unknown fields before the service', async () => {
+    const { messages, service } = setup()
+    for (const body of [
+      { clientMessageId, body: '   ' },
+      { clientMessageId, body: 'hi', attachment: { storagePath: 'x', name: 'a', mimeType: 'image/png', size: 1 } },
+      { clientMessageId: 'nope', body: 'hi' },
+      { clientMessageId, body: 'x'.repeat(5001) },
+    ]) {
+      expect((await messages.send(viewer, conversationId, json(`/${conversationId}`, body))).status).toBe(400)
+    }
+    expect(service.sendMessage).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['messaging_content_blocked', 400, 'content_blocked'],
+    ['messaging_reply_unavailable', 409, 'conflict'],
+    ['messaging_idempotency_conflict', 409, 'conflict'],
+    ['messaging_recruiter_daily_limit', 429, 'limit_reached'],
+    ['messaging_not_participant', 404, 'not_found'],
+  ])('answers %s as %i %s', async (code, status, mobileCode) => {
+    const { messages, service } = setup()
+    service.sendMessage.mockRejectedValueOnce(new Error(code))
+    const response = await messages.send(viewer, conversationId, json(`/${conversationId}`, { clientMessageId, body: 'hello' }))
+    expect(response.status).toBe(status)
+    expect((await response.json()).error.code).toBe(mobileCode)
+  })
+
+  it('marks read and returns the unread count; deletes for this member only', async () => {
+    const { messages, service } = setup()
+    expect(await (await messages.read(viewer, conversationId, json(`/${conversationId}/read`, { messageId }))).json()).toEqual({ unreadCount: 2 })
+    expect(service.markConversationRead).toHaveBeenCalledWith(viewer.id, conversationId, messageId)
+    expect(await (await messages.remove(viewer, conversationId)).json()).toEqual({ ok: true, unreadCount: 2 })
+    expect(service.deleteConversationForParticipant).toHaveBeenCalledWith(viewer.id, conversationId)
+  })
+
+  it('gives a link to an attachment only through the website’s participant check', async () => {
+    const { messages, deps } = setup()
+    expect(await (await messages.attachment(viewer, messageId, new Request(url(`/attachments/${messageId}?download=1`)))).json())
+      .toEqual({ url: 'https://files.example/signed', inline: true })
+    expect(deps.attachment).toHaveBeenCalledWith(viewer, { messageId, download: true })
+    vi.mocked(deps.attachment).mockResolvedValueOnce({ ok: false, status: 404 })
+    expect((await messages.attachment(viewer, messageId, new Request(url(`/attachments/${messageId}`)))).status).toBe(404)
+  })
+})
+
+describe('message shape', () => {
+  it('blanks deleted messages, groups reactions, and never sends storage paths or attachment URLs', () => {
+    const message = toMobileMessage(dto({
+      senderProfileId: viewer.id,
+      attachment: { name: 'cert.pdf', mimeType: 'application/pdf', size: 1200, url: '/api/messages/attachments/x', kind: 'file' },
+      reactions: [{ profileId: viewer.id, emoji: '👍' }, { profileId: otherId, emoji: '👍' }, { profileId: otherId, emoji: '⚓' }],
+      reportedByViewer: true,
+    }), viewer.id)
+    expect(message).toMatchObject({
+      fromViewer: true,
+      attachment: { name: 'cert.pdf', mimeType: 'application/pdf', size: 1200, kind: 'file' },
+      reactions: [{ emoji: '👍', count: 2, viewer: true }, { emoji: '⚓', count: 1, viewer: false }],
+      reportedByViewer: true,
+    })
+    expect(JSON.stringify(message)).not.toContain('/api/messages/attachments')
+    expect(toMobileMessage(dto({ deletedAt: '2026-12-14T09:00:00.000Z', attachment: { name: 'a', mimeType: 'image/png', size: 1, url: 'u', kind: 'image' } }), viewer.id))
+      .toMatchObject({ deleted: true, body: '', attachment: null })
+  })
+})
