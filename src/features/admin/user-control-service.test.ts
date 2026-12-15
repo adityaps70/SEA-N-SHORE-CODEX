@@ -19,6 +19,7 @@ function setup(options: { effects?: Record<string, ReturnType<typeof vi.fn>> } =
     updatedAt: '2026-09-20T10:00:00.000Z',
     loginMethods: 3,
     loginKinds: ['email', 'google'],
+    isTestAccount: false,
   }
   // One member, three Cognito users: email + password, Google, and a re-linked Google.
   const signIns = [

@@ -113,12 +113,22 @@ export function formatAdminDate(value: string | null | undefined, withTime = fal
     : { day: 'numeric', month: 'short', year: 'numeric' }).format(date)
 }
 
-/** Heuristic for records created by automated tests, so they can be flagged instead of mistaken for members. */
-export function looksLikeTestAccount(input: { fullName?: string | null; email?: string | null; slug?: string | null }) {
+/**
+ * Heuristic for records created by automated tests or kept for tutorials, so admin lists can mark them instead of
+ * mistaking them for members: a name starting "e2e" or containing "(Tutorial)" or "(Test)" (any case), an
+ * @example.com email or an address starting "e2e-". An account an administrator switched to "Test / tutorial
+ * account" (migration 0125) is marked too. The marker only labels admin lists: it hides no one. Only the switch hides
+ * an account from other members.
+ */
+export function looksLikeTestAccount(input: { fullName?: string | null; email?: string | null; slug?: string | null; isTestAccount?: boolean }) {
   const name = input.fullName?.trim() ?? ''
   const email = input.email?.toLowerCase() ?? ''
   const slug = input.slug?.toLowerCase() ?? ''
-  return /^e2e\b/i.test(name) || email.endsWith('@example.com') || slug.startsWith('e2e-')
+  return input.isTestAccount === true
+    || /^e2e\b/i.test(name)
+    || /\((?:tutorial|test)\)/i.test(name)
+    || email.endsWith('@example.com')
+    || slug.startsWith('e2e-')
 }
 
 export function adminInitials(name: string) {

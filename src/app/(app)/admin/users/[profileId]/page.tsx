@@ -7,6 +7,7 @@ import { capabilityLabel } from '@/features/access/capability-labels'
 import { AdminChip, formatAdminDate, looksLikeTestAccount, type AdminChipTone } from '@/features/admin/components/admin-ui'
 import { AdminUserControlPanel } from '@/features/admin/components/admin-user-control-panel'
 import { MfaResetPanel } from '@/features/admin/components/mfa-reset-panel'
+import { TestAccountPanel } from '@/features/admin/components/test-account-panel'
 import { AdminEntitlementControlPanel } from '@/features/admin/components/admin-entitlement-control-panel'
 import { adminMembershipRepository } from '@/features/admin/membership-repository'
 import { adminRepository, type AdminUserStatus } from '@/features/admin/repository'
@@ -103,7 +104,9 @@ export default async function AdminUserDetailPage({
               {user.isAdministrator ? (
                 <AdminChip tone="info"><ShieldCheck aria-hidden="true" className="mr-1 size-3.5" /> Administrator</AdminChip>
               ) : null}
-              {isTest ? <AdminChip tone="warning">Test account</AdminChip> : null}
+              {user.isTestAccount
+                ? <AdminChip tone="warning">Test / tutorial · hidden from members</AdminChip>
+                : isTest ? <AdminChip tone="warning">Test account</AdminChip> : null}
             </div>
             {user.headline ? <p className="mt-3 text-sm text-navy-900">{user.headline}</p> : null}
 
@@ -247,6 +250,9 @@ export default async function AdminUserDetailPage({
             status={user.status}
             isAdministrator={user.isAdministrator}
           />
+
+          {/* Test / tutorial accounts (migration 0125): hidden from other members' discovery; audited, admin MFA. */}
+          {user.status !== 'deletion_requested' ? <TestAccountPanel profileId={user.id} testAccount={user.isTestAccount} /> : null}
 
           {/* Admin two-step (owner, 21 Nov): never on your own account. */}
           {user.id !== admin.id ? <MfaResetPanel profileId={user.id} username={user.slug ?? null} /> : null}

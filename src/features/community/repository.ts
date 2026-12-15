@@ -2,6 +2,7 @@ import { loadTestGroupVisibleSql } from '@/features/load-test/load-test-sql'
 import { groupCountrySql } from '@/features/country-admins/item-country-sql'
 import type { QueryResultRow } from 'pg'
 import { query as databaseQuery, type DatabaseQueryClient } from '@/lib/db/client'
+import { discoverableProfileSql, testAccountFlagReady } from '@/features/profiles/test-account-flag'
 import {
   type AdminCommunityGroup,
   type CommunityCategoryChip,
@@ -208,21 +209,30 @@ function likePattern(search: string) {
 }
 
 /**
+ * Test / tutorial accounts (migration 0125, once applied: `testAccountFlag`) are left out of member lists and active
+ * member counts, unless they run the community (owner or admin). Pending requests are never filtered: the admins
+ * still see and answer them.
+ */
+function listedMemberSql(membershipAlias: string, profileAlias: string, testAccountFlag: boolean) {
+  return testAccountFlag ? `(${membershipAlias}.role in ('owner', 'admin') or ${discoverableProfileSql(profileAlias, true)}) and ` : ''
+}
+
+/**
  * Round H (H7): one rule for every member count. A member counts when their membership is active and their
  * account is active, the same rule as the members list (`listMembers`), so "42 members" matches the list.
  */
-function memberCountSql(groupColumn: string, status: 'active' | 'pending' = 'active') {
+function memberCountSql(groupColumn: string, status: 'active' | 'pending' = 'active', testAccountFlag = false) {
   return `(select count(*) from public.community_group_memberships c
            join public.profiles counted_profile on counted_profile.id = c.profile_id
-           where c.group_id = ${groupColumn} and c.status = '${status}' and counted_profile.account_status = 'active')`
+           where c.group_id = ${groupColumn} and ${listedMemberSql('c', 'counted_profile', status === 'active' && testAccountFlag)}c.status = '${status}' and counted_profile.account_status = 'active')`
 }
 
 /** `$1` must be the viewer's profile id. */
-const GROUP_SELECT = `
+const groupSelectSql = (testAccountFlag: boolean) => `
   select g.id, g.slug, g.name, g.description, g.rules, g.cover_path, g.icon_path, g.icon, g.visibility, g.join_policy, g.created_by, g.archived_at,
          ${CATEGORY_SELECT},
          g.owner_company_id, owner_company.slug as owner_company_slug, owner_company.name as owner_company_name,
-         ${memberCountSql('g.id')} as member_count,
+         ${memberCountSql('g.id', 'active', testAccountFlag)} as member_count,
          (select count(*) from public.posts recent where recent.group_id = g.id and recent.deleted_at is null and recent.created_at > now() - interval '7 days') as recent_post_count,
          vm.role as viewer_role,
          vm.status as viewer_status
@@ -245,15 +255,18 @@ const MEMBER_SELECT = `
   join public.profiles p on p.id = m.profile_id
 `
 
-export function createCommunityRepository(input: { query?: CommunityQuery } = {}) {
+export function createCommunityRepository(input: { query?: CommunityQuery; testAccountFlagReady?: () => Promise<boolean> } = {}) {
   const queryRows: CommunityQuery = input.query ?? ((text, values) => databaseQuery(text, values))
+  const flagReady = input.testAccountFlagReady ?? testAccountFlagReady
+  /** The group select, with member counts that leave out test / tutorial accounts once 0125 is applied. */
+  const groupSelect = async () => groupSelectSql(await flagReady())
 
   /** Live groups for the directory; `search` matches the name or description. */
   async function listDirectory(viewerId: string, options: { search?: string; limit?: number } = {}) {
     const search = options.search?.trim() ?? ''
     const limit = options.limit ?? 100
     const rows = await queryRows(
-      `${GROUP_SELECT}
+      `${await groupSelect()}
        where g.archived_at is null
          and ${loadTestGroupVisibleSql('g', '$1')}
          ${search ? `and (g.name ilike $3 escape '\\' or g.description ilike $3 escape '\\')` : ''}
@@ -306,7 +319,7 @@ export function createCommunityRepository(input: { query?: CommunityQuery } = {}
     const offset = Math.max(Math.trunc(options.offset ?? 0), 0)
     const [rows, totals] = await Promise.all([
       queryRows(
-        `${GROUP_SELECT}
+        `${await groupSelect()}
          where ${whereSql}
          ${order}
          limit $${values.length + 1} offset $${values.length + 2}`,
@@ -327,7 +340,7 @@ export function createCommunityRepository(input: { query?: CommunityQuery } = {}
   /** Groups the viewer belongs to or has asked to join (live groups only). */
   async function listViewerGroups(viewerId: string) {
     const rows = await queryRows(
-      `${GROUP_SELECT}
+      `${await groupSelect()}
        where g.archived_at is null
          and vm.status in ('active', 'pending')
        order by case when vm.status = 'active' then 0 else 1 end, lower(g.name), g.id`,
@@ -340,7 +353,7 @@ export function createCommunityRepository(input: { query?: CommunityQuery } = {}
   async function listBySlugs(viewerId: string, slugs: string[]) {
     if (!slugs.length) return []
     const rows = await queryRows(
-      `${GROUP_SELECT}
+      `${await groupSelect()}
        where g.archived_at is null and g.slug = any($2::text[])`,
       [viewerId, slugs],
     ) as GroupRow[]
@@ -377,7 +390,7 @@ export function createCommunityRepository(input: { query?: CommunityQuery } = {}
            g.owner_company_id is not null and exists (
              select 1 from public.organization_follows f where f.company_id = g.owner_company_id and f.follower_id = $1
            ) as followed_org,
-           ${memberCountSql('g.id')}::int as members
+           ${memberCountSql('g.id', 'active', await flagReady())}::int as members
          from public.community_groups g
          where g.archived_at is null
            and not g.is_load_test
@@ -398,7 +411,7 @@ export function createCommunityRepository(input: { query?: CommunityQuery } = {}
              + ln(1 + c.members) * $7::real as score
          from candidates c
        )
-       ${GROUP_SELECT
+       ${(await groupSelect())
          .replace('select g.id,', 'select ranked.profile_match, ranked.connections_in, ranked.followed_org, g.id,')
          .replace('from public.community_groups g', 'from ranked join public.community_groups g on g.id = ranked.id')}
        order by ranked.score desc, lower(g.name), g.id
@@ -416,7 +429,7 @@ export function createCommunityRepository(input: { query?: CommunityQuery } = {}
     const trimmed = search.trim()
     if (!trimmed) return []
     const rows = await queryRows(
-      `${GROUP_SELECT}
+      `${await groupSelect()}
        where g.archived_at is null
          and (g.name ilike $3 escape '\\' or g.description ilike $3 escape '\\')
          ${category ? 'and cc.slug = $4 and cc.hidden_at is null' : ''}
@@ -450,7 +463,7 @@ export function createCommunityRepository(input: { query?: CommunityQuery } = {}
 
   /** A group by slug with the viewer's membership; archived groups are returned with `archived: true`. */
   async function getBySlug(viewerId: string, slug: string) {
-    const rows = await queryRows(`${GROUP_SELECT} where g.slug = $2 limit 1`, [viewerId, slug]) as GroupRow[]
+    const rows = await queryRows(`${await groupSelect()} where g.slug = $2 limit 1`, [viewerId, slug]) as GroupRow[]
     return rows[0] ? mapGroup(rows[0]) : null
   }
 
@@ -461,7 +474,7 @@ export function createCommunityRepository(input: { query?: CommunityQuery } = {}
    */
   async function getPublicBySlug(slug: string): Promise<PublicCommunityGroup | null> {
     const rows = await queryRows(
-      `${GROUP_SELECT}
+      `${await groupSelect()}
        where g.slug = $2
          and g.visibility = 'public'
          and g.archived_at is null
@@ -509,7 +522,7 @@ export function createCommunityRepository(input: { query?: CommunityQuery } = {}
   }
 
   async function getById(viewerId: string, groupId: string) {
-    const rows = await queryRows(`${GROUP_SELECT} where g.id = $2 limit 1`, [viewerId, groupId]) as GroupRow[]
+    const rows = await queryRows(`${await groupSelect()} where g.id = $2 limit 1`, [viewerId, groupId]) as GroupRow[]
     return rows[0] ? mapGroup(rows[0]) : null
   }
 
@@ -521,15 +534,19 @@ export function createCommunityRepository(input: { query?: CommunityQuery } = {}
     return rows[0] ? { role: rows[0].role, status: rows[0].status } : null
   }
 
-  /** Active members: owner, admins, then members; `search` matches name or headline. */
+  /**
+   * Active members: owner, admins, then members; `search` matches name or headline. Test / tutorial accounts (0125)
+   * are only listed when they run the community, the same rule as the member count.
+   */
   async function listMembers(groupId: string, options: { search?: string; limit?: number; adminsOnly?: boolean } = {}) {
     const search = options.search?.trim() ?? ''
     const limit = options.limit ?? 200
     const values: unknown[] = [groupId, limit]
     if (search) values.push(likePattern(search))
+    const listed = listedMemberSql('m', 'p', await flagReady())
     const rows = await queryRows(
       `${MEMBER_SELECT}
-       where m.group_id = $1
+       where ${listed}m.group_id = $1
          and m.status = 'active'
          and p.account_status = 'active'
          ${options.adminsOnly ? `and m.role in ('admin', 'owner')` : ''}
@@ -780,7 +797,7 @@ export function createCommunityRepository(input: { query?: CommunityQuery } = {}
       `select g.id, g.slug, g.name, g.description, g.rules, g.icon, g.icon_path, g.visibility, g.join_policy, g.archived_at, g.created_at,
               ${CATEGORY_SELECT},
               g.owner_company_id, owner_company.slug as owner_company_slug, owner_company.name as owner_company_name,
-              ${memberCountSql('g.id')} as member_count,
+              ${memberCountSql('g.id', 'active', await flagReady())} as member_count,
               ${memberCountSql('g.id', 'pending')} as pending_count,
               owner.id as owner_id, owner.full_name as owner_name, owner.slug as owner_slug
        from public.community_groups g
