@@ -5,16 +5,25 @@ import PrivacyPage from './page'
 afterEach(() => cleanup())
 
 describe('/privacy: apps, age and complaints (Dec 2026)', () => {
-  it('explains what the apps use: notifications, camera and photos, biometrics, offline copies and crash reports', () => {
+  it('describes only what the apps do: no notifications, camera, app lock, offline copy or crash-report lines (Dec 2026)', () => {
     render(<PrivacyPage />)
 
     const apps = screen.getByRole('heading', { name: 'Our iPhone and Android apps' }).closest('section')!
-    expect(within(apps).getByText(/notification token for your device/)).toBeVisible()
-    expect(within(apps).getByText(/only when you choose to take or pick a photo or document/)).toBeVisible()
-    expect(within(apps).getByText(/We never receive biometric data/)).toBeVisible()
-    expect(within(apps).getByText(/removed when you sign out or delete the app/)).toBeVisible()
-    expect(within(apps).getByText(/Crash reports do not include your messages or posts/)).toBeVisible()
-    expect(within(apps).getByText(/do not read your contacts or your location/)).toBeVisible()
+    for (const removed of [/notification token/, /take or pick a photo/, /biometric/, /keeps a copy of some information on your phone/, /Sentry/]) {
+      expect(within(apps).queryByText(removed)).toBeNull()
+    }
+    expect(within(apps).getByText(/Signing in with Apple or Google/)).toBeVisible()
+    expect(within(apps).getByText(/don’t use your phone’s location|don't use your phone's location/)).toHaveTextContent(
+      'We note only the approximate city and country of each signed-in device, from its internet address.',
+    )
+    expect(within(apps).getByText(/do not read your contacts/)).toBeVisible()
+  })
+
+  it('says what is noted about each signed-in device, and where to see them', () => {
+    render(<PrivacyPage />)
+    const devices = screen.getByText(/we note how you signed in/)
+    expect(devices).toHaveTextContent('the approximate city and country worked out from your internet address, and a scrambled (hashed) form of that address')
+    expect(devices).toHaveTextContent('Settings → Password, email & sessions')
   })
 
   it('says who sees reported content, including private messages', () => {
