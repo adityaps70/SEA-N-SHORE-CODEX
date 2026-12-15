@@ -268,6 +268,32 @@ describe('billing page view, Plan coupons Part B (owner 1 Dec)', () => {
     expect(cancelling.current).toMatchObject({ accessUntil: on, paidThrough: on, paidUntil: on })
   })
 
+  it('shows "Paid until" only once a payment was taken on this mandate, not for a free-time coupon, a later start or a trial’s end', () => {
+    // A free-month coupon (Part A): paid-through is the end of the free time, nothing has been charged yet.
+    const freeUntil = '2026-12-10T06:00:00.000Z'
+    const coupon = view({ access: access({ periodEndsAt: '2026-12-13T06:00:00.000Z' }), accessIsCurrent: true, checkout: checkout({ couponFreeUntil: freeUntil, startsAt: freeUntil, paidThroughAt: freeUntil, nextChargeAt: freeUntil }) })
+    expect(coupon.state).toBe('active')
+    expect(coupon.current).toMatchObject({ paidUntil: null, paidThrough: formatBillingDate(freeUntil) })
+    // A plan starting at the end of the current one: same.
+    const later = view({ access: access(), accessIsCurrent: true, checkout: checkout({ startsAt: '2026-11-01T06:00:00.000Z' }) })
+    expect(later.current?.paidUntil).toBeNull()
+    // Just after a trial ended, before its first payment is taken: paid-through has passed and nothing was charged.
+    const afterTrial = view({ access: access({ periodEndsAt: '2026-10-13T05:00:00.000Z' }), accessIsCurrent: true, checkout: checkout({ trialUntil: '2026-10-10T05:00:00.000Z', paidThroughAt: '2026-10-10T05:00:00.000Z', nextChargeAt: '2026-10-10T05:00:00.000Z' }) })
+    expect(afterTrial.current).toMatchObject({ paidUntil: null, paidThrough: null })
+
+    // Once a payment on this mandate succeeded (from the payments shown), the date; a payment on another mandate does not count.
+    const taken: PaymentRecord = {
+      id: 'p1', checkoutId: 'c1', subject: { kind: 'profile', profileId }, providerPaymentId: 'x', cfPaymentId: '1', paymentType: 'CHARGE',
+      amountMinor: 10000, currency: 'INR', status: 'success', rawStatus: 'SUCCESS', failureReason: null,
+      periodStart: '2026-10-01T06:00:00.000Z', periodEnd: '2026-11-01T06:00:00.000Z', scheduledFor: null, paidAt: '2026-10-01T06:00:00.000Z',
+      createdAt: '2026-10-01T06:00:00.000Z', updatedAt: '2026-10-01T06:00:00.000Z',
+    }
+    const paidPlan = view({ access: access(), accessIsCurrent: true, checkout: checkout(), payments: [taken] })
+    expect(paidPlan.current?.paidUntil).toBe(formatBillingDate('2026-11-01T06:00:00.000Z'))
+    const otherMandate = view({ access: access(), accessIsCurrent: true, checkout: checkout(), payments: [{ ...taken, checkoutId: 'c0' }, { ...taken, id: 'p2', status: 'failed' }] })
+    expect(otherMandate.current?.paidUntil).toBeNull()
+  })
+
   it('says the discounted amount on a failed payment, and while a discounted setup is pending', () => {
     const pastDue = view({ access: access({ status: 'past_due' }), accessIsCurrent: true, checkout: discounted(), paidCycles: 1 })
     expect(pastDue.statusHelp).toContain('We couldn’t take your ₹80 payment.')

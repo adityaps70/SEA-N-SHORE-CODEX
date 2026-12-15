@@ -699,7 +699,7 @@ export function createSubscriptionService(deps: {
     // Only after our own cancel of the mandate (never when Cashfree reported it cancelled by the customer).
     if (cancelledWith) {
       await cancelPendingTrialPayments(cancelledWith, checkout)
-      if (checkout.chargeMode === 'merchant') await cancelRaisedCharges(cancelledWith, checkout)
+      if (appRaisesCharges(checkout)) await cancelRaisedCharges(cancelledWith, checkout)
     }
     if (!result) throw new NothingToCancelError()
     await syncContent(checkout.subject)
@@ -753,15 +753,25 @@ export function createSubscriptionService(deps: {
   }
 
   /**
-   * Live Cashfree test (Dec): on a 'merchant' mandate (Plan coupons Part B) the billing job raises each charge about a
-   * day ahead, so turning auto-renew off (member or admin, ending now or not) can leave a charge we already raised
+   * The billing job's rule for "the app raises this checkout's renewals" (runSweep): a 'merchant' checkout (Plan coupons
+   * Part B), or every checkout in global merchant charge mode (CASHFREE_SUBSCRIPTION_CHARGE_MODE=merchant). The
+   * raised-charge cancel uses the same rule, so the two never disagree.
+   */
+  function appRaisesCharges(checkout: Pick<CheckoutRecord, 'chargeMode'>, everyMandate = chargeMode() === 'merchant') {
+    return everyMandate || checkout.chargeMode === 'merchant'
+  }
+
+  /**
+   * Live Cashfree test (Dec): on a mandate whose renewals the app raises (appRaisesCharges) the billing job raises each
+   * charge about a day ahead, so turning auto-renew off (member or admin, ending now or not) can leave a charge we already raised
    * pending at Cashfree. After our own cancel of the mandate, every such charge (raised, still pending here, not taken)
    * is cancelled with "Manage a Single Payment" (cancelRaisedCharge). Best effort: it never fails the cancel, and logs
    * only ids, statuses and counts. A charge never raised is closed by the billing job (closeStrandedCharges).
    */
   async function cancelRaisedCharges(client: CashfreeSubscriptionsClient, checkout: CheckoutRecord) {
     try {
-      const raised = (await repository.listRaisedPendingCharges(checkout.id)).filter((payment) => payment.checkoutId === checkout.id && isRaisedPending(payment))
+      const raised = (await repository.listRaisedPendingCharges(checkout.id, { merchantOnly: chargeMode() !== 'merchant' }))
+        .filter((payment) => payment.checkoutId === checkout.id && isRaisedPending(payment))
       if (!raised.length) return
       const results: RaisedChargeCancel[] = []
       for (const payment of raised) results.push(await cancelRaisedCharge(client, checkout, payment, 'auto_renew_off'))
@@ -786,7 +796,7 @@ export function createSubscriptionService(deps: {
   }
 
   /**
-   * Cancels one raised charge of a closed 'merchant' mandate at Cashfree ("Manage a Single Payment", by our merchant
+   * Cancels one raised charge of a closed mandate whose renewals the app raises at Cashfree ("Manage a Single Payment", by our merchant
    * payment id, else Cashfree's cf_payment_id, as for the trial's first payment). Only when Cashfree confirms it is our
    * row marked cancelled (failure_reason `reason`), inside the subject's lock and only if it is still a raised, pending
    * charge of a closed mandate; payment history then shows it as cancelled, not charged. A refused or failed cancel
@@ -820,15 +830,16 @@ export function createSubscriptionService(deps: {
   }
 
   /**
-   * The billing job's retry of cancelRaisedCharges: a raised, still-pending charge on a 'merchant' mandate that is now
-   * closed (cancelled, ended, replaced), whose debit date is still ahead, is cancelled at Cashfree again, at most once
-   * per run per payment. Logs only ids, statuses and counts.
+   * The billing job's retry of cancelRaisedCharges: a raised, still-pending charge on a mandate whose renewals the app
+   * raises (appRaisesCharges, the job's own rule) that is now closed (cancelled, ended, replaced), whose debit date is
+   * still ahead, is cancelled at Cashfree again, at most once per run per payment. Logs only ids, statuses and counts.
    */
   async function cancelRaisedChargesOnClosedMandates(client: CashfreeSubscriptionsClient, at: Date, limit: number, environment: CheckoutRecord['environment']) {
     const result = { cancelled: 0, failures: 0 }
+    const everyMandate = chargeMode() === 'merchant'
     let listed: Awaited<ReturnType<SubscriptionRepository['listRaisedChargesOnClosedMandates']>>
     try {
-      listed = await repository.listRaisedChargesOnClosedMandates(at, limit)
+      listed = await repository.listRaisedChargesOnClosedMandates(at, limit, { merchantOnly: !everyMandate })
     } catch (error) {
       log('billing_raised_charges_list_failed', { message: error instanceof Error ? error.message : null })
       return { cancelled: 0, failures: 1 }
@@ -837,7 +848,7 @@ export function createSubscriptionService(deps: {
     for (const { checkout, payment } of listed) {
       if (tried.has(payment.id)) continue
       tried.add(payment.id)
-      if (checkout.environment !== environment || checkout.chargeMode !== 'merchant' || !CLOSED_CHECKOUT_STATUSES.includes(checkout.status)) continue
+      if (checkout.environment !== environment || !appRaisesCharges(checkout, everyMandate) || !CLOSED_CHECKOUT_STATUSES.includes(checkout.status)) continue
       const scheduledFor = parseTime(payment.scheduledFor)
       if (payment.checkoutId !== checkout.id || !isRaisedPending(payment) || !scheduledFor || scheduledFor.getTime() <= at.getTime()) continue
       try {
@@ -1013,7 +1024,7 @@ export function createSubscriptionService(deps: {
     summary.chargesClosed = closed.closed
     summary.failures += closed.failures
 
-    // Charges raised at Cashfree on a 'merchant' mandate that has closed since: cancelled at Cashfree again while ahead.
+    // Charges the app raised at Cashfree on a mandate that has closed since: cancelled at Cashfree again while ahead.
     const cancelled = await cancelRaisedChargesOnClosedMandates(client, at, options.limit ?? 50, config.environment)
     summary.chargesCancelled = cancelled.cancelled
     summary.failures += cancelled.failures
@@ -1023,7 +1034,7 @@ export function createSubscriptionService(deps: {
     const everyMandate = chargeMode() === 'merchant'
     for (const { checkout, paidCycles } of await repository.listChargesDue(at, 48, options.limit ?? 50, { merchantOnly: !everyMandate })) {
       if (checkout.environment !== config.environment) continue
-      if (!everyMandate && checkout.chargeMode !== 'merchant') continue
+      if (!appRaisesCharges(checkout, everyMandate)) continue
       try {
         if (await raiseCharge(client, checkout, paidCycles + 1)) summary.chargesRaised += 1
       } catch (error) {

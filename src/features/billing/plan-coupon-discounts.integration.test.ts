@@ -180,12 +180,15 @@ describe('plan coupon discounts in the database (migration 0115)', () => {
     const open = await checkoutFor(member, { amountMinor: 8000, payments: 3 })
     const onOpen = await paymentFor(open, { cycle: 2, status: 'pending', amountMinor: 8000 })
     const plain = await checkoutFor(member, null, 'cancelled')
-    await paymentFor(plain, { cycle: 2, status: 'pending', amountMinor: 10000 })
+    const onPlain = await paymentFor(plain, { cycle: 2, status: 'pending', amountMinor: 10000 })
 
     // Turning auto-renew off: this mandate's raised charges, whatever their date; never another mandate's.
     await expect(repository().listRaisedPendingCharges(closed).then((rows) => rows.map((row) => row.id))).resolves.toEqual([overdue, raised])
     await expect(repository().listRaisedPendingCharges(open).then((rows) => rows.map((row) => row.id))).resolves.toEqual([onOpen])
     await expect(repository().listRaisedPendingCharges(plain)).resolves.toEqual([])
+    // Global merchant charge mode: the job raises an 'auto' mandate's renewals too, so they are listed as well.
+    await expect(repository().listRaisedPendingCharges(plain, { merchantOnly: false }).then((rows) => rows.map((row) => row.id))).resolves.toEqual([onPlain])
+    await expect(repository().listRaisedPendingCharges(closed, { merchantOnly: false }).then((rows) => rows.map((row) => row.id))).resolves.toEqual([overdue, raised])
 
     // The billing job: closed merchant mandates only, debit date still ahead.
     const ours = new Set([closed, replaced, open, plain])
@@ -197,6 +200,9 @@ describe('plan coupon discounts in the database (migration 0115)', () => {
     const listedRaised = listed.find((row) => row.payment.id === raised)!.payment
     expect(listedRaised).toMatchObject({ checkoutId: closed, status: 'pending', rawStatus: 'PENDING', amountMinor: 8000 })
     expect(Date.parse(listedRaised.scheduledFor!)).toBe(Date.parse('2026-12-03T08:00:00.000Z'))
+
+    const everyMandate = (await repository().listRaisedChargesOnClosedMandates(NOW, 200, { merchantOnly: false })).filter((row) => ours.has(row.checkout.id))
+    expect(everyMandate.map((row) => row.payment.id).sort()).toEqual([raised, onReplaced, onPlain].sort())
 
     await inTx((tx) => createSqlBillingStore(tx as never).updatePayment(raised, { status: 'cancelled', rawStatus: 'CANCELLED', failureReason: 'auto_renew_off' }))
     const after = (await repository().listRaisedChargesOnClosedMandates(NOW, 200)).filter((row) => ours.has(row.checkout.id))

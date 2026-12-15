@@ -241,6 +241,14 @@ describe('PlanBillingPanel’s "Paid until" box (live Cashfree test, Dec)', () =
     expect(screen.getByText(/ends now because no paid period is left/)).toBeInTheDocument()
   })
 
+  it('keeps "First payment pending" for a free-month coupon whose free time sets the paid-through date', () => {
+    const freeUntil = '2027-01-15T04:30:00.000Z'
+    const coupon = trialCheckout({ trialUntil: null, couponFreeUntil: freeUntil, startsAt: freeUntil, paidThroughAt: freeUntil, nextChargeAt: freeUntil })
+    const view = buildPlanBillingView({ plan: 'creator_pro', billing: billing({ access: { ...current, periodEndsAt: '2027-01-18T04:30:00.000Z' }, accessIsCurrent: true, checkout: coupon }), prices, configured: true, now: NOW })
+    panel(view)
+    expect(detail('Paid until')).toHaveTextContent('First payment pending')
+  })
+
   it('says "First payment pending" only before any payment was taken', () => {
     const view = buildPlanBillingView({ plan: 'creator_pro', billing: billing({ access: current, accessIsCurrent: true, checkout: daily({ paidThroughAt: null }), paidCycles: 0 }), prices, configured: true, now: NOW })
     panel(view)

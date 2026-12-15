@@ -90,8 +90,9 @@ export type PlanBillingView = {
      */
     paidThrough: string | null
     /**
-     * The "Paid until" date: the end of the last period actually paid for, past or future. Null only while no payment
-     * has been taken (e.g. a daily plan between that date and its next debit still shows it).
+     * The "Paid until" date: the paid-through date, past or future, once a payment was actually taken on this mandate (a
+     * daily plan between that date and its next debit still shows it). Null while nothing has been taken, even with a
+     * paid-through date (a free-time coupon, a plan starting later, a trial's end): "First payment pending".
      */
     paidUntil: string | null
     paymentMethod: string | null
@@ -345,6 +346,15 @@ function paidCyclesOf(billing: SubjectBilling, checkout: CheckoutRecord) {
     && payment.rawStatus !== DUPLICATE_CYCLE_RAW_STATUS).length
 }
 
+/**
+ * At least one successful charge on this mandate: the repository's paid-cycle count when it gave one (a 'merchant'
+ * mandate), else the payments shown on the page.
+ */
+function paymentTaken(billing: SubjectBilling, checkout: CheckoutRecord) {
+  if (typeof billing.paidCycles === 'number' && billing.paidCycles > 0) return true
+  return billing.payments.some((payment) => payment.checkoutId === checkout.id && payment.paymentType === 'CHARGE' && payment.status === 'success')
+}
+
 /** "₹1,000.00 per month or ₹10,000.00 per year" from the active prices; null when none. */
 export function planPriceLine(prices: readonly PlanPrice[], plan: PaidPlanCode) {
   const parts = BILLING_INTERVALS.flatMap((interval) => {
@@ -529,7 +539,7 @@ export function buildPlanBillingView(input: {
     accessUntil,
     paidThrough: checkout.paidThroughAt && Date.parse(checkout.paidThroughAt) > now.getTime() ? paidThrough : null,
     // Live Cashfree test (Dec): on a daily plan the paid-through date passes before the next debit; it was still paid.
-    paidUntil: paidThrough,
+    paidUntil: paymentTaken(billing, checkout) ? paidThrough : null,
     paymentMethod: paymentMethodLabel(checkout.paymentMethod),
     autoRenew: !current.cancelAtPeriodEnd,
     ...(hasStoredDiscount(checkout)

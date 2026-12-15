@@ -420,39 +420,42 @@ export function createSubscriptionRepository(input: { query?: Query } = {}) {
   }
 
   /**
-   * Live Cashfree test (Dec): charges the app raised at Cashfree on this 'merchant' mandate (Plan coupons Part B) that
-   * are still pending here: not taken, not refused or still being raised (RAISE_ERROR / RAISING, which
-   * listStrandedCharges handles), with a debit date. Turning auto-renew off cancels each one at Cashfree.
+   * Live Cashfree test (Dec): charges the app raised at Cashfree on this mandate that are still pending here: not taken,
+   * not refused or still being raised (RAISE_ERROR / RAISING, which listStrandedCharges handles), with a debit date.
+   * Turning auto-renew off cancels each one at Cashfree. With `merchantOnly` (the default; the service passes the
+   * billing job's own rule, as for listChargesDue) only a 'merchant' mandate's; without it (global merchant charge mode,
+   * where the job raises every mandate's renewals) any mandate's.
    */
-  async function listRaisedPendingCharges(checkoutId: string, limit = 50): Promise<PaymentRecord[]> {
+  async function listRaisedPendingCharges(checkoutId: string, options: { merchantOnly?: boolean; limit?: number } = {}): Promise<PaymentRecord[]> {
     const rows = await queryRows(
       `select payment.*
        from public.subscription_payments payment
        join public.subscription_checkouts checkout on checkout.id = payment.checkout_id
        where payment.checkout_id = $1::uuid
-         and checkout.charge_mode = 'merchant'
+         and (not $3::boolean or checkout.charge_mode = 'merchant')
          and payment.payment_type = 'CHARGE'
          and payment.status = 'pending'
          and coalesce(payment.raw_status, '') not in ('RAISING', 'RAISE_ERROR')
          and payment.scheduled_for is not null
        order by payment.scheduled_for asc
        limit $2::int`,
-      [checkoutId, Math.min(Math.max(limit, 1), 200)],
+      [checkoutId, Math.min(Math.max(options.limit ?? 50, 1), 200), options.merchantOnly ?? true],
     )
     return rows.map(mapPayment)
   }
 
   /**
-   * Live Cashfree test (Dec): the same raised, still-pending charges on 'merchant' mandates that have since closed
-   * (cancelled, ended, replaced) whose debit date is still ahead. The billing job asks Cashfree to cancel each one again
-   * (a cancel that failed or was refused when auto-renew was turned off, or a mandate closed another way).
+   * Live Cashfree test (Dec): the same raised, still-pending charges on mandates that have since closed (cancelled,
+   * ended, replaced) whose debit date is still ahead. The billing job asks Cashfree to cancel each one again (a cancel
+   * that failed or was refused when auto-renew was turned off, or a mandate closed another way). `merchantOnly` as in
+   * listRaisedPendingCharges (the default: 'merchant' mandates only).
    */
-  async function listRaisedChargesOnClosedMandates(now: Date, limit = 50): Promise<Array<{ checkout: CheckoutRecord; payment: PaymentRecord }>> {
+  async function listRaisedChargesOnClosedMandates(now: Date, limit = 50, options: { merchantOnly?: boolean } = {}): Promise<Array<{ checkout: CheckoutRecord; payment: PaymentRecord }>> {
     const rows = await queryRows(
       `select checkout.*, to_jsonb(payment.*) as payment_row
        from public.subscription_payments payment
        join public.subscription_checkouts checkout on checkout.id = payment.checkout_id
-       where checkout.charge_mode = 'merchant'
+       where (not $3::boolean or checkout.charge_mode = 'merchant')
          and checkout.status in ('cancelled', 'ended', 'replaced')
          and payment.payment_type = 'CHARGE'
          and payment.status = 'pending'
@@ -460,7 +463,7 @@ export function createSubscriptionRepository(input: { query?: Query } = {}) {
          and payment.scheduled_for > $1::timestamptz
        order by payment.scheduled_for asc
        limit $2::int`,
-      [now.toISOString(), Math.min(Math.max(limit, 1), 200)],
+      [now.toISOString(), Math.min(Math.max(limit, 1), 200), options.merchantOnly ?? true],
     )
     return rows.map((row) => ({ checkout: mapCheckout(row), payment: mapPayment(row.payment_row as Row) }))
   }
