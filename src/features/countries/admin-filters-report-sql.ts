@@ -37,14 +37,15 @@ function inlineCountryCtes() {
   return inlined
 }
 
-// Test / tutorial accounts (0125) are not left out here: this report runs against whatever database it is pointed
-// at, which may not have the column yet, and its committed SQL copy stays as reviewed.
-const REGISTERED = REGISTERED_MEMBER_SQL('p', false)
+// Test / tutorial accounts (0125, owner decision Dec 2026) are not counted, as on Admin › Countries. The report runs
+// against whatever database it is pointed at, with or without the column, so it reads the flag in the form that works
+// on both ('any_schema'). Billing counts ('payments') are not filtered: money totals stay exact.
+const REGISTERED = REGISTERED_MEMBER_SQL('p', 'any_schema')
 
 export function adminFiltersReportStatements(): Record<AdminFiltersReportStatementName, string> {
   const ctes = inlineCountryCtes()
   const [names, dials] = memberCountryValues()
-  const stats = statsSql('residence', null, false).text
+  const stats = statsSql('residence', null, 'any_schema').text
     .replace('$1::jsonb', literal(names))
     .replace('$2::jsonb', literal(dials))
   if (/\$[0-9]/.test(stats)) throw new Error('admin_filters_report_unbound_parameter')

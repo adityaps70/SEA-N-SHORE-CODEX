@@ -6,7 +6,9 @@ import { query as databaseQuery } from '@/lib/db/client'
  * Admin › Users. A flagged account signs in and uses everything as before; other members just cannot find it. Every
  * place where members discover people asks this module for one SQL condition, `discoverableProfileSql`, so the rule
  * is the same everywhere: people search, People you may know and "People similar to", the @-mention and photo-tag
- * pickers, community member lists and counts, the public profile sitemap and noindex, and member counts.
+ * pickers, community member lists and counts, the public profile sitemap and noindex, member counts, other members'
+ * feeds (owner decision, Dec 2026), and admin report and analytics totals. Moderation and security lists (Admin ›
+ * Users, the sign-up review, linked accounts) and billing and payment reports still include flagged accounts.
  *
  * Safety net (the same as the country columns of 0108): until 0125 is applied the column does not exist, so the
  * condition is plain `true` and nobody is hidden. Once present it is remembered for good (migrations are never rolled
@@ -71,6 +73,40 @@ const SQL_ALIAS = /^[a-z_][a-z0-9_]*$/
 export function discoverableProfileSql(alias: string, flagReady: boolean) {
   if (!SQL_ALIAS.test(alias)) throw new Error('test_account_alias_invalid')
   return flagReady ? `not ${alias}.is_test_account` : 'true'
+}
+
+const SQL_PROFILE_ID = /^(?:\$[0-9]+(?:::uuid)?|[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*)$/
+
+/**
+ * SQL true when the profile whose id is `profileIdSql` (a parameter such as `$3::uuid`, or a column such as `t.actor`)
+ * is a test / tutorial account; plain `false` before 0125. For counts that hold an id but no profile row.
+ */
+export function isTestAccountProfileSql(profileIdSql: string, flagReady: boolean) {
+  if (!SQL_PROFILE_ID.test(profileIdSql)) throw new Error('test_account_profile_id_invalid')
+  return flagReady
+    ? `exists (select 1 from public.profiles test_account_profile where test_account_profile.id = ${profileIdSql} and test_account_profile.is_test_account)`
+    : 'false'
+}
+
+/**
+ * The same rule for SQL that must run unchanged on a database with or without 0125: the admin filters report, whose
+ * committed copy is run by hand against production. It reads the flag from the row as JSON, so a missing column
+ * means "not a test account" instead of an error. Slower than `discoverableProfileSql`; keep it to one-off reports.
+ */
+export function discoverableProfileAnySchemaSql(alias: string) {
+  if (!SQL_ALIAS.test(alias)) throw new Error('test_account_alias_invalid')
+  return `not coalesce((to_jsonb(${alias}) ->> 'is_test_account')::boolean, false)`
+}
+
+/**
+ * Which test / tutorial rule a count uses: `true` the column (0125 applied), `false` none (before 0125), or
+ * 'any_schema' the JSON form above.
+ */
+export type TestAccountFilter = boolean | 'any_schema'
+
+/** SQL true when profile `alias` is counted: the rule `filter` asks for. */
+export function countedProfileSql(alias: string, filter: TestAccountFilter) {
+  return filter === 'any_schema' ? discoverableProfileAnySchemaSql(alias) : discoverableProfileSql(alias, filter)
 }
 
 /** What the admin switch says before migration 0125. */

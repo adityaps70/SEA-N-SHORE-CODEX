@@ -5,7 +5,7 @@ import {
   COUNTRY_TEXT_ACCENTS_FROM,
   COUNTRY_TEXT_ACCENTS_TO,
 } from './catalog'
-import { discoverableProfileSql } from '@/features/profiles/test-account-flag'
+import { countedProfileSql, type TestAccountFilter } from '@/features/profiles/test-account-flag'
 
 /**
  * Round GP (Global Partners): each member's country for Admin, worked out when Admin reads it and never written back.
@@ -113,10 +113,11 @@ export function memberCountryCtes(input: {
 
 /**
  * Who Admin counts as a registered member: active, finished onboarding, not a load-test account, and (once migration
- * 0125 is applied: `testAccountFlag`) not a test / tutorial account.
+ * 0125 is applied: `testAccountFlag`) not a test / tutorial account. 'any_schema' (the admin filters report) reads the
+ * flag without needing the column.
  */
-export const REGISTERED_MEMBER_SQL = (alias: string, testAccountFlag: boolean) =>
-  `${alias}.account_status = 'active' and ${alias}.onboarding_completed_at is not null and not ${alias}.is_load_test${testAccountFlag ? ` and ${discoverableProfileSql(alias, true)}` : ''}`
+export const REGISTERED_MEMBER_SQL = (alias: string, testAccountFlag: TestAccountFilter) =>
+  `${alias}.account_status = 'active' and ${alias}.onboarding_completed_at is not null and not ${alias}.is_load_test${testAccountFlag ? ` and ${countedProfileSql(alias, testAccountFlag)}` : ''}`
 
 /** A member with at least one approved Sea N Shore verification (the badge on their profile card). */
 export const VERIFIED_MEMBER_SQL = (alias: string) =>

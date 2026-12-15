@@ -32,7 +32,7 @@ Last updated: 14 Dec 2026.
 | Retire the pinned social worker image (8 Dec) | A rollback or recreate can't run September code | Not started | Yes (see below) |
 | Faster signed-out public pages (SEO audit, 9 Dec) | Real mobile visitors get the main content sooner | Steps 1–3 approved 9 Dec, being built; not live | Yes: a deploy, then an edge apply (see below) |
 | Mobile app edge (approved 14 Dec, about +$1 a month) | Staff can test the Android app before Christmas | Built, not applied | Yes: `mobile-edge-infra` apply, then a deploy (see below) |
-| Test / tutorial account flag (migration 0125, draft after 1 Jan) | Admins hide test accounts from people search, suggestions and counts | Built, not applied (`test-accounts-migration` runner) | Yes: the 0125 migrate arm, then a deploy |
+| Test / tutorial account flag (migration 0125; held until after 1 Jan 2027) | Admins hide test accounts from people search, suggestions, other members' feeds and admin totals | Built, not applied (`test-accounts-migration` runner) | Yes: the 0125 migrate arm, then a deploy |
 
 ## Round DB
 

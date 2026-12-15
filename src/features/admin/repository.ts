@@ -2,7 +2,7 @@ import type { QueryResultRow } from 'pg'
 import { LIVE_JOB_SQL } from '@/features/jobs/repository'
 import { memberCountryCtes, memberCountryValues } from '@/features/countries/member-country-sql'
 import { CountrySchemaMissingError, countrySchemaReady } from '@/features/countries/country-schema'
-import { TestAccountFlagMissingError, testAccountFlagReady } from '@/features/profiles/test-account-flag'
+import { isTestAccountProfileSql, TestAccountFlagMissingError, testAccountFlagReady } from '@/features/profiles/test-account-flag'
 import { queueOrganizationReviewNotice } from '@/features/organizations/organization-review-notice'
 import { eventCountrySql, reportTargetCountrySql } from '@/features/country-admins/item-country-sql'
 import { resolveSectionScope, scopeCoversCountry, SectionForbiddenError, type SectionScope } from '@/features/country-admins/scope'
@@ -910,7 +910,8 @@ export function createAdminRepository(input: {
              and ${urgentReportSql('cr')}
          ) as high_priority_reports,
          (select count(*) from public.content_reports cr where cr.created_at >= now() - interval '24 hours') as reports_last_24h,
-         (select count(*) from public.posts p where p.deleted_at is null) as active_posts,
+         (select count(*) from public.posts p where p.deleted_at is null
+           and not ${isTestAccountProfileSql('p.author_id', await testAccountColumnReady())}) as active_posts,
          (select count(*) from public.jobs j where ${LIVE_JOB_SQL}) as published_jobs,
          (select count(*) from public.events e where e.status = 'published') as published_events
        from public.organization_applications oa`,

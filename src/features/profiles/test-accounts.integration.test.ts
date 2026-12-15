@@ -69,9 +69,9 @@ describe('with migration 0125', () => {
 
   it('Network search and the @-mention / photo-tag pickers never find a test / tutorial account', async () => {
     const viewer = await member('Placeholder Viewer')
-    const real = await member('Sachin Placeholder')
-    const tutorial = await member('Sachin Placeholder (Tutorial)', { testAccount: true })
-    const found = await profiles().getDiscoveryCandidates({ viewerProfileId: viewer, limit: 20, searchQuery: 'sachin' })
+    const real = await member('Alpha Placeholder')
+    const tutorial = await member('Alpha Placeholder (Tutorial)', { testAccount: true })
+    const found = await profiles().getDiscoveryCandidates({ viewerProfileId: viewer, limit: 20, searchQuery: 'alpha' })
     expect(found.map((profile) => profile.id)).toEqual([real])
     const browsing = await profiles().getDiscoveryCandidates({ viewerProfileId: viewer, limit: 20 })
     expect(browsing.map((profile) => profile.id)).toContain(real)
@@ -80,13 +80,13 @@ describe('with migration 0125', () => {
 
   it('the search page and dropdown leave it out of People, but the account still finds itself', async () => {
     const viewer = await member('Placeholder Viewer')
-    await member('Ravi Placeholder')
-    const tutorial = await member('Ravi Tutorial', { testAccount: true })
+    await member('Bravo Placeholder')
+    const tutorial = await member('Bravo Tutorial', { testAccount: true })
     const search = createSearchRepository({ transaction: (work) => work(run as never), testAccountFlagReady: flagReady })
-    const names = async (viewerId: string) => (await search.search({ viewerId, query: 'ravi', limits: { person: 5 } }))
+    const names = async (viewerId: string) => (await search.search({ viewerId, query: 'bravo', limits: { person: 5 } }))
       .filter((hit) => hit.kind === 'person').map((hit) => hit.name)
-    expect(await names(viewer)).toEqual(['Ravi Placeholder'])
-    expect((await names(tutorial)).sort()).toEqual(['Ravi Placeholder', 'Ravi Tutorial'])
+    expect(await names(viewer)).toEqual(['Bravo Placeholder'])
+    expect((await names(tutorial)).sort()).toEqual(['Bravo Placeholder', 'Bravo Tutorial'])
   })
 
   it('People you may know (live and precomputed) and "People similar to" never suggest it', async () => {
@@ -216,7 +216,7 @@ describe('before migration 0125 (a release ahead of the database)', () => {
     const rows = await run(
       `insert into public.profiles (id, full_name, slug, onboarding_completed_at, profile_type, headline)
        values (gen_random_uuid(), 'Placeholder Viewer', 'placeholder-viewer', now(), 'seafarer', 'Placeholder headline'),
-              (gen_random_uuid(), 'Sachin Placeholder', 'placeholder-sachin', now(), 'seafarer', 'Placeholder headline')
+              (gen_random_uuid(), 'Alpha Placeholder', 'placeholder-sachin', now(), 'seafarer', 'Placeholder headline')
        returning id, slug`,
     )
     const viewer = String(rows.find((row) => row.slug === 'placeholder-viewer')!.id)
@@ -224,10 +224,10 @@ describe('before migration 0125 (a release ahead of the database)', () => {
     await run(`insert into public.user_roles (user_id, role) values ($1, 'administrator')`, [viewer])
 
     const found = await createProfileRepository({ query: run as never, testAccountFlagReady: flagReady })
-      .getDiscoveryCandidates({ viewerProfileId: viewer, limit: 10, searchQuery: 'sachin' })
+      .getDiscoveryCandidates({ viewerProfileId: viewer, limit: 10, searchQuery: 'alpha' })
     expect(found.map((profile) => profile.id)).toEqual([other])
     const search = createSearchRepository({ transaction: (work) => work(run as never), testAccountFlagReady: flagReady })
-    expect((await search.search({ viewerId: viewer, query: 'sachin', limits: { person: 5 } })).map((hit) => hit.id)).toEqual([other])
+    expect((await search.search({ viewerId: viewer, query: 'alpha', limits: { person: 5 } })).map((hit) => hit.id)).toEqual([other])
     expect(await createPeopleCandidateRepository({ query: run, testAccountFlagReady: flagReady }).listCandidates(viewer)).toEqual([])
     expect(await listSearchIndexableProfiles(10, run, flagReady)).toEqual([])
     expect(await getMemberNumbers({ enabled: true, members: true, organizations: false, courses: false }, run, flagReady))

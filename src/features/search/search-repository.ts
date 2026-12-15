@@ -216,7 +216,8 @@ visible as materialized (
       when 'event' then exists (select 1 from public.events e where e.id = c.entity_id and ${EVENT_OPEN})
       when 'post' then exists (
         select 1 from public.posts p join public.profiles author on author.id = p.author_id
-        where p.id = c.entity_id and not author.is_load_test and ${POST_VISIBLE})
+        where p.id = c.entity_id and not author.is_load_test and ${POST_VISIBLE}
+          and (author.id = $1 or ${discoverableProfileSql('author', branches.testAccounts ?? true)}))
       else false
     end
 ),

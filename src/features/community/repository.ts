@@ -209,9 +209,9 @@ function likePattern(search: string) {
 }
 
 /**
- * Test / tutorial accounts (migration 0125, once applied: `testAccountFlag`) are left out of member lists and active
- * member counts, unless they run the community (owner or admin). Pending requests are never filtered: the admins
- * still see and answer them.
+ * Test / tutorial accounts (migration 0125, once applied: `testAccountFlag`) are left out of member lists and member
+ * counts (active and, by owner decision Dec 2026, pending), unless they run the community (owner or admin). The
+ * pending requests list itself is never filtered: the community's admins still see and answer every request.
  */
 function listedMemberSql(membershipAlias: string, profileAlias: string, testAccountFlag: boolean) {
   return testAccountFlag ? `(${membershipAlias}.role in ('owner', 'admin') or ${discoverableProfileSql(profileAlias, true)}) and ` : ''
@@ -224,7 +224,7 @@ function listedMemberSql(membershipAlias: string, profileAlias: string, testAcco
 function memberCountSql(groupColumn: string, status: 'active' | 'pending' = 'active', testAccountFlag = false) {
   return `(select count(*) from public.community_group_memberships c
            join public.profiles counted_profile on counted_profile.id = c.profile_id
-           where c.group_id = ${groupColumn} and ${listedMemberSql('c', 'counted_profile', status === 'active' && testAccountFlag)}c.status = '${status}' and counted_profile.account_status = 'active')`
+           where c.group_id = ${groupColumn} and ${listedMemberSql('c', 'counted_profile', testAccountFlag)}c.status = '${status}' and counted_profile.account_status = 'active')`
 }
 
 /** `$1` must be the viewer's profile id. */
@@ -233,7 +233,10 @@ const groupSelectSql = (testAccountFlag: boolean) => `
          ${CATEGORY_SELECT},
          g.owner_company_id, owner_company.slug as owner_company_slug, owner_company.name as owner_company_name,
          ${memberCountSql('g.id', 'active', testAccountFlag)} as member_count,
-         (select count(*) from public.posts recent where recent.group_id = g.id and recent.deleted_at is null and recent.created_at > now() - interval '7 days') as recent_post_count,
+         (select count(*) from public.posts recent
+           join public.profiles recent_author on recent_author.id = recent.author_id
+           where recent.group_id = g.id and recent.deleted_at is null and recent.created_at > now() - interval '7 days'
+             and (recent.author_id = $1 or ${discoverableProfileSql('recent_author', testAccountFlag)})) as recent_post_count,
          vm.role as viewer_role,
          vm.status as viewer_status
   from public.community_groups g
@@ -571,7 +574,7 @@ export function createCommunityRepository(input: { query?: CommunityQuery; testA
 
   async function countPendingRequests(groupId: string) {
     const rows = await queryRows(
-      `select ${memberCountSql('$1::uuid', 'pending')}::int as count`,
+      `select ${memberCountSql('$1::uuid', 'pending', await flagReady())}::int as count`,
       [groupId],
     ) as Array<QueryResultRow & { count: number | string }>
     return Number(rows[0]?.count ?? 0)
@@ -798,7 +801,7 @@ export function createCommunityRepository(input: { query?: CommunityQuery; testA
               ${CATEGORY_SELECT},
               g.owner_company_id, owner_company.slug as owner_company_slug, owner_company.name as owner_company_name,
               ${memberCountSql('g.id', 'active', await flagReady())} as member_count,
-              ${memberCountSql('g.id', 'pending')} as pending_count,
+              ${memberCountSql('g.id', 'pending', await flagReady())} as pending_count,
               owner.id as owner_id, owner.full_name as owner_name, owner.slug as owner_slug
        from public.community_groups g
        left join public.companies owner_company on owner_company.id = g.owner_company_id and owner_company.closed_at is null

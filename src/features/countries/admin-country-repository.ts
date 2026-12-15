@@ -11,7 +11,7 @@ import {
 } from './member-country-sql'
 import { isCountryCode } from './catalog'
 import { CountrySchemaMissingError, countrySchemaReady } from './country-schema'
-import { testAccountFlagReady } from '@/features/profiles/test-account-flag'
+import { testAccountFlagReady, type TestAccountFilter } from '@/features/profiles/test-account-flag'
 import { loadCountryAdminAccess } from '@/features/country-admins/scope'
 import { allows } from '@/features/country-admins/sections'
 
@@ -112,7 +112,7 @@ const emptyStats = (code: CountryKey): CountryStatsRow => ({
  * Stats for every country with at least one member, organization or live job ('' stands for "no country").
  * `testAccountFlag`: migration 0125 is applied, so test / tutorial accounts are not counted.
  */
-export function statsSql(basis: CountryBasis, countryFilter: string | null, testAccountFlag: boolean) {
+export function statsSql(basis: CountryBasis, countryFilter: string | null, testAccountFlag: TestAccountFilter) {
   const { ctes, values } = memberCodes(basis, 1)
   const filter = countryFilter === null ? '' : `where codes.code = ${String.fromCharCode(36)}${values.length + 1}`
   return {
