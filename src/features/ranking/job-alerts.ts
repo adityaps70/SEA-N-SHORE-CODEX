@@ -10,8 +10,12 @@ import { rankingSwitches } from './switches'
 
 /**
  * Round G (G3): the job alert sender, run by the outbox worker. Each enabled alert is looked at
- * once per period (daily; weekly on Mondays; the old "instant" choice is treated as daily), from
- * 02:00 UTC (07:30 IST). It sends jobs published since the alert's last email that match the
+ * once per period (daily; weekly on Mondays), from 02:00 UTC (07:30 IST). Bug fix (Dec): an "instant"
+ * alert is no longer treated as daily. It is looked at on every pass (every 15 minutes) after a job is
+ * published, with its own batch so it never delays the daily and weekly ones, and emails at most once
+ * per INSTANT_MIN_GAP_MINUTES (jobs published in between go in the next email). It keeps every other
+ * rule: the 02:00 UTC start, the email topic switch, the job_alerts switch, deliveries and at most 10
+ * jobs an email. It sends jobs published since the alert's last email that match the
  * alert's filters AND that the member is eligible for (matching v2), best match first, at most 10.
  * Nothing new means no email. One transaction queues the email, records each job as delivered (so
  * a re-run never sends a job twice), adds the in-app job_alert_match notification and moves the
@@ -24,6 +28,13 @@ type Transaction = <T>(work: (query: Query) => Promise<T>) => Promise<T>
 
 const DAY_MS = 86_400_000
 const LOOKBACK_DAYS = 14
+/** Instant alerts: at most one email per alert in this many minutes. */
+export const INSTANT_MIN_GAP_MINUTES = 60
+/**
+ * Instant alerts are looked at again while a job was published less than this long before their last
+ * look, so a job whose publishing transaction committed just after a pass is still picked up by the next.
+ */
+const INSTANT_RECHECK_MINUTES = 30
 
 export type JobAlertEmailJob = { id: string; title: string; companyName: string; location: string | null; label: string }
 export type JobAlertEmailPayload = { alertId: string; alertName: string; jobs: JobAlertEmailJob[]; test?: boolean }
@@ -87,7 +98,7 @@ export function createJobAlertSender(input: {
        join public.profiles p on p.id = a.user_id and p.account_status = 'active' and p.onboarding_completed_at is not null
        where a.enabled = true
          and (
-           (a.frequency in ('daily', 'instant') and (a.last_checked_at is null or a.last_checked_at < $1::date))
+           (a.frequency = 'daily' and (a.last_checked_at is null or a.last_checked_at < $1::date))
            or (a.frequency = 'weekly' and extract(dow from $2::timestamptz at time zone 'UTC') = $3
                and (a.last_checked_at is null or a.last_checked_at < $2::timestamptz - interval '6 days'))
          )
@@ -102,7 +113,42 @@ export function createJobAlertSender(input: {
        limit $5`,
       [utcDay(at), at.toISOString(), JOB_WEIGHTS.alerts.weeklyDay, mode, JOB_WEIGHTS.alerts.batchSize],
     )
-    return rows.map((row) => ({
+    return rows.map(dueAlert)
+  }
+
+  /**
+   * Bug fix (Dec): instant alerts with something to look at: a job published since (about) their last look, and no
+   * email in the last INSTANT_MIN_GAP_MINUTES. Same member rules as dueAlerts (active, emails on, switch).
+   */
+  async function dueInstantAlerts(mode: 'admins' | 'everyone', at: Date): Promise<DueAlert[]> {
+    const rows = await queryRows(
+      `select a.id, a.user_id, a.name, a.filters, a.frequency, a.last_sent_at, a.created_at
+       from public.job_alerts a
+       join public.profiles p on p.id = a.user_id and p.account_status = 'active' and p.onboarding_completed_at is not null
+       where a.enabled = true
+         and a.frequency = 'instant'
+         and (a.last_sent_at is null or a.last_sent_at <= $1::timestamptz - make_interval(mins => $2::int))
+         and coalesce(a.last_checked_at, a.created_at) - make_interval(mins => $3::int) < (
+           select max(coalesce(j.published_at, j.created_at))
+           from public.jobs j
+           where j.status = 'published'::public.job_listing_status and j.deleted_at is null
+         )
+         and not exists (
+           select 1 from public.member_email_topics t
+           where t.profile_id = a.user_id and t.topic = 'job_alerts' and t.email_enabled = false
+         )
+         and ($4::text = 'everyone' or exists (
+           select 1 from public.user_roles r where r.user_id = a.user_id and r.role::text = 'administrator'
+         ))
+       order by a.last_checked_at asc nulls first, a.id
+       limit $5`,
+      [at.toISOString(), INSTANT_MIN_GAP_MINUTES, INSTANT_RECHECK_MINUTES, mode, JOB_WEIGHTS.alerts.batchSize],
+    )
+    return rows.map(dueAlert)
+  }
+
+  function dueAlert(row: Row): DueAlert {
+    return {
       id: String(row.id),
       userId: String(row.user_id),
       name: String(row.name),
@@ -110,15 +156,19 @@ export function createJobAlertSender(input: {
       frequency: String(row.frequency),
       lastSentAt: row.last_sent_at ? new Date(row.last_sent_at as string) : null,
       createdAt: new Date(row.created_at as string),
-    }))
+    }
   }
 
   /** The eligible new jobs for one alert, best match first (at most 10). */
-  async function matchesFor(alert: Pick<DueAlert, 'id' | 'userId' | 'filters' | 'lastSentAt' | 'createdAt'>, at: Date, options: { ignoreHistory?: boolean } = {}) {
+  async function matchesFor(alert: Pick<DueAlert, 'id' | 'userId' | 'filters' | 'lastSentAt' | 'createdAt'> & { frequency?: string }, at: Date, options: { ignoreHistory?: boolean } = {}) {
     const profile = await jobs.getCandidateProfile(alert.userId)
     if (!profile) return []
     const floor = new Date(at.getTime() - LOOKBACK_DAYS * DAY_MS)
-    const since = options.ignoreHistory ? floor : new Date(Math.max((alert.lastSentAt ?? alert.createdAt).getTime(), floor.getTime()))
+    // Instant alerts look a little before their last email too, so a job committed just after that pass is not
+    // missed; what that email already held is a delivery and is left out below.
+    const overlap = alert.frequency === 'instant' && alert.lastSentAt ? INSTANT_RECHECK_MINUTES * 60_000 : 0
+    const after = alert.lastSentAt ? alert.lastSentAt.getTime() - overlap : alert.createdAt.getTime()
+    const since = options.ignoreHistory ? floor : new Date(Math.max(after, floor.getTime()))
     // The window is bound to the sender's clock (`at`), not the database's now(), so a run judges "new since" the same
     // way the in-memory filter below does.
     const filters = { ...alertFilters(alert.filters), postedWithinDays: null, postedSince: since.toISOString() }
@@ -153,8 +203,21 @@ export function createJobAlertSender(input: {
       alertName: alert.name,
       jobs: matches.map(({ job, match }) => emailJob(job, jobMatchDisplay(match)?.label ?? 'Match')),
     }
-    const dedupe = `job_alert/${alert.id}/${utcDay(at)}`
+    const instant = alert.frequency === 'instant'
+    // Daily and weekly: one email per alert per day. Instant: one per pass, guarded by the claim below.
+    const dedupe = instant ? `job_alert/${alert.id}/instant/${at.toISOString()}` : `job_alert/${alert.id}/${utcDay(at)}`
     return transaction(async (query) => {
+      if (instant) {
+        // Claims the send: a second worker on the same alert (or a pass inside the minimum gap) finds the email
+        // already sent and queues nothing. The row lock holds it until this transaction ends.
+        const claimed = await query(
+          `update public.job_alerts set last_checked_at = $2, last_sent_at = $2
+           where id = $1 and (last_sent_at is null or last_sent_at <= $2::timestamptz - make_interval(mins => $3::int))
+           returning id`,
+          [alert.id, at.toISOString(), INSTANT_MIN_GAP_MINUTES],
+        )
+        if (!claimed.length) return 'duplicate' as const
+      }
       const queued = await query(
         `insert into public.ranking_emails (dedupe_key, recipient_id, topic, payload)
          values ($1, $2, 'job_alerts', $3::jsonb)
@@ -176,10 +239,12 @@ export function createJobAlertSender(input: {
           [alert.userId, JSON.stringify({ alertName: alert.name, count: matches.length, jobId: matches[0]!.job.id, jobTitle: matches[0]!.job.title }), dedupe],
         )
       }
-      await query(
-        `update public.job_alerts set last_checked_at = $2${queued.length ? ', last_sent_at = $2' : ''} where id = $1`,
-        [alert.id, at.toISOString()],
-      )
+      if (!instant) {
+        await query(
+          `update public.job_alerts set last_checked_at = $2${queued.length ? ', last_sent_at = $2' : ''} where id = $1`,
+          [alert.id, at.toISOString()],
+        )
+      }
       return queued.length ? 'sent' as const : 'duplicate' as const
     })
   }
@@ -190,8 +255,10 @@ export function createJobAlertSender(input: {
     if (at.getUTCHours() < JOB_WEIGHTS.alerts.sendHourUtc) return { waiting: true }
     const mode = await modeFor()
     if (mode === 'off') return { off: true }
-    const alerts = await dueAlerts(mode, at)
-    const counts = { alerts: alerts.length, queued: 0, empty: 0, duplicate: 0, failed: 0 }
+    // Instant alerts first, in their own batch, so a busy morning of daily alerts never holds them back.
+    const instantAlerts = await dueInstantAlerts(mode, at)
+    const alerts = [...instantAlerts, ...await dueAlerts(mode, at)]
+    const counts = { alerts: alerts.length, instant: instantAlerts.length, queued: 0, empty: 0, duplicate: 0, failed: 0 }
     for (const alert of alerts) {
       try {
         const result = await processAlert(alert, at)
@@ -235,10 +302,10 @@ export function createJobAlertSender(input: {
     return { jobs: matches.length }
   }
 
-  return { run, processAlert, matchesFor, queueTest, dueAlerts }
+  return { run, processAlert, matchesFor, queueTest, dueAlerts, dueInstantAlerts }
 }
 
-/** The outbox worker's sweep: every 15 minutes; each pass handles one batch of due alerts. */
+/** The outbox worker's sweep: every 15 minutes; each pass handles one batch of due instant alerts and one of the others. */
 export function createJobAlertSweep(sender = createJobAlertSender()) {
   return { name: 'job_alerts', everyMs: 15 * 60_000, requiresTable: 'ranking_emails', run: () => sender.run() }
 }

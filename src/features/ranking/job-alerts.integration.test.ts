@@ -199,6 +199,126 @@ describe('job alert sender (round G)', () => {
   })
 })
 
+describe('instant job alerts (bug fix, Dec: "Instant" used to send daily)', () => {
+  /** 13 October 2026 (a Tuesday) at hh:mm UTC, or another day. */
+  const T = (time: string, day = '2026-10-13') => new Date(`${day}T${time}:00.000Z`)
+  const emails = async () => db.query(`select recipient_id, dedupe_key, payload from public.ranking_emails order by created_at, dedupe_key`)
+  const jobIds = (row: Record<string, unknown> | undefined) => (row!.payload as { jobs: Array<{ id: string }> }).jobs.map((item) => item.id)
+
+  it('emails an instant subscriber within one pass of a matching job being published, once', async () => {
+    const recruiter = await member({ roleKey: 'master' })
+    const seafarer = await member()
+    const alertId = await alert(seafarer, 'instant')
+    // Nothing published yet: the instant alert is not even looked at.
+    expect(await sender('everyone', T('10:00')).run()).toMatchObject({ instant: 0, queued: 0 })
+    const posted = await job(recruiter, { publishedAt: T('10:05') })
+
+    expect(await sender('everyone', T('10:15')).run()).toMatchObject({ instant: 1, queued: 1 })
+    const [email] = await emails()
+    expect(email).toMatchObject({ recipient_id: seafarer, dedupe_key: `job_alert/${alertId}/instant/${T('10:15').toISOString()}` })
+    expect(jobIds(email)).toEqual([posted])
+    expect(await db.query(`select notification_type::text as type from public.notifications where recipient_id = $1`, [seafarer])).toEqual([{ type: 'job_alert_match' }])
+
+    // Later passes never send that job again.
+    expect(await sender('everyone', T('10:30')).run()).toMatchObject({ instant: 0, queued: 0 })
+    expect(await sender('everyone', T('11:30')).run()).toMatchObject({ queued: 0 })
+    expect(await sender('everyone', T('03:00', '2026-10-14')).run()).toMatchObject({ queued: 0 })
+    expect(await emails()).toHaveLength(1)
+    expect((await db.query(`select count(*)::int as n from public.job_alert_deliveries`))[0]!.n).toBe(1)
+  })
+
+  it('leaves daily and weekly alerts on their schedule, and no subscriber gets a job twice', async () => {
+    const recruiter = await member({ roleKey: 'master' })
+    const instantMember = await member()
+    const dailyMember = await member()
+    const weeklyMember = await member()
+    await alert(instantMember, 'instant')
+    await alert(dailyMember, 'daily')
+    await alert(weeklyMember, 'weekly')
+    // The morning pass: the daily alert is looked at (nothing new yet), as before.
+    expect(await sender('everyone', T('03:00')).run()).toMatchObject({ alerts: 1, instant: 0, queued: 0, empty: 1 })
+    const posted = await job(recruiter, { publishedAt: T('10:05') })
+
+    // Only the instant subscriber hears today.
+    expect(await sender('everyone', T('10:15')).run()).toMatchObject({ alerts: 1, instant: 1, queued: 1 })
+    expect((await emails()).map((row) => row.recipient_id)).toEqual([instantMember])
+
+    // Tomorrow morning the daily subscriber gets it, once; the instant subscriber nothing more.
+    expect(await sender('everyone', T('03:00', '2026-10-14')).run()).toMatchObject({ queued: 1 })
+    expect(await sender('everyone', T('03:15', '2026-10-14')).run()).toMatchObject({ queued: 0 })
+    const sent = await emails()
+    expect(sent.map((row) => row.recipient_id)).toEqual([instantMember, dailyMember])
+    expect(sent.map(jobIds)).toEqual([[posted], [posted]])
+    expect(sent[1]!.dedupe_key).toMatch(/^job_alert\/[0-9a-f-]+\/2026-10-14$/)
+
+    // The weekly subscriber hears on Monday, as before.
+    expect(await sender('everyone', T('03:00', '2026-10-19')).run()).toMatchObject({ queued: 1 })
+    expect((await emails()).map((row) => row.recipient_id)).toEqual([instantMember, dailyMember, weeklyMember])
+  })
+
+  it('sends at most one email an hour per alert; a job posted in between goes in the next one', async () => {
+    const recruiter = await member({ roleKey: 'master' })
+    const seafarer = await member()
+    await alert(seafarer, 'instant')
+    const first = await job(recruiter, { publishedAt: T('10:05') })
+    expect(await sender('everyone', T('10:15')).run()).toMatchObject({ queued: 1 })
+    const second = await job(recruiter, { publishedAt: T('10:20') })
+    expect(await sender('everyone', T('10:30')).run()).toMatchObject({ instant: 0, queued: 0 })
+    expect(await sender('everyone', T('11:00')).run()).toMatchObject({ instant: 0, queued: 0 })
+    expect(await sender('everyone', T('11:15')).run()).toMatchObject({ instant: 1, queued: 1 })
+    expect((await emails()).map(jobIds)).toEqual([[first], [second]])
+  })
+
+  it('queues one email when two workers process the same instant alert in one pass', async () => {
+    const recruiter = await member({ roleKey: 'master' })
+    const seafarer = await member()
+    await alert(seafarer, 'instant')
+    await job(recruiter, { publishedAt: T('10:05') })
+    const at = T('10:15')
+    const [due] = await sender('everyone', at).dueInstantAlerts('everyone', at)
+    // Both workers find the same new job before either sends: the second finds the send already claimed.
+    const results = await Promise.all([sender('everyone', at).processAlert(due!, at), sender('everyone', at).processAlert(due!, at)])
+    expect(results.sort()).toEqual(['duplicate', 'sent'])
+    expect(await emails()).toHaveLength(1)
+    // A worker that comes after the send finds the job already delivered.
+    expect(await sender('everyone', at).processAlert(due!, at)).not.toBe('sent')
+    expect(await emails()).toHaveLength(1)
+  })
+
+  it('picks up a job whose publishing committed just after a pass', async () => {
+    const recruiter = await member({ roleKey: 'master' })
+    const seafarer = await member()
+    const alertId = await alert(seafarer, 'instant')
+    // The 10:15 pass looked before the job's transaction (published_at 10:10) committed.
+    await db.query(`update public.job_alerts set last_checked_at = $2 where id = $1`, [alertId, T('10:15').toISOString()])
+    const late = await job(recruiter, { publishedAt: T('10:10') })
+    expect(await sender('everyone', T('10:30')).run()).toMatchObject({ instant: 1, queued: 1 })
+    expect((await emails()).map(jobIds)).toEqual([[late]])
+  })
+
+  it('keeps the existing rules: the 02:00 UTC start, the email switch, the job_alerts switch, and only matching jobs', async () => {
+    const recruiter = await member({ roleKey: 'master' })
+    const seafarer = await member()
+    const unsubscribed = await member()
+    const admin = await member({ admin: true })
+    await alert(seafarer, 'instant')
+    await alert(unsubscribed, 'instant')
+    await alert(admin, 'instant')
+    await db.query(`insert into public.member_email_topics (profile_id, topic, email_enabled) values ($1, 'job_alerts', false)`, [unsubscribed])
+    const posted = await job(recruiter, { publishedAt: T('00:30') })
+    await job(recruiter, { title: 'Placeholder Master role', roleKeys: ['master'], publishedAt: T('00:40') })
+
+    expect(await sender('everyone', T('01:00')).run()).toEqual({ waiting: true })
+    // While the switch is on for administrators only, only the administrator hears.
+    expect(await sender('admins', T('02:00')).run()).toMatchObject({ instant: 1, queued: 1 })
+    expect(await sender('everyone', T('02:15')).run()).toMatchObject({ instant: 1, queued: 1 })
+    const sent = await emails()
+    expect(sent.map((row) => row.recipient_id).sort()).toEqual([admin, seafarer].sort())
+    // The Master job is not one the Second Officers are eligible for.
+    for (const row of sent) expect(jobIds(row)).toEqual([posted])
+  })
+})
+
 describe('Suggested candidates (round G)', () => {
   it('lists only members who opted in to recruiters, never the recruiter, blocked members or applicants', async () => {
     const recruiter = await member({ roleKey: 'master' })
