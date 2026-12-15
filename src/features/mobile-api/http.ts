@@ -24,6 +24,8 @@ export type MobileErrorCode =
   | 'session_ended'
   | 'temporarily_unavailable'
   | 'not_available'
+  // Account deletion: the password the member typed is wrong (403, so the app does not sign out)
+  | 'password_incorrect'
   // Google sign-in: Cognito turned the app's code down (start again)
   | 'sign_in_failed'
   // Sign in with Apple: the email belongs to an account Apple can't sign in to (use email and password)
