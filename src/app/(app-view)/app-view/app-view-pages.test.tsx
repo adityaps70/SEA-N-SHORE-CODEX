@@ -139,13 +139,14 @@ describe('app view: nothing to buy, one tap away', () => {
 })
 
 describe('app view: links between the app-view pages stay in the app view', () => {
-  it('Terms links Copyright, Privacy and Contact in the app view; other policies stay website pages', async () => {
+  it('Terms links Copyright, Privacy and Contact in the app view; other policies are plain text', async () => {
     await renderAppView(() => AppViewTermsPage())
     expect(screen.getByRole('link', { name: /copyright & ip policy/i })).toHaveAttribute('href', '/app-view/copyright')
     expect(screen.getAllByRole('link', { name: 'Contact us' })[0]).toHaveAttribute('href', '/app-view/contact')
     const related = screen.getByRole('navigation', { name: 'Related policies' })
     expect(within(related).getByRole('link', { name: 'Privacy Policy' })).toHaveAttribute('href', '/app-view/privacy')
-    expect(within(related).getByRole('link', { name: 'Refunds & cancellation' })).toHaveAttribute('href', '/refunds')
+    expect(within(related).queryByRole('link', { name: 'Refunds & cancellation' })).toBeNull()
+    expect(within(related).getByText('Refunds & cancellation')).toBeVisible()
   })
 
   it('Privacy links Terms and Contact, Copyright links Terms, Contact links Help and Privacy', async () => {
@@ -198,7 +199,8 @@ describe('app view: Help shows free features only', () => {
     for (const question of ['Is Sea N Shore free?', 'What is the Maritime Passport?', 'How do I apply for a job?', 'Who can message me, and how do messages work?', 'How do I delete my account, and what happens?', 'I forgot my password. How do I reset it?']) {
       expect(within(faq).getByText(question)).toBeInTheDocument()
     }
-    expect(screen.getByRole('link', { name: /Open data controls/ })).toHaveAttribute('href', '/settings#your-data')
+    expect(screen.queryByRole('link', { name: /Open data controls/ })).toBeNull()
+    expect(screen.getByText(/Open data controls/)).toBeVisible()
     const support = screen.getByRole('heading', { name: 'Contact support' }).parentElement!
     expect(within(support).getByRole('link', { name: 'Contact us' })).toHaveAttribute('href', '/app-view/contact')
     expect(within(support).getByRole('link', { name: 'Contact support' })).toHaveAttribute('href', '/app-view/contact#contact-form')
@@ -218,5 +220,17 @@ describe('app view: kept out of search', () => {
   ] as Array<[string, Metadata]>)('%s is noindex, nofollow and names no canonical', (_name, metadata) => {
     expect(metadata.robots).toEqual({ index: false, follow: false })
     expect(metadata.alternates?.canonical).toBeUndefined()
+  })
+})
+
+describe('app view: the only links are to the other app-view pages (owner, 15 Dec)', () => {
+  /** Another app-view page, a place on the same page, or an email address or phone number to contact us. */
+  function allowed(href: string) {
+    return href.startsWith('#') || /^(mailto|tel):/.test(href) || /^\/app-view\/(terms|privacy|copyright|help|contact)([?#].*)?$/.test(href)
+  }
+
+  it.each(APP_VIEW_PAGES)('%s links nowhere else (the website and other sites are plain text)', async (_path, page) => {
+    const { container } = await renderAppView(page)
+    expect(hrefs(container).filter((href) => !allowed(href))).toEqual([])
   })
 })

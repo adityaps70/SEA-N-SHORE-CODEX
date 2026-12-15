@@ -45,15 +45,26 @@ export function isSalesHref(href: string) {
 
 export type AppViewLinkTarget = { kind: 'link'; href: string } | { kind: 'text' }
 
+/** An email address or phone number to contact us, or a place on the same page: never a page. */
+function staysALink(href: string) {
+  return href.startsWith('#') || /^(mailto|tel):/i.test(href)
+}
+
 /**
- * Where a link goes in the app view: plain text for a page that sells, the app-view copy for a page that has one
- * (query string and fragment kept), and the same address for anything else.
+ * Where a link goes in the app view (owner, 15 Dec): only to the other app-view pages. A link to a page with an
+ * app-view copy goes to that copy (query string and fragment kept); email, phone and same-page links stay links; every
+ * other link (a page that sells, any other website page, another site) becomes its words as plain text, so nothing in
+ * the app view leads to the website's header and its Pricing link.
  */
 export function appViewLinkTarget(href: string): AppViewLinkTarget {
+  if (staysALink(href)) return { kind: 'link', href }
   if (isSalesHref(href)) return { kind: 'text' }
   const path = sameSitePath(href)
   if (path && path in APP_VIEW_PAGES) {
     return { kind: 'link', href: `${APP_VIEW_PAGES[path as AppViewSourcePath]}${href.slice(pathOf(href).length)}` }
   }
-  return { kind: 'link', href }
+  if (path && (Object.values(APP_VIEW_PAGES) as string[]).includes(path)) {
+    return { kind: 'link', href }
+  }
+  return { kind: 'text' }
 }
