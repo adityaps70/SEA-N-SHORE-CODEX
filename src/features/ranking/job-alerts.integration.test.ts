@@ -63,7 +63,7 @@ async function alert(userId: string, frequency = 'daily', createdAt = new Date(a
   return rows[0]!.id as string
 }
 
-function sender(mode: 'admins' | 'everyone' = 'everyone', now = at) {
+function sender(mode: 'off' | 'admins' | 'everyone' = 'everyone', now = at) {
   return createJobAlertSender({ query, transaction, jobs: createJobsRepository({ query: query as never }), modeFor: async () => mode, now: () => now })
 }
 
@@ -191,7 +191,7 @@ describe('job alert sender (round G)', () => {
     const seafarer = await member()
     await alert(seafarer, 'weekly')
     await job(recruiter)
-    expect(await sender('everyone', new Date('2026-10-13T01:00:00.000Z')).run()).toEqual({ waiting: true })
+    expect(await sender('everyone', new Date('2026-10-13T01:00:00.000Z')).run()).toEqual({ alerts: 0, instant: 0, queued: 0, empty: 0, duplicate: 0, failed: 0, waiting: true })
     // 13 October 2026 is a Tuesday.
     expect(await sender().run()).toMatchObject({ alerts: 0 })
     await job(recruiter, { publishedAt: new Date('2026-10-18T10:00:00.000Z') })
@@ -296,7 +296,31 @@ describe('instant job alerts (bug fix, Dec: "Instant" used to send daily)', () =
     expect((await emails()).map(jobIds)).toEqual([[late]])
   })
 
-  it('keeps the existing rules: the 02:00 UTC start, the email switch, the job_alerts switch, and only matching jobs', async () => {
+  // Owner decision (Dec): instant alerts no longer wait for 02:00 UTC (07:30 IST); only daily and weekly ones do.
+  // This replaces the earlier assertion that a pass before 02:00 sends nothing to instant subscribers.
+  it('sends instant alerts before 02:00 UTC, while daily alerts still wait for 02:00', async () => {
+    const recruiter = await member({ roleKey: 'master' })
+    const instantMember = await member()
+    const dailyMember = await member()
+    await alert(instantMember, 'instant')
+    await alert(dailyMember, 'daily')
+    const posted = await job(recruiter, { publishedAt: T('01:00') })
+
+    // A pass at 01:15 UTC: the instant subscriber hears now; the daily alert is not even looked at.
+    expect(await sender('everyone', T('01:15')).run()).toMatchObject({ alerts: 1, instant: 1, queued: 1, waiting: true })
+    expect((await emails()).map((row) => row.recipient_id)).toEqual([instantMember])
+    expect(await sender('everyone', T('01:45')).run()).toMatchObject({ alerts: 0, queued: 0, waiting: true })
+    expect((await db.query(`select last_checked_at from public.job_alerts where user_id = $1`, [dailyMember]))[0]!.last_checked_at).toBeNull()
+
+    // From 02:00 the daily subscriber gets it, once; the instant subscriber nothing more.
+    expect(await sender('everyone', T('02:00')).run()).toMatchObject({ queued: 1 })
+    expect(await sender('everyone', T('02:15')).run()).toMatchObject({ queued: 0 })
+    const sent = await emails()
+    expect(sent.map((row) => row.recipient_id)).toEqual([instantMember, dailyMember])
+    expect(sent.map(jobIds)).toEqual([[posted], [posted]])
+  })
+
+  it('keeps the other rules at any hour: the job_alerts switch, the email switch, and only matching jobs', async () => {
     const recruiter = await member({ roleKey: 'master' })
     const seafarer = await member()
     const unsubscribed = await member()
@@ -308,10 +332,12 @@ describe('instant job alerts (bug fix, Dec: "Instant" used to send daily)', () =
     const posted = await job(recruiter, { publishedAt: T('00:30') })
     await job(recruiter, { title: 'Placeholder Master role', roleKeys: ['master'], publishedAt: T('00:40') })
 
-    expect(await sender('everyone', T('01:00')).run()).toEqual({ waiting: true })
+    // The switch is read first: off sends nothing, at any hour.
+    expect(await sender('off', T('00:45')).run()).toEqual({ off: true })
+    expect(await emails()).toHaveLength(0)
     // While the switch is on for administrators only, only the administrator hears.
-    expect(await sender('admins', T('02:00')).run()).toMatchObject({ instant: 1, queued: 1 })
-    expect(await sender('everyone', T('02:15')).run()).toMatchObject({ instant: 1, queued: 1 })
+    expect(await sender('admins', T('01:00')).run()).toMatchObject({ instant: 1, queued: 1 })
+    expect(await sender('everyone', T('01:15')).run()).toMatchObject({ instant: 1, queued: 1 })
     const sent = await emails()
     expect(sent.map((row) => row.recipient_id).sort()).toEqual([admin, seafarer].sort())
     // The Master job is not one the Second Officers are eligible for.

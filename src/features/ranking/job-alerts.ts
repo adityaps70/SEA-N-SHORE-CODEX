@@ -11,11 +11,11 @@ import { rankingSwitches } from './switches'
 /**
  * Round G (G3): the job alert sender, run by the outbox worker. Each enabled alert is looked at
  * once per period (daily; weekly on Mondays), from 02:00 UTC (07:30 IST). Bug fix (Dec): an "instant"
- * alert is no longer treated as daily. It is looked at on every pass (every 15 minutes) after a job is
- * published, with its own batch so it never delays the daily and weekly ones, and emails at most once
- * per INSTANT_MIN_GAP_MINUTES (jobs published in between go in the next email). It keeps every other
- * rule: the 02:00 UTC start, the email topic switch, the job_alerts switch, deliveries and at most 10
- * jobs an email. It sends jobs published since the alert's last email that match the
+ * alert is no longer treated as daily. It is looked at on every pass (every 15 minutes, at any hour:
+ * owner decision, it does not wait for 02:00 UTC) after a job is published, with its own batch so it
+ * never delays the daily and weekly ones, and emails at most once per INSTANT_MIN_GAP_MINUTES (jobs
+ * published in between go in the next email). It keeps every other rule: the email topic switch, the
+ * job_alerts switch (off / admins / everyone), eligibility, deliveries and at most 10 jobs an email. It sends jobs published since the alert's last email that match the
  * alert's filters AND that the member is eligible for (matching v2), best match first, at most 10.
  * Nothing new means no email. One transaction queues the email, records each job as delivered (so
  * a re-run never sends a job twice), adds the in-app job_alert_match notification and moves the
@@ -252,13 +252,14 @@ export function createJobAlertSender(input: {
   /** One pass of the sweep: up to one batch of due alerts. */
   async function run() {
     const at = now()
-    if (at.getUTCHours() < JOB_WEIGHTS.alerts.sendHourUtc) return { waiting: true }
     const mode = await modeFor()
     if (mode === 'off') return { off: true }
+    // Owner decision (Dec): instant alerts do not wait for 02:00 UTC; daily and weekly alerts still do.
+    const waiting = at.getUTCHours() < JOB_WEIGHTS.alerts.sendHourUtc
     // Instant alerts first, in their own batch, so a busy morning of daily alerts never holds them back.
     const instantAlerts = await dueInstantAlerts(mode, at)
-    const alerts = [...instantAlerts, ...await dueAlerts(mode, at)]
-    const counts = { alerts: alerts.length, instant: instantAlerts.length, queued: 0, empty: 0, duplicate: 0, failed: 0 }
+    const alerts = waiting ? instantAlerts : [...instantAlerts, ...await dueAlerts(mode, at)]
+    const counts = { alerts: alerts.length, instant: instantAlerts.length, queued: 0, empty: 0, duplicate: 0, failed: 0, ...(waiting ? { waiting: true } : {}) }
     for (const alert of alerts) {
       try {
         const result = await processAlert(alert, at)
