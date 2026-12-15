@@ -156,9 +156,13 @@ jobs:
         run: |
           set -euo pipefail
           ACTION="$(cut -d' ' -f1 < scripts/aws/seaandshore-domain-action.txt | tr -d '[:space:]')"
-          case "$ACTION" in plan|apply-once) ;; *) echo "Unsupported seaandshore domain action: $ACTION" >&2; exit 1 ;; esac
+          case "$ACTION" in plan|apply-once|one-hop-once) ;; *) echo "Unsupported seaandshore domain action: $ACTION" >&2; exit 1 ;; esac
           if [[ "$ACTION" == "apply-once" && "$GITHUB_EVENT_NAME" != "push" ]]; then
             echo "apply-once is allowed only from an exact branch push." >&2
+            exit 1
+          fi
+          if [[ "$ACTION" == "one-hop-once" && "$GITHUB_EVENT_NAME" != "push" ]]; then
+            echo "one-hop-once is allowed only from an exact branch push." >&2
             exit 1
           fi
           echo "action=$ACTION" >> "$GITHUB_OUTPUT"
@@ -263,6 +267,9 @@ jobs:
             grep -q 'SEAANDSHORE_DOMAIN_PLAN_ONLY_NO_APPLY' <<<"$STDOUT_CONTENT"
           else
             grep -q 'SEAANDSHORE_DOMAIN_APPLY_VERIFIED=true' <<<"$STDOUT_CONTENT"
+          fi
+          if [[ "$ACTION" == "one-hop-once" ]]; then
+            grep -q 'SEAANDSHORE_ONE_HOP_VERIFIED=true' <<<"$STDOUT_CONTENT"
           fi
 
       - name: Delete the host checkout bundle
