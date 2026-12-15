@@ -145,6 +145,12 @@ export type PaymentRecord = {
  */
 export const DUPLICATE_CYCLE_RAW_STATUS = 'DUPLICATE_CYCLE'
 
+/**
+ * How many of a member's or organization's newest payments the billing page loads (SubjectBilling.payments). A list
+ * this long may leave older payments out (billing-view.ts paymentTaken).
+ */
+export const SUBJECT_PAYMENTS_LIMIT = 24
+
 export type PaymentInsert = Omit<PaymentRecord, 'id' | 'createdAt' | 'updatedAt'>
 export type PaymentPatch = Partial<Pick<PaymentRecord,
   'providerPaymentId' | 'cfPaymentId' | 'status' | 'rawStatus' | 'failureReason' | 'periodStart' | 'periodEnd' | 'paidAt' | 'amountMinor' | 'scheduledFor'>>

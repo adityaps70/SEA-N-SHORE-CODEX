@@ -17,7 +17,7 @@ import {
   type PaidPlanCode,
 } from './plans'
 import type { SubjectBilling } from './subscription-repository'
-import { DUPLICATE_CYCLE_RAW_STATUS, TRIAL_BILLING_PROVIDER, type CheckoutRecord, type PaymentRecord, type PlanPrice } from './subscription-types'
+import { DUPLICATE_CYCLE_RAW_STATUS, SUBJECT_PAYMENTS_LIMIT, TRIAL_BILLING_PROVIDER, type CheckoutRecord, type PaymentRecord, type PlanPrice } from './subscription-types'
 import {
   cancelledMandateTrialLine,
   mandateTrialButtonLabel,
@@ -347,12 +347,16 @@ function paidCyclesOf(billing: SubjectBilling, checkout: CheckoutRecord) {
 }
 
 /**
- * At least one successful charge on this mandate: the repository's paid-cycle count when it gave one (a 'merchant'
- * mandate), else the payments shown on the page.
+ * At least one successful charge on this mandate: the repository's exact paid-cycle count when it gave one (a
+ * 'merchant' mandate), else the payments shown on the page. That list holds only the newest SUBJECT_PAYMENTS_LIMIT payments (a
+ * monthly member fills it in about two years), so a full list without one counts as taken: an older success may be
+ * left out, and "First payment pending" must never replace a date that was paid for.
  */
 function paymentTaken(billing: SubjectBilling, checkout: CheckoutRecord) {
-  if (typeof billing.paidCycles === 'number' && billing.paidCycles > 0) return true
-  return billing.payments.some((payment) => payment.checkoutId === checkout.id && payment.paymentType === 'CHARGE' && payment.status === 'success')
+  // Exact when the repository counted them.
+  if (typeof billing.paidCycles === 'number') return billing.paidCycles > 0
+  if (billing.payments.some((payment) => payment.checkoutId === checkout.id && payment.paymentType === 'CHARGE' && payment.status === 'success')) return true
+  return billing.payments.length >= SUBJECT_PAYMENTS_LIMIT
 }
 
 /** "₹1,000.00 per month or ₹10,000.00 per year" from the active prices; null when none. */

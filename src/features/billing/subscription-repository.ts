@@ -4,7 +4,7 @@ import { recordPaymentAudit } from '@/features/payments/audit'
 import type { CashfreeMode } from '@/features/payments/types'
 import { isBillingInterval, isPublicBillingInterval, type BillingInterval, type BillingSubject, type PaidPlanCode } from './plans'
 import { mapAccess, mapCheckout, mapPayment, mapPlanPrice, mapTrial } from './subscription-store'
-import type { AccessRecord, CheckoutRecord, PaymentRecord, PlanPrice, TrialRecord, TrialTerms } from './subscription-types'
+import { SUBJECT_PAYMENTS_LIMIT, type AccessRecord, type CheckoutRecord, type PaymentRecord, type PlanPrice, type TrialRecord, type TrialTerms } from './subscription-types'
 
 /** A timestamp column (a Date from pg, or text) as an ISO string; null when empty or not a time. */
 function isoOrNull(value: unknown) {
@@ -158,8 +158,8 @@ export function createSubscriptionRepository(input: { query?: Query } = {}) {
          where ${column} = $1::uuid
            and (payment_type = 'CHARGE' or amount_minor > 0)
          order by coalesce(paid_at, created_at) desc, id desc
-         limit 24`,
-        [id],
+         limit $2::int`,
+        [id, SUBJECT_PAYMENTS_LIMIT],
       ),
       queryRows(`select * from public.plan_trials where ${column} = $1::uuid limit 1`, [id]),
     ])

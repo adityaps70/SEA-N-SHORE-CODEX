@@ -4,7 +4,7 @@ import { buildPlanBillingView, formatBillingDate } from './billing-view'
 import { noPaymentTrialOfferLabel } from './trial-copy'
 import { TRIAL_MONTHS } from './plans'
 import type { SubjectBilling } from './subscription-repository'
-import type { AccessRecord, CheckoutRecord, PaymentRecord } from './subscription-types'
+import { SUBJECT_PAYMENTS_LIMIT, type AccessRecord, type CheckoutRecord, type PaymentRecord } from './subscription-types'
 import { testPrice } from './testing/memory-billing-store'
 
 const NOW = new Date('2026-10-10T06:00:00.000Z')
@@ -292,6 +292,25 @@ describe('billing page view, Plan coupons Part B (owner 1 Dec)', () => {
     expect(paidPlan.current?.paidUntil).toBe(formatBillingDate('2026-11-01T06:00:00.000Z'))
     const otherMandate = view({ access: access(), accessIsCurrent: true, checkout: checkout(), payments: [{ ...taken, checkoutId: 'c0' }, { ...taken, id: 'p2', status: 'failed' }] })
     expect(otherMandate.current?.paidUntil).toBeNull()
+  })
+
+  it('a full payments list (the repository’s limit) without a success still shows the date: an older payment may be left out', () => {
+    // A long-standing monthly member: the newest SUBJECT_PAYMENTS_LIMIT rows are all failed retries or other mandates'.
+    const row = (n: number): PaymentRecord => ({
+      id: `p${n}`, checkoutId: n % 2 ? 'c1' : 'c0', subject: { kind: 'profile', profileId }, providerPaymentId: `x${n}`, cfPaymentId: `${n}`, paymentType: 'CHARGE',
+      amountMinor: 10000, currency: 'INR', status: n % 2 ? 'failed' : 'success', rawStatus: n % 2 ? 'FAILED' : 'SUCCESS', failureReason: null,
+      periodStart: null, periodEnd: null, scheduledFor: null, paidAt: null, createdAt: '2026-10-01T06:00:00.000Z', updatedAt: '2026-10-01T06:00:00.000Z',
+    })
+    const full = Array.from({ length: SUBJECT_PAYMENTS_LIMIT }, (_, n) => row(n))
+    expect(full.some((payment) => payment.checkoutId === 'c1' && payment.status === 'success')).toBe(false)
+    const longStanding = view({ access: access(), accessIsCurrent: true, checkout: checkout(), payments: full })
+    expect(longStanding.current?.paidUntil).toBe(formatBillingDate('2026-11-01T06:00:00.000Z'))
+    // One row short of the limit is the whole history: nothing taken on this mandate, so no date.
+    const whole = view({ access: access(), accessIsCurrent: true, checkout: checkout(), payments: full.slice(1) })
+    expect(whole.current?.paidUntil).toBeNull()
+    // The repository's exact count (a 'merchant' mandate) wins over the list.
+    const counted = view({ access: access(), accessIsCurrent: true, checkout: checkout({ chargeMode: 'merchant', couponAmountMinor: 8000, couponPayments: 3 }), paidCycles: 0, payments: full })
+    expect(counted.current?.paidUntil).toBeNull()
   })
 
   it('says the discounted amount on a failed payment, and while a discounted setup is pending', () => {
