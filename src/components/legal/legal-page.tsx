@@ -1,5 +1,5 @@
 import { MainLandmark } from '@/components/layout/main-landmark'
-import Link from '@/components/navigation/intent-link'
+import Link from '@/features/app-view/app-view-link'
 import type { ReactNode } from 'react'
 import { JumpToChips, type JumpLink } from '@/components/marketing/jump-to-chips'
 
