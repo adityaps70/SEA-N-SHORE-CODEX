@@ -237,6 +237,37 @@ describe('billing page view, Plan coupons Part B (owner 1 Dec)', () => {
     expect(auto.current?.renewsOn).toBe(formatBillingDate(NOW.toISOString()))
   })
 
+  it('live Cashfree test (Dec): a daily plan past its paid-through date, before the next debit, still shows that date in "Paid until"', () => {
+    // An admin-only ₹10-a-day test price with 50% off: payment 1 paid through 10 Oct 05:00 (an hour ago); payment 2 raised
+    // at Cashfree for the next day.
+    const daily = discounted({
+      interval: 'day', amountMinor: 1000, couponAmountMinor: 500, couponPayments: 2, adminTest: true,
+      paidThroughAt: '2026-10-10T05:00:00.000Z', nextChargeAt: '2026-10-10T05:00:00.000Z',
+    })
+    const raised: PaymentRecord = {
+      ...paid(2, 500), id: 'raised-2', cfPaymentId: '88', status: 'pending', rawStatus: 'PENDING', paidAt: null, periodStart: null, periodEnd: null,
+      scheduledFor: '2026-10-11T07:00:00.000Z', createdAt: NOW.toISOString(),
+    }
+    const paidOn = formatBillingDate('2026-10-10T05:00:00.000Z')
+    const state = view({ access: access({ periodEndsAt: '2026-10-13T05:00:00.000Z' }), accessIsCurrent: true, checkout: daily, paidCycles: 1, payments: [paid(1, 500), raised] })
+    expect(state.state).toBe('active')
+    expect(state.current).toMatchObject({ paidUntil: paidOn, renewsOn: formatBillingDate('2026-10-11T07:00:00.000Z'), autoRenew: true })
+    // The status line and the "Paid until" box say the same date.
+    expect(state.statusHelp).toContain(`Paid until ${paidOn}.`)
+    // Unchanged: nothing paid is still ahead, so turning auto-renew off now ends the plan now (the cancel button says so).
+    expect(state.current?.paidThrough).toBeNull()
+
+    // Before the first payment: no date ("First payment pending").
+    const first = view({ access: access(), accessIsCurrent: true, checkout: discounted({ interval: 'day', amountMinor: 1000, couponAmountMinor: 500, couponPayments: 2, paidThroughAt: null }), paidCycles: 0 })
+    expect(first.current).toMatchObject({ paidUntil: null, paidThrough: null })
+    // A paid-through date still ahead: both, as before.
+    const ahead = view({ access: access(), accessIsCurrent: true, checkout: discounted(), paidCycles: 1 })
+    expect(ahead.current).toMatchObject({ paidUntil: on, paidThrough: on })
+    // Auto-renew off: the plan's last day is unchanged.
+    const cancelling = view({ access: access({ cancelAtPeriodEnd: true, periodEndsAt: '2026-11-01T06:00:00.000Z' }), accessIsCurrent: true, checkout: discounted({ status: 'cancelled' }), paidCycles: 1 })
+    expect(cancelling.current).toMatchObject({ accessUntil: on, paidThrough: on, paidUntil: on })
+  })
+
   it('says the discounted amount on a failed payment, and while a discounted setup is pending', () => {
     const pastDue = view({ access: access({ status: 'past_due' }), accessIsCurrent: true, checkout: discounted(), paidCycles: 1 })
     expect(pastDue.statusHelp).toContain('We couldn’t take your ₹80 payment.')

@@ -19,6 +19,8 @@ import { createMemoryBillingStore, testPrice } from './testing/memory-billing-st
 import { createMemoryCouponGate } from './testing/memory-coupon-gate'
 import { SITE_SETTING_DEFAULTS, type PlanTrials2027 } from '@/features/site-settings/schemas'
 import { closeTrialRecord, TrialNotAvailableError } from './trials'
+import { buildPlanBillingView } from './billing-view'
+import { createPaymentHistoryRepository, paymentHistoryRows } from './payment-history'
 
 const config = { clientId: 'TEST10123456789', clientSecret: 'cfsk_ma_test_secret', environment: 'sandbox' as const, international: false }
 const profileId = '33333333-3333-4333-8333-333333333333'
@@ -114,6 +116,20 @@ function setup(options: {
           && payment.paymentType === 'CHARGE' && payment.status === 'pending' && !payment.cfPaymentId
           && (payment.rawStatus === 'RAISE_ERROR' || (payment.rawStatus === 'RAISING' && Date.parse(payment.updatedAt) < at.getTime() - 3600_000))
       })),
+    // Live Cashfree test (Dec): the real queries' rules (subscription-repository.ts listRaisedPendingCharges and
+    // listRaisedChargesOnClosedMandates).
+    listRaisedPendingCharges: vi.fn(async (checkoutId: string) => [...memory.payments.values()]
+      .filter((payment) => memory.checkouts.get(payment.checkoutId)?.chargeMode === 'merchant' && payment.checkoutId === checkoutId
+        && payment.paymentType === 'CHARGE' && payment.status === 'pending' && !['RAISING', 'RAISE_ERROR'].includes(payment.rawStatus ?? '') && payment.scheduledFor)
+      .sort((a, b) => Date.parse(a.scheduledFor!) - Date.parse(b.scheduledFor!))),
+    listRaisedChargesOnClosedMandates: vi.fn(async (at: Date) => [...memory.payments.values()]
+      .filter((payment) => {
+        const checkout = memory.checkouts.get(payment.checkoutId)
+        return checkout?.chargeMode === 'merchant' && ['cancelled', 'ended', 'replaced'].includes(checkout.status)
+          && payment.paymentType === 'CHARGE' && payment.status === 'pending' && !['RAISING', 'RAISE_ERROR'].includes(payment.rawStatus ?? '')
+          && Date.parse(payment.scheduledFor ?? '') > at.getTime()
+      })
+      .map((payment) => ({ checkout: memory.checkouts.get(payment.checkoutId)!, payment }))),
     markChargeNoticeSent: vi.fn(async (paymentId: string) => {
       if (noticesSent.has(paymentId)) return false
       noticesSent.add(paymentId)
@@ -1020,9 +1036,217 @@ describe('plan coupons, Part B: a percentage off the first payments, charged by 
       context.memory.checkouts.set(checkout.id, { ...context.memory.checkouts.get(checkout.id)!, status: 'cancelled' })
       const inFlight = { ...raised, id: 'in-flight', providerPaymentId: `sc${hex(checkout.id)}2`, cfPaymentId: null, rawStatus: 'RAISING', updatedAt: NOW.toISOString() }
       context.memory.payments.set(inFlight.id, inFlight)
+      // Live Cashfree test (Dec): the job now also asks Cashfree to cancel the raised charge (cancelRaisedChargesOnClosedMandates).
+      // Here Cashfree refuses, so it stays pending and keeps following Cashfree's own status, as before.
+      ;(context.client.cancelSubscriptionPayment as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({ outcome: 'refused', status: null, httpStatus: 400, cashfreeCode: 'payment_not_cancellable' })
       await expect(context.service.runSweep()).resolves.toMatchObject({ chargesClosed: 0 })
+      expect(context.client.cancelSubscriptionPayment).toHaveBeenCalledTimes(1)
+      expect(context.client.cancelSubscriptionPayment).toHaveBeenCalledWith(checkout.providerSubscriptionId, raised.providerPaymentId)
       expect(chargeRow(context, checkout)).toMatchObject({ status: 'pending', cfPaymentId: 'cfp_raised' })
       expect(context.memory.payments.get('in-flight')).toMatchObject({ status: 'pending', rawStatus: 'RAISING' })
+    })
+  })
+
+  describe('turning auto-renew off cancels a charge already raised at Cashfree (live Cashfree test, Dec)', () => {
+    const cancelPayment = (context: ReturnType<typeof setup>) => context.client.cancelSubscriptionPayment as unknown as ReturnType<typeof vi.fn>
+    const rowFor = (context: ReturnType<typeof setup>, checkout: CheckoutRecord, cycle: number) =>
+      [...context.memory.payments.values()].find((row) => row.providerPaymentId === `sc${hex(checkout.id)}${cycle}`)!
+    const confirmed = { outcome: 'cancelled', status: 'CANCELLED', httpStatus: null, cashfreeCode: null }
+    const refusedAnswer = { outcome: 'refused', status: null, httpStatus: 400, cashfreeCode: 'payment_not_cancellable' }
+
+    /** A coupon plan with payment 1 taken and payment 2 raised at Cashfree about a day ahead (pending here). */
+    async function raisedNext(context: ReturnType<typeof setup>) {
+      chargesDueFromMemory(context)
+      const checkout = seedMerchant(context, { paidCycles: 1 })
+      await context.service.runSweep()
+      expect(rowFor(context, checkout, 2)).toMatchObject({ status: 'pending', rawStatus: 'PENDING', cfPaymentId: 'cfp_raised', scheduledFor: '2026-10-02T08:00:00.000Z' })
+      // While the mandate is open, nothing is cancelled.
+      expect(cancelPayment(context)).not.toHaveBeenCalled()
+      return checkout
+    }
+
+    it('cancels it at Cashfree after the mandate and marks it cancelled here, for a member or an admin, ending now or not', async () => {
+      for (const input of [
+        { actorType: 'member', endNow: false },
+        { actorType: 'admin', endNow: false },
+        { actorType: 'admin', endNow: true },
+        { actorType: 'member', endNow: true },
+      ] as const) {
+        const context = setup()
+        const checkout = await raisedNext(context)
+        const order: string[] = []
+        ;(context.client.cancelSubscription as unknown as ReturnType<typeof vi.fn>).mockImplementation(async () => { order.push('mandate'); return null })
+        cancelPayment(context).mockImplementation(async (_id: string, paymentId: string) => { order.push(paymentId); return confirmed })
+        await context.service.cancelAutoRenew({ subject, actorProfileId: profileId, ...input })
+        expect(context.memory.checkouts.get(checkout.id)?.status).toBe('cancelled')
+        // By our merchant payment id, only after the mandate's own cancel; payment 1 (taken) is never sent.
+        expect(order).toEqual(['mandate', `sc${hex(checkout.id)}2`])
+        expect(cancelPayment(context)).toHaveBeenCalledWith(checkout.providerSubscriptionId, `sc${hex(checkout.id)}2`)
+        expect(rowFor(context, checkout, 2)).toMatchObject({ status: 'cancelled', rawStatus: 'CANCELLED', failureReason: 'auto_renew_off', cfPaymentId: 'cfp_raised' })
+        expect(rowFor(context, checkout, 1)).toMatchObject({ status: 'success', rawStatus: 'SUCCESS' })
+        expect(context.memory.audits.filter((entry) => entry.action === 'charge_cancelled')).toEqual([
+          expect.objectContaining({ fromStatus: 'pending', toStatus: 'cancelled', details: expect.objectContaining({ checkoutId: checkout.id, reason: 'auto_renew_off', checkoutStatus: 'cancelled' }) }),
+        ])
+        expect(context.log).toHaveBeenCalledWith('billing_raised_charge_cancel', expect.objectContaining({ checkoutId: checkout.id, pending: 1, cancelled: 1, refused: 0, failed: 0 }))
+        // Ids, statuses and counts only.
+        expect(JSON.stringify(context.log.mock.calls)).not.toMatch(/meera|Meera|@example/)
+
+        // The job neither raises it again nor asks Cashfree a second time.
+        await expect(context.service.runSweep()).resolves.toMatchObject({ chargesRaised: 0, chargesClosed: 0, chargesCancelled: 0, failures: 0 })
+        expect(cancelPayment(context)).toHaveBeenCalledTimes(1)
+        expect(context.client.raiseCharge).toHaveBeenCalledTimes(1)
+      }
+    })
+
+    it('payment history then shows it as cancelled, not scheduled', async () => {
+      const context = setup()
+      const checkout = await raisedNext(context)
+      const payments = () => [...context.memory.payments.values()]
+      const historyOf = () => buildPlanBillingView({
+        plan: 'creator_pro', prices: [monthly], configured: true, now: NOW,
+        billing: { access: null, accessIsCurrent: false, checkout: context.memory.checkouts.get(checkout.id)!, pendingCheckout: null, payments: payments(), trial: null },
+      }).history
+      const raisedId = rowFor(context, checkout, 2).id
+      expect(historyOf().find((row) => row.id === raisedId)).toMatchObject({ status: 'Scheduled', tone: 'pending' })
+      await context.service.cancelAutoRenew({ subject, actorProfileId: profileId })
+      expect(historyOf().find((row) => row.id === raisedId)).toMatchObject({ status: 'Cancelled — not charged', tone: 'neutral' })
+
+      // Settings › Payment history reads the same row.
+      const raised = rowFor(context, checkout, 2)
+      let call = 0
+      const entries = await createPaymentHistoryRepository({
+        query: async () => (call++ === 0
+          ? [{ id: raised.id, amount_minor: String(raised.amountMinor), currency: 'INR', status: raised.status, paid_at: raised.paidAt, scheduled_for: raised.scheduledFor, created_at: raised.createdAt, plan_code: 'creator_pro', billing_interval: 'month' }]
+          : []),
+      }).listForProfile(profileId)
+      expect(paymentHistoryRows(entries)).toEqual([expect.objectContaining({ status: 'Cancelled — not charged', tone: 'neutral', amount: '₹80' })])
+    })
+
+    it('leaves it pending when Cashfree refuses or cannot be reached, and never fails turning auto-renew off', async () => {
+      for (const answer of [refusedAnswer, { outcome: 'failed', status: null, httpStatus: 500, cashfreeCode: null }, 'throws'] as const) {
+        const context = setup()
+        const checkout = await raisedNext(context)
+        if (answer === 'throws') cancelPayment(context).mockRejectedValue(new Error('unexpected'))
+        else cancelPayment(context).mockResolvedValue(answer)
+        await expect(context.service.cancelAutoRenew({ subject, actorProfileId: profileId })).resolves.toMatchObject({ access: { cancelAtPeriodEnd: true } })
+        expect(context.memory.checkouts.get(checkout.id)).toMatchObject({ status: 'cancelled' })
+        expect(rowFor(context, checkout, 2)).toMatchObject({ status: 'pending', rawStatus: 'PENDING', failureReason: null })
+        expect(context.memory.audits.some((entry) => entry.action === 'charge_cancelled')).toBe(false)
+        if (answer === 'throws') {
+          expect(context.log).toHaveBeenCalledWith('billing_raised_charge_cancel_failed', { checkoutId: checkout.id, message: 'Error' })
+        } else {
+          expect(context.log).toHaveBeenCalledWith('billing_raised_charge_cancel', expect.objectContaining({
+            checkoutId: checkout.id, pending: 1, cancelled: 0, [answer.outcome]: 1,
+            payments: [expect.objectContaining({ paymentId: `sc${hex(checkout.id)}2`, cfPaymentId: 'cfp_raised', outcome: answer.outcome, marked: false })],
+          }))
+        }
+      }
+    })
+
+    it('the billing job asks Cashfree again on each run while the charge is ahead, once per run, until it confirms', async () => {
+      let clock = NOW
+      const context = setup({ clock: () => clock })
+      const checkout = await raisedNext(context)
+      cancelPayment(context).mockResolvedValue(refusedAnswer)
+      await context.service.cancelAutoRenew({ subject, actorProfileId: profileId })
+      expect(cancelPayment(context)).toHaveBeenCalledTimes(1)
+
+      // Listed twice in one run (as a query could): still asked once.
+      const listing = context.repository.listRaisedChargesOnClosedMandates
+      const real = listing.getMockImplementation()!
+      listing.mockImplementationOnce(async (at: Date) => { const rows = await real(at); return [...rows, ...rows] })
+      clock = new Date(NOW.getTime() + 3600_000)
+      await expect(context.service.runSweep()).resolves.toMatchObject({ chargesCancelled: 0, failures: 0 })
+      expect(cancelPayment(context)).toHaveBeenCalledTimes(2)
+      expect(rowFor(context, checkout, 2)).toMatchObject({ status: 'pending' })
+      expect(context.log).toHaveBeenCalledWith('billing_raised_charge_cancel_retry', expect.objectContaining({ checkoutId: checkout.id, checkoutStatus: 'cancelled', outcome: 'refused', marked: false }))
+
+      cancelPayment(context).mockResolvedValue(confirmed)
+      clock = new Date(NOW.getTime() + 2 * 3600_000)
+      await expect(context.service.runSweep()).resolves.toMatchObject({ chargesCancelled: 1, failures: 0 })
+      expect(cancelPayment(context)).toHaveBeenLastCalledWith(checkout.providerSubscriptionId, `sc${hex(checkout.id)}2`)
+      expect(rowFor(context, checkout, 2)).toMatchObject({ status: 'cancelled', failureReason: 'auto_renew_off' })
+      expect(context.memory.audits.filter((entry) => entry.action === 'charge_cancelled')).toHaveLength(1)
+
+      await expect(context.service.runSweep()).resolves.toMatchObject({ chargesCancelled: 0 })
+      expect(cancelPayment(context)).toHaveBeenCalledTimes(3)
+      expect(context.client.raiseCharge).toHaveBeenCalledTimes(1)
+    })
+
+    it('the job skips a charge whose date has passed or of another environment, and gives a replaced mandate’s charge plan_ended', async () => {
+      // The debit date has passed: Cashfree's own answer (webhook, payments list) decides.
+      let clock = NOW
+      const late = setup({ clock: () => clock })
+      const lateCheckout = await raisedNext(late)
+      late.memory.checkouts.set(lateCheckout.id, { ...late.memory.checkouts.get(lateCheckout.id)!, status: 'cancelled' })
+      clock = new Date('2026-10-02T09:00:00.000Z')
+      await late.service.runSweep()
+      expect(cancelPayment(late)).not.toHaveBeenCalled()
+      expect(rowFor(late, lateCheckout, 2)).toMatchObject({ status: 'pending' })
+
+      // Another Cashfree environment: not ours to cancel with this client.
+      const other = setup()
+      const otherCheckout = await raisedNext(other)
+      other.memory.checkouts.set(otherCheckout.id, { ...other.memory.checkouts.get(otherCheckout.id)!, status: 'cancelled', environment: 'production' })
+      await other.service.runSweep()
+      expect(cancelPayment(other)).not.toHaveBeenCalled()
+
+      // A mandate replaced by a plan change.
+      const replaced = setup()
+      const replacedCheckout = await raisedNext(replaced)
+      replaced.memory.checkouts.set(replacedCheckout.id, { ...replaced.memory.checkouts.get(replacedCheckout.id)!, status: 'replaced' })
+      await expect(replaced.service.runSweep()).resolves.toMatchObject({ chargesCancelled: 1 })
+      expect(cancelPayment(replaced)).toHaveBeenCalledWith(replacedCheckout.providerSubscriptionId, `sc${hex(replacedCheckout.id)}2`)
+      expect(rowFor(replaced, replacedCheckout, 2)).toMatchObject({ status: 'cancelled', failureReason: 'plan_ended' })
+    })
+
+    it('leaves a charge that never reached Cashfree to closeStrandedCharges, and never touches a payment Cashfree took', async () => {
+      const context = setup()
+      const checkout = await raisedNext(context)
+      const unraised = { ...rowFor(context, checkout, 2), id: 'unraised-3', providerPaymentId: `sc${hex(checkout.id)}3`, cfPaymentId: null, rawStatus: 'RAISE_ERROR' }
+      context.memory.payments.set(unraised.id, unraised)
+      const taken = { ...context.memory.payments.get('paid-1')! }
+      await context.service.cancelAutoRenew({ subject, actorProfileId: profileId })
+      expect(cancelPayment(context)).toHaveBeenCalledTimes(1)
+      expect(cancelPayment(context)).toHaveBeenCalledWith(checkout.providerSubscriptionId, `sc${hex(checkout.id)}2`)
+      expect(context.memory.payments.get('unraised-3')).toMatchObject({ status: 'pending', rawStatus: 'RAISE_ERROR' })
+      expect(context.memory.payments.get('paid-1')).toEqual(taken)
+
+      await expect(context.service.runSweep()).resolves.toMatchObject({ chargesClosed: 1, chargesCancelled: 0, failures: 0 })
+      expect(context.memory.payments.get('unraised-3')).toMatchObject({ status: 'cancelled', rawStatus: 'NOT_RAISED', failureReason: 'plan_ended' })
+      expect(context.memory.payments.get('paid-1')).toEqual(taken)
+      expect(cancelPayment(context)).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not mark a charge Cashfree took meanwhile, even when it confirms the cancel', async () => {
+      const context = setup()
+      const checkout = await raisedNext(context)
+      const raised = rowFor(context, checkout, 2)
+      cancelPayment(context).mockImplementation(async () => {
+        context.memory.payments.set(raised.id, { ...context.memory.payments.get(raised.id)!, status: 'success', rawStatus: 'SUCCESS', paidAt: NOW.toISOString() })
+        return confirmed
+      })
+      await context.service.cancelAutoRenew({ subject, actorProfileId: profileId })
+      expect(context.memory.payments.get(raised.id)).toMatchObject({ status: 'success', rawStatus: 'SUCCESS', failureReason: null })
+      expect(context.memory.audits.some((entry) => entry.action === 'charge_cancelled')).toBe(false)
+      expect(context.log).toHaveBeenCalledWith('billing_raised_charge_cancel', expect.objectContaining({ cancelled: 1, payments: [expect.objectContaining({ outcome: 'cancelled', marked: false })] }))
+      await context.service.runSweep()
+      expect(cancelPayment(context)).toHaveBeenCalledTimes(1)
+    })
+
+    it('leaves the auto path unchanged: turning auto-renew off on a mandate Cashfree charges itself cancels no payment', async () => {
+      // Global merchant charge mode raises renewals on an 'auto' checkout too; that path is not changed.
+      const context = setup({ chargeMode: 'merchant' })
+      const checkout = context.memory.seedCheckout({ price: monthly, subject, status: 'active', paidThroughAt: '2026-10-02T06:00:00.000Z', nextChargeAt: '2026-10-02T06:00:00.000Z' })
+      context.memory.seedAccess({ subject, planCode: 'creator_pro', status: 'active', billingProvider: 'cashfree', providerSubscriptionId: checkout.providerSubscriptionId, periodStartedAt: null, periodEndsAt: '2026-10-05T06:00:00.000Z', cancelAtPeriodEnd: false })
+      await context.service.runSweep()
+      expect(rowFor(context, checkout, 2)).toMatchObject({ status: 'pending', cfPaymentId: 'cfp_raised' })
+      await context.service.cancelAutoRenew({ subject, actorProfileId: profileId })
+      expect(context.client.cancelSubscription).toHaveBeenCalledWith(checkout.providerSubscriptionId)
+      expect(context.repository.listRaisedPendingCharges).not.toHaveBeenCalled()
+      await context.service.runSweep()
+      expect(cancelPayment(context)).not.toHaveBeenCalled()
+      expect(rowFor(context, checkout, 2)).toMatchObject({ status: 'pending' })
     })
   })
 
@@ -1617,6 +1841,17 @@ describe('auto-pay free trials from 1 January 2027 (owner 10 Dec)', () => {
       expect(client.cancelSubscription).toHaveBeenCalledWith(idOf(started.checkoutId))
       expect(client.listSubscriptionPayments).not.toHaveBeenCalled()
       expect(client.cancelSubscriptionPayment).not.toHaveBeenCalled()
+    })
+
+    it('is unchanged by the cancel of raised coupon charges (live Cashfree test, Dec): a trial Cashfree charges itself takes only this path', async () => {
+      const client = fakeClient({ listSubscriptionPayments: vi.fn(async () => listed([{ paymentId: 'trial_first', cfPaymentId: '5002', status: 'PENDING' }])) as never })
+      const { service, repository, log, started } = await approvedTrial(client)
+      await service.cancelAutoRenew({ subject, actorProfileId: profileId })
+      expect(client.cancelSubscriptionPayment).toHaveBeenCalledTimes(1)
+      expect(client.cancelSubscriptionPayment).toHaveBeenCalledWith(idOf(started.checkoutId), 'trial_first')
+      expect(log).toHaveBeenCalledWith('billing_trial_payment_cancel', expect.objectContaining({ checkoutId: started.checkoutId, pending: 1, cancelled: 1 }))
+      expect(repository.listRaisedPendingCharges).not.toHaveBeenCalled()
+      expect(log.mock.calls.map(([message]) => message)).not.toContain('billing_raised_charge_cancel')
     })
   })
 

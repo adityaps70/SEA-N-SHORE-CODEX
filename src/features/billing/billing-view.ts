@@ -84,8 +84,16 @@ export type PlanBillingView = {
     renewsOn: string | null
     /** Last day of access (period end, or the end of the grace period). */
     accessUntil: string | null
-    /** End of the last period actually paid for; access continues to here after cancelling. */
+    /**
+     * End of the last period actually paid for, while it is still ahead: access continues to here after cancelling
+     * (turning auto-renew off). Null before the first payment, and once that date has passed (cancelling then ends now).
+     */
     paidThrough: string | null
+    /**
+     * The "Paid until" date: the end of the last period actually paid for, past or future. Null only while no payment
+     * has been taken (e.g. a daily plan between that date and its next debit still shows it).
+     */
+    paidUntil: string | null
     paymentMethod: string | null
     autoRenew: boolean
     /**
@@ -472,7 +480,7 @@ export function buildPlanBillingView(input: {
       headline: trial.endsOn ? `${planLabel} · Free trial until ${trial.endsOn}` : `${planLabel} · Free trial`,
       statusLabel: `Free trial — ${daysLeft} day${daysLeft === 1 ? '' : 's'} left`,
       statusHelp: `${whose} ${trial.months}-month free trial of ${planLabel} ends on ${trial.endsOn}. Choose a plan before then to keep it: the first payment is taken on the day the trial ends, not before. If you do nothing, the account returns to the free plan and anything published with ${planLabel} is locked, not deleted.`,
-      current: { interval: null, priceLabel: 'Free trial', renewsOn: null, accessUntil, paidThrough: accessUntil, paymentMethod: null, autoRenew: false },
+      current: { interval: null, priceLabel: 'Free trial', renewsOn: null, accessUntil, paidThrough: accessUntil, paidUntil: null, paymentMethod: null, autoRenew: false },
       endedOn: null,
       actions: {
         choosePlan: true,
@@ -492,7 +500,7 @@ export function buildPlanBillingView(input: {
       statusHelp: accessUntil
         ? `No payment is set up for this plan. It stays active until ${accessUntil}. You can set up auto-renew to start after that date.`
         : 'No payment is set up for this plan and it has no end date.',
-      current: { interval: null, priceLabel: null, renewsOn: null, accessUntil, paidThrough: accessUntil, paymentMethod: null, autoRenew: false },
+      current: { interval: null, priceLabel: null, renewsOn: null, accessUntil, paidThrough: accessUntil, paidUntil: null, paymentMethod: null, autoRenew: false },
       endedOn: null,
       actions: {
         choosePlan: Boolean(current.periodEndsAt),
@@ -520,6 +528,8 @@ export function buildPlanBillingView(input: {
     renewsOn: null as string | null,
     accessUntil,
     paidThrough: checkout.paidThroughAt && Date.parse(checkout.paidThroughAt) > now.getTime() ? paidThrough : null,
+    // Live Cashfree test (Dec): on a daily plan the paid-through date passes before the next debit; it was still paid.
+    paidUntil: paidThrough,
     paymentMethod: paymentMethodLabel(checkout.paymentMethod),
     autoRenew: !current.cancelAtPeriodEnd,
     ...(hasStoredDiscount(checkout)
@@ -538,7 +548,7 @@ export function buildPlanBillingView(input: {
   // Auto-pay free trials (PR 4): the mandate's free month (and any free-time coupon after it), before the first payment.
   const autoPayTrial = current.status === 'past_due' ? null : autoPayTrialOf(checkout, current.cancelAtPeriodEnd, now)
   if (autoPayTrial) {
-    const trialDetails = { ...details, renewsOn: autoPayTrial.autoRenew ? autoPayTrial.firstChargeOn : null, accessUntil: autoPayTrial.firstChargeOn, paidThrough: null }
+    const trialDetails = { ...details, renewsOn: autoPayTrial.autoRenew ? autoPayTrial.firstChargeOn : null, accessUntil: autoPayTrial.firstChargeOn, paidThrough: null, paidUntil: null }
     if (!autoPayTrial.autoRenew) {
       return {
         ...base,

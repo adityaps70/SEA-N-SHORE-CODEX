@@ -54,6 +54,18 @@ describe('payment history (Round H, H7)', () => {
     expect(rows[0]!.date).toBe('5 Oct 2026')
   })
 
+  it('shows a raised charge cancelled at Cashfree when auto-renew was turned off as cancelled, not scheduled', async () => {
+    const { query } = recorder([[
+      { id: 's2', amount_minor: '500', currency: 'INR', status: 'pending', scheduled_for: '2026-12-16T01:30:00.000Z', plan_code: 'organization_pro', billing_interval: 'day' },
+      { id: 's3', amount_minor: '500', currency: 'INR', status: 'cancelled', scheduled_for: '2026-12-17T01:30:00.000Z', plan_code: 'organization_pro', billing_interval: 'day' },
+    ]])
+    const rows = paymentHistoryRows(await createPaymentHistoryRepository({ query }).listForCompany('co1'))
+    expect(rows.map((row) => [row.id, row.status, row.tone, row.documents])).toEqual([
+      ['subscription-s3', 'Cancelled — not charged', 'neutral', []],
+      ['subscription-s2', 'Scheduled', 'pending', []],
+    ])
+  })
+
   it('reads a member\'s own payments only, without writing anything', async () => {
     const { seen, query } = recorder([
       [{ id: 's1', amount_minor: '9900', currency: 'INR', status: 'success', paid_at: '2026-10-01T06:30:00.000Z', plan_code: 'creator_pro', billing_interval: 'month' }],

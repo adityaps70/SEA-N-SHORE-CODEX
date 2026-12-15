@@ -25,7 +25,7 @@ vi.mock('./subscription-sdk', () => ({ openSubscriptionCheckout: mocks.open }))
 
 import { buildPlanBillingView } from '../billing-view'
 import type { SubjectBilling } from '../subscription-repository'
-import type { CheckoutRecord } from '../subscription-types'
+import type { CheckoutRecord, PaymentRecord } from '../subscription-types'
 import { testPrice } from '../testing/memory-billing-store'
 import { PlanBillingPanel } from './plan-billing-panel'
 import { PlanCheckout } from './plan-checkout'
@@ -212,5 +212,38 @@ describe('PlanBillingPanel and the free trial on offer', () => {
     panel(buildPlanBillingView({ plan: 'creator_pro', billing: billing({ access: access(true), accessIsCurrent: true, checkout: trialCheckout({ status: 'cancelled', cancelledAt: '2027-02-08T05:00:00.000Z' }) }), prices, configured: true, now }))
     expect(screen.getByText('Auto-renew is off. The first payment on 9 Feb 2027 may still be taken, because it was already sent to your bank. Pro stays on until 9 Feb 2027.')).toBeInTheDocument()
     expect(screen.getByTestId('auto-pay-trial')).toHaveTextContent('First paymentMay still be taken on 9 Feb 2027')
+  })
+})
+
+describe('PlanBillingPanel’s "Paid until" box (live Cashfree test, Dec)', () => {
+  // 15 Dec 2026, 10:00 IST: a daily coupon plan paid through 15 Dec 05:00 IST, its next payment raised for 16 Dec.
+  const NOW = new Date('2026-12-15T04:30:00.000Z')
+  const daily = (overrides: Partial<CheckoutRecord> = {}) => trialCheckout({
+    interval: 'day', amountMinor: 1000, chargeMode: 'merchant', couponAmountMinor: 500, couponPayments: 2, adminTest: true, trialUntil: null, startsAt: null,
+    paidThroughAt: '2026-12-14T23:30:00.000Z', nextChargeAt: '2026-12-14T23:30:00.000Z', activatedAt: '2026-12-13T23:00:00.000Z', ...overrides,
+  })
+  const raised: PaymentRecord = {
+    id: 'p2', checkoutId: 'c1', subject: { kind: 'profile', profileId }, providerPaymentId: 'x2', cfPaymentId: '2', paymentType: 'CHARGE', amountMinor: 500,
+    currency: 'INR', status: 'pending', rawStatus: 'PENDING', failureReason: null, periodStart: null, periodEnd: null, scheduledFor: '2026-12-16T01:30:00.000Z',
+    paidAt: null, createdAt: '2026-12-15T00:00:00.000Z', updatedAt: '2026-12-15T00:00:00.000Z',
+  }
+  const current = { ...access(), periodEndsAt: '2026-12-17T23:30:00.000Z' }
+  const detail = (label: string) => screen.getByText(label, { selector: 'dt' }).nextElementSibling
+
+  it('shows the paid-through date after it has passed, before the next debit, and keeps the cancel text', () => {
+    const view = buildPlanBillingView({ plan: 'creator_pro', billing: billing({ access: current, accessIsCurrent: true, checkout: daily(), paidCycles: 1, payments: [raised] }), prices, configured: true, now: NOW })
+    panel(view)
+    expect(detail('Paid until')).toHaveTextContent('15 Dec 2026')
+    expect(screen.queryByText('First payment pending')).not.toBeInTheDocument()
+    expect(screen.getByText(/Paid until 15 Dec 2026\./)).toBeInTheDocument()
+    // Turning auto-renew off now ends the plan now: unchanged.
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel auto-renew' }))
+    expect(screen.getByText(/ends now because no paid period is left/)).toBeInTheDocument()
+  })
+
+  it('says "First payment pending" only before any payment was taken', () => {
+    const view = buildPlanBillingView({ plan: 'creator_pro', billing: billing({ access: current, accessIsCurrent: true, checkout: daily({ paidThroughAt: null }), paidCycles: 0 }), prices, configured: true, now: NOW })
+    panel(view)
+    expect(detail('Paid until')).toHaveTextContent('First payment pending')
   })
 })
