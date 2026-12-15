@@ -425,7 +425,7 @@ if mobile_live:
     assert set(method['FieldToMatch']) == {'Method'} and method['PositionalConstraint'] == 'EXACTLY'
     assert decoded(method['SearchString']) == 'POST' and method['TextTransformations'] == [{'Priority': 0, 'Type': 'NONE'}]
     assert path['RegexMatchStatement'] == {
-        'RegexString': '^/api/mobile/v1/(messages|reports|posts|comments)$',
+        'RegexString': '^/api/mobile/v1/(messages|reports|posts|comments|account/delete)$',
         'FieldToMatch': {'UriPath': {}},
         'TextTransformations': [{'Priority': 0, 'Type': 'NONE'}],
     }

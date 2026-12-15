@@ -125,7 +125,7 @@ test('Terraform: the mobile client is the web client\'s twin for the app (no sec
 
 test('Terraform: the WAF and CloudFront pieces the classifier expects', () => {
   assert.match(edge, /name     = "PerBearerRateLimit"\n    priority = 23\n/)
-  assert.match(edge, /regex_string = "\^\/api\/mobile\/v1\/\(messages\|reports\|posts\|comments\)\$"/)
+  assert.match(edge, /regex_string = "\^\/api\/mobile\/v1\/\(messages\|reports\|posts\|comments\|account\/delete\)\$"/)
   assert.match(edge, /path_pattern             = "\/api\/mobile\/\*"\n    target_origin_id         = "sea-n-shore-staging-alb"\n    viewer_protocol_policy   = "https-only"/)
   assert.match(edge, /items = \["Authorization", "x-sns-viewer-host"\]/)
   // The mobile behavior is the last ordered behavior (the classifier requires an append, not an insert).
@@ -187,7 +187,7 @@ const bearerRule = () => ({
 })
 const xssExemption = () => notStatement({ and_statement: [{ statement: [
   byteMatch({ method: [{}] }, 'EXACTLY', 'POST', NONE),
-  { regex_match_statement: [{ field_to_match: field({ uri_path: [{}] }), regex_string: '^/api/mobile/v1/(messages|reports|posts|comments)$', text_transformation: NONE }] },
+  { regex_match_statement: [{ field_to_match: field({ uri_path: [{}] }), regex_string: '^/api/mobile/v1/(messages|reports|posts|comments|account/delete)$', text_transformation: NONE }] },
   bearer(),
   byteMatch({ single_header: [{ name: 'content-type' }] }, 'STARTS_WITH', 'application/json', LOWER),
 ] }] })
@@ -344,6 +344,8 @@ test('the classifier refuses anything outside the approved plan', async () => {
     ['a looser IP exclusion', edit(WAF, (c) => (ruleNamed(c.after, 'PerIpRateLimit').statement[0].rate_based_statement[0].scope_down_statement[0].and_statement[0].statement[2] = notStatement(byteMatch({ single_header: [{ name: 'authorization' }] }, 'CONTAINS', 'b', LOWER)))), /must end with exactly the mobile statement/],
     ['no IP exclusion', edit(WAF, (c) => ruleNamed(c.after, 'PerIpRateLimit').statement[0].rate_based_statement[0].scope_down_statement[0].and_statement[0].statement.pop()), /must end with exactly the mobile statement|PerIpRateLimit may only add/],
     ['a wider XSS path', edit(WAF, (c) => (ruleNamed(c.after, 'BlockManagedBodyXssExceptProfileMedia').statement[0].and_statement[0].statement[2] = notStatement({ regex_match_statement: [{ field_to_match: field({ uri_path: [{}] }), regex_string: '^/api/mobile/', text_transformation: NONE }] }))), /must end with exactly the mobile statement/],
+    ['the XSS paths without account/delete', edit(WAF, (c) => (ruleNamed(c.after, 'BlockManagedBodyXssExceptProfileMedia').statement[0].and_statement[0].statement[2].not_statement[0].statement[0].and_statement[0].statement[1].regex_match_statement[0].regex_string = '^/api/mobile/v1/(messages|reports|posts|comments)$')), /must end with exactly the mobile statement/],
+    ['a wider account path', edit(WAF, (c) => (ruleNamed(c.after, 'BlockManagedBodyXssExceptProfileMedia').statement[0].and_statement[0].statement[2].not_statement[0].statement[0].and_statement[0].statement[1].regex_match_statement[0].regex_string = '^/api/mobile/v1/(messages|reports|posts|comments|account/.*)$')), /must end with exactly the mobile statement/],
     ['an XSS exemption without the bearer', edit(WAF, (c) => ruleNamed(c.after, 'BlockManagedBodyXssExceptProfileMedia').statement[0].and_statement[0].statement[2].not_statement[0].statement[0].and_statement[0].statement.splice(2, 1)), /must end with exactly the mobile statement/],
     ['the /profile exemption changed', edit(WAF, (c) => (ruleNamed(c.after, 'BlockManagedBodyXssExceptProfileMedia').statement[0].and_statement[0].statement[1].not_statement[0].statement[0].and_statement[0].statement[1].byte_match_statement[0].search_string = '/')), /may only add the exact mobile text-route exemption/],
     ['the XSS block counting', edit(WAF, (c) => (ruleNamed(c.after, 'BlockManagedBodyXssExceptProfileMedia').action = [{ count: [{}] }])), /may only add the exact mobile text-route exemption/],

@@ -207,7 +207,8 @@ Last updated: 14 Dec 2026.
   - CloudFront `/api/mobile/*`: the Authorization header reaches the app (`mobile_api` cache policy, https-only);
   - WAF: `PerBearerRateLimit` (1,000 requests per 5 minutes per token, about $1 a month), `PerIpRateLimit` skips
     requests with a bearer token (as it skips the session cookie; `PerIpCeiling` still applies), and the body-XSS block
-    skips a JSON POST with a bearer token to the app's exact text routes (messages, reports, posts, comments).
+    skips a JSON POST with a bearer token to the app's exact text routes (messages, reports, posts, comments) and
+    `account/delete` (added 15 Dec for in-app account deletion: its body may carry the password).
 - **Order** (after the 16 Dec trial payment): the 0123 migration arm, this apply arm, a PR that passes the printed
   client id to the web task as `AWS_COGNITO_MOBILE_CLIENT_ID`, then a deploy arm.
 - Apple sign-in, Play Integrity, `.well-known` and `auth.seanshore.net` stay in January.
