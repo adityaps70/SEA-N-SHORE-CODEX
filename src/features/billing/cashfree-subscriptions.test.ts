@@ -332,6 +332,11 @@ describe('Cashfree subscription mapping', () => {
     expect(mapCashfreeSubscriptionPayment({ cf_payment_id: 9, payment_status: 'failed', payment_amount: '100.50', payment_type: 'CHARGE', failure_details: { failure_reason: 'Insufficient funds' } }))
       .toMatchObject({ cfPaymentId: '9', status: 'FAILED', amountMinor: 10050, failureReason: 'Insufficient funds' })
     expect(mapCashfreeSubscriptionPayment({ payment_status: 'SUCCESS' })).toBeNull()
+    // Owner (16 Dec): the request date and, when Cashfree sends it, the completion time, kept apart.
+    expect(mapCashfreeSubscriptionPayment({ cf_payment_id: 10, payment_status: 'SUCCESS', payment_initiated_date: '2026-10-08T06:00:00+05:30', payment_schedule_date: '2026-10-10T06:00:00+05:30' }))
+      .toMatchObject({ initiatedAt: '2026-10-08T06:00:00+05:30', scheduledFor: '2026-10-10T06:00:00+05:30', completedAt: null })
+    expect(mapCashfreeSubscriptionPayment({ cf_payment_id: 11, payment_status: 'SUCCESS', payment_initiated_date: '2026-10-08T06:00:00+05:30', payment_completion_time: '2026-10-10T10:15:00+05:30' }))
+      .toMatchObject({ initiatedAt: '2026-10-08T06:00:00+05:30', completedAt: '2026-10-10T10:15:00+05:30' })
     expect(normalizePaymentMethod('UPI_AUTOPAY')).toBe('upi')
     expect(normalizePaymentMethod({ enach: {} })).toBe('enach')
     expect(normalizePaymentMethod('card')).toBe('card')

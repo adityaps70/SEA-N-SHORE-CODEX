@@ -3,6 +3,7 @@ import { query as databaseQuery } from '@/lib/db/client'
 import { formatMoney } from '@/features/payments/currency'
 import { displayName } from '@/features/profiles/display-name'
 import { INTERVAL_LABELS, PLAN_LABELS, type BillingInterval, type PaidPlanCode } from './plans'
+import { paymentShownAt } from './subscription-types'
 
 /**
  * Round H (H7): Payment history on Settings › Membership & billing and on an organization's Plan & billing, with a
@@ -111,11 +112,16 @@ function subscriptionStatus(value: unknown): PaymentHistoryEntry['status'] {
   return 'scheduled'
 }
 
+/** Every row here is a CHARGE (both lists and the receipt select only those); see paymentShownAt. */
+function subscriptionPaidAt(row: QueryResultRow) {
+  return paymentShownAt({ paymentType: 'CHARGE', status: String(row.status), paidAt: iso(row.paid_at), scheduledFor: iso(row.scheduled_for), createdAt: iso(row.created_at) })
+}
+
 function mapSubscription(row: QueryResultRow): PaymentHistoryEntry {
   return {
     id: String(row.id),
     kind: 'subscription',
-    at: iso(row.paid_at) ?? iso(row.scheduled_for) ?? iso(row.created_at) ?? new Date(0).toISOString(),
+    at: subscriptionPaidAt(row) ?? new Date(0).toISOString(),
     item: planItem(row.plan_code, row.billing_interval, row.period_start, row.period_end),
     amountMinor: Number(row.amount_minor),
     currency: String(row.currency ?? 'INR'),
@@ -299,7 +305,7 @@ export function createPaymentHistoryRepository(input: { query?: Query } = {}) {
     return {
       id: String(row.id),
       reference: String(row.cf_payment_id ?? row.provider_payment_id ?? row.id),
-      paidAt: iso(row.paid_at)!,
+      paidAt: subscriptionPaidAt(row)!,
       amountMinor: Number(row.amount_minor),
       currency: String(row.currency ?? 'INR'),
       item: planItem(row.plan_code, row.billing_interval, row.period_start, row.period_end),
