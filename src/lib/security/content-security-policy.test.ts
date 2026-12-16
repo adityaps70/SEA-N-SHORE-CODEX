@@ -171,4 +171,14 @@ describe('tightened Content Security Policy (Round H, H4)', () => {
     expect(wantsApiContentSecurityPolicy({ nextUrl: { pathname: '/api/learning/scorm/lesson-1/content/token/index.html' } })).toBe(false)
     expect(wantsApiContentSecurityPolicy({ nextUrl: { pathname: '/home' } })).toBe(false)
   })
+
+  it('lets the Help centre how-to videos play without adding any host', () => {
+    // The player loads /api/help-videos/<slug>/video and /poster (same origin, 'self'), which redirect to a signed
+    // link on the media bucket; captions come from the same origin. So media-src and img-src need only what they have.
+    const policy = directives(pageContentSecurityPolicy('n0nce==', contentSecurityPolicySources(productionEnvironment)))
+    const bucket = 'https://sea-n-shore-prod-123456789012-media.s3.ap-south-1.amazonaws.com'
+    expect(policy.get('media-src')).toEqual(["'self'", 'blob:', bucket])
+    expect(policy.get('img-src')).toEqual(expect.arrayContaining(["'self'", bucket]))
+    expect(pageContentSecurityPolicy('n0nce==', contentSecurityPolicySources(productionEnvironment))).not.toMatch(/youtube\.com(?!-nocookie)/)
+  })
 })
