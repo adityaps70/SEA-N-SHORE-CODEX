@@ -1,5 +1,5 @@
 import Link from '@/components/navigation/intent-link'
-import { ArrowRight, Plus } from 'lucide-react'
+import { ArrowRight, CirclePlay, Plus } from 'lucide-react'
 import type { FaqItem } from './faq-data'
 
 /**
@@ -33,6 +33,19 @@ export function FaqAccordion({ items, idPrefix = 'faq' }: { items: FaqItem[]; id
                 <ArrowRight aria-hidden="true" className="size-4" />
               </Link>
             </p>
+          ) : null}
+          {item.videos?.length ? (
+            <ul aria-label="How-to videos for this answer" className="-mt-2 grid gap-1 px-5 pb-5 max-md:px-4 max-md:pb-4">
+              {item.videos.map((video) => (
+                <li key={video.href}>
+                  {/* A plain link: on /help it only moves to the video's card. */}
+                  <a href={video.href} className="inline-flex min-h-9 items-center gap-1.5 text-sm font-bold text-ocean-700 hover:text-navy-950 hover:underline max-md:min-h-11">
+                    <CirclePlay aria-hidden="true" className="size-4 shrink-0" />
+                    Watch: {video.title}
+                  </a>
+                </li>
+              ))}
+            </ul>
           ) : null}
         </details>
       ))}
