@@ -31,7 +31,7 @@ Last updated: 14 Dec 2026.
 | Lambda Node.js 22 → 24 (January) | Stay on a supported runtime | Not started | Yes, the infra runners that own each Lambda |
 | Retire the pinned social worker image (8 Dec) | A rollback or recreate can't run September code | Not started | Yes (see below) |
 | Faster signed-out public pages (SEO audit, 9 Dec) | Real mobile visitors get the main content sooner | Steps 1–3 approved 9 Dec, being built; not live | Yes: a deploy, then an edge apply (see below) |
-| Mobile app edge (approved 14 Dec, about +$1 a month) | Staff can test the Android app before Christmas | Built, not applied | Yes: `mobile-edge-infra` apply, then a deploy (see below) |
+| Mobile app edge (approved 14 Dec, about +$1 a month) | Staff can test the Android app before Christmas | Edge applied live 16 Dec (run 49786836329); 0123 applied; app deploy next | Yes: a deploy arm (see below) |
 
 ## Round DB
 
@@ -200,7 +200,7 @@ Last updated: 14 Dec 2026.
 - **Cost:** steps 1–3 add nothing; invalidations stay within the 1,000 free paths a month. Origin Shield is the only item with a monthly cost.
 - **Split with the SEO session:** the "Sea N Shore SEO" session does page-level SEO and touches no infra or billing.
 
-## Mobile app edge (approved 14 Dec; built, not applied)
+## Mobile app edge (approved 14 Dec; applied 16 Dec)
 - **What** (`scripts/aws/mobile-edge-infra.sh`, plan checked by `scripts/aws/check-mobile-edge-plan.py`):
   - a Cognito "mobile" app client: no secret, password and SRP sign-in, refresh token rotation, Google sign-in back to
     the app only (the store app's scheme, and the staff test APK's `net.seanshore.app.preview`);
@@ -211,6 +211,13 @@ Last updated: 14 Dec 2026.
     `account/delete` (added 15 Dec for in-app account deletion: its body may carry the password).
 - **Order** (after the 16 Dec trial payment): the 0123 migration arm, this apply arm, a PR that passes the printed
   client id to the web task as `AWS_COGNITO_MOBILE_CLIENT_ID`, then a deploy arm.
+- **Done 16 Dec:**
+  - 0123 migration applied (run 49780359763);
+  - edge applied (run 49786836329): drift-free, client, WAF (`PerBearerRateLimit`, capacity 813), policy and behavior
+    all verified. The run's last probe failed only because its made-up token was not JWT-shaped, so the app read it as
+    no token. A JWT-shaped token through CloudFront gets `Bearer error="invalid_token"`, so the header reaches the app.
+    The probe now uses a JWT-shaped token;
+  - the client id is set on the web task (`.github/workflows/aws-staging-deploy.yml`); the next deploy makes it live.
 - Apple sign-in, Play Integrity, `.well-known` and `auth.seanshore.net` stay in January.
 - `edge-recovery.sh` checks the new behavior and policy, and its live WAF check accepts the web ACL before and after
   this apply.
