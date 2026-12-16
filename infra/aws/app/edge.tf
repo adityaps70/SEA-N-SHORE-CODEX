@@ -107,7 +107,8 @@ resource "aws_wafv2_web_acl" "edge" {
         # Mobile app (owner 14 Dec; Architecture answer b, 13 Dec): and a JSON POST with a bearer token to one of the
         # app's text routes, exact paths with every id in the JSON body. The text still goes through the moderation
         # filter. messages and reports exist (src/app/api/mobile/v1); posts and comments are reserved for the app's
-        # next routes.
+        # next routes. account/delete (owner 15 Dec, for in-app account deletion): its JSON body may carry the
+        # member's password, which can look like script to the managed rule; GET on that path is not exempted.
         statement {
           not_statement {
             statement {
@@ -131,7 +132,7 @@ resource "aws_wafv2_web_acl" "edge" {
                     field_to_match {
                       uri_path {}
                     }
-                    regex_string = "^/api/mobile/v1/(messages|reports|posts|comments)$"
+                    regex_string = "^/api/mobile/v1/(messages|reports|posts|comments|account/delete)$"
                     text_transformation {
                       priority = 0
                       type     = "NONE"

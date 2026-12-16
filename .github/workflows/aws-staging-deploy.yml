@@ -431,6 +431,9 @@ jobs:
           # Round ARCH (Phase 2): the app distribution the web task clears organization pages from (the same id as
           # app_distribution_id in infra/aws/app/media-cdn.tf; scripts/aws/media-cdn-infra.test.mjs checks they match).
           APP_CLOUDFRONT_DISTRIBUTION_ID: EF1K45UVP11XZ
+          # Mobile app (16 Dec): the pool's "mobile" app client, printed by the mobile edge apply
+          # (scripts/aws/mobile-edge-infra.sh). Public: the app ships it. Until it is set the app's sign-in routes answer 503.
+          AWS_COGNITO_MOBILE_CLIENT_ID: 5rm7agrtrqj4bec68oro294sav
         run: |
           set -euo pipefail
           AURORA_USER_SECRET="${DB_CREDENTIALS_SECRET_ARN}:username::"
@@ -461,6 +464,7 @@ jobs:
             --arg SEO_GOOGLE_PARAMETER_ARN_PREFIX "$SEO_GOOGLE_PARAMETER_ARN_PREFIX" \
             --arg SEO_GOOGLE_SECRETS "${SEO_GOOGLE_SECRETS:-false}" \
             --arg APP_CLOUDFRONT_DISTRIBUTION_ID "$APP_CLOUDFRONT_DISTRIBUTION_ID" \
+            --arg AWS_COGNITO_MOBILE_CLIENT_ID "$AWS_COGNITO_MOBILE_CLIENT_ID" \
             '
             del(
               .taskDefinitionArn,
@@ -494,6 +498,7 @@ jobs:
                             and .name != "AURORA_SSL"
                             and .name != "AURORA_SECRET_ARN"
                             and .name != "APP_CLOUDFRONT_DISTRIBUTION_ID"
+                            and .name != "AWS_COGNITO_MOBILE_CLIENT_ID"
                             and .name != "TURNSTILE_SITE_KEY"
                           )))
                       + [
@@ -505,7 +510,8 @@ jobs:
                           {"name":"AURORA_DATABASE","value":$AURORA_DATABASE},
                           {"name":"AURORA_SSL","value":"true"},
                           {"name":"AURORA_SECRET_ARN","value":$DB_CREDENTIALS_SECRET_ARN},
-                          {"name":"APP_CLOUDFRONT_DISTRIBUTION_ID","value":$APP_CLOUDFRONT_DISTRIBUTION_ID}
+                          {"name":"APP_CLOUDFRONT_DISTRIBUTION_ID","value":$APP_CLOUDFRONT_DISTRIBUTION_ID},
+                          {"name":"AWS_COGNITO_MOBILE_CLIENT_ID","value":$AWS_COGNITO_MOBILE_CLIENT_ID}
                         ]
                       # Sign-up protection: the public Turnstile site key, only when the repository variable is set.
                       + (if $SIGNUP_SECRETS != "true" or $TURNSTILE_SITE_KEY == "" then [] else [{"name":"TURNSTILE_SITE_KEY","value":$TURNSTILE_SITE_KEY}] end)

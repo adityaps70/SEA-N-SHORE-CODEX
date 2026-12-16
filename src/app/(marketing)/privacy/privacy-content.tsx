@@ -12,7 +12,7 @@ export function PrivacyContent() {
     <LegalPage
       eyebrow="Privacy"
       title="Privacy on Sea N Shore"
-      updated="13 December 2026"
+      updated="16 December 2026"
       sections={[
         { href: '#how-we-use', label: 'How we use it' },
         { href: '#mobile-apps', label: 'Our apps' },
@@ -38,6 +38,9 @@ export function PrivacyContent() {
           <TextLink href="https://www.cloudflare.com/turnstile-privacy-policy/">Cloudflare Turnstile Privacy Addendum</TextLink>.
         </p>
         <p>
+          <strong className="text-navy-950">Signed-in devices.</strong> When you sign in, on the website or in our apps, we note how you signed in (for example with a password, Google or Apple), the kind of device and browser or app, the approximate city and country worked out from your internet address, and a scrambled (hashed) form of that address. We use this to keep your account safe, and you can see these devices and sign them out on the website in Settings → Password, email &amp; sessions.
+        </p>
+        <p>
           We count anonymous page visits on our own servers to see which pages people find useful. This uses no cookies and no outside analytics service, and we do not store IP addresses.
         </p>
       </LegalSection>
@@ -45,13 +48,9 @@ export function PrivacyContent() {
       <LegalSection id="mobile-apps" title="Our iPhone and Android apps">
         <p>The {BUSINESS.brandName} apps use the same account and the same information as the website. In addition:</p>
         <LegalList>
-          <li><strong className="text-navy-950">Notifications.</strong> If you allow notifications, the app gives us a notification token for your device. We send notifications through Expo&apos;s push service to Apple (iPhone) or Google (Android), who deliver them. You can turn notifications off in the app&apos;s settings or your phone&apos;s settings; signing out stops them.</li>
-          <li><strong className="text-navy-950">Camera and photos.</strong> The app uses the camera or your photos only when you choose to take or pick a photo or document, for example a profile photo or a certificate. Images are made smaller on your phone before they are uploaded. The app does not look through your photo library.</li>
-          <li><strong className="text-navy-950">Face ID and fingerprint.</strong> If you turn on the app lock, your phone checks your face or fingerprint. We never receive biometric data.</li>
-          <li><strong className="text-navy-950">Information kept on your phone.</strong> So that it works with weak or no internet, the app keeps a copy of some information on your phone, such as your profile, recent messages, saved jobs and course lessons you download. It is protected by your phone&apos;s own storage encryption and is removed when you sign out or delete the app.</li>
-          <li><strong className="text-navy-950">Crash reports.</strong> When the app crashes, it sends technical details (device model, operating-system and app version, and the error) to Sentry, the service we use to find and fix faults. Crash reports do not include your messages or posts.</li>
           <li><strong className="text-navy-950">Signing in with Apple or Google.</strong> We receive your name and email address as Apple or Google share them with us. With Sign in with Apple you can choose to hide your email address.</li>
-          <li>The apps do not read your contacts or your location, do not use advertising identifiers, and do not track you across other companies&apos; apps or websites. We do not sell your information.</li>
+          <li>The apps don&apos;t use your phone&apos;s location. We note only the approximate city and country of each signed-in device, from its internet address.</li>
+          <li>The apps do not read your contacts, do not use advertising identifiers, and do not track you across other companies&apos; apps or websites. We do not sell your information.</li>
         </LegalList>
       </LegalSection>
 

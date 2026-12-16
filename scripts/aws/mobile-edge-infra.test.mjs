@@ -17,6 +17,9 @@ const ci = await read('../../.github/workflows/aws-infra-ci.yml')
 const auth = await read('../../infra/aws/app/auth.tf')
 const edge = await read('../../infra/aws/app/edge.tf')
 const mobileConfig = await read('../../src/features/mobile-api/config.ts')
+const mobileAuth = await read('../../src/features/mobile-api/auth.ts')
+const deploy = await read('../../.github/workflows/aws-staging-deploy.yml')
+const mobileClientSource = await read('../../src/features/mobile-api/mobile-client.ts')
 const main = await read('../../infra/aws/app/main.tf')
 const block = (text, header) => {
   const start = text.indexOf(header)
@@ -97,6 +100,15 @@ test('post-apply evidence reads the live client, web ACL, distribution and a req
   }
   assert.match(script, /aws cloudfront wait distribution-deployed --id "\$CF_ID"/)
   assert.match(script, /grep -qi '\^www-authenticate: Bearer error="invalid_token"'/)
+  // The probe's made-up token is shaped like a JWT, as the app's readBearerToken requires; any other shape reads as no
+  // token and gets plain "Bearer" (16 Dec: the first apply's probe used one and failed after a good apply).
+  const probeToken = script.match(/^PROBE_TOKEN="([^"]+)"$/m)?.[1]
+  assert.ok(probeToken)
+  const jwtShape = mobileAuth.match(/const JWT_SHAPE = \/(.+)\/\n/)?.[1]
+  assert.ok(jwtShape)
+  assert.match(probeToken, new RegExp(jwtShape))
+  assert.match(script, /-H "Authorization: Bearer \$PROBE_TOKEN" "\$\{PUBLIC_SITE_URL%\/\}\/api\/mobile\/v1\/me"/)
+  assert.doesNotMatch(script, /not-a-real-token/)
   assert.match(script, /\(\.CallbackURLs \| sort\) == \["net\.seanshore\.app\.preview:\/\/auth\/callback", "net\.seanshore\.app:\/\/auth\/callback"\]/)
   assert.match(script, /\.Statement\.RateBasedStatement\.Limit == 1000/)
   // The client id is printed for the deploy PR: it is public (the app ships it), and matches the app's check.
@@ -125,7 +137,7 @@ test('Terraform: the mobile client is the web client\'s twin for the app (no sec
 
 test('Terraform: the WAF and CloudFront pieces the classifier expects', () => {
   assert.match(edge, /name     = "PerBearerRateLimit"\n    priority = 23\n/)
-  assert.match(edge, /regex_string = "\^\/api\/mobile\/v1\/\(messages\|reports\|posts\|comments\)\$"/)
+  assert.match(edge, /regex_string = "\^\/api\/mobile\/v1\/\(messages\|reports\|posts\|comments\|account\/delete\)\$"/)
   assert.match(edge, /path_pattern             = "\/api\/mobile\/\*"\n    target_origin_id         = "sea-n-shore-staging-alb"\n    viewer_protocol_policy   = "https-only"/)
   assert.match(edge, /items = \["Authorization", "x-sns-viewer-host"\]/)
   // The mobile behavior is the last ordered behavior (the classifier requires an append, not an insert).
@@ -187,7 +199,7 @@ const bearerRule = () => ({
 })
 const xssExemption = () => notStatement({ and_statement: [{ statement: [
   byteMatch({ method: [{}] }, 'EXACTLY', 'POST', NONE),
-  { regex_match_statement: [{ field_to_match: field({ uri_path: [{}] }), regex_string: '^/api/mobile/v1/(messages|reports|posts|comments)$', text_transformation: NONE }] },
+  { regex_match_statement: [{ field_to_match: field({ uri_path: [{}] }), regex_string: '^/api/mobile/v1/(messages|reports|posts|comments|account/delete)$', text_transformation: NONE }] },
   bearer(),
   byteMatch({ single_header: [{ name: 'content-type' }] }, 'STARTS_WITH', 'application/json', LOWER),
 ] }] })
@@ -344,6 +356,8 @@ test('the classifier refuses anything outside the approved plan', async () => {
     ['a looser IP exclusion', edit(WAF, (c) => (ruleNamed(c.after, 'PerIpRateLimit').statement[0].rate_based_statement[0].scope_down_statement[0].and_statement[0].statement[2] = notStatement(byteMatch({ single_header: [{ name: 'authorization' }] }, 'CONTAINS', 'b', LOWER)))), /must end with exactly the mobile statement/],
     ['no IP exclusion', edit(WAF, (c) => ruleNamed(c.after, 'PerIpRateLimit').statement[0].rate_based_statement[0].scope_down_statement[0].and_statement[0].statement.pop()), /must end with exactly the mobile statement|PerIpRateLimit may only add/],
     ['a wider XSS path', edit(WAF, (c) => (ruleNamed(c.after, 'BlockManagedBodyXssExceptProfileMedia').statement[0].and_statement[0].statement[2] = notStatement({ regex_match_statement: [{ field_to_match: field({ uri_path: [{}] }), regex_string: '^/api/mobile/', text_transformation: NONE }] }))), /must end with exactly the mobile statement/],
+    ['the XSS paths without account/delete', edit(WAF, (c) => (ruleNamed(c.after, 'BlockManagedBodyXssExceptProfileMedia').statement[0].and_statement[0].statement[2].not_statement[0].statement[0].and_statement[0].statement[1].regex_match_statement[0].regex_string = '^/api/mobile/v1/(messages|reports|posts|comments)$')), /must end with exactly the mobile statement/],
+    ['a wider account path', edit(WAF, (c) => (ruleNamed(c.after, 'BlockManagedBodyXssExceptProfileMedia').statement[0].and_statement[0].statement[2].not_statement[0].statement[0].and_statement[0].statement[1].regex_match_statement[0].regex_string = '^/api/mobile/v1/(messages|reports|posts|comments|account/.*)$')), /must end with exactly the mobile statement/],
     ['an XSS exemption without the bearer', edit(WAF, (c) => ruleNamed(c.after, 'BlockManagedBodyXssExceptProfileMedia').statement[0].and_statement[0].statement[2].not_statement[0].statement[0].and_statement[0].statement.splice(2, 1)), /must end with exactly the mobile statement/],
     ['the /profile exemption changed', edit(WAF, (c) => (ruleNamed(c.after, 'BlockManagedBodyXssExceptProfileMedia').statement[0].and_statement[0].statement[1].not_statement[0].statement[0].and_statement[0].statement[1].byte_match_statement[0].search_string = '/')), /may only add the exact mobile text-route exemption/],
     ['the XSS block counting', edit(WAF, (c) => (ruleNamed(c.after, 'BlockManagedBodyXssExceptProfileMedia').action = [{ count: [{}] }])), /may only add the exact mobile text-route exemption/],
@@ -353,4 +367,18 @@ test('the classifier refuses anything outside the approved plan', async () => {
     assert.equal(result.ok, false, `${label} must be refused:\n${result.output}`)
     assert.match(result.output, pattern, label)
   }
+})
+
+test('the deploy gives the web task the mobile client id the apply printed, in the form the app accepts', () => {
+  const id = deploy.match(/^ {10}AWS_COGNITO_MOBILE_CLIENT_ID: ([A-Za-z0-9]+)\n/m)?.[1]
+  assert.ok(id)
+  // The runner's own format check, and the app's (mobileCognitoClientId): never the website client.
+  assert.match(id, /^[a-z0-9]{10,128}$/)
+  const appCheck = mobileClientSource.match(/value && \/(.+)\/\.test\(value\)/)?.[1]
+  assert.ok(appCheck)
+  assert.match(id, new RegExp(appCheck))
+  assert.doesNotMatch(deploy, new RegExp(`AWS_COGNITO_CLIENT_ID: ${id}\\b`))
+  assert.match(deploy, /--arg AWS_COGNITO_MOBILE_CLIENT_ID "\$AWS_COGNITO_MOBILE_CLIENT_ID"/)
+  assert.match(deploy, /and \.name != "AWS_COGNITO_MOBILE_CLIENT_ID"/)
+  assert.match(deploy, /\{"name":"AWS_COGNITO_MOBILE_CLIENT_ID","value":\$AWS_COGNITO_MOBILE_CLIENT_ID\}/)
 })
