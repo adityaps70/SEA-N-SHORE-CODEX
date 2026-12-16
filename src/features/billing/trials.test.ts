@@ -214,7 +214,7 @@ describe('auto-pay (mandate) trial records (owner 10 Dec)', () => {
   }
 
   function chargeAt(date: Date, status: 'SUCCESS' | 'FAILED') {
-    return { paymentId: `p_${status}`, cfPaymentId: `cf_${status}`, paymentType: 'CHARGE' as const, status, amountMinor: 10000, currency: 'INR', scheduledFor: null, initiatedAt: date.toISOString(), failureReason: status === 'FAILED' ? 'Insufficient balance' : null }
+    return { paymentId: `p_${status}`, cfPaymentId: `cf_${status}`, paymentType: 'CHARGE' as const, status, amountMinor: 10000, currency: 'INR', scheduledFor: null, initiatedAt: date.toISOString(), completedAt: null, failureReason: status === 'FAILED' ? 'Insufficient balance' : null }
   }
 
   it('stays open after the end while the first charge may still come, then converts on the first payment', async () => {

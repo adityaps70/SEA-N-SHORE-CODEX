@@ -67,6 +67,20 @@ function later(a: Date | null, b: Date | null) {
   return a.getTime() >= b.getTime() ? a : b
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/**
+ * Owner (16 Dec): where a successful charge's period starts (before the paid-through rule: never earlier than the
+ * plan is already paid to). A charge that lands on its due date, or up to a day after it, starts at the due date, so
+ * a renewal continues exactly from the paid-through date (the next due date) and never drifts by the hours Cashfree
+ * takes on the day. A charge with no due date, one taken early, or a late one (more than a day after its due date, e.g.
+ * after a failure) starts when it was taken. Never the request date.
+ */
+function periodAnchor(chargedAt: Date, dueAt: Date | null) {
+  if (!dueAt || chargedAt.getTime() < dueAt.getTime() || chargedAt.getTime() - dueAt.getTime() > DAY_MS) return chargedAt
+  return dueAt
+}
+
 function isClosed(status: CheckoutStatus) {
   return CLOSED_CHECKOUT_STATUSES.includes(status)
 }
@@ -418,7 +432,16 @@ function paymentStatus(raw: string): SubscriptionPaymentStatus {
 
 export type PaymentUpdate = {
   payment: CashfreeSubscriptionPayment
+  /** When Cashfree reported the payment (webhook event_time); see paymentListTime for a payments-list catch-up. */
   occurredAt: Date
+}
+
+/**
+ * occurredAt for a payment read from Cashfree's payments list, which has no event time: its completion time, else its
+ * due date, else (last resort) the request date, else `fallback`.
+ */
+export function paymentListTime(payment: CashfreeSubscriptionPayment, fallback: Date) {
+  return time(payment.completedAt) ?? time(payment.scheduledFor) ?? time(payment.initiatedAt) ?? fallback
 }
 
 /**
@@ -443,7 +466,14 @@ export async function applyMandatePayment(store: BillingStore, checkoutId: strin
     return { changed: false, checkout, access: null, followUps: [], payment: existing, note: 'payment_already_recorded' }
   }
 
-  const chargedAt = time(payment.initiatedAt) ?? time(payment.scheduledFor) ?? input.occurredAt
+  // A failure keeps its old timing (grace and "failed after a success" checks are unchanged).
+  const failedAt = time(payment.initiatedAt) ?? time(payment.scheduledFor) ?? input.occurredAt
+  // Owner (16 Dec): a success is dated when the money moved, never when the request was created (initiatedAt is when
+  // the request and its pre-debit notice went out: about a day ahead for merchant charges, two for auto). Cashfree's
+  // completion time when it sends one, else when the news happened (input.occurredAt: the webhook's event_time; a
+  // payments-list catch-up passes the due date, then the request date, as it has no event time). Never before the
+  // request itself was created.
+  const chargedAt = later(time(payment.completedAt) ?? input.occurredAt, time(payment.initiatedAt))!
   let record: PaymentRecord
   if (existing) {
     record = await store.updatePayment(existing.id, {
@@ -493,7 +523,7 @@ export async function applyMandatePayment(store: BillingStore, checkoutId: strin
 
   if (status === 'failed') {
     checkout = await store.updateCheckout(checkout.id, { failureReason: record.failureReason })
-    const access = await markPastDue(store, checkout, chargedAt, now, actor, record.failureReason)
+    const access = await markPastDue(store, checkout, failedAt, now, actor, record.failureReason)
     return { changed: true, checkout, access, followUps: [], payment: record }
   }
   if (status !== 'success') return { changed: true, checkout, access: null, followUps: [], payment: record }
@@ -526,7 +556,10 @@ export async function applyMandatePayment(store: BillingStore, checkoutId: strin
   }
 
   const paidThrough = time(checkout.paidThroughAt)
-  const periodStart = later(chargedAt, paidThrough)!
+  // The due date: Cashfree's schedule date, else the one stored when the app raised the charge, else when the plan
+  // expected its next payment.
+  const dueAt = time(payment.scheduledFor) ?? time(record.scheduledFor) ?? time(checkout.nextChargeAt)
+  const periodStart = later(periodAnchor(chargedAt, dueAt), paidThrough)!
   const periodEnd = addInterval(periodStart, checkout.interval)
   record = await store.updatePayment(record.id, { periodStart: iso(periodStart), periodEnd: iso(periodEnd), paidAt: iso(chargedAt) })
 

@@ -17,7 +17,7 @@ import {
   type PaidPlanCode,
 } from './plans'
 import type { SubjectBilling } from './subscription-repository'
-import { DUPLICATE_CYCLE_RAW_STATUS, SUBJECT_PAYMENTS_LIMIT, TRIAL_BILLING_PROVIDER, type CheckoutRecord, type PaymentRecord, type PlanPrice } from './subscription-types'
+import { DUPLICATE_CYCLE_RAW_STATUS, paymentShownAt, SUBJECT_PAYMENTS_LIMIT, TRIAL_BILLING_PROVIDER, type CheckoutRecord, type PaymentRecord, type PlanPrice } from './subscription-types'
 import {
   cancelledMandateTrialLine,
   mandateTrialButtonLabel,
@@ -369,7 +369,7 @@ export function planPriceLine(prices: readonly PlanPrice[], plan: PaidPlanCode) 
 }
 
 function historyRow(payment: PaymentRecord, plan: PaidPlanCode, intervalFor: (checkoutId: string) => BillingInterval | null): BillingHistoryRow {
-  const date = formatBillingDate(payment.paidAt ?? payment.scheduledFor ?? payment.createdAt) ?? ''
+  const date = formatBillingDate(paymentShownAt(payment)) ?? ''
   const interval = intervalFor(payment.checkoutId)
   const period = payment.periodStart && payment.periodEnd
     ? ` · ${formatBillingDate(payment.periodStart)} – ${formatBillingDate(payment.periodEnd)}`

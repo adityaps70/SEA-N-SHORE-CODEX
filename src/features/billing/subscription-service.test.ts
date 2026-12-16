@@ -829,8 +829,11 @@ describe('plan coupons, Part B: a percentage off the first payments, charged by 
       event_time: '2026-10-02T12:01:00+05:30',
       type: 'SUBSCRIPTION_PAYMENT_SUCCESS',
     }))
-    expect(memory.checkouts.get(started.checkoutId)).toMatchObject({ paidThroughAt: '2026-11-02T06:30:00.000Z', nextChargeAt: '2026-11-02T06:30:00.000Z' })
-    expect([...memory.payments.values()]).toEqual([expect.objectContaining({ amountMinor: 8000, status: 'success' })])
+    // Owner (16 Dec): the month runs from when the money moved (event_time 12:01 IST), no longer from when the request
+    // was created (12:00 IST here); the debit came before the time the charge was raised for, so it starts then.
+    expect(raised.scheduleAt.getTime()).toBeGreaterThan(Date.parse('2026-10-02T06:31:00.000Z'))
+    expect(memory.checkouts.get(started.checkoutId)).toMatchObject({ paidThroughAt: '2026-11-02T06:31:00.000Z', nextChargeAt: '2026-11-02T06:31:00.000Z' })
+    expect([...memory.payments.values()]).toEqual([expect.objectContaining({ amountMinor: 8000, status: 'success', paidAt: '2026-10-02T06:31:00.000Z', periodStart: '2026-10-02T06:31:00.000Z' })])
 
     // Owner (7 Dec): the "auto-pay is set up" email, once, with the date the job raised the first payment for.
     expect(context.setupMailer).toHaveBeenCalledTimes(1)
@@ -1977,5 +1980,72 @@ describe('auto-pay free trials from 1 January 2027 (owner 10 Dec)', () => {
     const trialAfter = await other.service.startCheckout({ subject, actor, interval: 'month', trial: true })
     expect(trialAfter.checkoutId).not.toBe(plainFirst.checkoutId)
     expect(trialAfter.trialUntil).toBe(TRIAL_UNTIL)
+  })
+})
+
+describe('a payment is dated when it was charged, not when it was requested (owner 16 Dec)', () => {
+  const hex = (id: string) => id.replace(/-/g, '')
+  const success = (subscriptionId: string, data: Record<string, unknown>, eventTime: string) => signed({
+    data: { subscription_id: subscriptionId, payment_type: 'CHARGE', payment_amount: 100, payment_currency: 'INR', payment_status: 'SUCCESS', ...data },
+    event_time: eventTime,
+    type: 'SUBSCRIPTION_PAYMENT_SUCCESS',
+  })
+  const historyOf = (context: ReturnType<typeof setup>, checkout: CheckoutRecord) => buildPlanBillingView({
+    plan: 'creator_pro', prices: [monthly], configured: true, now: new Date('2026-11-12T06:00:00.000Z'),
+    billing: { access: null, accessIsCurrent: false, checkout: context.memory.checkouts.get(checkout.id)!, pendingCheckout: null, payments: [...context.memory.payments.values()], trial: null },
+  }).history
+  async function memberHistory(payment: { id: string; amountMinor: number; status: string; paidAt: string | null; scheduledFor: string | null; createdAt: string; periodStart: string | null; periodEnd: string | null }) {
+    const entries = await createPaymentHistoryRepository({
+      query: async (text) => (text.includes('subscription_payments')
+        ? [{ id: payment.id, amount_minor: String(payment.amountMinor), currency: 'INR', status: payment.status, paid_at: payment.paidAt, scheduled_for: payment.scheduledFor, created_at: payment.createdAt, period_start: payment.periodStart, period_end: payment.periodEnd, plan_code: 'creator_pro', billing_interval: 'month' }]
+        : []),
+    }).listForProfile(profileId)
+    return paymentHistoryRows(entries)[0]!
+  }
+
+  it('auto mode: requested two days ahead, taken on the scheduled day: paid and the period start on that day; the renewal continues from paid-through', async () => {
+    const context = setup()
+    const checkout = context.memory.seedCheckout({ price: monthly, subject, status: 'active', nextChargeAt: '2026-10-10T00:30:00.000Z' })
+    await context.service.handleWebhook(success(checkout.providerSubscriptionId, {
+      payment_id: 'auto_p1', cf_payment_id: '7001', payment_initiated_date: '2026-10-08T06:00:00+05:30', payment_schedule_date: '2026-10-10T06:00:00+05:30',
+    }, '2026-10-10T10:15:00+05:30'))
+    const [first] = [...context.memory.payments.values()]
+    expect(first).toMatchObject({ status: 'success', paidAt: '2026-10-10T04:45:00.000Z', periodStart: '2026-10-10T00:30:00.000Z', periodEnd: '2026-11-10T00:30:00.000Z' })
+    expect(context.memory.checkouts.get(checkout.id)).toMatchObject({ paidThroughAt: '2026-11-10T00:30:00.000Z', nextChargeAt: '2026-11-10T00:30:00.000Z' })
+    expect(historyOf(context, checkout)[0]).toMatchObject({ date: '10 Oct 2026', description: 'Creator Pro · monthly · 10 Oct 2026 – 10 Nov 2026', status: 'Paid' })
+    expect(await memberHistory(first!)).toMatchObject({ date: '10 Oct 2026', item: 'Creator Pro · monthly · 10 Oct 2026 – 10 Nov 2026' })
+
+    // The next month, taken late in the scheduled day: the period still starts at paid-through, so no hours (and over
+    // the months no days) are added or lost.
+    await context.service.handleWebhook(success(checkout.providerSubscriptionId, {
+      payment_id: 'auto_p2', cf_payment_id: '7002', payment_initiated_date: '2026-11-08T06:00:00+05:30', payment_schedule_date: '2026-11-10T06:00:00+05:30',
+    }, '2026-11-10T21:40:00+05:30'))
+    const second = [...context.memory.payments.values()].find((payment) => payment.providerPaymentId === 'auto_p2')
+    expect(second).toMatchObject({ paidAt: '2026-11-10T16:10:00.000Z', periodStart: '2026-11-10T00:30:00.000Z', periodEnd: '2026-12-10T00:30:00.000Z' })
+    expect(context.memory.checkouts.get(checkout.id)).toMatchObject({ paidThroughAt: '2026-12-10T00:30:00.000Z' })
+  })
+
+  it('merchant mode: raised a day ahead, taken just after midnight IST on the due day: paid and the period start on the due day', async () => {
+    const context = setup()
+    // Due at 00:00 IST on 10 Oct, which is still 9 Oct in UTC.
+    const due = '2026-10-09T18:30:00.000Z'
+    const checkout = context.memory.seedCheckout({ price: monthly, subject, status: 'active', chargeMode: 'merchant', nextChargeAt: due })
+    const paymentId = `sc${hex(checkout.id)}1`
+    // The charge the job raised (and stored) on 9 Oct for 10 Oct.
+    context.memory.payments.set('raised-1', {
+      id: 'raised-1', checkoutId: checkout.id, subject, providerPaymentId: paymentId, cfPaymentId: 'cf_m1', paymentType: 'CHARGE', amountMinor: 10000, currency: 'INR',
+      status: 'pending', rawStatus: 'PENDING', failureReason: null, periodStart: null, periodEnd: null, scheduledFor: due, paidAt: null,
+      createdAt: '2026-10-08T18:40:00.000Z', updatedAt: '2026-10-08T18:40:00.000Z',
+    })
+    // Cashfree's success names no schedule date: the due date is the one stored when the charge was raised.
+    await context.service.handleWebhook(success(checkout.providerSubscriptionId, {
+      payment_id: paymentId, cf_payment_id: 'cf_m1', payment_initiated_date: '2026-10-09T00:10:00+05:30',
+    }, '2026-10-10T00:20:00+05:30'))
+    const paid = context.memory.payments.get('raised-1')!
+    expect(paid).toMatchObject({ status: 'success', paidAt: '2026-10-09T18:50:00.000Z', periodStart: due, periodEnd: '2026-11-09T18:30:00.000Z' })
+    expect(context.memory.checkouts.get(checkout.id)).toMatchObject({ paidThroughAt: '2026-11-09T18:30:00.000Z', nextChargeAt: '2026-11-09T18:30:00.000Z' })
+    // The UTC date (9 Oct) and the request date (9 Oct) are not what the member sees.
+    expect(historyOf(context, checkout)[0]).toMatchObject({ date: '10 Oct 2026', description: 'Creator Pro · monthly · 10 Oct 2026 – 10 Nov 2026', status: 'Paid' })
+    expect(await memberHistory(paid)).toMatchObject({ date: '10 Oct 2026' })
   })
 })

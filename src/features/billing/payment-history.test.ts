@@ -113,6 +113,59 @@ describe('payment history (Round H, H7)', () => {
     await expect(createPaymentHistoryRepository({ query: none.query }).getSubscriptionReceipt(paymentId, viewer)).resolves.toBeNull()
   })
 
+  describe('a successful charge shows the day it was charged (owner 16 Dec)', () => {
+    // Rows stored before the fix hold the request date in paid_at: about a day before the due date for a charge the app
+    // raised, about two for one Cashfree raised. They are not migrated; the later of paid_at and scheduled_for is shown.
+    const oldRow = { id: 'old', amount_minor: '500', currency: 'INR', status: 'success', paid_at: '2026-10-09T04:00:00.000Z', scheduled_for: '2026-10-10T00:30:00.000Z', created_at: '2026-10-09T04:00:00.000Z', period_start: '2026-10-09T04:00:00.000Z', period_end: '2026-10-10T04:00:00.000Z', plan_code: 'organization_pro', billing_interval: 'day' }
+
+    it('shows an old row on its due date, in the history and on the receipt, and leaves its stored period as it is', async () => {
+      const { query } = recorder([[
+        oldRow,
+        // Two days early (Cashfree's own schedule).
+        { ...oldRow, id: 'auto-old', paid_at: '2026-10-06T04:00:00.000Z', scheduled_for: '2026-10-08T00:30:00.000Z', period_start: null, period_end: null },
+        // Stored after the fix: dated by the debit, later than its due time on the same day, so paid_at shows.
+        { ...oldRow, id: 'new', paid_at: '2026-10-11T05:15:00.000Z', scheduled_for: '2026-10-11T00:30:00.000Z', period_start: null, period_end: null },
+        // Not taken: no paid_at, shown on its due date as before.
+        { ...oldRow, id: 'failed', status: 'failed', paid_at: null, scheduled_for: '2026-10-12T00:30:00.000Z', period_start: null, period_end: null },
+      ]])
+      const entries = await createPaymentHistoryRepository({ query }).listForCompany('co1')
+      expect(entries.map((item) => [item.id, item.at])).toEqual([
+        ['old', '2026-10-10T00:30:00.000Z'],
+        ['auto-old', '2026-10-08T00:30:00.000Z'],
+        ['new', '2026-10-11T05:15:00.000Z'],
+        ['failed', '2026-10-12T00:30:00.000Z'],
+      ])
+      expect(paymentHistoryRows(entries).map((row) => [row.id, row.date])).toEqual([
+        ['subscription-failed', '12 Oct 2026'],
+        ['subscription-new', '11 Oct 2026'],
+        ['subscription-old', '10 Oct 2026'],
+        ['subscription-auto-old', '8 Oct 2026'],
+      ])
+      // The period is what the old row granted; only the payment date changes.
+      expect(entries[0]!.item).toBe('Organization Pro · daily · 9 Oct 2026 – 10 Oct 2026')
+
+      const receipt = await createPaymentHistoryRepository({ query: recorder([[{ ...oldRow, cf_payment_id: 'cf_1' }]]).query }).getSubscriptionReceipt(paymentId, viewer)
+      expect(receipt?.paidAt).toBe('2026-10-10T00:30:00.000Z')
+    })
+
+    it('reads the date in India time at the day boundary', async () => {
+      const { query } = recorder([[
+        // 00:15 IST on 10 Oct is still 9 Oct in UTC.
+        { ...oldRow, id: 'after-midnight', paid_at: '2026-10-09T18:45:00.000Z', scheduled_for: '2026-10-09T18:30:00.000Z' },
+        // 23:45 IST on 9 Oct.
+        { ...oldRow, id: 'before-midnight', paid_at: '2026-10-09T18:15:00.000Z', scheduled_for: null },
+        // An old row requested at 23:45 IST on 8 Oct and due at 00:00 IST on 10 Oct: 10 Oct.
+        { ...oldRow, id: 'old-at-midnight', paid_at: '2026-10-08T18:15:00.000Z', scheduled_for: '2026-10-09T18:30:00.000Z' },
+      ]])
+      const rows = paymentHistoryRows(await createPaymentHistoryRepository({ query }).listForCompany('co1'))
+      expect(Object.fromEntries(rows.map((row) => [row.id, row.date]))).toEqual({
+        'subscription-after-midnight': '10 Oct 2026',
+        'subscription-before-midnight': '9 Oct 2026',
+        'subscription-old-at-midnight': '10 Oct 2026',
+      })
+    })
+  })
+
   it('returns an event receipt only for the buyer of a paid ticket', async () => {
     const { seen, query } = recorder([[{ id: paymentId, event_title: 'Placeholder Summit', amount_minor: '150000', currency: 'INR', status: 'refunded', paid_at: '2026-10-01T06:30:00.000Z', provider_payment_id: 'pay_1', payer_name: 'Placeholder Member' }]])
     await expect(createPaymentHistoryRepository({ query }).getEventReceipt(paymentId, viewer)).resolves.toMatchObject({ refunded: true, reference: 'pay_1', item: 'Event ticket · Placeholder Summit' })

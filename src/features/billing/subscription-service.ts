@@ -46,7 +46,7 @@ import { siteSettingsRepository } from '@/features/site-settings/repository'
 import type { PlanTrials2027 } from '@/features/site-settings/schemas'
 import { syncPlanContentVisibility } from './plan-visibility'
 import { INTERVAL_LABELS, PLAN_LABELS, planForSubject, type BillingInterval, type BillingSubject, type PaidPlanCode } from './plans'
-import { applyCancellation, applyMandatePayment, applyMandateUpdate, expireAllLapsedAccess } from './subscription-ledger'
+import { applyCancellation, applyMandatePayment, applyMandateUpdate, expireAllLapsedAccess, paymentListTime } from './subscription-ledger'
 import { subscriptionRepository, type SubscriptionRepository } from './subscription-repository'
 import { createSqlBillingStore } from './subscription-store'
 import { CLOSED_CHECKOUT_STATUSES, OPEN_CHECKOUT_STATUSES, TRIAL_BILLING_PROVIDER, type BillingStore, type CheckoutRecord, type LedgerFollowUp, type LedgerResult, type PaymentRecord } from './subscription-types'
@@ -659,7 +659,7 @@ export function createSubscriptionService(deps: {
       if (payment.status !== 'SUCCESS' && payment.status !== 'FAILED' && payment.status !== 'CANCELLED') continue
       const result = await transaction((tx) => applyMandatePayment(storeFor(tx), checkout.id, {
         payment,
-        occurredAt: parseTime(payment.initiatedAt) ?? now(),
+        occurredAt: paymentListTime(payment, now()),
       }, now(), { type: 'provider' }))
       if (result?.changed) applied += 1
       if (result) await runFollowUps(client, result.followUps)
@@ -1397,7 +1397,7 @@ export function createSubscriptionService(deps: {
     const original = payments.find((entry) => entry.paymentId === firstId || (state.first!.cfPaymentId !== null && entry.cfPaymentId === state.first!.cfPaymentId))
     if (!original || original.status === 'FAILED' || original.status === 'CANCELLED') return true
     // Cashfree took (or is still taking) the first attempt: record its answer, and never raise the retry.
-    await transaction((tx) => applyMandatePayment(storeFor(tx), checkout.id, { payment: original, occurredAt: parseTime(original.initiatedAt) ?? now() }, now(), { type: 'provider' }))
+    await transaction((tx) => applyMandatePayment(storeFor(tx), checkout.id, { payment: original, occurredAt: paymentListTime(original, now()) }, now(), { type: 'provider' }))
     log('billing_charge_retry_skipped', { checkoutId: checkout.id, cycle, reason: original.status === 'SUCCESS' ? 'original_succeeded' : 'original_pending' })
     return false
   }

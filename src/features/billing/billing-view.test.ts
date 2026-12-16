@@ -166,6 +166,28 @@ describe('billing page view', () => {
     expect(rows[0]).toEqual({ id: 'p1', date: formatBillingDate(payment.paidAt), description: `Creator Pro · monthly · ${formatBillingDate(payment.periodStart)} – ${formatBillingDate(payment.periodEnd)}`, amount: '₹100', status: 'Paid', tone: 'success' })
     expect(rows[1]).toMatchObject({ status: 'Failed — not charged', tone: 'failed' })
   })
+
+  it('shows a payment stored with its request date on its due date (owner 16 Dec), and keeps every other date', () => {
+    const payment: PaymentRecord = {
+      id: 'old', checkoutId: 'c1', subject: { kind: 'profile', profileId }, providerPaymentId: 'x', cfPaymentId: '1', paymentType: 'CHARGE',
+      amountMinor: 10000, currency: 'INR', status: 'success', rawStatus: 'SUCCESS', failureReason: null,
+      // Stored before the fix: paid_at (and the period) from the request (23:30 IST, 8 Oct); due at 00:00 IST, 10 Oct.
+      periodStart: '2026-10-08T18:00:00.000Z', periodEnd: '2026-11-08T18:00:00.000Z', scheduledFor: '2026-10-09T18:30:00.000Z', paidAt: '2026-10-08T18:00:00.000Z',
+      createdAt: '2026-10-08T18:00:00.000Z', updatedAt: '2026-10-08T18:00:00.000Z',
+    }
+    const rows = view({ access: access(), accessIsCurrent: true, checkout: checkout(), payments: [
+      payment,
+      // Dated by the debit (after the fix), hours after its due time.
+      { ...payment, id: 'new', scheduledFor: '2026-10-09T18:30:00.000Z', paidAt: '2026-10-10T05:00:00.000Z' },
+      // Not taken: its due date, as before.
+      { ...payment, id: 'failed', status: 'failed', paidAt: null, scheduledFor: '2026-10-11T00:30:00.000Z', periodStart: null, periodEnd: null },
+      // The mandate approval keeps its own date.
+      { ...payment, id: 'auth', paymentType: 'AUTH', amountMinor: 100, scheduledFor: '2026-10-12T00:30:00.000Z', periodStart: null, periodEnd: null },
+    ] }).history
+    expect(rows.map((row) => [row.id, row.date])).toEqual([['old', '10 Oct 2026'], ['new', '10 Oct 2026'], ['failed', '11 Oct 2026'], ['auth', '8 Oct 2026']])
+    // The stored period is what the old row granted; it is shown as stored.
+    expect(rows[0]!.description).toBe('Creator Pro · monthly · 8 Oct 2026 – 8 Nov 2026')
+  })
 })
 
 describe('billing page view, Plan coupons Part B (owner 1 Dec)', () => {
