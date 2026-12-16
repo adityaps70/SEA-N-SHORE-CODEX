@@ -10,6 +10,11 @@
 # Stage B (seaandshore_redirect_live = true, only after the certificate is ISSUED): the
 # distribution takes the certificate and the apex/www aliases, and the apex A / www records become
 # aliases to it. Every request then 301s to https://seanshore.in (see cloudfront/legacy-domain-redirect.js.tftpl).
+#
+# One hop (owner, 12 Dec; applied only by the one-hop-once step of scripts/aws/seaandshore-domain.sh): the function
+# sends every request straight to the canonical domain (local.canonical_site_host, https://seanshore.net) instead of
+# to seanshore.in, which redirected on; the old-page map and the query string are unchanged. Only the function's code
+# changes: its comment attribute and the distribution (comment, the unused origin) are left as they were.
 
 variable "seaandshore_redirect_live" {
   description = "Stage B switch for seaandshore.in: attach the certificate and aliases to the redirect distribution and point apex + www at it. Requires the registrar delegation to Route 53 and an ISSUED certificate."
@@ -21,7 +26,10 @@ locals {
   seaandshore_domain       = "seaandshore.in"
   seaandshore_legacy_ip    = "216.10.253.21"
   seaandshore_legacy_ttl   = 21600
-  seaandshore_redirect_url = "https://${local.old_domains_redirect_host}"
+  seaandshore_redirect_url = "https://${local.seaandshore_redirect_host}"
+  # One hop: seaandshore.in -> the canonical domain directly. local.old_domains_redirect_host (seanshore.in) stays the
+  # unused origin below and the console redirect's (seanshore.ph/.nl/.si, domain-move.tf).
+  seaandshore_redirect_host = local.canonical_site_host
 }
 
 resource "aws_route53_zone" "seaandshore" {
@@ -212,6 +220,7 @@ resource "aws_route53_record" "seaandshore_edge_validation" {
 
 # --- Redirect-only distribution -------------------------------------------------------------------
 
+# The comment attribute still names seanshore.in: it is left as it was so the one-hop step changes only the code.
 resource "aws_cloudfront_function" "legacy_domain_redirect" {
   name    = "${local.name_prefix}-legacy-domain-redirect"
   runtime = "cloudfront-js-2.0"
@@ -219,7 +228,7 @@ resource "aws_cloudfront_function" "legacy_domain_redirect" {
   publish = true
 
   code = templatefile("${path.module}/cloudfront/legacy-domain-redirect.js.tftpl", {
-    canonical_host = local.old_domains_redirect_host
+    canonical_host = local.seaandshore_redirect_host
   })
 }
 
