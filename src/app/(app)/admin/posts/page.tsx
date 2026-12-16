@@ -4,7 +4,7 @@ import { notFound } from 'next/navigation'
 import { ExternalLink, UserRound } from 'lucide-react'
 import { secondaryButtonClass, textLinkClass } from '@/components/ui/interactive-styles'
 import { requireAdminAccess } from '@/features/admin/admin-access'
-import { ALL_POSTS_COUNTRY_SECTION, decideAllPostsAccess } from '@/features/admin/all-posts/access'
+import { decideAllPostsAccess } from '@/features/admin/all-posts/access'
 import {
   ALL_POSTS_POST_TYPE_LABELS,
   allPostsHref,
@@ -54,8 +54,9 @@ export default async function AdminAllPostsPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>
 }) {
   // Platform administrators, and country admins with the Moderation section (their countries' posts; "act" may
-  // remove). features/admin/all-posts/access.ts says who may view and act; the list query and remove check it again.
-  const access = await requireAdminAccess(ALL_POSTS_COUNTRY_SECTION ?? 'platform')
+  // remove). features/admin/all-posts/access.ts says who may view and act (ALL_POSTS_COUNTRY_SECTION, the same
+  // section as here; access.test.ts checks it); the list query and remove check it again.
+  const access = await requireAdminAccess('moderation')
   const allowed = decideAllPostsAccess(access)
   if (!allowed) notFound()
   const userId = access.user.id
