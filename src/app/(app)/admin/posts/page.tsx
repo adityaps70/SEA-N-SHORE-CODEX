@@ -53,8 +53,10 @@ export default async function AdminAllPostsPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>
 }) {
-  // Platform administrators only in this release; features/admin/all-posts/access.ts says who may view and act.
-  const access = await requireAdminAccess('platform')
+  // Platform administrators, and country admins with the Moderation section (their countries' posts; "act" may
+  // remove). features/admin/all-posts/access.ts says who may view and act (ALL_POSTS_COUNTRY_SECTION, the same
+  // section as here; access.test.ts checks it); the list query and remove check it again.
+  const access = await requireAdminAccess('moderation')
   const allowed = decideAllPostsAccess(access)
   if (!allowed) notFound()
   const userId = access.user.id
@@ -71,8 +73,11 @@ export default async function AdminAllPostsPage({
       <AdminPageHeader
         title="All posts"
         meta={`${pluralize(page.posts.length, 'post')} on this page`}
-        description="Every live post on the platform, newest first: home feed, communities (private ones included), organizations and job shares. Test accounts are included and marked. Removed posts are in Deleted content."
-        actions={<Link href="/admin/deleted-content" className={secondaryButtonClass}>Deleted content</Link>}
+        description={allowed.countries
+          ? `Every live post from your countries (${allowed.countries.map((code) => countryName(code) ?? code).join(', ')}), newest first: home feed, communities (private ones included), organizations and job shares. Test accounts are included and marked.${allowed.canAct ? '' : ' You can view these posts; removing them needs Moderation "act".'}`
+          : 'Every live post on the platform, newest first: home feed, communities (private ones included), organizations and job shares. Test accounts are included and marked. Removed posts are in Deleted content.'}
+        // Deleted content is a platform page (a country admin's removals are restored there by an administrator).
+        actions={access.kind === 'platform' ? <Link href="/admin/deleted-content" className={secondaryButtonClass}>Deleted content</Link> : undefined}
       />
 
       <AllPostsFiltersForm filters={filters} places={places} countries={allowed.countries} />

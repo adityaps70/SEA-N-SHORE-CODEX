@@ -2,16 +2,23 @@ import { describe, expect, it } from 'vitest'
 import { ALL_POSTS_COUNTRY_SECTION, decideAllPostsAccess } from './access'
 
 /**
- * Admin › All posts access, decided in one place. This release: platform administrators only. The "with the country
- * rule" cases run the same function with the section a follow-up would set (option B: the existing Moderation
- * section), so switching it on is one line in access.ts plus the first test below.
+ * Admin › All posts access, decided in one place: platform administrators, and country admins through the existing
+ * Moderation section (owner, 16 Dec: no migration). The "with the country rule" cases pass the section explicitly.
  */
 const ph = { kind: 'country' as const, countries: ['PH'] }
 
 describe('decideAllPostsAccess', () => {
-  it('this release keeps All posts for platform administrators', () => {
-    expect(ALL_POSTS_COUNTRY_SECTION).toBeNull()
-    expect(decideAllPostsAccess({ ...ph, permissions: { moderation: 'act', organizations: 'act' } })).toBeNull()
+  it('opens All posts to country admins through the Moderation section', () => {
+    expect(ALL_POSTS_COUNTRY_SECTION).toBe('moderation')
+    expect(decideAllPostsAccess({ ...ph, permissions: { moderation: 'view' } })).toEqual({ canView: true, canAct: false, countries: ['PH'] })
+    expect(decideAllPostsAccess({ ...ph, permissions: { moderation: 'act', organizations: 'act' } })).toEqual({ canView: true, canAct: true, countries: ['PH'] })
+    // Other sections alone open nothing here.
+    expect(decideAllPostsAccess({ ...ph, permissions: { organizations: 'act', events: 'act', communities: 'act' } })).toBeNull()
+  })
+
+  it('a section of null still keeps it for platform administrators', () => {
+    expect(decideAllPostsAccess({ ...ph, permissions: { moderation: 'act' } }, null)).toBeNull()
+    expect(decideAllPostsAccess({ kind: 'platform' }, null)).toEqual({ canView: true, canAct: true, countries: null })
   })
 
   it('lets a platform administrator see every country and remove', () => {

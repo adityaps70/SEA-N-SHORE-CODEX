@@ -78,10 +78,11 @@ describe('/admin/posts', () => {
     mocks.listPlaceOptions.mockResolvedValue({ communities: [], organizations: [] })
   })
 
-  it('checks platform admin access, then lists posts newest first with the filters from the address', async () => {
+  it('checks admin access (platform, or Moderation for a country admin), then lists posts newest first with the filters from the address', async () => {
     render(await AdminAllPostsPage({ searchParams: Promise.resolve({ country: 'PH', contact: '1' }) }))
 
-    expect(mocks.requireAdminAccess).toHaveBeenCalledWith('platform')
+    expect(mocks.requireAdminAccess).toHaveBeenCalledWith('moderation')
+    expect(screen.getByRole('link', { name: 'Deleted content' })).toHaveAttribute('href', '/admin/deleted-content')
     expect(mocks.listPosts).toHaveBeenCalledWith(adminUser.id, expect.objectContaining({ country: 'PH', hasContact: true }), { cursor: null })
     expect(mocks.listPlaceOptions).toHaveBeenCalledWith(adminUser.id)
     expect(screen.getByRole('heading', { name: 'All posts' })).toBeInTheDocument()
@@ -149,8 +150,30 @@ describe('/admin/posts', () => {
     expect(screen.getByText('Change or clear the filters to see more posts.')).toBeInTheDocument()
   })
 
-  it('this release: a country admin gets the not-found page, whatever sections they have', async () => {
+  it('a country admin with Moderation "act" sees their countries\u2019 posts and may remove them', async () => {
     mocks.requireAdminAccess.mockResolvedValueOnce({ kind: 'country', user: adminUser, countries: ['PH'], permissions: { moderation: 'act' } })
+    mocks.listPosts.mockResolvedValueOnce({ posts: [privatePost], nextCursor: null, scope: { kind: 'country', countries: ['PH'], level: 'act' } })
+    render(await AdminAllPostsPage({ searchParams: Promise.resolve({}) }))
+
+    expect(mocks.listPosts).toHaveBeenCalledWith(adminUser.id, expect.anything(), { cursor: null })
+    expect(screen.getByText(/Every live post from your countries \(Philippines\)/)).toBeInTheDocument()
+    expect(screen.getByTestId('remove-panel')).toHaveTextContent(privatePost.id)
+    // Deleted content is a platform page; a country admin does not get the button.
+    expect(screen.queryByRole('link', { name: 'Deleted content' })).not.toBeInTheDocument()
+  })
+
+  it('a country admin with Moderation "view" sees the posts without the remove panel', async () => {
+    mocks.requireAdminAccess.mockResolvedValueOnce({ kind: 'country', user: adminUser, countries: ['PH'], permissions: { moderation: 'view' } })
+    mocks.listPosts.mockResolvedValueOnce({ posts: [privatePost], nextCursor: null, scope: { kind: 'country', countries: ['PH'], level: 'view' } })
+    render(await AdminAllPostsPage({ searchParams: Promise.resolve({}) }))
+
+    expect(screen.getAllByRole('article')).toHaveLength(1)
+    expect(screen.queryByTestId('remove-panel')).not.toBeInTheDocument()
+    expect(screen.getByText(/removing them needs Moderation "act"/)).toBeInTheDocument()
+  })
+
+  it('a country admin without Moderation gets the not-found page', async () => {
+    mocks.requireAdminAccess.mockResolvedValueOnce({ kind: 'country', user: adminUser, countries: ['PH'], permissions: { organizations: 'act' } })
     await expect(AdminAllPostsPage({ searchParams: Promise.resolve({}) })).rejects.toThrow('NEXT_NOT_FOUND')
     expect(mocks.listPosts).not.toHaveBeenCalled()
   })

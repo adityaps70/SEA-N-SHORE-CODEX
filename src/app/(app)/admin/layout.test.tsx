@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   requirePlatformAdministratorUser: vi.fn(),
+  // When set, the admin gate answers with this country admin instead of a platform administrator.
+  countryAccess: null as null | { kind: 'country'; user: { id: string }; countries: string[]; permissions: Record<string, 'view' | 'act'> },
   getAdminDashboardMetrics: vi.fn(),
   pathname: '/admin/users',
   notFound: vi.fn(() => {
@@ -20,6 +22,7 @@ vi.mock('@/features/admin/admin-access', async () => {
   // Like the real gate: anyone who is not an administrator gets the not-found page.
   return {
     requireAdminAccess: async () => {
+      if (mocks.countryAccess) return mocks.countryAccess
       try {
         return { kind: 'platform', user: await access.requirePlatformAdministratorUser() }
       } catch (error) {
@@ -65,6 +68,27 @@ describe('admin route boundary', () => {
       email: 'admin@example.com',
     })
     mocks.getAdminDashboardMetrics.mockResolvedValue(metrics)
+    mocks.countryAccess = null
+  })
+
+  it('gives a country admin with Moderation the All posts link right after it, and nothing else they lack', async () => {
+    mocks.countryAccess = { kind: 'country', user: { id: '22222222-2222-4222-8222-222222222222' }, countries: ['PH'], permissions: { moderation: 'view', events: 'act' } }
+    render(await AdminLayout({ children: <div /> }))
+
+    const hrefs = within(screen.getByRole('navigation', { name: 'Admin navigation' })).getAllByRole('link').map((link) => link.getAttribute('href'))
+    expect(hrefs).toContain('/admin/posts')
+    expect(hrefs.indexOf('/admin/posts')).toBe(hrefs.indexOf('/admin/moderation') + 1)
+    expect(hrefs).not.toContain('/admin/deleted-content')
+    expect(hrefs).not.toContain('/admin/users')
+  })
+
+  it('gives a country admin without Moderation no All posts link', async () => {
+    mocks.countryAccess = { kind: 'country', user: { id: '22222222-2222-4222-8222-222222222222' }, countries: ['PH'], permissions: { events: 'act' } }
+    render(await AdminLayout({ children: <div /> }))
+
+    const hrefs = within(screen.getByRole('navigation', { name: 'Admin navigation' })).getAllByRole('link').map((link) => link.getAttribute('href'))
+    expect(hrefs).not.toContain('/admin/posts')
+    expect(hrefs).toContain('/admin/events')
   })
 
   it('renders the admin workspace for an authorized administrator', async () => {
