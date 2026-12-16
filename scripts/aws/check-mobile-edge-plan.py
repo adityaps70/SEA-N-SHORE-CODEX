@@ -61,7 +61,7 @@ XSS_MOBILE_EXEMPTION = {'not_statement': [{'statement': [{'and_statement': [{'st
     _exact({'method': [{}]}, 'POST'),
     {'regex_match_statement': [{
         'field_to_match': [{'uri_path': [{}]}],
-        'regex_string': '^/api/mobile/v1/(messages|reports|posts|comments)$',
+        'regex_string': '^/api/mobile/v1/(messages|reports|posts|comments|account/delete)$',
         'text_transformation': [{'priority': 0, 'type': 'NONE'}],
     }]},
     _bearer_match(),

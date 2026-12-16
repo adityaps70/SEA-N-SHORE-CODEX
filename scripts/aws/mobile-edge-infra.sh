@@ -231,10 +231,13 @@ jq -e --arg policy "$POLICY_ID" '
 echo "MOBILE_API_BEHAVIOR_VERIFIED=true"
 
 # Through CloudFront and the WAF: a made-up bearer token now reaches the app, which refuses it as an invalid token
-# (before this change CloudFront dropped the header and the app answered as if no token was sent).
+# (before this change CloudFront dropped the header and the app answered as if no token was sent). The token must be
+# shaped like a JWT (three base64url parts, src/features/mobile-api/auth.ts readBearerToken): the app treats anything
+# else as no token at all and answers plain "Bearer" (the 16 Dec apply's probe failed on exactly that).
+PROBE_TOKEN="eyJhbGciOiJub25lIn0.e30.bm90LWEtcmVhbC10b2tlbg"
 PROBE_HEADERS="$WORK_DIR/probe-headers.txt"
 for attempt in 1 2 3 4 5 6; do
-  code="$(curl -sS -o /dev/null -D "$PROBE_HEADERS" -w '%{http_code}' --max-time 30 -H 'Authorization: Bearer not-a-real-token' "${PUBLIC_SITE_URL%/}/api/mobile/v1/me" || true)"
+  code="$(curl -sS -o /dev/null -D "$PROBE_HEADERS" -w '%{http_code}' --max-time 30 -H "Authorization: Bearer $PROBE_TOKEN" "${PUBLIC_SITE_URL%/}/api/mobile/v1/me" || true)"
   if [[ "$code" == 401 ]] && grep -qi '^www-authenticate: Bearer error="invalid_token"' "$PROBE_HEADERS"; then break; fi
   [[ "$attempt" == 6 ]] && { echo "The bearer token does not reach the app through CloudFront (HTTP $code)." >&2; exit 1; }
   sleep 20
