@@ -29,7 +29,18 @@ const ready: HelpVideoSlot = {
   showsTrialOrPayment: false,
 }
 
-const placeholder = HELP_VIDEO_SLOTS[0]!
+// A slot as it was before the owner filled it in.
+const placeholder: HelpVideoSlot = {
+  slug: 'tutorial-1',
+  title: `${HELP_VIDEO_PLACEHOLDER} Title of tutorial video 1`,
+  description: `${HELP_VIDEO_PLACEHOLDER} One or two sentences on what tutorial video 1 shows.`,
+  length: '0:00',
+  videoKey: '',
+  posterKey: '',
+  captionsKey: '',
+  faqIds: [],
+  showsTrialOrPayment: false,
+}
 
 describe('how-to video slots (the data the owner fills in)', () => {
   it('has seven slots with unique, URL-safe slugs', () => {
@@ -43,6 +54,25 @@ describe('how-to video slots (the data the owner fills in)', () => {
   it('fills in every slot that has a video: real title, description and length, keys under help-videos/', () => {
     for (const slot of HELP_VIDEO_SLOTS.filter((candidate) => candidate.videoKey.trim())) {
       expect(helpVideoSlotProblems(slot), slot.slug).toEqual([])
+    }
+  })
+
+  it('has all seven of the owner\u2019s videos filled in, each with a poster of the same name and no captions', () => {
+    expect(configuredHelpVideos().map((slot) => slot.slug)).toEqual([
+      'make-your-profile',
+      'create-an-organisation',
+      'organisation-approval',
+      'team-roles',
+      'post-jobs-and-events',
+      'apply-for-jobs',
+      'connect-and-message',
+    ])
+    for (const slot of HELP_VIDEO_SLOTS) {
+      expect(slot.videoKey).toBe(`help-videos/${slot.slug}.mp4`)
+      expect(slot.posterKey).toBe(`help-videos/${slot.slug}.jpg`)
+      expect(slot.captionsKey).toBe('')
+      expect(slot.faqIds.length).toBeGreaterThan(0)
+      expect(slot.showsTrialOrPayment).toBe(false)
     }
   })
 
