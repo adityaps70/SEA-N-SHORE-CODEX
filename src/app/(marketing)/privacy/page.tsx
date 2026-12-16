@@ -17,7 +17,7 @@ export default function PrivacyPage() {
     <LegalPage
       eyebrow="Privacy"
       title="Privacy on Sea N Shore"
-      updated="13 December 2026"
+      updated="16 December 2026"
       sections={[
         { href: '#how-we-use', label: 'How we use it' },
         { href: '#mobile-apps', label: 'Our apps' },
