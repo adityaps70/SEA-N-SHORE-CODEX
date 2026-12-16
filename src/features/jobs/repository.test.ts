@@ -331,4 +331,18 @@ describe('jobs repository', () => {
     expect(seen[0]).toContain(JOB_ACCEPTING_SQL)
     expect(seen[1]).not.toContain(JOB_ACCEPTING_SQL)
   })
+
+  it('pages the newest-first list after a job, keeping every visibility rule (mobile API v1)', async () => {
+    const seen: Array<{ text: string; values?: readonly unknown[] }> = []
+    const repository = createJobsRepository({ query: async (text, values) => { seen.push({ text, values }); return [] } })
+    const afterJobId = '00000000-0000-4000-8000-0000000000a1'
+    await repository.searchJobs(parseJobSearchParams({ sort: 'recent' }), 21, 0, undefined, { liveOnly: true, afterJobId })
+    expect(seen[0]?.text).toContain(LIVE_JOB_SQL.split('\n')[0]!)
+    expect(seen[0]?.text).toContain(JOB_ACCEPTING_SQL)
+    expect(seen[0]?.text).toContain('j.deleted_at is null')
+    expect(seen[0]?.text).toContain('(coalesce(j.published_at, j.created_at), j.id) < (')
+    expect(seen[0]?.text).toContain('order by coalesce(j.published_at, j.created_at) desc, j.id desc')
+    expect(seen[0]?.values).toContain(afterJobId)
+    await expect(repository.searchJobs(parseJobSearchParams({}), 21, 0, undefined, { afterJobId })).rejects.toThrow('job_cursor_needs_recent_sort')
+  })
 })

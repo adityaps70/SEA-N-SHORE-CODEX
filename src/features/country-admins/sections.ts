@@ -33,8 +33,9 @@ export const COUNTRY_ADMIN_SECTION_INFO: Record<CountryAdminSection, SectionInfo
 }
 
 /**
- * The sections whose country-admin pages exist in this release. A platform administrator can only tick these; the
- * database allows every section, so a later release just adds to this list.
+ * The sections whose country-admin pages exist in this release. A platform administrator can only tick these. The
+ * database does not allow every section: country_admin_permissions_section_check (migration 0113) lists exactly the
+ * sections above, so a new section needs a migration that widens that constraint before it is added here.
  */
 export const LIVE_COUNTRY_ADMIN_SECTIONS: readonly CountryAdminSection[] = ['overview', 'organizations', 'members', 'learning', 'events', 'moderation', 'communities', 'verification', 'access']
 

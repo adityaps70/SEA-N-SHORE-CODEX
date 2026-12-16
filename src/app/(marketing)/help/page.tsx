@@ -6,6 +6,8 @@ import { MainLandmark } from '@/components/layout/main-landmark'
 import { buttonClass } from '@/components/ui/interactive-styles'
 import { cn } from '@/lib/cn'
 import { faqGroups, faqJsonLd, jsonLdScript } from '@/components/marketing/faq/faq-data'
+import { HowToVideosSection } from '@/features/help/components/how-to-videos-section'
+import { HELP_VIDEO_SLOTS, HOW_TO_VIDEOS_SECTION_ID, configuredHelpVideos, withHelpVideoLinks } from '@/features/help/how-to-videos'
 import { SUPPORT_EMAIL } from '@/components/navigation/social-links'
 import { BUSINESS, OPERATOR_LINE, telHref } from '@/config/business'
 import { getCognitoEnvironment } from '@/lib/env'
@@ -43,13 +45,16 @@ function isGoogleSignInEnabled() {
 
 export default function HelpPage() {
   const supportEmail = SUPPORT_EMAIL.trim()
-  const groups = faqGroups({ googleEnabled: isGoogleSignInEnabled() })
+  // How-to videos: only slots with an uploaded video are shown; with none, the section and the FAQ links stay hidden.
+  const videos = configuredHelpVideos(HELP_VIDEO_SLOTS)
+  const groups = withHelpVideoLinks(faqGroups({ googleEnabled: isGoogleSignInEnabled() }), videos)
 
   return (
     <MainLandmark className="px-4 py-8 sm:px-6 sm:py-12 max-md:py-4">
       <JumpToChips
         links={[
           { href: '#topics', label: 'Topics' },
+          ...(videos.length ? [{ href: `#${HOW_TO_VIDEOS_SECTION_ID}`, label: 'How-to videos' }] : []),
           ...groups.map((group) => ({ href: `#faq-${group.id}`, label: group.title })),
           { href: '#contact', label: 'Contact support' },
         ]}
@@ -74,6 +79,8 @@ export default function HelpPage() {
             </li>
           ))}
         </ul>
+
+        <HowToVideosSection videos={videos} />
 
         <section id="faq" aria-labelledby="faq-title" className="scroll-mt-24 rounded-[1.75rem] border border-mist-100 bg-white p-5 shadow-[var(--shadow-card)] sm:p-8">
           <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLdScript(faqJsonLd(groups.flatMap((group) => group.items))) }} />
