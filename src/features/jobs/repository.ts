@@ -467,8 +467,14 @@ export function mapCandidateProfileRow(row: CandidateRow): JobCandidateProfile {
 
 export type { CandidateRow as JobCandidateRow }
 
-/** Round H (H5): `liveOnly` leaves out published jobs past their apply-by date or joining window. */
-export type JobSearchOptions = { liveOnly?: boolean }
+/**
+ * Round H (H5): `liveOnly` leaves out published jobs past their apply-by date or joining window.
+ *
+ * Mobile app (API v1): `afterJobId` is a keyset position for the newest-first list (sort 'recent' only): jobs that
+ * come after that job in the same order. The position is read from the job row itself, so the timestamps compare at
+ * full precision. It only narrows the list; every visibility rule above still applies.
+ */
+export type JobSearchOptions = { liveOnly?: boolean; afterJobId?: string }
 
 export type JobPoolOptions = {
   viewerId: string
@@ -562,6 +568,14 @@ export function createJobsRepository(input: { query?: JobsQuery } = {}) {
 
     // Round H (H5): the signed-out jobs list shows live jobs only (none past apply-by or joining).
     if (pool || options.liveOnly) where.push(JOB_ACCEPTING_SQL)
+    if (options.afterJobId !== undefined) {
+      if (pool || filters.sort !== 'recent') throw new Error('job_cursor_needs_recent_sort')
+      where.push(`(coalesce(j.published_at, j.created_at), j.id) < (
+        select coalesce(after_job.published_at, after_job.created_at), after_job.id
+        from public.jobs after_job
+        where after_job.id = ${bind(options.afterJobId)}::uuid
+      )`)
+    }
     if (pool) {
       where.push(`not exists (
         select 1 from public.suggestion_dismissals sd
