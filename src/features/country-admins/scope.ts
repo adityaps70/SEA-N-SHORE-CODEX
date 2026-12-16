@@ -67,17 +67,10 @@ export async function loadCountryAdminAccess(query: Query, profileId: string): P
 }
 
 /**
- * The caller's scope for one section at one level, or SectionForbiddenError. `lock` takes the platform role row
- * and the country admin row for update, so a decision and a role change never cross.
+ * The same platform role check the admin repository has always run (isPlatformAdministratorWithQuery). `lock` takes
+ * the role row for update. Shared by resolveSectionScope and Admin › All posts (features/admin/all-posts/access.ts).
  */
-export async function resolveSectionScope(
-  query: Query,
-  userId: string,
-  section: CountryAdminSection,
-  level: CountryAdminLevel,
-  options: { lock?: boolean } = {},
-): Promise<SectionScope> {
-  // The same platform role check the admin repository has always run (isPlatformAdministratorWithQuery).
+export async function isPlatformAdministratorRow(query: Query, userId: string, options: { lock?: boolean } = {}): Promise<boolean> {
   const platform = await query(
     `select true as allowed
      from public.user_roles ur
@@ -88,7 +81,21 @@ export async function resolveSectionScope(
     [userId],
   )
   const platformRow = platform[0]
-  if (platformRow && (platformRow.allowed === undefined || Boolean(platformRow.allowed))) return { kind: 'platform' }
+  return Boolean(platformRow && (platformRow.allowed === undefined || Boolean(platformRow.allowed)))
+}
+
+/**
+ * The caller's scope for one section at one level, or SectionForbiddenError. `lock` takes the platform role row
+ * and the country admin row for update, so a decision and a role change never cross.
+ */
+export async function resolveSectionScope(
+  query: Query,
+  userId: string,
+  section: CountryAdminSection,
+  level: CountryAdminLevel,
+  options: { lock?: boolean } = {},
+): Promise<SectionScope> {
+  if (await isPlatformAdministratorRow(query, userId, options)) return { kind: 'platform' }
   if (options.lock && await countryAdminsTableReady(query)) {
     await query(`select 1 from public.country_admins where profile_id = $1 for update`, [userId])
   }

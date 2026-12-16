@@ -15,6 +15,7 @@ import {
   LifeBuoy,
   Mail,
   MailPlus,
+  Newspaper,
   Settings,
   SlidersHorizontal,
   ShieldAlert,
@@ -48,6 +49,8 @@ type Section = {
 const sections: Section[] = [
   { href: '/admin', label: 'Overview', icon: LayoutDashboard },
   { href: '/admin/moderation', label: 'Moderation', icon: ShieldAlert, count: (m) => m.openReports + m.reviewingReports },
+  // Admin › All posts: every live post, newest first, with filters and remove (platform administrators for now).
+  { href: '/admin/posts', label: 'All posts', icon: Newspaper },
   // Round GP Part E: published events and the reports on them (cancel or restore through a report).
   { href: '/admin/events', label: 'Events', icon: CalendarDays },
   { href: '/admin/users', label: 'Users', icon: UsersRound },
