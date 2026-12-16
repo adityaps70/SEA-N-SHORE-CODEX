@@ -5,6 +5,23 @@ import { NothingToCancelError, subscriptionService } from './subscription-servic
 
 type Query = (text: string, values?: readonly unknown[]) => Promise<QueryResultRow[]>
 
+/** Mandates that can still charge the member (the ones closing the account stops). */
+const RENEWING_STATUSES = `('pending_approval', 'active', 'on_hold', 'paused')`
+
+/** True while a mandate this member set up could still renew (the delete-account screen says it will be turned off). */
+export async function hasAutoRenewToStop(profileId: string, deps: { query?: Query } = {}) {
+  const run: Query = deps.query ?? ((text, values) => databaseQuery<QueryResultRow>(text, values))
+  const rows = await run(
+    `select 1
+     from public.subscription_checkouts
+     where (profile_id = $1 or created_by = $1)
+       and status in ${RENEWING_STATUSES}
+     limit 1`,
+    [profileId],
+  )
+  return rows.length > 0
+}
+
 /**
  * Before an account is deleted: turns off auto-renew on every mandate the member set up
  * (their Creator Pro, and Organization Pro they bought for an organization), because the
@@ -27,7 +44,7 @@ export async function stopAutoRenewForClosingAccount(
     `select id
      from public.subscription_checkouts
      where (profile_id = $1 or created_by = $1)
-       and status in ('pending_approval', 'active', 'on_hold', 'paused')
+       and status in ${RENEWING_STATUSES}
      order by created_at asc`,
     [profileId],
   )

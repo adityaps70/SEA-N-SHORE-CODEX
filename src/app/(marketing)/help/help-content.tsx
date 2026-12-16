@@ -5,16 +5,18 @@ import { MainLandmark } from '@/components/layout/main-landmark'
 import { buttonClass } from '@/components/ui/interactive-styles'
 import { cn } from '@/lib/cn'
 import { faqJsonLd, jsonLdScript, type FaqGroup } from '@/components/marketing/faq/faq-data'
+import { HowToVideosSection } from '@/features/help/components/how-to-videos-section'
+import { HOW_TO_VIDEOS_SECTION_ID, type HelpVideoSlot } from '@/features/help/how-to-videos'
 import { SUPPORT_EMAIL } from '@/components/navigation/social-links'
 import { BUSINESS, OPERATOR_LINE, telHref } from '@/config/business'
 import type { HelpTopic } from './help-data'
 
 /**
  * Help, as shown on /help (every topic and question) and in the app view (/app-view/help, only those about free
- * features: src/features/app-view/help-filter.ts). One component, so the wording is the same in both. Links go through
+ * features: src/features/app-view/help-filter.ts). How-to videos are passed only on /help. One component, so the wording is the same in both. Links go through
  * the app-view-aware link, which is the site's normal link on the website.
  */
-export function HelpContent({ groups, topics }: { groups: FaqGroup[]; topics: HelpTopic[] }) {
+export function HelpContent({ groups, topics, videos = [] }: { groups: FaqGroup[]; topics: HelpTopic[]; videos?: readonly HelpVideoSlot[] }) {
   const supportEmail = SUPPORT_EMAIL.trim()
 
   return (
@@ -22,6 +24,7 @@ export function HelpContent({ groups, topics }: { groups: FaqGroup[]; topics: He
       <JumpToChips
         links={[
           { href: '#topics', label: 'Topics' },
+          ...(videos.length ? [{ href: `#${HOW_TO_VIDEOS_SECTION_ID}`, label: 'How-to videos' }] : []),
           ...groups.map((group) => ({ href: `#faq-${group.id}`, label: group.title })),
           { href: '#contact', label: 'Contact support' },
         ]}
@@ -46,6 +49,8 @@ export function HelpContent({ groups, topics }: { groups: FaqGroup[]; topics: He
             </li>
           ))}
         </ul>
+
+        <HowToVideosSection videos={videos} />
 
         <section id="faq" aria-labelledby="faq-title" className="scroll-mt-24 rounded-[1.75rem] border border-mist-100 bg-white p-5 shadow-[var(--shadow-card)] sm:p-8">
           <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLdScript(faqJsonLd(groups.flatMap((group) => group.items))) }} />

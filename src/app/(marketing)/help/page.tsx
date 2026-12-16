@@ -1,5 +1,6 @@
 import type { Metadata } from 'next'
 import { metaDescription } from '@/lib/seo/meta'
+import { HELP_VIDEO_SLOTS, configuredHelpVideos, withHelpVideoLinks } from '@/features/help/how-to-videos'
 import { HelpContent } from './help-content'
 import { HELP_TOPICS, helpFaqGroups } from './help-data'
 
@@ -13,5 +14,8 @@ export const metadata: Metadata = {
 export const dynamic = 'force-dynamic'
 
 export default function HelpPage() {
-  return <HelpContent groups={helpFaqGroups()} topics={HELP_TOPICS} />
+  // How-to videos: only slots with an uploaded video are shown; with none, the section and the FAQ links stay hidden.
+  // Website only: the app view (/app-view/help) passes no videos.
+  const videos = configuredHelpVideos(HELP_VIDEO_SLOTS)
+  return <HelpContent groups={withHelpVideoLinks(helpFaqGroups(), videos)} topics={HELP_TOPICS} videos={videos} />
 }

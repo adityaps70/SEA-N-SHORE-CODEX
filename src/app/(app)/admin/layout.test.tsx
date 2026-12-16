@@ -78,6 +78,9 @@ describe('admin route boundary', () => {
     expect(screen.getByRole('link', { name: 'Communities' })).toHaveAttribute('href', '/admin/communities')
     const hrefs = within(screen.getByRole('navigation', { name: 'Admin navigation' })).getAllByRole('link').map((link) => link.getAttribute('href'))
     expect(hrefs.indexOf('/admin/communities')).toBe(hrefs.indexOf('/admin/organizations') + 1)
+    // Admin › All posts sits right after Moderation.
+    expect(screen.getByRole('link', { name: 'All posts' })).toHaveAttribute('href', '/admin/posts')
+    expect(hrefs.indexOf('/admin/posts')).toBe(hrefs.indexOf('/admin/moderation') + 1)
     expect(mocks.notFound).not.toHaveBeenCalled()
   })
 
