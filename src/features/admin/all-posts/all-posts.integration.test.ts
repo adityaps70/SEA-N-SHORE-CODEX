@@ -10,9 +10,9 @@ import { createAllPostsRepository } from './repository'
  * organization, public and private community posts, job shares, test and load-test authors), each filter, keyset
  * paging, removed posts left out, the Moderation remove path reused for unreported posts, and country scoping.
  *
- * This release opens All posts to platform administrators only. The country tests run the same code with the
- * country-admin rule switched on (countrySection 'moderation', option B of access.ts), so turning it on later is a
- * one-line change whose behaviour is already covered here. Placeholder data only.
+ * All posts is open to platform administrators, and to country admins through the existing Moderation section
+ * (access.ts › ALL_POSTS_COUNTRY_SECTION, owner 16 Dec: no migration). The "as shipped" tests use that default; the
+ * others pass the section explicitly. Placeholder data only.
  */
 let db: TestDatabase
 type Row = Record<string, unknown>
@@ -314,8 +314,8 @@ describe('Admin › All posts list (platform administrator)', () => {
 })
 
 describe('Admin › All posts for country admins', () => {
-  it('this release: platform administrators only, whatever sections a country admin has', async () => {
-    await countryAdmins().grant(platformAdmin, partner, ['PH'], { organizations: 'act', moderation: 'act' })
+  it('as shipped: without the Moderation section a country admin gets nothing, whatever else they have', async () => {
+    await countryAdmins().grant(platformAdmin, partner, ['PH'], { organizations: 'act', events: 'act', communities: 'act' })
     await expect(allPosts().listPosts(partner, EMPTY_ALL_POSTS_FILTERS)).rejects.toThrow('admin_forbidden')
     await expect(allPosts().requireAccess(partner, 'act')).rejects.toThrow('admin_forbidden')
     await expect(admin().moderateContent(partner, { targetType: 'post', targetId: ids.home!, action: 'remove', note: 'Placeholder note.' }, { via: 'all_posts' }))
@@ -323,7 +323,17 @@ describe('Admin › All posts for country admins', () => {
     expect((await run(`select deleted_at from public.posts where id = $1`, [ids.home]))[0]!.deleted_at).toBeNull()
   })
 
-  // The rule a follow-up switches on (access.ts › ALL_POSTS_COUNTRY_SECTION = 'moderation').
+  it('as shipped: Moderation "view" sees their countries\u2019 posts but may not remove', async () => {
+    await countryAdmins().grant(platformAdmin, partner, ['PH'], { moderation: 'view' })
+    const listed = await listIds({}, partner, allPosts())
+    expect(listed).toContain(ids.home)
+    expect(listed).not.toContain(ids.bareDomain)
+    await expect(allPosts().requireAccess(partner, 'act')).rejects.toThrow('admin_forbidden')
+    await expect(admin().moderateContent(partner, { targetType: 'post', targetId: ids.home!, action: 'remove', note: 'Placeholder note.' }, { via: 'all_posts' }))
+      .rejects.toThrow('admin_forbidden')
+  })
+
+  // The same rule, passed explicitly (access.ts › ALL_POSTS_COUNTRY_SECTION is 'moderation').
   const withRule = { countrySection: 'moderation' } as const
 
   it('with the country rule: needs the section, then sees only posts of their countries', async () => {

@@ -16,20 +16,17 @@ import {
  * Admin › All posts: who may view the feed of every post, who may remove a post from it, and which countries each
  * may see. This file is the one place that decides it; the page, the list query and the remove action all ask here.
  *
- * This release: platform administrators only (they see every country and may remove).
- *
- * Country admins come in one small follow-up, by setting ALL_POSTS_COUNTRY_SECTION:
- * - 'moderation' (no migration): a country admin with Moderation "view" sees their countries' posts, and with "act"
- *   may remove them;
- * - 'all_posts' (needs a migration that widens country_admin_permissions_section_check, plus the section in
- *   country-admins/sections.ts): the same, through a section of its own.
+ * - Platform administrators see every country and may remove.
+ * - Country admins (owner, 16 Dec: the no-migration option) come through the existing Moderation section: "view" sees
+ *   their countries' posts, "act" may also remove them. A section of its own ('all_posts') would need a migration
+ *   that widens country_admin_permissions_section_check, plus the section in country-admins/sections.ts.
  * A country admin's posts are those whose country (country-admins/item-country-sql.ts › postCountrySql: the
  * organization a post is published as, or else its author's residence) is one of theirs, the same rule Moderation
  * uses for reported posts. A post with no known country is platform only.
  */
 
 /** The country-admin section that opens All posts to country admins; null keeps it for platform administrators. */
-export const ALL_POSTS_COUNTRY_SECTION: CountryAdminSection | null = null
+export const ALL_POSTS_COUNTRY_SECTION: CountryAdminSection | null = 'moderation'
 
 /** The admin asking, as the admin console or the database knows them. */
 export type AllPostsAdmin =
