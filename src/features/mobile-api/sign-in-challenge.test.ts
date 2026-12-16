@@ -20,7 +20,10 @@ describe('sealed sign-in challenge (mobile authenticator step)', () => {
     expect(openSignInChallenge(key, sealed, issuedAt - 1)).toBeNull()
     expect(openSignInChallenge(randomBytes(32), sealed, issuedAt)).toBeNull()
     const [version, iv, tag, body] = sealed.split('.')
-    const flipped = `${body!.slice(0, -2)}${body!.endsWith('A') ? 'B' : 'A'}${body!.slice(-1)}`
+    // Change the body's first character: it always carries six whole bits of ciphertext, so the bytes always change
+    // (the old swap could pick the character already there, about one run in 64, and left the body unchanged).
+    const flipped = `${body!.startsWith('A') ? 'B' : 'A'}${body!.slice(1)}`
+    expect(flipped).not.toBe(body)
     expect(openSignInChallenge(key, [version, iv, tag, flipped].join('.'), issuedAt)).toBeNull()
     expect(openSignInChallenge(key, `${sealed}.extra`, issuedAt)).toBeNull()
     expect(openSignInChallenge(key, 'not-a-challenge', issuedAt)).toBeNull()
