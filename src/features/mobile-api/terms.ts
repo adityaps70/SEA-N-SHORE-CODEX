@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { APP_VIEW_PAGES } from '@/features/app-view/paths'
 import { TERMS_VERSION } from '@/features/legal/terms'
 import { mobileError, mobileJson, readMobileJsonBody } from './http'
 
@@ -26,7 +27,8 @@ const acceptBody = z.object({ version: z.string().max(20), accepted: z.literal(t
 export function createMobileTerms(input: { repository: MobileTermsRepository; siteOrigin: () => string }) {
   function links() {
     const origin = input.siteOrigin()
-    return { terms: new URL('/terms', origin).toString(), privacy: new URL('/privacy', origin).toString() }
+    // The app view of each page: no site header or footer, and no link to a page that sells.
+    return { terms: new URL(APP_VIEW_PAGES['/terms'], origin).toString(), privacy: new URL(APP_VIEW_PAGES['/privacy'], origin).toString() }
   }
 
   return {

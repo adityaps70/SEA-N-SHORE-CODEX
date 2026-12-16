@@ -1,4 +1,5 @@
 import { BUSINESS } from '@/config/business'
+import { APP_VIEW_PAGES } from '@/features/app-view/paths'
 import { MOBILE_API_VERSION } from './http'
 import { appleSignInConfig } from './apple/config'
 import { mobileCognitoClientId } from './mobile-client'
@@ -8,7 +9,8 @@ import { mobileCognitoClientId } from './mobile-client'
  *
  * - `minimumAppVersion`: an app older than this shows a native "Please update" screen instead of failing on an API it
  *   no longer understands. Raise it only when an older app would break.
- * - `links`: the legal and help pages the app opens in the in-app browser (the only web pages it shows).
+ * - `links`: the legal and help pages the app opens in the in-app browser (the only web pages it shows), in their app
+ *   view (no site header or footer, no link to a page that sells).
  * - `support`: the published contact details (Apple guideline 1.2), from the one business-details source.
  * - `signIn`: what the app needs to start Google sign-in, read from the server's settings so the sign-in domain is
  *   never built into the app (the sign-in domain moves in January; Architecture answer a, 13 Dec). `google` is
@@ -21,13 +23,18 @@ import { mobileCognitoClientId } from './mobile-client'
  */
 export const MINIMUM_APP_VERSION = { ios: '1.0.0', android: '1.0.0' } as const
 
+/**
+ * The app view (src/app/(app-view)/app-view): the same pages without the site header and footer, and with no link to a
+ * page that sells (the store apps sell nothing). `refunds` stays the website page for older apps; the current app no
+ * longer shows it.
+ */
 const LEGAL_PATHS = {
-  terms: '/terms',
-  privacy: '/privacy',
+  terms: APP_VIEW_PAGES['/terms'],
+  privacy: APP_VIEW_PAGES['/privacy'],
   refunds: '/refunds',
-  copyright: '/copyright',
-  help: '/help',
-  contact: '/contact',
+  copyright: APP_VIEW_PAGES['/copyright'],
+  help: APP_VIEW_PAGES['/help'],
+  contact: APP_VIEW_PAGES['/contact'],
 } as const
 
 /** The app's sign-in redirect (registered on the "mobile" Cognito client). */
