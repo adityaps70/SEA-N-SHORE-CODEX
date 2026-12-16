@@ -1,4 +1,4 @@
-import Link from '@/components/navigation/intent-link'
+import Link from '@/features/app-view/app-view-link'
 import { ArrowRight, CirclePlay, Plus } from 'lucide-react'
 import type { FaqItem } from './faq-data'
 

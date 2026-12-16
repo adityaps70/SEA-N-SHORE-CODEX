@@ -2,7 +2,7 @@
 
 import { useId, useMemo, useState } from 'react'
 import { Search } from 'lucide-react'
-import Link from '@/components/navigation/intent-link'
+import Link from '@/features/app-view/app-view-link'
 import { FaqAccordion } from './faq-accordion'
 import type { FaqGroup } from './faq-data'
 import { searchFaqGroups } from './faq-search-filter'
