@@ -17,6 +17,9 @@ const ci = await read('../../.github/workflows/aws-infra-ci.yml')
 const auth = await read('../../infra/aws/app/auth.tf')
 const edge = await read('../../infra/aws/app/edge.tf')
 const mobileConfig = await read('../../src/features/mobile-api/config.ts')
+const mobileAuth = await read('../../src/features/mobile-api/auth.ts')
+const deploy = await read('../../.github/workflows/aws-staging-deploy.yml')
+const mobileClientSource = await read('../../src/features/mobile-api/mobile-client.ts')
 const main = await read('../../infra/aws/app/main.tf')
 const block = (text, header) => {
   const start = text.indexOf(header)
@@ -97,6 +100,15 @@ test('post-apply evidence reads the live client, web ACL, distribution and a req
   }
   assert.match(script, /aws cloudfront wait distribution-deployed --id "\$CF_ID"/)
   assert.match(script, /grep -qi '\^www-authenticate: Bearer error="invalid_token"'/)
+  // The probe's made-up token is shaped like a JWT, as the app's readBearerToken requires; any other shape reads as no
+  // token and gets plain "Bearer" (16 Dec: the first apply's probe used one and failed after a good apply).
+  const probeToken = script.match(/^PROBE_TOKEN="([^"]+)"$/m)?.[1]
+  assert.ok(probeToken)
+  const jwtShape = mobileAuth.match(/const JWT_SHAPE = \/(.+)\/\n/)?.[1]
+  assert.ok(jwtShape)
+  assert.match(probeToken, new RegExp(jwtShape))
+  assert.match(script, /-H "Authorization: Bearer \$PROBE_TOKEN" "\$\{PUBLIC_SITE_URL%\/\}\/api\/mobile\/v1\/me"/)
+  assert.doesNotMatch(script, /not-a-real-token/)
   assert.match(script, /\(\.CallbackURLs \| sort\) == \["net\.seanshore\.app\.preview:\/\/auth\/callback", "net\.seanshore\.app:\/\/auth\/callback"\]/)
   assert.match(script, /\.Statement\.RateBasedStatement\.Limit == 1000/)
   // The client id is printed for the deploy PR: it is public (the app ships it), and matches the app's check.
@@ -355,4 +367,18 @@ test('the classifier refuses anything outside the approved plan', async () => {
     assert.equal(result.ok, false, `${label} must be refused:\n${result.output}`)
     assert.match(result.output, pattern, label)
   }
+})
+
+test('the deploy gives the web task the mobile client id the apply printed, in the form the app accepts', () => {
+  const id = deploy.match(/^ {10}AWS_COGNITO_MOBILE_CLIENT_ID: ([A-Za-z0-9]+)\n/m)?.[1]
+  assert.ok(id)
+  // The runner's own format check, and the app's (mobileCognitoClientId): never the website client.
+  assert.match(id, /^[a-z0-9]{10,128}$/)
+  const appCheck = mobileClientSource.match(/value && \/(.+)\/\.test\(value\)/)?.[1]
+  assert.ok(appCheck)
+  assert.match(id, new RegExp(appCheck))
+  assert.doesNotMatch(deploy, new RegExp(`AWS_COGNITO_CLIENT_ID: ${id}\\b`))
+  assert.match(deploy, /--arg AWS_COGNITO_MOBILE_CLIENT_ID "\$AWS_COGNITO_MOBILE_CLIENT_ID"/)
+  assert.match(deploy, /and \.name != "AWS_COGNITO_MOBILE_CLIENT_ID"/)
+  assert.match(deploy, /\{"name":"AWS_COGNITO_MOBILE_CLIENT_ID","value":\$AWS_COGNITO_MOBILE_CLIENT_ID\}/)
 })
