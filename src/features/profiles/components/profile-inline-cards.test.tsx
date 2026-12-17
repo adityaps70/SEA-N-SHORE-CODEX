@@ -463,6 +463,37 @@ describe('Organizations card', () => {
     expect(screen.getByRole('radio', { name: /Harbour Crew/ })).toBeChecked()
     expect(screen.queryByRole('radio', { name: /Keep/ })).not.toBeInTheDocument()
   })
+
+  it('says a join request is waiting for approval instead of "not part of an organization yet"', () => {
+    render(inProvider(
+      <ProfileOrganizations
+        organizations={[]}
+        editable
+        pending={[{ id: '77777777-7777-4777-8777-777777777777', name: 'Tide Line Shipping', slug: 'tide-line-shipping', kind: 'request' }]}
+      />,
+    ))
+    expect(screen.getByTestId('profile-organizations-pending')).toHaveTextContent('Your request to join Tide Line Shipping is waiting for approval.')
+    expect(screen.queryByText(/not part of an organization/)).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'See your requests' })).toHaveAttribute('href', '/organizations#your-requests')
+  })
+
+  it('says Sea N Shore is reviewing an organization the member registered', () => {
+    render(inProvider(
+      <ProfileOrganizations
+        organizations={[]}
+        editable
+        pending={[{ id: '88888888-8888-4888-8888-888888888888', name: 'Quayside Training', slug: 'quayside-training', kind: 'application' }]}
+      />,
+    ))
+    expect(screen.getByTestId('profile-organizations-pending')).toHaveTextContent('Sea N Shore is reviewing Quayside Training. It appears here once approved.')
+    expect(screen.queryByText(/not part of an organization/)).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'See your organization' })).toHaveAttribute('href', '/organizations#your-pages')
+  })
+
+  it('keeps the empty state when nothing is pending', () => {
+    render(inProvider(<ProfileOrganizations organizations={[]} editable />))
+    expect(screen.getByText(/You are not part of an organization on Sea N Shore yet\./)).toBeInTheDocument()
+  })
 })
 
 describe('Access & goals Profile box', () => {

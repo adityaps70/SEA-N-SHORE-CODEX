@@ -202,7 +202,9 @@ export default async function OrganizationsPage({
           </ul>
         ) : (
           <p className="rounded-2xl border border-dashed border-mist-200 bg-white px-4 py-6 text-sm leading-6 text-muted">
-            You are not part of an organization yet. Find the one you work with below and request access, or register it if it is not on Sea N Shore.
+            {pendingCompanyIds.size
+              ? <>Your request to join is waiting for approval. You can follow it under <a href="#your-requests" className="font-semibold text-ocean-700 hover:underline">Your requests</a>.</>
+              : 'You are not part of an organization yet. Find the one you work with below and request access, or register it if it is not on Sea N Shore.'}
           </p>
         )}
 
