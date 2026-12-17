@@ -33,6 +33,7 @@ Last updated: 17 Dec 2026.
 | Faster signed-out public pages (SEO audit, 9 Dec) | Real mobile visitors get the main content sooner | Steps 1–3 approved 9 Dec, being built; not live | Yes: a deploy, then an edge apply (see below) |
 | Mobile app edge (approved 14 Dec, about +$1 a month) | Staff can test the Android app before Christmas | Live 16 Dec: edge (run 49786836329), 0123, and the app deploy (run 49804518938) | Done |
 | Pre-Christmas app deploy (17 Dec) | Mobile follow-ups, billing fix, Admin › All posts, how-to videos | Live 17 Dec, run 49982226097 | Done (`staging-deploy`) |
+| Mobile interactions deploy (17 Dec) | App likes, comments, video; privacy wording | Live 17 Dec, run 50046658995 | Done (`staging-deploy`) |
 
 ## Round DB
 
@@ -242,6 +243,18 @@ Last updated: 17 Dec 2026.
   Pro once, with no price), so all seven keep `showsTrialOrPayment: false`.
 - **Held until after 1 Jan:** #760–#764, #768 and #770, the 0125 migration and redirect arms, and the 0126
   notifications.
+
+## Mobile interactions deploy (17 Dec; live)
+- **Arm:** PR #787 deployed feat `fa3a9d3c` once. Run 50046658995: gate, approval and deploy all passed. Back to `plan`
+  in `d8e794f6`. App code only: no Terraform, migration or new monthly cost.
+- **What went out:** #784, the mobile API's signed video URLs and posters, likes, comments (`POST /api/mobile/v1/comments`,
+  already on the firewall's bearer-token text exemption), the hashtag feed, and no false "Edited"; #786, the Privacy
+  Policy's "How we use your information" in plain words.
+- **Checked after the deploy:** site, health, mobile config, Help, Privacy and the app views answer 200; the new mobile
+  routes ask for sign-in, and a made-up token gets `invalid_token`, including a comment with HTML in it (it reaches the
+  app, not a firewall block); both Privacy pages show the new wording and none of the old.
+- **Next:** freeze 24 Dec – 2 Jan apart from anything urgent. #785 (profile sections, Maritime Match, job filters)
+  waits with #762 until after 1 Jan.
 
 ## Recent CI-only changes (no AWS change)
 - **25-minute wait (8 Dec, #691):** every exact-head wait for AWS Infrastructure CI allows 25 minutes instead of 15.
