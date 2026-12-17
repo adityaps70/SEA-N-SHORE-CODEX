@@ -12,7 +12,8 @@ import { mobileError, mobileJson, readMobileJsonBody } from './http'
  * idempotent sends (clientMessageId) and read receipts are all the website's.
  *
  * GET    /messages                          the inbox and the unread count
- * POST   /messages { conversationId, clientMessageId, body, replyToMessageId? }   send text
+ * POST   /messages { conversationId, clientMessageId, body, replyToMessageId?, attachment? }   send text and/or a file
+ * POST   /messages/attachments { conversationId, name, mimeType, size }   a link to upload a file to, before sending
  * POST   /messages/conversations { targetProfileId }   open (or reuse) the conversation with a member
  * GET    /messages/:id[?before=|?after=]    a page of the thread (older with `before`, newer with `after`); every
  *                                          answer carries `newest`, the token to ask for what arrives next
@@ -20,7 +21,9 @@ import { mobileError, mobileJson, readMobileJsonBody } from './http'
  * DELETE /messages/:id                      delete the conversation for this member only
  * GET    /messages/attachments/:messageId   a short-lived link to an attachment
  *
- * Attachments are not sent from the app yet; received ones are listed and opened through the link route.
+ * Attachments go as on the website: ask for an upload link, PUT the file there, then send the message with the
+ * returned { storagePath, name, mimeType, size }. The server checks the stored file is the member's own, for this
+ * conversation, of the type it claims (its first bytes), before the message is sent; a refused or failed send removes it.
  *
  * Sending is the one exact path POST /api/mobile/v1/messages with every id in the JSON body: the only messages path
  * the edge firewall exempts from its cross-site-scripting body rule (agreed with Architecture, Dec 2026). Message
@@ -135,6 +138,19 @@ export type MobileMessagesDependencies = {
   hydrate: (row: MessagingMessageRow) => Promise<MessagingMessageDto>
   countUnread: (viewerId: string) => Promise<number>
   attachment: (user: AwsVerifiedUser, input: { messageId: string; download: boolean }) => Promise<MessageAttachmentAccessResult>
+  /** Sending files: the website's own helpers (features/messaging/media.ts and the repository). */
+  attachments: {
+    isParticipant: (profileId: string, conversationId: string) => Promise<boolean>
+    createUpload: (input: { profileId: string; conversationId: string; name: string; mimeType: string; size: number }) => Promise<{
+      storagePath: string; name: string; mimeType: string; size: number; kind: 'image' | 'video' | 'file'; uploadUrl: string
+    }>
+    /** Throws `messaging_attachment_content_mismatch` when the file's bytes aren't its type, anything else when it can't be checked. */
+    verify: (input: { profileId: string; conversationId: string; storagePath: string; name: string; mimeType: string; size: number }) => Promise<unknown>
+    /** Best effort: removes an uploaded file no message refers to. */
+    removeIfUnreferenced: (storagePath: string) => Promise<void>
+    /** The website's type and size rules: the error it shows, or null when allowed. */
+    policyError: (input: { name: string; mimeType: string; size: number }) => string | null
+  }
 }
 
 /** A messaging service code as the app's error; anything else is not the member's doing and goes to the 500 path. */
@@ -166,11 +182,24 @@ async function guarded(run: () => Promise<Response>) {
 }
 
 const startBody = z.object({ targetProfileId: uuid }).strict()
+const attachmentBody = z.object({
+  storagePath: z.string().min(1).max(700),
+  name: z.string().trim().min(1).max(255),
+  mimeType: z.string().trim().min(1).max(160),
+  size: z.number().int().positive().max(100 * 1024 * 1024),
+}).strict()
 const sendBody = z.object({
   conversationId: uuid,
   clientMessageId: uuid,
   body: z.string().max(5000),
   replyToMessageId: uuid.optional(),
+  attachment: attachmentBody.optional(),
+}).strict()
+const uploadBody = z.object({
+  conversationId: uuid,
+  name: z.string().trim().min(1).max(255),
+  mimeType: z.string().trim().min(1).max(160),
+  size: z.number().int().positive(),
 }).strict()
 const readBody = z.object({ messageId: uuid }).strict()
 
@@ -248,16 +277,49 @@ export function createMobileMessages(deps: MobileMessagesDependencies) {
       const body = await readMobileJsonBody(request)
       if (!body.ok) return body.response
       const parsed = sendBody.safeParse(body.body)
-      if (!parsed.success || !parsed.data.body.trim()) return mobileError(400, 'invalid_request', 'Enter a message before sending.')
-      return guarded(async () => {
+      if (!parsed.success || (!parsed.data.body.trim() && !parsed.data.attachment)) {
+        return mobileError(400, 'invalid_request', 'Enter a message or attach a file before sending.')
+      }
+      const { attachment, conversationId } = parsed.data
+      if (attachment) {
+        try {
+          await deps.attachments.verify({ profileId: user.id, conversationId, ...attachment })
+        } catch (error) {
+          return mobileError(400, 'invalid_request', error instanceof Error && error.message === 'messaging_attachment_content_mismatch'
+            ? 'This file does not match its type. Choose a real photo, video or document and try again.'
+            : 'We could not verify this attachment. Please attach it again.')
+        }
+      }
+      try {
         const row = await deps.service.sendMessage(user.id, {
-          conversationId: parsed.data.conversationId,
+          conversationId,
           clientMessageId: parsed.data.clientMessageId,
-          body: parsed.data.body,
+          body: parsed.data.body.trim(),
           ...(parsed.data.replyToMessageId ? { replyToMessageId: parsed.data.replyToMessageId } : {}),
+          ...(attachment ? { attachment } : {}),
         })
         const message = await deps.hydrate(row)
         return mobileJson({ message: toMobileMessage(message, user.id), newest: newestToken([message], null) })
+      } catch (error) {
+        // As the website: a file that didn't make it into a message is removed (never one a message refers to).
+        if (attachment) await deps.attachments.removeIfUnreferenced(attachment.storagePath).catch(() => undefined)
+        return serviceFailure(error)
+      }
+    },
+
+    async upload(user: AwsVerifiedUser, request: Request) {
+      const body = await readMobileJsonBody(request)
+      if (!body.ok) return body.response
+      const parsed = uploadBody.safeParse(body.body)
+      if (!parsed.success) return mobileError(400, 'invalid_request', 'Choose a file to attach.')
+      const problem = deps.attachments.policyError(parsed.data)
+      if (problem) return mobileError(400, 'invalid_request', problem)
+      if (!await deps.attachments.isParticipant(user.id, parsed.data.conversationId)) {
+        return mobileError(404, 'not_found', 'This conversation isn’t available.')
+      }
+      const upload = await deps.attachments.createUpload({ profileId: user.id, ...parsed.data })
+      return mobileJson({
+        upload: { uploadUrl: upload.uploadUrl, storagePath: upload.storagePath, name: upload.name, mimeType: upload.mimeType, size: upload.size, kind: upload.kind },
       })
     },
 
