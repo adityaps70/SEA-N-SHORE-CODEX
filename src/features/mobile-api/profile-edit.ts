@@ -38,6 +38,8 @@ export type MobileEditableProfile = {
   experiences: Array<{
     id: string; track: string; title: string; organization: string | null; vessel: string | null; vesselType: string | null
     location: string | null; startedOn: string | null; endedOn: string | null; isCurrent: boolean; description: string | null
+    /** Sea service details the app doesn't edit yet: sent back unchanged with an update, so nothing is lost. */
+    cargoExperience: string[]; engineExperience: string[]; tradingAreas: string[]
   }>
   credentials: Array<{
     id: string; name: string; issuer: string; credentialNumber: string | null; issuedOn: string | null; expiresOn: string | null
@@ -123,6 +125,7 @@ export function createMobileProfileEdit(deps: MobileProfileEditDependencies) {
         id: record.id, track: record.track, title: record.title, organization: record.organization, vessel: record.vessel,
         vesselType: record.vesselType, location: record.location, startedOn: record.startedOn, endedOn: record.endedOn,
         isCurrent: record.isCurrent, description: record.description,
+        cargoExperience: record.cargoExperience, engineExperience: record.engineExperience, tradingAreas: record.tradingAreas,
       })),
       credentials: portfolio.credentials.map((record) => ({
         id: record.id, name: record.name, issuer: record.issuer, credentialNumber: record.credentialNumber,
