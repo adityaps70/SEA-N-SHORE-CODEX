@@ -57,7 +57,11 @@ describe('Google connection: settings and sealing (SEO round 1, item 10 fallback
     expect(unsealRefreshToken(key, sealed)).toBe(REFRESH)
     expect(unsealRefreshToken(deriveTokenKey('x'.repeat(40))!, sealed)).toBeNull()
     const parts = sealed.split('.')
-    parts[3] = `${parts[3]!.slice(0, -2)}AA`
+    // Change the encrypted body's first character: a fixed "AA" ending was already there about 1 run in 4,096.
+    const body = parts[3]!
+    const tampered = `${body.startsWith('A') ? 'B' : 'A'}${body.slice(1)}`
+    expect(tampered).not.toBe(body)
+    parts[3] = tampered
     expect(unsealRefreshToken(key, parts.join('.'))).toBeNull()
     expect(unsealRefreshToken(key, 'not-sealed')).toBeNull()
   })
