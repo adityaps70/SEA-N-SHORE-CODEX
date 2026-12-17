@@ -1,4 +1,4 @@
--- Push notifications for the apps (owner, 18 Dec 2026: Expo push service, sender name only, all four kinds on):
+-- Push notifications for the apps (owner, 17 Dec 2026: Expo push service, sender name only, all four kinds on):
 --   1. public.mobile_push_devices: one row per phone that allowed notifications, holding its Expo push token, the
 --      member, and the sign-in it was registered under. Signing out (the session row revoked or removed) stops pushes
 --      to that phone at once; the app also removes its token when it signs out. A token moves to whoever registers it

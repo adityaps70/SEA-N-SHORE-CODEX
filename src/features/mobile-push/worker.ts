@@ -22,7 +22,7 @@ type Rendered = { body: string; target: PushTarget; notificationId: string | nul
 const ACTIVITY_TYPES = new Set(['connection_request', 'post_comment', 'comment_reply', 'post_mention', 'comment_mention', 'photo_tag'])
 
 /**
- * Sends the queued app pushes (owner, 18 Dec 2026): Expo push service, the other member's name only (never message or
+ * Sends the queued app pushes (owner, 17 Dec 2026): Expo push service, the other member's name only (never message or
  * comment text), all four kinds on unless the member turns one off. Runs in the outbox worker beside the activity
  * emails, with the same last-moment checks (it reuses their activityDetails). Off unless MOBILE_PUSH_ENABLED=1 and an
  * Expo access token is configured. Logs carry counts only.

@@ -5,7 +5,7 @@ import { isExpoPushToken } from '@/features/mobile-push/repository'
 import { mobileError, mobileJson, readMobileJsonBody } from './http'
 
 /**
- * Mobile app (API v1): push notifications (migration 0124; owner, 18 Dec 2026).
+ * Mobile app (API v1): push notifications (migration 0124; owner, 17 Dec 2026).
  *
  * POST /push/devices         { token, platform, appVersion? }   this phone allowed notifications
  * POST /push/devices/remove  { token }                          signing out, or notifications turned off

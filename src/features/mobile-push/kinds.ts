@@ -31,7 +31,7 @@ export const PUSH_COPY: Record<PushKind, { title: string; description: string }>
 
 /**
  * The lock-screen text: the other member's name and what happened, never a message's or comment's words (owner,
- * 18 Dec 2026).
+ * 17 Dec 2026).
  */
 export function pushBody(type: string, name: string | null) {
   const who = name?.trim() || 'Someone'

@@ -1,5 +1,5 @@
 /**
- * Expo's push service (owner, 18 Dec 2026): it passes each push to Google (FCM) or Apple (APNs). Only the access token
+ * Expo's push service (owner, 17 Dec 2026): it passes each push to Google (FCM) or Apple (APNs). Only the access token
  * ("enhanced security for push notifications" on the Expo project) authorizes a send; it comes from Secrets Manager
  * (EXPO_PUSH_SECRET_ID) or EXPO_PUSH_ACCESS_TOKEN, and is never logged.
  */

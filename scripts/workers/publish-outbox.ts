@@ -127,7 +127,7 @@ let nextNotificationEmailSweepAt = 0
 let nextMessageDigestSweepAt = 0
 let notificationEmailDisabledLogged = false
 const notificationEmailWorker = createNotificationEmailWorker()
-// App push notifications (migration 0124; owner, 18 Dec 2026): every 20 seconds queue and send due pushes; every 15
+// App push notifications (migration 0124; owner, 17 Dec 2026): every 20 seconds queue and send due pushes; every 15
 // minutes read Expo's receipts and remove tokens of uninstalled apps. Off unless MOBILE_PUSH_ENABLED=1 and an Expo
 // access token is configured. Idempotent; counts-only logs.
 const MOBILE_PUSH_SWEEP_MS = 20 * 1000
