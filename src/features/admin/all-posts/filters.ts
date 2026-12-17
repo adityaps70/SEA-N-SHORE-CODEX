@@ -50,6 +50,8 @@ export type AllPostsFilters = {
   country: string | null
   /** Only posts whose text has a link or a phone number (repository.ts › CONTACT_PATTERNS). */
   hasContact: boolean
+  /** Only posts with a photo or video, their own or the reposted original's (owner, 17 Dec). */
+  hasMedia: boolean
   reported: AllPostsReported | null
 }
 
@@ -62,6 +64,7 @@ export const EMPTY_ALL_POSTS_FILTERS: AllPostsFilters = {
   companyId: null,
   country: null,
   hasContact: false,
+  hasMedia: false,
   reported: null,
 }
 
@@ -128,6 +131,7 @@ export function parseAllPostsSearchParams(params: SearchParams): { filters: AllP
       ...parseAllPostsPlace(first(params.place)),
       country: isCountryCode(country) ? country : null,
       hasContact: first(params.contact) === '1',
+      hasMedia: first(params.media) === '1',
       reported: reported === 'yes' || reported === 'no' ? reported : null,
     },
     cursor: decodeAllPostsCursor(first(params.after)),
@@ -145,6 +149,7 @@ export function allPostsHref(filters: AllPostsFilters, cursor?: AllPostsCursor |
   if (place) query.set('place', place)
   if (filters.country) query.set('country', filters.country)
   if (filters.hasContact) query.set('contact', '1')
+  if (filters.hasMedia) query.set('media', '1')
   if (filters.reported) query.set('reported', filters.reported)
   if (cursor) query.set('after', encodeAllPostsCursor(cursor))
   const text = query.toString()
