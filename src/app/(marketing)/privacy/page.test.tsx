@@ -50,7 +50,11 @@ describe('/privacy', () => {
     render(<PrivacyPage />)
     expect(screen.getByText('Beaufort Marine Services LLP')).toBeVisible()
     expect(screen.getByText(/0502, Hermes Hiranandani Fortune City, Bhokarpada, Panvel, Raigad, Maharashtra 410206, India/)).toBeVisible()
-    expect(screen.getByText(/uses account and professional-profile information/)).toBeVisible()
+    // Owner (17 Dec): the "How we use your information" opening in plain words, not internal notes.
+    expect(screen.getByText(/We use your account and profile information to run Sea N Shore/)).toHaveTextContent('Where you choose who can see something, we show it only to those people.')
+    expect(screen.getByText('Private photos and files are served through expiring links, only to people allowed to see them.')).toBeVisible()
+    expect(screen.getByText(/Only share what you're comfortable with your chosen audience seeing/)).toHaveTextContent('don\'t put passwords, document numbers or other sensitive details in public posts')
+    expect(screen.queryByText(/should be respected|not intended to be exposed|first-party application flows/)).toBeNull()
     expect(screen.getByText(/processed by our payment gateway, Cashfree Payments/)).toBeVisible()
     expect(screen.getByText(/our sign-up form uses Cloudflare Turnstile/)).toBeVisible()
     // SEO round 1 (9): anonymous visit counting.

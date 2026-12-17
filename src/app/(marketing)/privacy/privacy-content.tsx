@@ -27,9 +27,9 @@ export function PrivacyContent() {
       }
     >
       <LegalSection id="how-we-use" title="How we use your information">
-        <p>Sea N Shore uses account and professional-profile information to provide member identity, discovery, jobs, learning, messaging and community features. Visibility controls should be respected wherever the product offers them.</p>
-        <p>Private media and account-only data are not intended to be exposed through public storage addresses. Access should be delivered through authenticated or first-party application flows.</p>
-        <p>Members should only publish information they are comfortable sharing with the audience selected for that feature and should keep sensitive personal or credential information out of public posts.</p>
+        <p>We use your account and profile information to run Sea N Shore: your profile, search and suggestions, jobs, learning, messages and communities. Where you choose who can see something, we show it only to those people.</p>
+        <p>Private photos and files are served through expiring links, only to people allowed to see them.</p>
+        <p>Only share what you&apos;re comfortable with your chosen audience seeing; don&apos;t put passwords, document numbers or other sensitive details in public posts.</p>
         <p>
           <strong className="text-navy-950">Safety and reports.</strong> Our automated safety filters check posts, comments, profiles and messages for threats, scams and abuse. When you report something, including a private message, our moderation team sees the reported content and your reason, and a message the filters flag is shown to them too. Only Sea N Shore administrators see reported private messages. We keep reports and what we did about them to keep the platform safe.
         </p>
