@@ -30,3 +30,17 @@ describe('message text path (edge firewall exemption)', () => {
     expect(thread).not.toMatch(/export const (POST|PUT|PATCH)/)
   })
 })
+
+describe('comment text path (edge firewall exemption)', () => {
+  it('has POST /api/mobile/v1/comments, the exact path the firewall exempts, with every id in the body', () => {
+    const source = readFileSync(join(ROOT, 'comments/route.ts'), 'utf8')
+    expect(source).toMatch(/export const POST = withMobileAuth\(verifyMobileRequest, async \(\{ user, request \}\) => mobilePostInteractions\.comment\(user, request\)\)/)
+    const edge = readFileSync(join(process.cwd(), 'infra/aws/app/edge.tf'), 'utf8')
+    expect(edge).toContain('regex_string = "^/api/mobile/v1/(messages|reports|posts|comments|account/delete)$"')
+  })
+
+  it('sends comment text only from the two comment routes', () => {
+    const senders = routeFiles(ROOT).filter((file) => /mobilePostInteractions\.comment(OnPost)?\(/.test(readFileSync(file, 'utf8')))
+    expect(senders.map((file) => relative(ROOT, file)).sort()).toEqual(['comments/route.ts', 'posts/[id]/comments/route.ts'])
+  })
+})

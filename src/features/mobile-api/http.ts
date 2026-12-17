@@ -44,6 +44,8 @@ export type MobileErrorCode =
   | 'content_blocked'
   // A screen that needs the member's professional profile, before onboarding is finished
   | 'onboarding_required'
+  // Posts and comments: the website's per-member quota (reacting or commenting very quickly); try again later
+  | 'rate_limited'
 
 const NO_STORE = 'private, no-store'
 

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { AwsVerifiedUser } from '@/features/auth/aws-queries'
 import type { FeedPage, FeedPost } from '@/features/feed/types'
 import type { PublicProfile } from '@/features/profiles/types'
-import { createMobileFeed, decodeNext, encodeNext, toMobilePost } from './feed'
+import { createMobileFeed, decodeNext, encodeNext, toMobilePost, toMobilePosts, type MobileVideoUrls } from './feed'
 import { createMobileProfiles, toMobileProfile } from './profiles'
 
 const viewer: AwsVerifiedUser = { id: '00000000-0000-4000-8000-000000000001', cognitoSub: 'sub', email: 'viewer@example.org' }
@@ -38,6 +38,16 @@ function post(overrides: Partial<FeedPost> = {}): FeedPost {
 
 const page = (posts: FeedPost[], extra: Partial<FeedPage> = {}): FeedPage => ({ posts, nextCursor: null, ...extra })
 
+const VIDEO = '00000000-0000-4000-8000-000000000002/00000000-0000-4000-8000-0000000000a1/00000000-0000-4000-8000-0000000000c3.mp4'
+
+function videoUrls(signed = true) {
+  const videos = {
+    videoUrl: vi.fn((path: string, mimeType: string) => signed && mimeType.startsWith('video/') ? `/m/f/${path.length}/file.mp4?Signature=s` : null),
+    posterUrls: vi.fn(async (paths: string[]) => new Map(paths.map((path) => [path, `https://media.example/${path.replace('.mp4', '.poster.jpg')}?X-Amz-Signature=p`]))),
+  } satisfies MobileVideoUrls
+  return videos
+}
+
 function setup(options: { home?: 'v1' | 'recent' | 'top'; profile?: PublicProfile | null } = {}) {
   const cursor = { createdAt: '2026-12-10T08:00:00.000Z', id: '00000000-0000-4000-8000-0000000000a1' }
   const queries = {
@@ -50,7 +60,9 @@ function setup(options: { home?: 'v1' | 'recent' | 'top'; profile?: PublicProfil
   const profiles = { getAwsPublicProfileBySlug: vi.fn(async () => options.profile === undefined ? profile() : options.profile) }
   const feedQueriesFor = vi.fn(() => queries)
   const profileQueriesFor = vi.fn(() => profiles)
-  return { feed: createMobileFeed({ feedQueriesFor, profileQueriesFor }), profiles: createMobileProfiles({ profileQueriesFor }), queries, profileQueries: profiles, feedQueriesFor, cursor }
+  const videos = videoUrls()
+  const hashtagFromParam = vi.fn((raw: string) => /^#?[a-z0-9_]{1,64}$/i.test(raw) ? raw.replace(/^#/, '').toLowerCase() : null)
+  return { feed: createMobileFeed({ feedQueriesFor, profileQueriesFor, videos, hashtagFromParam }), profiles: createMobileProfiles({ profileQueriesFor }), queries, profileQueries: profiles, feedQueriesFor, cursor, videos }
 }
 
 function profile(overrides: Partial<PublicProfile> = {}): PublicProfile {
@@ -89,14 +101,73 @@ describe('the app’s post shape', () => {
     expect(mobile).not.toHaveProperty('comments')
   })
 
-  it('marks edits and orders poll options', () => {
+  it('never says "Edited" (posts have no edit time; updated_at moves on unrelated updates) and orders poll options', () => {
     const mobile = toMobilePost(post({
       updatedAt: '2026-12-11T08:00:00.000Z',
       postType: 'poll',
       poll: { options: [{ id: 'b', label: 'B', position: 2, voteCount: 1 }, { id: 'a', label: 'A', position: 1, voteCount: 3 }], totalVotes: 4, viewerOptionId: 'a' },
     }))
-    expect(mobile.editedAt).toBe('2026-12-11T08:00:00.000Z')
+    expect(mobile.editedAt).toBeNull()
+    // The database driver hands back Date objects: two equal times are still not an edit.
+    expect(toMobilePost(post({ createdAt: new Date(0) as unknown as string, updatedAt: new Date(0) as unknown as string })).editedAt).toBeNull()
     expect(mobile.poll).toEqual({ options: [{ id: 'a', label: 'A', votes: 3 }, { id: 'b', label: 'B', votes: 1 }], totalVotes: 4, viewerOptionId: 'a' })
+  })
+
+  it('gives photos no poster', () => {
+    expect(toMobilePost(post()).media).toEqual([
+      { kind: 'image', url: 'https://cdn.example/1.webp', mimeType: 'image/webp', altText: 'Bridge at dawn', fileName: null, posterUrl: null },
+    ])
+  })
+})
+
+describe('videos', () => {
+  const video = { storagePath: VIDEO, mimeType: 'video/mp4', altText: 'Mooring', signedUrl: `/api/feed-media/${VIDEO}`, fileName: 'mooring.mp4' }
+
+  it('plays from the signed media-CDN copy with its poster, never the cookie-checked /api/feed-media route', async () => {
+    const videos = videoUrls()
+    const [mobile] = await toMobilePosts([post({ mediaItems: [video] })], videos)
+    expect(mobile!.media).toEqual([{
+      kind: 'video', url: `/m/f/${VIDEO.length}/file.mp4?Signature=s`, mimeType: 'video/mp4', altText: 'Mooring', fileName: 'mooring.mp4',
+      posterUrl: `https://media.example/${VIDEO.replace('.mp4', '.poster.jpg')}?X-Amz-Signature=p`,
+    }])
+    expect(JSON.stringify(mobile)).not.toContain('/api/feed-media')
+    expect(videos.videoUrl).toHaveBeenCalledWith(VIDEO, 'video/mp4')
+    expect(videos.posterUrls).toHaveBeenCalledTimes(1)
+    expect(videos.posterUrls).toHaveBeenCalledWith([VIDEO])
+  })
+
+  it('shows no poster when the video has none, and looks posters up once a page (reposted originals included)', async () => {
+    const videos = videoUrls()
+    videos.posterUrls.mockResolvedValueOnce(new Map())
+    const original = post({ id: '00000000-0000-4000-8000-0000000000b2', mediaItems: [video] })
+    const repost = post({
+      mediaItems: [],
+      repostOf: { id: original.id, category: original.category, body: '', postType: 'standard', createdAt: original.createdAt, updatedAt: original.updatedAt, author, media: null, mediaItems: [video], poll: null },
+    })
+    const [first, second] = await toMobilePosts([repost, original], videos)
+    expect(first!.repostOf!.media[0]).toMatchObject({ kind: 'video', posterUrl: null })
+    expect(second!.media[0]).toMatchObject({ kind: 'video', posterUrl: null })
+    expect(videos.posterUrls).toHaveBeenCalledTimes(1)
+    expect(videos.posterUrls).toHaveBeenCalledWith([VIDEO])
+  })
+
+  it('leaves a video out when the media CDN cannot sign it (and looks up no poster for it)', async () => {
+    const videos = videoUrls(false)
+    const [mobile] = await toMobilePosts([post({ mediaItems: [video, { storagePath: 'p/1.webp', mimeType: 'image/webp', altText: null, signedUrl: 'https://cdn.example/1.webp' }] })], videos)
+    expect(mobile!.media.map((item) => item.kind)).toEqual(['image'])
+    expect(videos.posterUrls).not.toHaveBeenCalled()
+    expect(toMobilePost(post({ mediaItems: [video] })).media).toEqual([])
+  })
+
+  it('signs videos in the home feed and on profiles', async () => {
+    const { feed, queries, videos } = setup()
+    queries.getHomeFeed.mockResolvedValueOnce({ mode: 'recent', page: page([post({ mediaItems: [video] })]) })
+    const home = await body<{ posts: { media: { url: string }[] }[] }>(await feed.home(viewer, request()))
+    expect(home.posts[0]!.media[0]!.url).toContain('/m/f/')
+    queries.getPostsByAuthor.mockResolvedValueOnce([post({ mediaItems: [video] })])
+    const mine = await body<{ posts: { media: { posterUrl: string | null }[] }[] }>(await feed.authorPosts(viewer, 'placeholder.member'))
+    expect(mine.posts[0]!.media[0]!.posterUrl).toContain('.poster.jpg')
+    expect(videos.posterUrls).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -133,6 +204,34 @@ describe('GET /api/mobile/v1/feed', () => {
     const { feed, queries } = setup()
     queries.getHomeFeed.mockResolvedValueOnce({ mode: 'recent', page: page([]) })
     expect(await body(await feed.home(viewer, request()))).toEqual({ posts: [], next: null, caughtUp: true })
+  })
+})
+
+describe('GET /api/mobile/v1/hashtags/:tag/posts', () => {
+  const tagRequest = (query = '') => new Request(`https://seanshore.net/api/mobile/v1/hashtags/x/posts${query}`)
+
+  it('reads the website’s hashtag page (newest first) for the normalised tag, with its own next token', async () => {
+    const { feed, queries, feedQueriesFor, cursor } = setup()
+    queries.getFeedPage.mockResolvedValueOnce(page([post()], { nextCursor: cursor }))
+    const first = await body<{ posts: unknown[]; next: string; caughtUp: boolean }>(await feed.hashtagPosts(viewer, 'BridgeWatch', tagRequest()))
+    expect(feedQueriesFor).toHaveBeenCalledWith(viewer)
+    expect(queries.getFeedPage).toHaveBeenCalledWith({ hashtag: 'bridgewatch' })
+    expect(first.posts).toHaveLength(1)
+    expect(first.caughtUp).toBe(false)
+    expect(decodeNext(first.next)).toEqual({ mode: 'hashtag', cursor })
+
+    const second = await body<{ next: string | null; caughtUp: boolean }>(await feed.hashtagPosts(viewer, 'bridgewatch', tagRequest(`?next=${first.next}`)))
+    expect(queries.getFeedPage).toHaveBeenLastCalledWith({ hashtag: 'bridgewatch', cursor })
+    expect(second).toMatchObject({ next: null, caughtUp: true })
+  })
+
+  it('is missing for a tag the website would 404, and refuses another feed’s token (and the home feed refuses its)', async () => {
+    const { feed, queries, cursor } = setup()
+    expect((await feed.hashtagPosts(viewer, 'not a tag!', tagRequest())).status).toBe(404)
+    expect((await feed.hashtagPosts(viewer, 'x'.repeat(201), tagRequest())).status).toBe(404)
+    expect((await feed.hashtagPosts(viewer, 'ok', tagRequest(`?next=${encodeNext({ mode: 'recent', cursor })}`))).status).toBe(400)
+    expect(queries.getFeedPage).not.toHaveBeenCalled()
+    expect((await feed.home(viewer, request(`?next=${encodeNext({ mode: 'hashtag', cursor })}`))).status).toBe(400)
   })
 })
 
