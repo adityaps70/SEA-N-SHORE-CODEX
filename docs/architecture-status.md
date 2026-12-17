@@ -14,7 +14,7 @@ How to read it:
 
 Run numbers are GitHub Actions runs, taken from the rearm commits on feat.
 
-Last updated: 14 Dec 2026.
+Last updated: 17 Dec 2026.
 
 ## Summary
 
@@ -32,6 +32,7 @@ Last updated: 14 Dec 2026.
 | Retire the pinned social worker image (8 Dec) | A rollback or recreate can't run September code | Not started | Yes (see below) |
 | Faster signed-out public pages (SEO audit, 9 Dec) | Real mobile visitors get the main content sooner | Steps 1–3 approved 9 Dec, being built; not live | Yes: a deploy, then an edge apply (see below) |
 | Mobile app edge (approved 14 Dec, about +$1 a month) | Staff can test the Android app before Christmas | Live 16 Dec: edge (run 49786836329), 0123, and the app deploy (run 49804518938) | Done |
+| Pre-Christmas app deploy (17 Dec) | Mobile follow-ups, billing fix, Admin › All posts, how-to videos | Live 17 Dec, run 49982226097 | Done (`staging-deploy`) |
 
 ## Round DB
 
@@ -223,6 +224,27 @@ Last updated: 14 Dec 2026.
 - `edge-recovery.sh` checks the new behavior and policy, and its live WAF check accepts the web ACL before and after
   this apply.
 
+## Pre-Christmas app deploy (17 Dec; live)
+- **Arm:** PR #782 (`d76e883d`) deployed feat `7213f755` once. Run 49982226097: gate, approval and deploy all passed.
+  Back to `plan` in `6e741a28`. App code only: no Terraform, migration or new monthly cost.
+- **What went out:**
+  - mobile follow-ups: in-app account deletion (#765), the app's privacy wording (#766), the mobile jobs API (#767)
+    and the in-app Help and Privacy views (#769);
+  - billing: a merchant-side cancel and the paid-until date (#772);
+  - Admin › All posts (#775), and for country admins through the existing Moderation section (#780): view shows
+    posts by members from their countries, act can remove them. No new section, no migration;
+  - Help how-to videos (#774, filled in #781): seven MP4s and posters in the staging media bucket under
+    `help-videos/`. `/api/help-videos/<slug>/<asset>` redirects to a short-lived signed S3 link, so the bucket stays
+    private and no CDN change was needed.
+- **Checked after the deploy:** home, health, mobile config, `/help`, `/app-view/help` and `/app-view/privacy` answer
+  200; `/admin/posts` sends a signed-out visitor to sign-in; `/help` lists all seven videos, and the video route
+  returns signed links. Frames from videos 2 and 5 show no free-trial, plan-price or payment screen (video 5 mentions
+  Pro once, with no price), so all seven keep `showsTrialOrPayment: false`.
+- **Held until after 1 Jan:** #760–#764, #768 and #770, the 0125 migration and redirect arms, and the 0126
+  notifications.
+
 ## Recent CI-only changes (no AWS change)
 - **25-minute wait (8 Dec, #691):** every exact-head wait for AWS Infrastructure CI allows 25 minutes instead of 15.
+- **Flaky sign-in test (16 Dec, #779):** the challenge-tamper test now always changes the token; before, it left it
+  unchanged in about 1 run in 60.
 - **Manual-only audits (8 Dec, #693):** "AWS Independence Readiness" and "AWS Social Event Parity Audit" now run only when started by hand. The readiness audit expects the 14-day Aurora backups. The social parity check is now out of date (see the item above).
