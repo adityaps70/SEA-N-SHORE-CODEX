@@ -1,7 +1,7 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { jobMatchDisplay } from '@/features/jobs/match-display'
-import { isRankingEnabled } from '@/features/ranking/switches'
+import { memberJobsMatching } from '@/features/ranking/switches'
 import { FileText, IdCard, Target } from 'lucide-react'
 import { MobilePageBar } from '@/components/navigation/mobile-page-bar'
 import { notFound } from 'next/navigation'
@@ -60,8 +60,8 @@ export default async function HiringApplicantReviewPage({
   const cvProblem = firstValue(query.cv)
 
   const user = await requireAwsUser()
-  const v2 = await isRankingEnabled('jobs', user.id).catch(() => false)
-  const review = await hiringRepository.getApplicationReview(user.id, applicationId, { matching: v2 ? 'v2' : 'v1' })
+  // Bug fix (Dec): scored with the matcher the applicant sees on the job page, so both sides agree.
+  const review = await hiringRepository.getApplicationReview(user.id, applicationId, { matching: memberJobsMatching })
   if (!review) notFound()
 
   const candidate = review.candidate

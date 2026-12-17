@@ -3,6 +3,7 @@ import {
   CERTIFICATE_TYPE_SEEDS,
   MARITIME_RANKS,
   VESSEL_TYPE_SEEDS,
+  certificateTypeForText,
   matchCertificateType,
   matchRank,
   matchVesselType,
@@ -73,5 +74,32 @@ describe('maritime taxonomy', () => {
     for (const certificate of CERTIFICATE_TYPE_SEEDS) {
       if (certificate.cocRankCode) expect(MARITIME_RANKS.some((rank) => rank.code === certificate.cocRankCode)).toBe(true)
     }
+  })
+
+  it('reads a COC named by its grade rank in any word order, for matching only (bug fix, Dec)', () => {
+    const cases: Array<[string, string | null]> = [
+      ['COC Second Officer', 'coc_oow_deck'],
+      ['Second Officer COC', 'coc_oow_deck'],
+      ['CoC - 2nd Mate', 'coc_oow_deck'],
+      ['coc: third officer', 'coc_oow_deck'],
+      ['Certificate of Competency (Chief Officer)', 'coc_chief_mate'],
+      ['Chief Officer COC', 'coc_chief_mate'],
+      ['Licence as Master', 'coc_master'],
+      ['COC Third Engineer', 'coc_oow_engine'],
+      ['Second Engineer Licence', 'coc_second_engineer'],
+      ['COC Class 3 Deck', 'coc_oow_deck'],
+      // Unchanged: names the lookup already knows.
+      ['Master COC', 'coc_master'],
+      ['COC', 'coc'],
+      ['Advanced Fire Fighting', 'aff'],
+      // No COC word, no rank, a rank with no COC grade, or another certificate kind: nothing is guessed.
+      ['Second Officer', null],
+      ['COC Spaceship Pilot', null],
+      ['COC Deck Cadet', null],
+      ['GMDSS Licence', null],
+    ]
+    for (const [text, code] of cases) expect([text, certificateTypeForText(text)]).toEqual([text, code])
+    // The stored codes stay the SQL lookup's (taxonomy_code), which does not know these word orders.
+    expect(matchCertificateType('COC Second Officer')).toBeNull()
   })
 })
