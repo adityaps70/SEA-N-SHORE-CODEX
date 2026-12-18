@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { AwsVerifiedUser } from '@/features/auth/aws-queries'
 import type { createFeedQueries } from '@/features/feed/queries'
 import { feedCursorSchema } from '@/features/feed/schemas'
-import type { FeedAuthor, FeedCursor, FeedMedia, FeedPage, FeedPost, FeedRepostSource } from '@/features/feed/types'
+import { EMPTY_REACTION_SUMMARY, type FeedAuthor, type FeedCursor, type FeedMedia, type FeedMention, type FeedOrganizationMention, type FeedPage, type FeedPost, type FeedRepostSource, type ReactionSummary } from '@/features/feed/types'
 import type { createAwsProfileQueries } from '@/features/profiles/aws-queries'
 import { mobileError, mobileJson } from './http'
 
@@ -52,10 +52,17 @@ export type MobilePostCore = {
   group: { slug: string; name: string } | null
   media: MobileMedia[]
   poll: { options: { id: string; label: string; votes: number }[]; totalVotes: number; viewerOptionId: string | null } | null
+  /** Members tagged with "@" in the body: the app turns "@<fullName>" into a link to their profile, as the website does. */
+  mentions: MobileMention[]
+  /** Organization pages tagged with "@" in the body ("@<name>"). */
+  organizationMentions: MobileOrganizationMention[]
 }
+export type MobileMention = { slug: string; fullName: string }
+export type MobileOrganizationMention = { slug: string; name: string }
 export type MobilePost = MobilePostCore & {
   repostOf: MobilePostCore | null
-  counts: { reactions: number; comments: number }
+  /** `byReaction`: how many of each reaction (like, support, respect, on_point), for the icons by the count. */
+  counts: { reactions: number; comments: number; byReaction: ReactionSummary }
   viewer: { reaction: string | null; saved: boolean; owns: boolean }
   /** "Why am I seeing this?" lines on "Top for you". */
   reasons: string[]
@@ -145,14 +152,28 @@ function core(post: FeedPost | FeedRepostSource, context: MobileMediaContext): M
       totalVotes: post.poll.totalVotes,
       viewerOptionId: post.poll.viewerOptionId,
     } : null,
+    mentions: toMobileMentions(post.mentions),
+    organizationMentions: toMobileOrganizationMentions(post.organizationMentions),
   }
+}
+
+export function toMobileMentions(mentions: FeedMention[] | undefined): MobileMention[] {
+  return (mentions ?? []).map((mention) => ({ slug: mention.slug, fullName: mention.fullName }))
+}
+
+export function toMobileOrganizationMentions(mentions: FeedOrganizationMention[] | undefined): MobileOrganizationMention[] {
+  return (mentions ?? []).map((mention) => ({ slug: mention.slug, name: mention.name }))
 }
 
 export function toMobilePost(post: FeedPost, context: MobileMediaContext = NO_VIDEOS): MobilePost {
   return {
     ...core(post, context),
     repostOf: post.repostOf ? core(post.repostOf, context) : null,
-    counts: { reactions: post.reactionCount ?? post.likeCount, comments: post.commentCount },
+    counts: {
+      reactions: post.reactionCount ?? post.likeCount,
+      comments: post.commentCount,
+      byReaction: post.reactionSummary ? { ...post.reactionSummary } : { ...EMPTY_REACTION_SUMMARY, like: post.likeCount },
+    },
     viewer: { reaction: post.viewerReaction ?? (post.viewerLiked ? 'like' : null), saved: post.viewerSaved, owns: post.viewerOwns ?? false },
     reasons: post.rank?.reasons ?? [],
     job: post.jobShare ? { ...post.jobShare } : null,

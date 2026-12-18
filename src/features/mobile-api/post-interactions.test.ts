@@ -158,15 +158,20 @@ describe('GET /api/mobile/v1/posts/:id/comments', () => {
       parentId: null,
       replies: [expect.objectContaining({ id: commentId(3), parentId: commentId(1), replies: [], viewer: { owns: false } })],
       viewer: { owns: true },
+      mentions: [],
+      organizationMentions: [],
     })
     expect(JSON.stringify(result)).not.toContain('avatars/a.webp')
   })
 
   it('keeps a deleted top-level comment with live replies as a placeholder, without its author', async () => {
-    const { interactions } = setup({ comments: [comment(1, { deleted: true, body: '', viewerOwns: false }), comment(2, { parentCommentId: commentId(1) })] })
+    const { interactions } = setup({ comments: [comment(1, { deleted: true, body: '', viewerOwns: false, mentions: [{ profileId: 'p9', slug: 'gone', fullName: 'Gone Member' }] }), comment(2, { parentCommentId: commentId(1), body: 'Thanks @Anna Rao', mentions: [{ profileId: 'p8', slug: 'anna', fullName: 'Anna Rao' }] })] })
     const [root] = (await body<{ comments: MobileComment[] }>(await interactions.comments(viewer, POST_ID, get()))).comments
     expect(root).toMatchObject({ id: commentId(1), body: '', author: { id: '', slug: '', fullName: 'Comment deleted', avatarUrl: null }, viewer: { owns: false } })
     expect(root!.replies.map((reply) => reply.id)).toEqual([commentId(2)])
+    // A deleted comment shows no one's name; a live reply lists its mentions.
+    expect(root!.mentions).toEqual([])
+    expect(root!.replies[0]!.mentions).toEqual([{ slug: 'anna', fullName: 'Anna Rao' }])
   })
 
   it('pages top-level comments 10 at a time with an opaque cursor', async () => {
