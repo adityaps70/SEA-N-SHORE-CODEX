@@ -101,6 +101,23 @@ describe('the app’s post shape', () => {
     expect(mobile).not.toHaveProperty('comments')
   })
 
+  it('lists the "@" mentions (slug and name only) and how many of each reaction, for the app to link and show them', () => {
+    const mobile = toMobilePost(post({
+      body: 'Happy birthday @Prakhar Pathak from @Sea N Shore',
+      mentions: [{ profileId: '00000000-0000-4000-8000-0000000000c1', slug: 'prakhar', fullName: 'Prakhar Pathak' }],
+      organizationMentions: [{ companyId: '00000000-0000-4000-8000-0000000000c2', slug: 'sea-n-shore', name: 'Sea N Shore', logoUrl: 'https://cdn.example/logo.webp' }],
+      reactionSummary: { like: 1, support: 2, respect: 0, on_point: 1 },
+    }))
+    expect(mobile.mentions).toEqual([{ slug: 'prakhar', fullName: 'Prakhar Pathak' }])
+    expect(mobile.organizationMentions).toEqual([{ slug: 'sea-n-shore', name: 'Sea N Shore' }])
+    expect(mobile.counts.byReaction).toEqual({ like: 1, support: 2, respect: 0, on_point: 1 })
+    // Internal ids stay on the server.
+    expect(JSON.stringify(mobile)).not.toContain('00000000-0000-4000-8000-0000000000c1')
+    // A post loaded without its summary counts its likes as likes.
+    expect(toMobilePost(post({ reactionSummary: undefined, likeCount: 3 })).counts.byReaction).toEqual({ like: 3, support: 0, respect: 0, on_point: 0 })
+    expect(toMobilePost(post({ mentions: undefined })).mentions).toEqual([])
+  })
+
   it('never says "Edited" (posts have no edit time; updated_at moves on unrelated updates) and orders poll options', () => {
     const mobile = toMobilePost(post({
       updatedAt: '2026-12-11T08:00:00.000Z',
