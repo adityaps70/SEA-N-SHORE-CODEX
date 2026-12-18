@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { AwsVerifiedUser } from '@/features/auth/aws-queries'
-import type { NetworkNotification } from '@/features/notifications/types'
+import type { NetworkNotification, NetworkNotificationType } from '@/features/notifications/types'
 import { mobileError, mobileJson, readMobileJsonBody } from './http'
 
 /**
@@ -8,7 +8,7 @@ import { mobileError, mobileJson, readMobileJsonBody } from './http'
  * (features/notifications/queries.ts: the /notifications page): its wording, grouping of reactions and comments, post
  * previews (signed photos) and "this post is no longer available" rule.
  *
- * GET  /notifications → { notifications, unreadCount }   the latest 50, newest first
+ * GET  /notifications → { notifications, unreadCount }   the latest 50, newest first, only MOBILE_NOTIFICATION_TYPES
  * POST /notifications/read { ids: string[] } | { all: true } → { unreadCount }   (a grouped row sends all its `ids`)
  *
  * Each notification says where it leads as a `target` the app can open natively: a post (and comment), a member's
@@ -38,6 +38,45 @@ export type MobileNotification = {
   message: string
   preview: { text: string; imageUrl: string | null } | null
   target: MobileNotificationTarget
+}
+
+/**
+ * The only notifications the app shows (owner, 18 Dec 2026): a member's own news. Admin and moderation, Learn Studio
+ * (a trainer's course reviews and grading), organisation management and plans/payments stay on the website, so their
+ * notifications never reach the app, nor its unread count. An allow-list: a type added to the website later stays out
+ * of the app until it is added here.
+ */
+export const MOBILE_NOTIFICATION_TYPES = [
+  'connection_request',
+  'connection_accepted',
+  'new_follower',
+  'post_comment',
+  'comment_reply',
+  'post_reaction',
+  'comment_reaction',
+  'post_mention',
+  'comment_mention',
+  'photo_tag',
+  'organization_mention',
+  'event_cancelled',
+  'group_join_request',
+  'group_join_approved',
+  'group_post',
+  'job_alert_match',
+  'learning_enrolled',
+  'learning_lessons_released',
+  'learning_assignment_graded',
+  'learning_quiz_graded',
+  'learning_certificate_issued',
+  'learning_certificate_expiring',
+  'learning_announcement',
+  'learning_session_reminder',
+] as const satisfies readonly NetworkNotificationType[]
+
+const allowed: ReadonlySet<string> = new Set(MOBILE_NOTIFICATION_TYPES)
+
+export function isMobileNotificationType(type: string) {
+  return allowed.has(type)
 }
 
 const LIMIT = 50
@@ -84,7 +123,7 @@ type NotificationQueries = {
 }
 
 export function createMobileNotifications(deps: {
-  /** The website's queries (createNotificationQueries) for this member. */
+  /** The website's queries (createNotificationQueries) for this member; its unread count must cover MOBILE_NOTIFICATION_TYPES only. */
   queriesFor: (user: AwsVerifiedUser) => NotificationQueries
   markRead: (recipientId: string, ids: string[]) => Promise<number>
   markAllRead: (recipientId: string) => Promise<void>
@@ -96,7 +135,8 @@ export function createMobileNotifications(deps: {
       const queries = deps.queriesFor(user)
       const [notifications, unreadCount] = await Promise.all([queries.getNotifications(LIMIT), queries.getUnreadNotificationCount()])
       const origin = deps.siteOrigin()
-      return mobileJson({ notifications: notifications.map((item) => toMobileNotification(item, origin)), unreadCount })
+      const shown = notifications.filter((item) => isMobileNotificationType(item.type))
+      return mobileJson({ notifications: shown.map((item) => toMobileNotification(item, origin)), unreadCount })
     },
 
     /** POST /api/mobile/v1/notifications/read */

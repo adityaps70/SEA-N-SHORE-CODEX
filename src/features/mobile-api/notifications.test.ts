@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AwsVerifiedUser } from '@/features/auth/aws-queries'
 import type { NetworkNotification } from '@/features/notifications/types'
-import { createMobileNotifications, notificationTarget, toMobileNotification } from './notifications'
+import { createMobileNotifications, isMobileNotificationType, MOBILE_NOTIFICATION_TYPES, notificationTarget, toMobileNotification } from './notifications'
+import { MOBILE_UNREAD_COUNT_SQL } from './production-notifications'
 
 const member: AwsVerifiedUser = { id: '00000000-0000-4000-8000-000000000001', cognitoSub: 'sub', email: 'member@example.org' }
 const ORIGIN = 'https://seanshore.net'
@@ -66,6 +67,25 @@ describe('GET /api/mobile/v1/notifications', () => {
 
   it('shows no preview for a post that is gone', () => {
     expect(toMobileNotification(notification({ postUnavailable: true }), ORIGIN).preview).toBeNull()
+  })
+})
+
+describe('what the app never shows (owner, 18 Dec 2026)', () => {
+  it('leaves out Learn Studio, organisation management and plan notifications', async () => {
+    const types = ['post_comment', 'learning_course_approved', 'learning_course_changes_requested', 'learning_submissions_to_grade',
+      'organization_member_left', 'organization_review_decided', 'plan_trial_ending', 'some_future_admin_alert', 'job_alert_match']
+    const { api } = setup(types.map((type, n) => notification({ id: id(n + 1), type: type as NetworkNotification['type'] })))
+    const body = await (await api.list(member)).json() as { notifications: { type: string }[] }
+    expect(body.notifications.map((item) => item.type)).toEqual(['post_comment', 'job_alert_match'])
+  })
+
+  it('is an allow-list, and the unread count covers only it', () => {
+    expect(isMobileNotificationType('admin_report_received')).toBe(false)
+    for (const type of ['plan_trial_ending', 'learning_course_approved', 'learning_submissions_to_grade', 'organization_review_decided', 'organization_member_left']) {
+      expect(MOBILE_NOTIFICATION_TYPES).not.toContain(type)
+    }
+    expect(MOBILE_UNREAD_COUNT_SQL).toMatch(/notification_type::text = any\(\$2::text\[\]\)/)
+    expect(MOBILE_UNREAD_COUNT_SQL).toMatch(/read_at is null/)
   })
 })
 
