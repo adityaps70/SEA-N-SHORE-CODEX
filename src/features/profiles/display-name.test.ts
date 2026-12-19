@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { displayName, firstNameOf, nameCaseSuggestion } from './display-name'
+import { displayName, firstNameOf, nameCaseSuggestion, nameInitials } from './display-name'
 
 describe('firstNameOf', () => {
   it('returns the first name', () => {
@@ -67,5 +67,27 @@ describe('displayName (Round H, H7)', () => {
     expect(nameCaseSuggestion('Placeholder mEMBER')).toBeNull()
     expect(nameCaseSuggestion('j')).toBeNull()
     expect(nameCaseSuggestion('')).toBeNull()
+  })
+})
+
+describe('nameInitials (avatar initials, the profile page rule)', () => {
+  it('takes the first letter of the first two words', () => {
+    expect(nameInitials('Placeholder Member')).toBe('PM')
+    expect(nameInitials('placeholder middle member')).toBe('PM')
+    expect(nameInitials('Capt. Placeholder Rao')).toBe('CP')
+  })
+
+  it('skips brackets, symbols and digits (owner, 19 Dec: "D(" in the top bar)', () => {
+    expect(nameInitials('Demo Seafarer (Tutorial)')).toBe('DS')
+    expect(nameInitials('[Placeholder] (Member)')).toBe('PM')
+    expect(nameInitials('"Placeholder" 2 Officer')).toBe('PO')
+    expect(nameInitials('— Placeholder · Member')).toBe('PM')
+  })
+
+  it('one word gives one letter; any script counts; nothing to show gives the fallback', () => {
+    expect(nameInitials('Placeholder')).toBe('P')
+    expect(nameInitials('élodie ångström')).toBe('ÉÅ')
+    expect(nameInitials('  ')).toBe('?')
+    expect(nameInitials('(1) 2', '')).toBe('')
   })
 })

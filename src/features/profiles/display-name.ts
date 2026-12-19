@@ -6,6 +6,19 @@ function isTitle(token: string) {
   return TITLES.has(bare)
 }
 
+/**
+ * Avatar initials, the profile page's rule everywhere: the first letter of the first two words, skipping
+ * brackets, symbols and digits: a word without a letter is skipped ("Demo Seafarer (Tutorial)" → "DS",
+ * "[Jane] (Doe)" → "JD", "Arjun" → "A"). Any script's letters count. Nothing to show gives the fallback.
+ */
+export function nameInitials(name: string, fallback = '?') {
+  const letters = name
+    .split(/\s+/)
+    .flatMap((word) => word.match(/\p{L}/u)?.[0] ?? [])
+    .slice(0, 2)
+  return letters.join('').toLocaleUpperCase('en') || fallback
+}
+
 /** The member's first name for short copy, skipping a leading title such as "Capt.". */
 export function firstNameOf(fullName: string, fallback: string) {
   const tokens = fullName.trim().split(/\s+/).filter(Boolean)
