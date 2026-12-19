@@ -19,7 +19,8 @@ describe('Settings navigation', () => {
     render(<AppHeader unreadCount={0} messagingUnreadCount={0} viewer={{ name: 'Aditya Pratap Singh' }} />)
 
     const trigger = screen.getByRole('button', { name: 'Account menu' })
-    expect(trigger).toHaveTextContent('AS')
+    // The profile page's initials rule (owner, 19 Dec): the first two words, as the profile page shows them.
+    expect(trigger).toHaveTextContent('AP')
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
 
     fireEvent.click(trigger)
