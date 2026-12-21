@@ -39,10 +39,10 @@ function setup(options: {
   configured?: boolean
 } = {}) {
   vi.spyOn(identityToken, 'verifyAppleIdentityToken').mockResolvedValue(options.identity === undefined
-    ? { subject: SUBJECT, email: 'member@privaterelay.appleid.com', emailVerified: true, isPrivateEmail: true }
+    ? { subject: SUBJECT, audience: 'net.seanshore.app', email: 'member@privaterelay.appleid.com', emailVerified: true, isPrivateEmail: true }
     : options.identity)
   const vaultKey = randomBytes(32)
-  const saved: Array<{ subject: string; username: string; refreshTokenCiphertext: string }> = []
+  const saved: Array<{ subject: string; username: string; clientId: string; refreshTokenCiphertext: string }> = []
   const repository: AppleSignInRepository = {
     ready: vi.fn(async () => options.ready ?? true),
     findUsername: vi.fn(async () => options.known ?? null),
@@ -62,12 +62,13 @@ function setup(options: {
     }),
   }
   const exchangeCode = vi.fn(options.exchange ?? (async () => ({ refreshToken: 'apple-refresh', idToken: appleIdToken(SUBJECT) })))
+  const appleClient = vi.fn((_config: AppleSignInConfig) => ({ exchangeCode }))
   const log = vi.fn()
   const signIn = createAppleSignIn({
     config: () => (options.configured === false ? null : config),
     cognito: () => cognito,
     keys: vi.fn(async () => []),
-    appleClient: () => ({ exchangeCode }),
+    appleClient,
     accounts: () => accounts as unknown as AppleAccounts,
     repository,
     vaultKey: () => vaultKey,
@@ -75,7 +76,7 @@ function setup(options: {
     now: () => NOW,
     log,
   })
-  return { signIn, repository, accounts, cognito, exchangeCode, saved, vaultKey, proofs, log }
+  return { signIn, repository, accounts, cognito, appleClient, exchangeCode, saved, vaultKey, proofs, log }
 }
 
 function post(body: unknown) {
@@ -105,10 +106,23 @@ describe('POST /api/mobile/v1/auth/apple', () => {
     expect((await json(response)).tokens).toEqual({ tokenType: 'Bearer', accessToken: ACCESS, refreshToken: REFRESH, expiresIn: 3600 })
     expect(accounts.create).toHaveBeenCalledWith({ email: 'member@privaterelay.appleid.com', name: 'Asha Rao' })
     expect(saved).toHaveLength(1)
-    expect(saved[0]).toMatchObject({ subject: SUBJECT, username: 'new-user-uuid' })
+    expect(saved[0]).toMatchObject({ subject: SUBJECT, username: 'new-user-uuid', clientId: 'net.seanshore.app' })
     expect(saved[0]?.refreshTokenCiphertext).not.toContain('apple-refresh')
     expect(openAppleToken(vaultKey, saved[0]?.refreshTokenCiphertext ?? '')).toBe('apple-refresh')
     expect(verifyAppleProof(config.proofKey, 'new-user-uuid', 'challenge-1', proofs[0] ?? '', NOW)).toBe(true)
+  })
+
+  it('accepts either bundle id, exchanges the code for the app the token came from, and records that app', async () => {
+    const store = setup()
+    expect((await store.signIn(post(body))).status).toBe(200)
+    expect(vi.mocked(identityToken.verifyAppleIdentityToken).mock.lastCall?.[1].audiences).toEqual(['net.seanshore.app', 'net.seanshore.app.preview'])
+    expect(store.appleClient.mock.calls[0]?.[0].clientId).toBe('net.seanshore.app')
+
+    const preview = setup({ identity: { subject: SUBJECT, audience: 'net.seanshore.app.preview', email: 'member@privaterelay.appleid.com', emailVerified: true, isPrivateEmail: true } })
+    expect((await preview.signIn(post(body))).status).toBe(200)
+    // Same key, team and proof; only the client id (and so the client secret's subject) changes.
+    expect(preview.appleClient).toHaveBeenCalledWith({ ...config, clientId: 'net.seanshore.app.preview' })
+    expect(preview.saved[0]).toMatchObject({ subject: SUBJECT, clientId: 'net.seanshore.app.preview' })
   })
 
   it('signs a returning Apple user in to the account recorded before, even after an email change', async () => {
@@ -159,7 +173,7 @@ describe('POST /api/mobile/v1/auth/apple', () => {
   })
 
   it('asks for the email when Apple sent none', async () => {
-    const { signIn } = setup({ identity: { subject: SUBJECT, email: null, emailVerified: false, isPrivateEmail: false } })
+    const { signIn } = setup({ identity: { subject: SUBJECT, audience: 'net.seanshore.app', email: null, emailVerified: false, isPrivateEmail: false } })
     const response = await signIn(post(body))
     expect(response.status).toBe(403)
     expect((await json(response)).error?.message).toBe(APPLE_MESSAGES.emailMissing)
