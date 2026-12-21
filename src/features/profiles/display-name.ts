@@ -6,17 +6,24 @@ function isTitle(token: string) {
   return TITLES.has(bare)
 }
 
+/** A word inside brackets, closed or not: "(Tutorial)", "[Jane", "{Ops}". */
+const BRACKETED = /[([{][^)\]}]*(?:[)\]}]|$)/gu
+
+function initialsOf(words: string[]) {
+  const letters = words.flatMap((word) => word.match(/\p{L}/u)?.[0] ?? [])
+  const picked = letters.length > 1 ? [letters[0]!, letters[letters.length - 1]!] : letters
+  return picked.join('').toLocaleUpperCase('en')
+}
+
 /**
- * Avatar initials, the profile page's rule everywhere: the first letter of the first two words, skipping
- * brackets, symbols and digits: a word without a letter is skipped ("Demo Seafarer (Tutorial)" → "DS",
- * "[Jane] (Doe)" → "JD", "Arjun" → "A"). Any script's letters count. Nothing to show gives the fallback.
+ * Avatar initials, one rule everywhere (owner, 21 Dec 2026): the first letter of the first word and of the last
+ * word, ignoring any word in brackets and any word without a letter ("Demo Seafarer (Tutorial)" → "DS",
+ * "Aditya pratap singh" → "AS", "Arjun" → "A"). Any script's letters count. A name that is all brackets uses its
+ * bracketed words; nothing to show gives the fallback.
  */
 export function nameInitials(name: string, fallback = '?') {
-  const letters = name
-    .split(/\s+/)
-    .flatMap((word) => word.match(/\p{L}/u)?.[0] ?? [])
-    .slice(0, 2)
-  return letters.join('').toLocaleUpperCase('en') || fallback
+  const words = (text: string) => text.split(/\s+/).filter(Boolean)
+  return initialsOf(words(name.replace(BRACKETED, ' '))) || initialsOf(words(name)) || fallback
 }
 
 /** The member's first name for short copy, skipping a leading title such as "Capt.". */

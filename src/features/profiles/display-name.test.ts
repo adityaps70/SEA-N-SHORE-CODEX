@@ -70,23 +70,31 @@ describe('displayName (Round H, H7)', () => {
   })
 })
 
-describe('nameInitials (avatar initials, the profile page rule)', () => {
-  it('takes the first letter of the first two words', () => {
+describe('nameInitials (avatar initials, one rule everywhere: owner, 21 Dec 2026)', () => {
+  it('takes the first letter of the first word and of the last word', () => {
+    expect(nameInitials('Aditya pratap singh')).toBe('AS')
     expect(nameInitials('Placeholder Member')).toBe('PM')
     expect(nameInitials('placeholder middle member')).toBe('PM')
-    expect(nameInitials('Capt. Placeholder Rao')).toBe('CP')
+    expect(nameInitials('Capt. Placeholder Rao')).toBe('CR')
   })
 
-  it('skips brackets, symbols and digits (owner, 19 Dec: "D(" in the top bar)', () => {
+  it('ignores words in brackets and words without a letter (owner, 19 Dec: "D(" in the top bar)', () => {
     expect(nameInitials('Demo Seafarer (Tutorial)')).toBe('DS')
-    expect(nameInitials('[Placeholder] (Member)')).toBe('PM')
+    expect(nameInitials('(Tutorial) Demo Seafarer')).toBe('DS')
+    expect(nameInitials('Placeholder (Second Officer) Member')).toBe('PM')
+    expect(nameInitials('Placeholder Member [Ops')).toBe('PM')
     expect(nameInitials('"Placeholder" 2 Officer')).toBe('PO')
-    expect(nameInitials('— Placeholder · Member')).toBe('PM')
+    expect(nameInitials('— Placeholder · Member 3')).toBe('PM')
   })
 
-  it('one word gives one letter; any script counts; nothing to show gives the fallback', () => {
+  it('one word gives one letter, in brackets too when that is all there is; any script counts', () => {
     expect(nameInitials('Placeholder')).toBe('P')
-    expect(nameInitials('élodie ångström')).toBe('ÉÅ')
+    expect(nameInitials('Placeholder (Tutorial)')).toBe('P')
+    expect(nameInitials('[Placeholder] (Member)')).toBe('PM')
+    expect(nameInitials('élodie de ångström')).toBe('ÉÅ')
+  })
+
+  it('nothing to show gives the fallback', () => {
     expect(nameInitials('  ')).toBe('?')
     expect(nameInitials('(1) 2', '')).toBe('')
   })
