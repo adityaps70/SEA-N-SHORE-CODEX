@@ -21,6 +21,7 @@ describe('Admin › All posts filters in the address', () => {
       place: `community:${groupId}`,
       country: 'ph',
       contact: '1',
+      media: '1',
       reported: 'no',
       after: `2026-12-07T08:00:00.123456Z_${postId}`,
     })).toEqual({
@@ -33,6 +34,7 @@ describe('Admin › All posts filters in the address', () => {
         companyId: null,
         country: 'PH',
         hasContact: true,
+        hasMedia: true,
         reported: 'no',
       },
       cursor: { createdAt: '2026-12-07T08:00:00.123456Z', id: postId },
@@ -48,6 +50,7 @@ describe('Admin › All posts filters in the address', () => {
       place: 'community:not-an-id',
       country: 'ZZ',
       contact: 'yes',
+      media: 'true',
       reported: 'maybe',
       after: `2026-12-07_${postId}`,
     })).toEqual({ filters: EMPTY_ALL_POSTS_FILTERS, cursor: null })
@@ -60,9 +63,9 @@ describe('Admin › All posts filters in the address', () => {
   })
 
   it('writes the same address back, with the cursor for the next page', () => {
-    const { filters, cursor } = parseAllPostsSearchParams({ from: '2026-12-01', place: `organization:${groupId}`, contact: '1', reported: 'yes' })
+    const { filters, cursor } = parseAllPostsSearchParams({ from: '2026-12-01', place: `organization:${groupId}`, contact: '1', media: '1', reported: 'yes' })
     expect(cursor).toBeNull()
-    expect(allPostsHref(filters)).toBe(`/admin/posts?from=2026-12-01&place=organization%3A${groupId}&contact=1&reported=yes`)
+    expect(allPostsHref(filters)).toBe(`/admin/posts?from=2026-12-01&place=organization%3A${groupId}&contact=1&media=1&reported=yes`)
     const next = { createdAt: '2026-12-07T08:00:00.123456Z', id: postId }
     const href = allPostsHref(filters, next)
     const params = Object.fromEntries(new URL(href, 'https://placeholder.example').searchParams)
@@ -73,6 +76,7 @@ describe('Admin › All posts filters in the address', () => {
   it('knows when any filter is on', () => {
     expect(hasAllPostsFilters(EMPTY_ALL_POSTS_FILTERS)).toBe(false)
     expect(hasAllPostsFilters({ ...EMPTY_ALL_POSTS_FILTERS, hasContact: true })).toBe(true)
+    expect(hasAllPostsFilters({ ...EMPTY_ALL_POSTS_FILTERS, hasMedia: true })).toBe(true)
   })
 
   it('round-trips a cursor and rejects malformed ones', () => {

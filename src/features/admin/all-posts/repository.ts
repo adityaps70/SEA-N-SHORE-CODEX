@@ -50,9 +50,40 @@ export const CONTACT_PATTERNS = {
 
 type Query = (text: string, values?: readonly unknown[]) => Promise<QueryResultRow[]>
 
+/** One stored file of a post (public.post_media), oldest position first. Signed for display by media.ts. */
+export type AllPostsMediaItem = {
+  id: string
+  storagePath: string
+  mimeType: string
+  altText: string | null
+  fileName: string | null
+  /** PDFs only. */
+  pageCount: number | null
+}
+
+/** A poll's options in order. The question is the post text (polls store no separate question). */
+export type AllPostsPoll = {
+  options: Array<{ id: string; label: string; votes: number }>
+  totalVotes: number
+}
+
+/** The original of a repost, shown inside it. */
+export type AllPostsRepostSource = {
+  id: string
+  /** Removed by moderation or its author: the page says so and shows none of it. */
+  removed: boolean
+  body: string
+  createdAt: string
+  author: { fullName: string; slug: string | null }
+  community: { name: string; isPrivate: boolean } | null
+  organization: { name: string } | null
+  media: AllPostsMediaItem[]
+  poll: AllPostsPoll | null
+}
+
 export type AllPostsRow = {
   id: string
-  /** The post text (up to 1,000 characters; reposts with no comment have none). */
+  /** The full post text (reposts with no comment have none). The page shows it with "Show more". */
   body: string
   postType: AllPostsPostType
   category: string
@@ -76,6 +107,12 @@ export type AllPostsRow = {
   /** The post's country for country scoping (access.ts), or null when none is stored. */
   country: string | null
   reports: { total: number; open: number }
+  /** Reactions of every kind and live comments, as the feed counts them (post_reaction_counts, post_stats). */
+  counts: { reactions: number; comments: number }
+  media: AllPostsMediaItem[]
+  poll: AllPostsPoll | null
+  /** Reposts: the original, or null when it no longer exists at all. */
+  repostOf: AllPostsRepostSource | null
 }
 
 export type AllPostsPage = {
@@ -129,6 +166,87 @@ export function createAllPostsRepository(input: {
     return testAccountColumn.present
   }
 
+  /**
+   * What the page shows inside each post, for one page at a time (three reads, whatever the page size): the files,
+   * poll options and reposted originals of these posts. A reposted original is shown whatever its country or
+   * community: it is part of the repost, which is in the admin's scope.
+   */
+  async function loadContent(postIds: string[], sourceIds: string[]) {
+    const media = new Map<string, AllPostsMediaItem[]>()
+    const polls = new Map<string, AllPostsPoll>()
+    const sources = new Map<string, AllPostsRepostSource>()
+    const allIds = [...new Set([...postIds, ...sourceIds])]
+    if (!allIds.length) return { media, polls, sources }
+    const uniqueSources = [...new Set(sourceIds)]
+    const [mediaRows, optionRows, sourceRows] = await Promise.all([
+      queryRows(
+        `select m.post_id, m.id, m.storage_path, m.mime_type, m.alt_text, m.file_name, m.page_count
+         from public.post_media m
+         where m.post_id = any($1::uuid[])
+         order by m.post_id, m.position asc, m.created_at asc, m.id asc`,
+        [allIds],
+      ),
+      queryRows(
+        `select o.post_id, o.id, o.label, coalesce(oc.votes, 0) as votes
+         from public.post_poll_options o
+         left join public.post_poll_option_counts oc on oc.option_id = o.id
+         where o.post_id = any($1::uuid[])
+         order by o.post_id, o.position asc`,
+        [allIds],
+      ),
+      uniqueSources.length
+        ? queryRows(
+            `select s.id, s.body, s.post_type::text as post_type, ${cursorTimestampSql('s.created_at')} as created_at,
+                    (s.deleted_at is not null) as removed,
+                    author.full_name as author_name, author.slug as author_slug,
+                    g.name as group_name, g.visibility as group_visibility, c.name as company_name
+             from public.posts s
+             join public.profiles author on author.id = s.author_id
+             left join public.community_groups g on g.id = s.group_id
+             left join public.companies c on c.id = s.company_id
+             where s.id = any($1::uuid[])`,
+            [uniqueSources],
+          )
+        : Promise.resolve([] as QueryResultRow[]),
+    ])
+    for (const row of mediaRows) {
+      const postId = text(row.post_id)
+      const item: AllPostsMediaItem = {
+        id: text(row.id),
+        storagePath: text(row.storage_path),
+        mimeType: text(row.mime_type),
+        altText: optionalText(row.alt_text),
+        fileName: optionalText(row.file_name),
+        pageCount: row.page_count == null ? null : count(row.page_count),
+      }
+      media.set(postId, [...(media.get(postId) ?? []), item])
+    }
+    for (const row of optionRows) {
+      const postId = text(row.post_id)
+      const poll = polls.get(postId) ?? { options: [], totalVotes: 0 }
+      const votes = count(row.votes)
+      poll.options.push({ id: text(row.id), label: text(row.label), votes })
+      poll.totalVotes += votes
+      polls.set(postId, poll)
+    }
+    for (const row of sourceRows) {
+      const id = text(row.id)
+      const removed = row.removed === true
+      sources.set(id, {
+        id,
+        removed,
+        body: removed ? '' : text(row.body),
+        createdAt: isoTime(row.created_at),
+        author: { fullName: text(row.author_name) || 'Unknown member', slug: optionalText(row.author_slug) },
+        community: row.group_name ? { name: text(row.group_name), isPrivate: row.group_visibility === 'private' } : null,
+        organization: row.company_name ? { name: text(row.company_name) } : null,
+        media: removed ? [] : media.get(id) ?? [],
+        poll: removed || text(row.post_type) !== 'poll' ? null : polls.get(id) ?? { options: [], totalVotes: 0 },
+      })
+    }
+    return { media, polls, sources }
+  }
+
   /** The caller's scope (access.ts), or SectionForbiddenError ('admin_forbidden'). */
   function requireAccess(userId: string, level: CountryAdminLevel = 'view') {
     return resolveAllPostsScope(queryRows, userId, level, scopeOptions)
@@ -148,6 +266,14 @@ export function createAllPostsRepository(input: {
     }
     const jobShared = `exists (select 1 from public.job_shares js where js.post_id = p.id)`
     const reported = `exists (select 1 from public.content_reports r where r.target_type = 'post' and r.target_id = p.id)`
+    // A photo or video of the post itself, or of the live original it reposts (post_media_post_position_key leads
+    // with post_id, so this is an index probe per row).
+    const hasMedia = `exists (
+      select 1 from public.post_media m
+      join public.posts owner on owner.id = m.post_id and owner.deleted_at is null
+      where m.post_id in (p.id, p.repost_of_post_id)
+        and (m.mime_type like 'image/%' or m.mime_type like 'video/%')
+    )`
     const where = ['p.deleted_at is null']
     const countrySql = await countryColumnsReady() ? postCountrySql('p') : 'null::text'
 
@@ -166,6 +292,7 @@ export function createAllPostsRepository(input: {
     if (filters.hasContact) {
       where.push(`(p.body ~* ${add(CONTACT_PATTERNS.url)} or p.body ~ ${add(CONTACT_PATTERNS.indianPhone)} or p.body ~ ${add(CONTACT_PATTERNS.internationalPhone)})`)
     }
+    if (filters.hasMedia) where.push(hasMedia)
     if (filters.reported === 'yes') where.push(reported)
     if (filters.reported === 'no') where.push(`not ${reported}`)
     if (options.cursor) where.push(`(p.created_at, p.id) < (${add(options.cursor.createdAt)}::timestamptz, ${add(options.cursor.id)}::uuid)`)
@@ -175,7 +302,7 @@ export function createAllPostsRepository(input: {
     const rows = await queryRows(
       `select
          p.id,
-         left(p.body, 1000) as body,
+         p.body,
          p.post_type::text as post_type,
          p.category::text as category,
          p.repost_of_post_id,
@@ -198,7 +325,12 @@ export function createAllPostsRepository(input: {
          share.job_title as shared_job_title,
          ${countrySql} as country,
          reports.total as report_count,
-         reports.open as open_report_count
+         reports.open as open_report_count,
+         coalesce((
+           select rc.like_count + rc.support_count + rc.respect_count + rc.on_point_count
+           from public.post_reaction_counts rc where rc.post_id = p.id
+         ), 0) as reaction_count,
+         coalesce((select stats.comments from public.post_stats stats where stats.post_id = p.id), 0) as comment_count
        from public.posts p
        join public.profiles author on author.id = p.author_id
        left join public.community_groups g on g.id = p.group_id
@@ -222,7 +354,12 @@ export function createAllPostsRepository(input: {
       values,
     )
 
-    const posts = rows.slice(0, limit).map((row): AllPostsRow => ({
+    const pageRows = rows.slice(0, limit)
+    const content = await loadContent(
+      pageRows.map((row) => text(row.id)),
+      pageRows.flatMap((row) => optionalText(row.repost_of_post_id) ?? []),
+    )
+    const posts = pageRows.map((row): AllPostsRow => ({
       id: text(row.id),
       body: text(row.body),
       postType: (ALL_POSTS_POST_TYPES as readonly string[]).includes(text(row.post_type)) ? text(row.post_type) as AllPostsPostType : 'standard',
@@ -250,6 +387,10 @@ export function createAllPostsRepository(input: {
       jobShare: row.shared_job_id ? { jobId: text(row.shared_job_id), title: text(row.shared_job_title) || 'A job' } : null,
       country: optionalText(row.country),
       reports: { total: count(row.report_count), open: count(row.open_report_count) },
+      counts: { reactions: count(row.reaction_count), comments: count(row.comment_count) },
+      media: content.media.get(text(row.id)) ?? [],
+      poll: text(row.post_type) === 'poll' ? content.polls.get(text(row.id)) ?? { options: [], totalVotes: 0 } : null,
+      repostOf: optionalText(row.repost_of_post_id) ? content.sources.get(text(row.repost_of_post_id)) ?? null : null,
     }))
     const last = posts[posts.length - 1]
     return {
