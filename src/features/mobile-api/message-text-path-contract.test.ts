@@ -55,3 +55,12 @@ describe('profile text path (requested edge firewall exemption)', () => {
     expect(changers.map((file) => relative(ROOT, file))).toEqual(['profile/route.ts'])
   })
 })
+
+describe('post text path (edge firewall exemption)', () => {
+  it('publishes posts only from POST /api/mobile/v1/posts, the exact path the firewall exempts', () => {
+    const senders = routeFiles(ROOT).filter((file) => readFileSync(file, 'utf8').includes('mobileCreatePost.create('))
+    expect(senders.map((file) => relative(ROOT, file))).toEqual(['posts/route.ts'])
+    const source = readFileSync(join(ROOT, 'posts/route.ts'), 'utf8')
+    expect(source).toMatch(/export const POST = withMobileAuth\(verifyMobileRequest, async \(\{ user, request \}\) => mobileCreatePost\.create\(user, request\)\)/)
+  })
+})
