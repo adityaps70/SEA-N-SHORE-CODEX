@@ -9,8 +9,8 @@ below, one batch at a time. Each batch is one set of server PRs and one staging 
   The same visibility, block, privacy and moderation rules apply, and the app never gets data the website would not
   show the same member.
 - No migrations are needed for any batch: every feature below already has its tables. If one turns out to need a
-  table after all, it takes the next free number, which is 0127 (0124 app push, 0125 test accounts and 0126
-  join/approval/removal notifications are taken).
+  table after all, it takes the next free number, which is 0128 (0124 app push, 0125 test accounts, 0126
+  join/approval/removal notifications and 0127 the Apple sign-in's bundle id are taken).
 - Out of scope: admin, Learn Studio, hiring and organisation management. Those stay on the website.
 - **Text and the edge firewall.** The firewall relaxes its script-in-body rule only for exact app paths:
   `messages`, `reports`, `posts`, `comments`, `account/delete`, and from batch 1 `profile` and `support`.
@@ -29,6 +29,10 @@ below, one batch at a time. Each batch is one set of server PRs and one staging 
 - #802: the live-connection and typing passes above.
 - #785: profile sections, Maritime Match and job filters.
 - #798: app push devices and preferences, with migration 0124. Push stays switched off until its own later steps.
+- Sign in with Apple: `POST /api/mobile/v1/auth/apple` switched on (infra apply, migration 0127 and the owner's
+  Apple key), for the store app and the staff test build (`net.seanshore.app.preview`). The app
+  shows the button when `GET /api/mobile/v1/config` reports it, and needs the Sign in with Apple entitlement in its
+  iPhone build.
 
 The website fixes in the same deploy (#760–#764, #768, #770, #800) need no app screen.
 
