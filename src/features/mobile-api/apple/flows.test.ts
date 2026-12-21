@@ -62,7 +62,7 @@ function setup(options: {
     }),
   }
   const exchangeCode = vi.fn(options.exchange ?? (async () => ({ refreshToken: 'apple-refresh', idToken: appleIdToken(SUBJECT) })))
-  const appleClient = vi.fn((_config: AppleSignInConfig) => ({ exchangeCode }))
+  const appleClient = vi.fn<(config: AppleSignInConfig) => { exchangeCode: typeof exchangeCode }>(() => ({ exchangeCode }))
   const log = vi.fn()
   const signIn = createAppleSignIn({
     config: () => (options.configured === false ? null : config),
