@@ -45,6 +45,17 @@ describe('comment text path (edge firewall exemption)', () => {
   })
 })
 
+// Proposed to Architecture (Dec 2026): add `profile` to the exemption above. Until then ordinary profile text passes
+// the managed rule as it is; only text that looks like script is refused at the edge.
+describe('profile text path (requested edge firewall exemption)', () => {
+  it('takes every profile change at POST /api/mobile/v1/profile and nowhere else', () => {
+    const source = readFileSync(join(ROOT, 'profile/route.ts'), 'utf8')
+    expect(source).toMatch(/export const POST = withMobileAuth\(verifyMobileRequest, async \(\{ user, request \}\) => mobileProfileEdit\.change\(user, request\)\)/)
+    const changers = routeFiles(ROOT).filter((file) => readFileSync(file, 'utf8').includes('mobileProfileEdit.change('))
+    expect(changers.map((file) => relative(ROOT, file))).toEqual(['profile/route.ts'])
+  })
+})
+
 describe('post text path (edge firewall exemption)', () => {
   it('publishes posts only from POST /api/mobile/v1/posts, the exact path the firewall exempts', () => {
     const senders = routeFiles(ROOT).filter((file) => readFileSync(file, 'utf8').includes('mobileCreatePost.create('))
