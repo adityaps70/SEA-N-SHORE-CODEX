@@ -283,6 +283,25 @@ Last updated: 21 Dec 2026.
   and the app views answer 200; members-only pages send a signed-out visitor to sign-in. The signed-in check is the
   mobile session's, on the emulator.
 
+## Notifications hotfix (21 Dec; live)
+- **Found by the owner:** the app signed out right after sign-in. `GET /api/mobile/v1/notifications` read actor
+  profiles with the website's cookie-bound `getAwsPublicProfilesByIds`. For an app request (bearer token, no cookie)
+  that threw `AwsAuthenticationRequiredError`, which the app API answers as 401 `auth_required`.
+- **Fix, #806:** read actors through `profileQueriesFor(user)`, as the feed already did. `POST /notifications/read`
+  was not affected. New tests:
+  - GET /notifications works with a bearer user and no website cookie;
+  - a contract test: `production-*.ts` adapters take only the `...For(user)` versions from query modules, with four
+    hand-checked exceptions.
+- **The other seven routes of the batch** were checked for the same pattern; none had it.
+- **Arm:** PR #808 deployed feat `25f65b18` once (merge `41c2d8a7`). Run 50889187190 passed. Back to `plan` in
+  `ca2338d1`. App code only: no Terraform, migration or new monthly cost.
+- **Checked after the deploy:**
+  - health, home and mobile config answer 200;
+  - `/api/mobile/v1/notifications` with no token or a made-up token, and `POST /notifications/read` with no token,
+    answer 401 `auth_required`.
+
+  The signed-in check is one sign-in on the staff build (mobile session).
+
 ## First January deploy (2–3 Jan; planned)
 - **In it:** #802 (app live-connection and typing passes), #785, #798 with migration 0124 (push stays switched off),
   #800, the held PRs #760–#764, #768 and #770, and Sign in with Apple for the app (owner, 21 Dec: Apple rejects
