@@ -1,11 +1,13 @@
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AllPostsRow } from '@/features/admin/all-posts/repository'
+import type { AllPostsMediaView } from '@/features/admin/all-posts/media'
+import type { AllPostsMediaItem, AllPostsRow } from '@/features/admin/all-posts/repository'
 
 const mocks = vi.hoisted(() => ({
   requireAdminAccess: vi.fn(),
   listPosts: vi.fn(),
   listPlaceOptions: vi.fn(),
+  signAllPostsMedia: vi.fn(),
   notFound: vi.fn(() => {
     throw new Error('NEXT_NOT_FOUND')
   }),
@@ -16,6 +18,7 @@ vi.mock('@/features/admin/admin-access', () => ({ requireAdminAccess: mocks.requ
 vi.mock('@/features/admin/all-posts/repository', () => ({
   allPostsRepository: { listPosts: mocks.listPosts, listPlaceOptions: mocks.listPlaceOptions },
 }))
+vi.mock('@/features/admin/all-posts/media', () => ({ signAllPostsMedia: mocks.signAllPostsMedia }))
 vi.mock('@/features/admin/components/all-posts-remove-panel', () => ({
   AllPostsRemovePanel: ({ postId }: { postId: string }) => <div data-testid="remove-panel">{postId}</div>,
 }))
@@ -37,6 +40,10 @@ function row(overrides: Partial<AllPostsRow> & { id: string }): AllPostsRow {
     jobShare: null,
     country: 'IN',
     reports: { total: 0, open: 0 },
+    counts: { reactions: 0, comments: 0 },
+    media: [],
+    poll: null,
+    repostOf: null,
     ...overrides,
   }
 }
@@ -76,6 +83,7 @@ describe('/admin/posts', () => {
     mocks.requireAdminAccess.mockResolvedValue({ kind: 'platform', user: adminUser })
     mocks.listPosts.mockResolvedValue({ posts: [homePost, privatePost, orgJobShare, testAuthorPost, flaggedTestPost, loadTestPost], nextCursor, scope: { kind: 'platform' } })
     mocks.listPlaceOptions.mockResolvedValue({ communities: [], organizations: [] })
+    mocks.signAllPostsMedia.mockResolvedValue(new Map())
   })
 
   it('checks admin access (platform, or Moderation for a country admin), then lists posts newest first with the filters from the address', async () => {
@@ -110,7 +118,8 @@ describe('/admin/posts', () => {
     const privateItem = items[1]!
     expect(within(privateItem).getByText('Community: Placeholder Private Engineers')).toBeInTheDocument()
     expect(within(privateItem).getByText('Private community')).toBeInTheDocument()
-    expect(within(privateItem).getByText('2 reports · 1 open')).toBeInTheDocument()
+    expect(within(privateItem).getByText('Reported · 1 open')).toBeInTheDocument()
+    expect(within(privateItem).getByText('0 reactions · 0 comments · 2 reports')).toBeInTheDocument()
     expect(within(privateItem).getByRole('link', { name: 'Reports' })).toHaveAttribute('href', '/admin/moderation?status=open&type=post')
 
     const share = items[2]!
@@ -182,5 +191,138 @@ describe('/admin/posts', () => {
     mocks.requireAdminAccess.mockRejectedValueOnce(new Error('NEXT_NOT_FOUND'))
     await expect(AdminAllPostsPage({ searchParams: Promise.resolve({}) })).rejects.toThrow('NEXT_NOT_FOUND')
     expect(mocks.listPosts).not.toHaveBeenCalled()
+  })
+})
+
+describe('/admin/posts: what each post contains (owner, 17 Dec)', () => {
+  const photo: AllPostsMediaItem = { id: 'f0000000-0000-4000-8000-000000000001', storagePath: 'p/1/photo.jpg', mimeType: 'image/jpeg', altText: 'Placeholder deck photo', fileName: null, pageCount: null }
+  const photo2: AllPostsMediaItem = { id: 'f0000000-0000-4000-8000-000000000002', storagePath: 'p/1/photo2.png', mimeType: 'image/png', altText: null, fileName: null, pageCount: null }
+  const video: AllPostsMediaItem = { id: 'f0000000-0000-4000-8000-000000000003', storagePath: 'p/1/video.mp4', mimeType: 'video/mp4', altText: null, fileName: null, pageCount: null }
+  const pdf: AllPostsMediaItem = { id: 'f0000000-0000-4000-8000-000000000004', storagePath: 'p/1/doc.pdf', mimeType: 'application/pdf', altText: null, fileName: 'Placeholder checklist.pdf', pageCount: 3 }
+  const sourcePhoto: AllPostsMediaItem = { id: 'f0000000-0000-4000-8000-000000000005', storagePath: 'p/2/photo.webp', mimeType: 'image/webp', altText: null, fileName: null, pageCount: null }
+  const views = new Map<string, AllPostsMediaView>([
+    [photo.id, { kind: 'image', id: photo.id, thumbnailUrl: '/m/i/one/768.webp?sig=1', fullUrl: 'https://media.placeholder.example/photo.jpg?sig=1', altText: photo.altText }],
+    [photo2.id, { kind: 'image', id: photo2.id, thumbnailUrl: null, fullUrl: null, altText: null }],
+    [video.id, { kind: 'video', id: video.id, url: '/m/f/two/file.mp4?sig=2', posterUrl: 'https://media.placeholder.example/video.poster.jpg?sig=2', mimeType: 'video/mp4' }],
+    [pdf.id, { kind: 'document', id: pdf.id, url: 'https://media.placeholder.example/doc.pdf?sig=3', fileName: pdf.fileName, mimeType: pdf.mimeType, pageCount: 3 }],
+    [sourcePhoto.id, { kind: 'image', id: sourcePhoto.id, thumbnailUrl: '/m/i/three/768.webp?sig=4', fullUrl: 'https://media.placeholder.example/source.webp?sig=4', altText: null }],
+  ])
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.requireAdminAccess.mockResolvedValue({ kind: 'platform', user: adminUser })
+    mocks.listPlaceOptions.mockResolvedValue({ communities: [], organizations: [] })
+    mocks.signAllPostsMedia.mockResolvedValue(views)
+  })
+
+  it('signs the files of the listed posts and their reposted originals, after the access checks, and shows them', async () => {
+    const withMedia = row({ id: 'a0000000-0000-4000-8000-000000000011', media: [photo, photo2, video, pdf], counts: { reactions: 12, comments: 3 } })
+    const repost = row({
+      id: 'a0000000-0000-4000-8000-000000000012',
+      postType: 'repost',
+      body: '',
+      repostOfPostId: 'a0000000-0000-4000-8000-000000000099',
+      repostOf: {
+        id: 'a0000000-0000-4000-8000-000000000099', removed: false, body: 'Placeholder original text.', createdAt: '2026-11-30T03:00:00.000000Z',
+        author: { fullName: 'Placeholder Original Author', slug: 'placeholder-original' },
+        community: { name: 'Placeholder Private Engineers', isPrivate: true }, organization: null, media: [sourcePhoto], poll: null,
+      },
+    })
+    mocks.listPosts.mockResolvedValue({ posts: [withMedia, repost], nextCursor: null, scope: { kind: 'platform' } })
+    render(await AdminAllPostsPage({ searchParams: Promise.resolve({}) }))
+
+    expect(mocks.signAllPostsMedia).toHaveBeenCalledWith([photo, photo2, video, pdf, sourcePhoto])
+    expect(mocks.requireAdminAccess.mock.invocationCallOrder[0]!).toBeLessThan(mocks.signAllPostsMedia.mock.invocationCallOrder[0]!)
+
+    const [first, second] = screen.getAllByRole('article')
+    // Photos: the thumbnail, uncropped, opening the original full size; a photo that could not be signed says so.
+    const image = within(first!).getByRole('img', { name: 'Placeholder deck photo' })
+    expect(image).toHaveAttribute('src', '/m/i/one/768.webp?sig=1')
+    expect(image.className).toContain('object-contain')
+    expect(image.className).toContain('h-auto')
+    expect(image.className).not.toContain('object-cover')
+    expect(within(first!).getByRole('link', { name: 'Open photo 1 full size' })).toHaveAttribute('href', 'https://media.placeholder.example/photo.jpg?sig=1')
+    expect(within(first!).getByRole('link', { name: 'Open photo 1 full size' })).toHaveAttribute('target', '_blank')
+    expect(within(first!).getByText('Photo unavailable')).toBeInTheDocument()
+    // Video: poster frame and an inline player.
+    const player = within(first!).getByLabelText('Video 1 in this post')
+    expect(player.tagName).toBe('VIDEO')
+    expect(player).toHaveAttribute('poster', 'https://media.placeholder.example/video.poster.jpg?sig=2')
+    expect(player).toHaveAttribute('controls')
+    expect(player.querySelector('source')).toHaveAttribute('src', '/m/f/two/file.mp4?sig=2')
+    // Document: name, type, pages and an open link.
+    expect(within(first!).getByText('Placeholder checklist.pdf')).toBeInTheDocument()
+    expect(within(first!).getByText('PDF · 3 pages')).toBeInTheDocument()
+    expect(within(first!).getByRole('link', { name: 'Open' })).toHaveAttribute('href', 'https://media.placeholder.example/doc.pdf?sig=3')
+    expect(within(first!).getByText('12 reactions · 3 comments · 0 reports')).toBeInTheDocument()
+
+    // The reposted original, inside the repost, with its own photo.
+    const original = within(second!).getByRole('region', { name: 'Reposted post' })
+    expect(within(original).getByText('Placeholder Original Author')).toBeInTheDocument()
+    expect(within(original).getByText(/Community: Placeholder Private Engineers \(private\)/)).toBeInTheDocument()
+    expect(within(original).getByText('Placeholder original text.')).toBeInTheDocument()
+    expect(within(original).getByRole('img', { name: 'Photo 1 in this post' })).toHaveAttribute('src', '/m/i/three/768.webp?sig=4')
+    expect(within(second!).getByText('Repost without a comment.')).toBeInTheDocument()
+  })
+
+  it('a removed or missing original says so and shows none of it', async () => {
+    const removed = row({
+      id: 'a0000000-0000-4000-8000-000000000013', postType: 'repost', body: '', repostOfPostId: 'a0000000-0000-4000-8000-000000000098',
+      repostOf: { id: 'a0000000-0000-4000-8000-000000000098', removed: true, body: '', createdAt: '2026-11-30T03:00:00.000000Z', author: { fullName: 'Placeholder Hidden Author', slug: null }, community: null, organization: null, media: [], poll: null },
+    })
+    const missing = row({ id: 'a0000000-0000-4000-8000-000000000014', postType: 'repost', body: '', repostOfPostId: null, repostOf: null })
+    mocks.listPosts.mockResolvedValue({ posts: [removed, missing], nextCursor: null, scope: { kind: 'platform' } })
+    render(await AdminAllPostsPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.getByText('The original post was removed.')).toBeInTheDocument()
+    expect(screen.queryByText('Placeholder Hidden Author')).not.toBeInTheDocument()
+    expect(screen.getByText('The original post no longer exists.')).toBeInTheDocument()
+  })
+
+  it('shows a poll\u2019s question and options with their votes', async () => {
+    const poll = row({
+      id: 'a0000000-0000-4000-8000-000000000015', postType: 'poll', body: 'Placeholder poll question?',
+      poll: { totalVotes: 4, options: [{ id: 'o1', label: 'Placeholder yes', votes: 3 }, { id: 'o2', label: 'Placeholder no', votes: 1 }] },
+    })
+    mocks.listPosts.mockResolvedValue({ posts: [poll], nextCursor: null, scope: { kind: 'platform' } })
+    render(await AdminAllPostsPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.getByText('Placeholder poll question?')).toBeInTheDocument()
+    expect(screen.getByText('Poll · 4 votes')).toBeInTheDocument()
+    expect(screen.getByText('Placeholder yes')).toBeInTheDocument()
+    expect(screen.getByText('3 votes · 75%')).toBeInTheDocument()
+    expect(screen.getByText('1 vote · 25%')).toBeInTheDocument()
+  })
+
+  it('shows the full text with "Show more", and lists the links in it', async () => {
+    const long = `${'Placeholder line of a long post. '.repeat(30)}\nVisit https://placeholder.example/jobs?id=7, or www.placeholder-ship.in.`
+    mocks.listPosts.mockResolvedValue({ posts: [row({ id: 'a0000000-0000-4000-8000-000000000016', body: long })], nextCursor: null, scope: { kind: 'platform' } })
+    render(await AdminAllPostsPage({ searchParams: Promise.resolve({}) }))
+
+    const text = screen.getByText(/Visit https:\/\/placeholder\.example/)
+    expect(text.textContent).toBe(long)
+    expect(text.className).toContain('line-clamp-8')
+    const more = screen.getByRole('button', { name: 'Show more' })
+    expect(more).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(more)
+    expect(screen.getByRole('button', { name: 'Show less' })).toHaveAttribute('aria-expanded', 'true')
+    expect(text.className).not.toContain('line-clamp-8')
+
+    expect(screen.getByText('2 links in this post')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'placeholder.example' })).toHaveAttribute('href', 'https://placeholder.example/jobs?id=7')
+    expect(screen.getByRole('link', { name: 'placeholder-ship.in' })).toHaveAttribute('href', 'https://www.placeholder-ship.in')
+    expect(screen.getByRole('link', { name: 'placeholder.example' })).toHaveAttribute('rel', 'noopener noreferrer nofollow')
+  })
+
+  it('short text has no "Show more"', async () => {
+    mocks.listPosts.mockResolvedValue({ posts: [row({ id: 'a0000000-0000-4000-8000-000000000017' })], nextCursor: null, scope: { kind: 'platform' } })
+    render(await AdminAllPostsPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.getByText('Placeholder post text.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Show more' })).not.toBeInTheDocument()
+  })
+
+  it('passes the "Has photos or videos" filter from the address', async () => {
+    mocks.listPosts.mockResolvedValue({ posts: [], nextCursor: null, scope: { kind: 'platform' } })
+    render(await AdminAllPostsPage({ searchParams: Promise.resolve({ media: '1' }) }))
+    expect(mocks.listPosts).toHaveBeenCalledWith(adminUser.id, expect.objectContaining({ hasMedia: true }), { cursor: null })
+    expect(screen.getByRole('checkbox', { name: 'Has photos or videos' })).toBeChecked()
   })
 })

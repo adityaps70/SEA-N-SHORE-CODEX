@@ -98,6 +98,10 @@ export function AllPostsFiltersForm({
           <input type="checkbox" name="contact" value="1" defaultChecked={filters.hasContact} className="size-4 accent-ocean-700" />
           Has links or phone numbers
         </label>
+        <label className="flex min-h-10 items-center gap-2 self-end text-sm font-semibold text-navy-950">
+          <input type="checkbox" name="media" value="1" defaultChecked={filters.hasMedia} className="size-4 accent-ocean-700" />
+          Has photos or videos
+        </label>
       </div>
       <div className="mt-4 flex flex-wrap items-center gap-2">
         <button type="submit" className={primaryButtonClass}>Apply filters</button>
