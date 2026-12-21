@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => {
     AwsAuthenticationRequiredError,
     // The website's cookie-bound read: an app request has no cookie session, so it always throws here.
     cookieProfiles: vi.fn(async () => { throw new AwsAuthenticationRequiredError('no cookie session') }),
-    bearerProfiles: vi.fn(async (_ids: string[]) => [] as unknown[]),
+    bearerProfiles: vi.fn<(ids: string[]) => Promise<unknown[]>>(async () => []),
     profileQueriesFor: vi.fn(),
     listRecent: vi.fn(),
     markReadMany: vi.fn(async () => 1),
