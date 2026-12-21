@@ -14,7 +14,7 @@ How to read it:
 
 Run numbers are GitHub Actions runs, taken from the rearm commits on feat.
 
-Last updated: 17 Dec 2026.
+Last updated: 21 Dec 2026.
 
 ## Summary
 
@@ -34,6 +34,9 @@ Last updated: 17 Dec 2026.
 | Mobile app edge (approved 14 Dec, about +$1 a month) | Staff can test the Android app before Christmas | Live 16 Dec: edge (run 49786836329), 0123, and the app deploy (run 49804518938) | Done |
 | Pre-Christmas app deploy (17 Dec) | Mobile follow-ups, billing fix, Admin › All posts, how-to videos | Live 17 Dec, run 49982226097 | Done (`staging-deploy`) |
 | Mobile interactions deploy (17 Dec) | App likes, comments, video; privacy wording | Live 17 Dec, run 50046658995 | Done (`staging-deploy`) |
+| Admin › All posts media deploy (17 Dec) | Posts shown in full for moderators | Live 17 Dec, run 50101622127 | Done (`staging-deploy`) |
+| App-route batch (21 Dec, owner's urgent decision) | 19 new app routes before the freeze | Live 21 Dec, run 50792994993 | Done (`staging-deploy`) |
+| First January deploy (2–3 Jan) | Held PRs, app push tables, one-hop redirect | Planned, below | Yes: 0124, 0125, deploy, then the redirect apply |
 
 ## Round DB
 
@@ -255,6 +258,48 @@ Last updated: 17 Dec 2026.
   app, not a firewall block); both Privacy pages show the new wording and none of the old.
 - **Next:** freeze 24 Dec – 2 Jan apart from anything urgent. #785 (profile sections, Maritime Match, job filters)
   waits with #762 until after 1 Jan.
+
+## Admin › All posts media deploy (17 Dec; live)
+- **Arm:** PR #797 deployed feat once (merge `6151df78`). Run 50101622127 passed. Back to `plan` in `3f982181`. App code
+  only: no Terraform, migration or new monthly cost.
+- **What went out:** #796. Admin › All posts shows each post in full: photos at their own shape, videos with a poster,
+  documents, polls, links, reposts, the full text with "Show more", reaction, comment and report counts, a Reported
+  badge, and a "Has photos or videos" filter. Media links are signed on the server after the admin check; country
+  admins still see only their countries.
+- **Checked after the deploy:** site pages, health, mobile config and the app views answer 200; `/admin/posts` (with
+  and without the filter) sends a signed-out visitor to sign-in.
+
+## App-route batch (21 Dec; live)
+- **Owner's decision (21 Dec):** deploy the app-route PRs as one batch before the freeze.
+- **Merged into feat one by one**, each with Application verify green: #791 (notifications, with the allow-list that
+  keeps admin and desk-work alerts out of the app, and single posts), #790 (search, organisation pages), #789
+  (create a post), #792 (photos and files in messages), #794 (apply for jobs), #795 (Learn, free courses), #799
+  (@mentions, per-reaction counts) and #793 (edit your own profile). The branches took feat by merge, not rebase,
+  so nothing was force-pushed.
+- **Arm:** PR #801 deployed feat `19500067` once (merge `fb67b0d5`). Run 50792994993 passed. Back to `plan` in
+  `bfbbc682`. App code only: no Terraform, migration or new monthly cost.
+- **Checked after the deploy:** all 19 new app routes answer 401 `auth_required`, both with no sign-in and with a
+  made-up token, so each route is live and refuses strangers. Home, health, mobile config, Help, Privacy, Jobs, Learn
+  and the app views answer 200; members-only pages send a signed-out visitor to sign-in. The signed-in check is the
+  mobile session's, on the emulator.
+
+## First January deploy (2–3 Jan; planned)
+- **In it:** #802 (app live-connection and typing passes), #785, #798 with migration 0124 (push stays switched off),
+  #800, and the held PRs #760–#764, #768 and #770.
+- **Before 2 Jan (no merges during the freeze):** bring each branch up to date with feat by merge, resolve the
+  conflicts (#761 and #764 have some), run the full checks on the combined tree, and write the guarded runner for
+  0124 (#798 has none yet). Every PR's CI green before 2 Jan.
+- **2 Jan, in this order, one arm at a time, each guard back to `plan` before the next:**
+  1. Merge into feat: #800, #760, #768, #770, #763, #762, #785, #802, then #798 and #764. Nothing changes live: every
+     guard stays `plan`.
+  2. Arm A: migration 0124 (app push tables), on feat's head.
+  3. Arm B: migration 0125 (test accounts), on feat's head after A's rearm.
+  4. Arm C: the staging deploy, on feat's head after B's rearm. Then the site checks and the new routes' checks.
+- **3 Jan:** #761 (seaandshore.in in one hop). Its merge runs a plan, which goes to the owner first. Then arm D
+  (`one-hop-once`), whose run checks the live redirects itself.
+- **Not in it:** #684 (USD) and 0126 (join/approval/removal notifications).
+- **After it:** the app routes in the order of `docs/mobile-app-route-plan.md`, starting with onboarding and the
+  firewall's `profile` and `support` paths.
 
 ## Recent CI-only changes (no AWS change)
 - **25-minute wait (8 Dec, #691):** every exact-head wait for AWS Infrastructure CI allows 25 minutes instead of 15.
