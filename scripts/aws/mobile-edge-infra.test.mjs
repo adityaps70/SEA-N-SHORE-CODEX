@@ -87,7 +87,12 @@ test('the mobile client and cache policy are planned by this runner only', async
     const text = await readFile(new URL(name, dir), 'utf8')
     if (/aws_cognito_user_pool_client\.mobile\b/.test(text)) owners.push(name)
   }
-  assert.deepEqual(owners, ['mobile-edge-infra.sh'])
+  // Sign in with Apple (January 2027) also plans the mobile client, and may only add ALLOW_CUSTOM_AUTH to it
+  // (scripts/aws/check-apple-sign-in-plan.py).
+  assert.deepEqual(owners, ['apple-sign-in-infra.sh', 'mobile-edge-infra.sh'])
+  const apple = await readFile(new URL('check-apple-sign-in-plan.py', dir), 'utf8')
+  assert.match(apple, /    if changed != \{'explicit_auth_flows'\}:\n        refuse\(f'the mobile client update changes more than its sign-in flows/)
+  assert.match(apple, /FLOWS_AFTER = \['ALLOW_CUSTOM_AUTH', 'ALLOW_USER_PASSWORD_AUTH', 'ALLOW_USER_SRP_AUTH'\]/)
 })
 
 test('post-apply evidence reads the live client, web ACL, distribution and a request through the edge', () => {
