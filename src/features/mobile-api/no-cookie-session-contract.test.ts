@@ -43,6 +43,29 @@ function namedImports(source: string) {
 
 const files = [...sourceFiles('src/features/mobile-api'), ...sourceFiles('src/app/api/mobile')]
 
+/**
+ * The stricter rule for the production wiring (owner, 22 Dec): a production-*.ts adapter takes from a query module
+ * (features/x/aws-queries, features/x/queries, features/x/y-queries) only the "...For(user)" versions. The exceptions
+ * below are checked by hand to never touch the cookie session; adding one needs the same check.
+ */
+const QUERY_MODULE = /^@\/features\/.+\/(aws-queries|queries|[\w-]+-queries)$/
+const NOT_SESSION_BOUND: Record<string, string> = {
+  resolveProductionCognitoPrincipal: 'resolves the member from the bearer access token it is given',
+  hydratedMessagingMessageDto: 'pure row-to-DTO mapper',
+  createNotificationQueries: 'factory; the adapter injects requireUser and getProfiles bound to the bearer member',
+  getRecruiterContact: 'takes the viewer id as an argument',
+}
+
+function sessionBoundQueryImports(source: string) {
+  return namedImports(source)
+    .filter(({ module, name }) => QUERY_MODULE.test(module) && !name.endsWith('For') && !(name in NOT_SESSION_BOUND))
+    .map(({ module, name }) => `${name} from ${module}`)
+}
+
+const productionAdapters = readdirSync('src/features/mobile-api')
+  .filter((name) => /^production-.*\.ts$/.test(name) && !/\.test\.ts$/.test(name))
+  .map((name) => join('src/features/mobile-api', name))
+
 describe('app code never uses the website cookie session', () => {
   it('finds the app code (and its bearer-bound profile reads) to check', () => {
     expect(files.length).toBeGreaterThan(50)
@@ -55,6 +78,19 @@ describe('app code never uses the website cookie session', () => {
       .filter(({ module, name }) => COOKIE_BOUND[module]?.includes(name))
       .map(({ module, name }) => `${file}: ${name} from ${module}`))
     expect(offending).toEqual([])
+  })
+
+  it('production adapters take only the ...For(user) versions from query modules', () => {
+    expect(productionAdapters.length).toBeGreaterThanOrEqual(16)
+    const offending = productionAdapters.flatMap((file) => sessionBoundQueryImports(readFileSync(file, 'utf8')).map((found) => `${file}: ${found}`))
+    expect(offending).toEqual([])
+    // The rule catches the 22 Dec bug as it was written, and lets the fix through.
+    expect(sessionBoundQueryImports(`import { getAwsPublicProfilesByIds } from '@/features/profiles/aws-queries'`))
+      .toEqual(['getAwsPublicProfilesByIds from @/features/profiles/aws-queries'])
+    expect(sessionBoundQueryImports(`import { getNotifications } from '@/features/notifications/queries'`)).toHaveLength(1)
+    expect(sessionBoundQueryImports(`import { getConversationPeer } from '@/features/messaging/recipient-queries'`)).toHaveLength(1)
+    expect(sessionBoundQueryImports(`import { profileQueriesFor } from '@/features/profiles/aws-queries'`)).toEqual([])
+    expect(sessionBoundQueryImports(`import type { AwsVerifiedUser } from '@/features/auth/aws-queries'`)).toEqual([])
   })
 
   it('reads notification actors for the bearer member (GET /notifications)', () => {
