@@ -12,7 +12,7 @@ function realtimeTicketSecret() {
   return secret
 }
 
-function realtimeWebSocketUrl() {
+function getRealtimeWebsocketUrl() {
   const value = process.env.REALTIME_WEBSOCKET_URL?.trim()
   if (!value) {
     throw new Error('Realtime WebSocket URL is not configured.')
@@ -37,5 +37,5 @@ export function issueRealtimeTicket(profileId: string, now = new Date()) {
     ttlSeconds: REALTIME_TTL_SECONDS,
   })
   const issued = codec.issue({ profileId, now })
-  return { ...issued, webSocketUrl: realtimeWebSocketUrl() }
+  return { ...issued, webSocketUrl: getRealtimeWebsocketUrl() }
 }
