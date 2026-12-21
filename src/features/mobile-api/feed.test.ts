@@ -63,7 +63,8 @@ function setup(options: { home?: 'v1' | 'recent' | 'top'; profile?: PublicProfil
   const profileQueriesFor = vi.fn(() => profiles)
   const videos = videoUrls()
   const hashtagFromParam = vi.fn((raw: string) => /^#?[a-z0-9_]{1,64}$/i.test(raw) ? raw.replace(/^#/, '').toLowerCase() : null)
-  return { feed: createMobileFeed({ feedQueriesFor, profileQueriesFor, videos, hashtagFromParam }), profiles: createMobileProfiles({ profileQueriesFor }), queries, profileQueries: profiles, feedQueriesFor, cursor, videos }
+  const organizationIdForSlug = vi.fn(async (slug: string) => slug === 'placeholder-shipping' ? 'company-1' : null)
+  return { organizationIdForSlug, feed: createMobileFeed({ feedQueriesFor, profileQueriesFor, videos, hashtagFromParam, organizationIdForSlug }), profiles: createMobileProfiles({ profileQueriesFor }), queries, profileQueries: profiles, feedQueriesFor, cursor, videos }
 }
 
 function profile(overrides: Partial<PublicProfile> = {}): PublicProfile {
@@ -260,6 +261,30 @@ describe('profiles', () => {
     const result = await body<{ posts: unknown[] }>(await feed.authorPosts(viewer, 'placeholder.member'))
     expect(queries.getPostsByAuthor).toHaveBeenCalledWith(author.id)
     expect(result.posts).toHaveLength(1)
+  })
+})
+
+describe('GET /api/mobile/v1/organizations/:slug/posts', () => {
+  const orgRequest = (query = '') => new Request(`https://seanshore.net/api/mobile/v1/organizations/x/posts${query}`)
+
+  it('reads the organisation page’s posts (newest first) with its own next token', async () => {
+    const { feed, queries, cursor, organizationIdForSlug } = setup()
+    queries.getFeedPage.mockResolvedValueOnce(page([post()], { nextCursor: cursor }))
+    const first = await body<{ posts: unknown[]; next: string }>(await feed.organizationPosts(viewer, 'placeholder-shipping', orgRequest()))
+    expect(organizationIdForSlug).toHaveBeenCalledWith('placeholder-shipping')
+    expect(queries.getFeedPage).toHaveBeenCalledWith({ companyId: 'company-1' })
+    expect(decodeNext(first.next)).toEqual({ mode: 'organization', cursor })
+    await feed.organizationPosts(viewer, 'placeholder-shipping', orgRequest(`?next=${first.next}`))
+    expect(queries.getFeedPage).toHaveBeenLastCalledWith({ companyId: 'company-1', cursor })
+  })
+
+  it('is missing for an unknown or closed organisation, and refuses other feeds’ tokens (and they refuse its)', async () => {
+    const { feed, queries, cursor } = setup()
+    expect((await feed.organizationPosts(viewer, 'closed-or-unknown', orgRequest())).status).toBe(404)
+    expect((await feed.organizationPosts(viewer, 'placeholder-shipping', orgRequest(`?next=${encodeNext({ mode: 'hashtag', cursor })}`))).status).toBe(400)
+    expect(queries.getFeedPage).not.toHaveBeenCalled()
+    expect((await feed.home(viewer, request(`?next=${encodeNext({ mode: 'organization', cursor })}`))).status).toBe(400)
+    expect((await feed.hashtagPosts(viewer, 'ok', new Request(`https://seanshore.net/x?next=${encodeNext({ mode: 'organization', cursor })}`))).status).toBe(400)
   })
 })
 

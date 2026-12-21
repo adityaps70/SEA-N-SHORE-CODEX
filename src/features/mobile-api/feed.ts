@@ -163,7 +163,7 @@ const POST_ID = z.string().uuid()
 const POST_UNAVAILABLE = 'This post isn’t available.'
 
 const nextToken = z.discriminatedUnion('mode', [
-  z.object({ mode: z.enum(['v1', 'recent', 'hashtag']), cursor: feedCursorSchema }),
+  z.object({ mode: z.enum(['v1', 'recent', 'hashtag', 'organization']), cursor: feedCursorSchema }),
   z.object({ mode: z.literal('top'), sessionId: z.string().min(1).max(100), position: z.number().int().min(0).max(100_000) }),
 ])
 type NextToken = z.infer<typeof nextToken>
@@ -200,6 +200,8 @@ export function createMobileFeed(dependencies: {
   videos: MobileVideoUrls
   /** The website's /hashtags/[tag] rule: the normalised tag, or null when it is not one (features/hashtags). */
   hashtagFromParam: (raw: string) => string | null
+  /** An organisation's id by its page slug, or null (closed or unknown): features/organizations/workspace-repository. */
+  organizationIdForSlug?: (slug: string) => Promise<string | null>
 }) {
   const { videos } = dependencies
   return {
@@ -209,7 +211,7 @@ export function createMobileFeed(dependencies: {
       const nextParam = new URL(request.url).searchParams.get('next')
       if (nextParam !== null) {
         const token = decodeNext(nextParam)
-        if (!token || token.mode === 'hashtag') return mobileError(400, 'invalid_request', 'This page of the feed has expired. Pull to refresh.')
+        if (!token || token.mode === 'hashtag' || token.mode === 'organization') return mobileError(400, 'invalid_request', 'This page of the feed has expired. Pull to refresh.')
         if (token.mode === 'top') return mobileJson(await toPage('top', await queries.getTopFeedPage({ sessionId: token.sessionId, position: token.position }), videos))
         const page = token.mode === 'recent'
           ? await queries.getRecentFeedPage({ cursor: token.cursor })
@@ -238,6 +240,24 @@ export function createMobileFeed(dependencies: {
       }
       const page = await dependencies.feedQueriesFor(user).getFeedPage({ hashtag: tag, ...(cursor ? { cursor } : {}) })
       return mobileJson(await toPage('hashtag', page, videos))
+    },
+
+    /**
+     * GET /api/mobile/v1/organizations/:slug/posts[?next=<token>]: the organisation page's Posts tab, newest first, read
+     * with the website's feed query for the organisation (every visibility and block rule applies).
+     */
+    async organizationPosts(user: AwsVerifiedUser, slug: string, request: Request) {
+      const companyId = slug && slug.length <= 200 && dependencies.organizationIdForSlug ? await dependencies.organizationIdForSlug(slug) : null
+      if (!companyId) return mobileError(404, 'not_found', 'This organisation isn’t available.')
+      const nextParam = new URL(request.url).searchParams.get('next')
+      let cursor: FeedCursor | undefined
+      if (nextParam !== null) {
+        const token = decodeNext(nextParam)
+        if (!token || token.mode !== 'organization') return mobileError(400, 'invalid_request', 'This page of posts has expired. Pull to refresh.')
+        cursor = token.cursor
+      }
+      const page = await dependencies.feedQueriesFor(user).getFeedPage({ companyId, ...(cursor ? { cursor } : {}) })
+      return mobileJson(await toPage('organization', page, videos))
     },
 
     /**
