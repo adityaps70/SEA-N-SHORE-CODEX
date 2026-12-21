@@ -56,6 +56,7 @@ function setup(options: { home?: 'v1' | 'recent' | 'top'; profile?: PublicProfil
     getRecentFeedPage: vi.fn(async () => page([post()])),
     getFeedPage: vi.fn(async () => page([post()])),
     getPostsByAuthor: vi.fn(async () => [post()]),
+    getPostById: vi.fn(async (id: string): Promise<FeedPost | null> => id === post().id ? post() : null),
   }
   const profiles = { getAwsPublicProfileBySlug: vi.fn(async () => options.profile === undefined ? profile() : options.profile) }
   const feedQueriesFor = vi.fn(() => queries)
@@ -284,5 +285,16 @@ describe('GET /api/mobile/v1/organizations/:slug/posts', () => {
     expect(queries.getFeedPage).not.toHaveBeenCalled()
     expect((await feed.home(viewer, request(`?next=${encodeNext({ mode: 'organization', cursor })}`))).status).toBe(400)
     expect((await feed.hashtagPosts(viewer, 'ok', new Request(`https://seanshore.net/x?next=${encodeNext({ mode: 'organization', cursor })}`))).status).toBe(400)
+  })
+})
+
+describe('GET /api/mobile/v1/posts/:id', () => {
+  it('returns one post the viewer may see, and is missing otherwise', async () => {
+    const { feed, queries } = setup()
+    const found = await body<{ post: { id: string } }>(await feed.post(viewer, post().id))
+    expect(found.post.id).toBe(post().id)
+    expect((await feed.post(viewer, '00000000-0000-4000-8000-00000000ffff')).status).toBe(404)
+    expect((await feed.post(viewer, 'not-a-uuid')).status).toBe(404)
+    expect(queries.getPostById).toHaveBeenCalledTimes(2)
   })
 })

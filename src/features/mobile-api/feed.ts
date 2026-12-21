@@ -63,7 +63,7 @@ export type MobilePost = MobilePostCore & {
 }
 export type MobileFeedPage = { posts: MobilePost[]; next: string | null; caughtUp: boolean }
 
-type FeedQueries = Pick<ReturnType<typeof createFeedQueries>, 'getHomeFeed' | 'getTopFeedPage' | 'getRecentFeedPage' | 'getFeedPage' | 'getPostsByAuthor'>
+type FeedQueries = Pick<ReturnType<typeof createFeedQueries>, 'getHomeFeed' | 'getTopFeedPage' | 'getRecentFeedPage' | 'getFeedPage' | 'getPostsByAuthor' | 'getPostById'>
 type ProfileQueries = Pick<ReturnType<typeof createAwsProfileQueries>, 'getAwsPublicProfileBySlug'>
 
 /**
@@ -158,6 +158,9 @@ export function toMobilePost(post: FeedPost, context: MobileMediaContext = NO_VI
     job: post.jobShare ? { ...post.jobShare } : null,
   }
 }
+
+const POST_ID = z.string().uuid()
+const POST_UNAVAILABLE = 'This post isn’t available.'
 
 const nextToken = z.discriminatedUnion('mode', [
   z.object({ mode: z.enum(['v1', 'recent', 'hashtag', 'organization']), cursor: feedCursorSchema }),
@@ -255,6 +258,18 @@ export function createMobileFeed(dependencies: {
       }
       const page = await dependencies.feedQueriesFor(user).getFeedPage({ companyId, ...(cursor ? { cursor } : {}) })
       return mobileJson(await toPage('organization', page, videos))
+    },
+
+    /**
+     * GET /api/mobile/v1/posts/:id: one post as the website's post page shows it to this viewer (blocks, private groups,
+     * deleted posts: not found), for a notification or a shared link.
+     */
+    async post(user: AwsVerifiedUser, postId: string) {
+      if (!POST_ID.safeParse(postId).success) return mobileError(404, 'not_found', POST_UNAVAILABLE)
+      const post = await dependencies.feedQueriesFor(user).getPostById(postId)
+      if (!post) return mobileError(404, 'not_found', POST_UNAVAILABLE)
+      const [mobile] = await toMobilePosts([post], videos)
+      return mobile ? mobileJson({ post: mobile }) : mobileError(404, 'not_found', POST_UNAVAILABLE)
     },
 
     /** GET /api/mobile/v1/profiles/:slug/posts: the member's own posts as the viewer may see them (the latest 30). */
