@@ -413,3 +413,87 @@ describe('Admin › All posts › Remove (the Moderation remove path)', () => {
     expect((await run(`select deleted_at from public.posts where id = $1`, [ids.tester]))[0]!.deleted_at).toBeNull()
   })
 })
+
+describe('Admin › All posts: what each post contains (owner, 17 Dec)', () => {
+  async function media(postId: string, position: number, path: string, mimeType: string, extra: { alt?: string; fileName?: string; pages?: number } = {}) {
+    await run(
+      `insert into public.post_media (post_id, storage_path, mime_type, alt_text, position, file_name, page_count) values ($1, $2, $3, $4, $5, $6, $7)`,
+      [postId, path, mimeType, extra.alt ?? null, position, extra.fileName ?? null, extra.pages ?? null],
+    )
+  }
+
+  it('loads the full text, every file in order, poll options with votes, counts, and reposted originals', async () => {
+    const longBody = 'Placeholder long moderation text. '.repeat(40).trim()
+    expect(longBody.length).toBeGreaterThan(1000)
+    const withMedia = await post({ author: kochi, at: '2027-01-02T08:00:00Z', body: longBody })
+    await media(withMedia, 0, `placeholder/${withMedia}/video.mp4`, 'video/mp4')
+    await media(withMedia, 1, `placeholder/${withMedia}/photo.jpg`, 'image/jpeg', { alt: 'Placeholder deck photo' })
+    await media(withMedia, 2, `placeholder/${withMedia}/checklist.pdf`, 'application/pdf', { fileName: 'Placeholder checklist.pdf', pages: 3 })
+    await run(`insert into public.post_reaction_counts (post_id, like_count, support_count, respect_count, on_point_count) values ($1, 2, 1, 0, 1)`, [withMedia])
+    await run(`insert into public.post_stats (post_id, reactions, comments) values ($1, 4, 5)`, [withMedia])
+
+    const pollPost = await post({ author: kochi, at: '2027-01-02T09:00:00Z', type: 'poll', body: 'Placeholder poll question?' })
+    // A poll commits with 2 to 6 options (the schema checks it at the end of the transaction).
+    const options = await transaction(async (query) => {
+      await query(`insert into public.post_polls (post_id) values ($1)`, [pollPost])
+      return query(
+        `insert into public.post_poll_options (post_id, label, position) values ($1, 'Placeholder yes', 0), ($1, 'Placeholder no', 1) returning id, position`,
+        [pollPost],
+      )
+    })
+    const yes = options.find((option) => option.position === 0)!.id
+    await run(`insert into public.post_poll_option_counts (option_id, votes) values ($1, 3)`, [yes])
+
+    const original = await post({ author: manila, at: '2027-01-02T10:00:00Z', groupId: groups.private, body: 'Placeholder original with a photo.' })
+    await media(original, 0, `placeholder/${original}/photo.webp`, 'image/webp')
+    const repost = await post({ author: kochi, at: '2027-01-02T11:00:00Z', type: 'repost', repostOf: original })
+
+    const gone = await post({ author: kochi, at: '2027-01-02T12:00:00Z', body: 'Placeholder original, removed later.' })
+    await media(gone, 0, `placeholder/${gone}/photo.png`, 'image/png')
+    const repostOfGone = await post({ author: kochi, at: '2027-01-02T13:00:00Z', type: 'repost', repostOf: gone })
+    await run(`update public.posts set deleted_at = now(), deleted_by = $2, deletion_reason = 'Placeholder reason.', purge_after = now() + interval '30 days' where id = $1`, [gone, platformAdmin])
+
+    const { posts } = await allPosts().listPosts(platformAdmin, { ...EMPTY_ALL_POSTS_FILTERS, from: '2027-01-01' }, { limit: 100 })
+    const byId = new Map(posts.map((row) => [row.id, row]))
+
+    expect(byId.get(withMedia)!.body).toBe(longBody)
+    expect(byId.get(withMedia)!.media).toEqual([
+      { id: expect.any(String), storagePath: `placeholder/${withMedia}/video.mp4`, mimeType: 'video/mp4', altText: null, fileName: null, pageCount: null },
+      { id: expect.any(String), storagePath: `placeholder/${withMedia}/photo.jpg`, mimeType: 'image/jpeg', altText: 'Placeholder deck photo', fileName: null, pageCount: null },
+      { id: expect.any(String), storagePath: `placeholder/${withMedia}/checklist.pdf`, mimeType: 'application/pdf', altText: null, fileName: 'Placeholder checklist.pdf', pageCount: 3 },
+    ])
+    expect(byId.get(withMedia)).toMatchObject({ counts: { reactions: 4, comments: 5 }, poll: null, repostOf: null })
+
+    expect(byId.get(pollPost)!.poll).toEqual({
+      totalVotes: 3,
+      options: [{ id: yes, label: 'Placeholder yes', votes: 3 }, { id: expect.any(String), label: 'Placeholder no', votes: 0 }],
+    })
+    expect(byId.get(pollPost)!.counts).toEqual({ reactions: 0, comments: 0 })
+
+    expect(byId.get(repost)!.repostOf).toEqual({
+      id: original,
+      removed: false,
+      body: 'Placeholder original with a photo.',
+      createdAt: '2027-01-02T10:00:00.000000Z',
+      author: { fullName: 'Placeholder Manila Member', slug: expect.any(String) },
+      community: { name: 'Placeholder Private Engineers', isPrivate: true },
+      organization: null,
+      media: [{ id: expect.any(String), storagePath: `placeholder/${original}/photo.webp`, mimeType: 'image/webp', altText: null, fileName: null, pageCount: null }],
+      poll: null,
+    })
+    // A removed original: the repost stays listed, and none of the original is shown.
+    expect(byId.get(repostOfGone)!.repostOf).toMatchObject({ id: gone, removed: true, body: '', media: [] })
+    expect(byId.has(gone)).toBe(false)
+
+    // "Has photos or videos": the post's own, or its live original's; documents alone and polls do not count.
+    expect(sorted(await listIds({ from: '2027-01-01', hasMedia: true }))).toEqual(sorted([withMedia, original, repost]))
+  })
+
+  it('a country admin\u2019s "Has photos or videos" stays inside their countries', async () => {
+    await countryAdmins().grant(platformAdmin, partner, ['PH'], { moderation: 'view' })
+    const listed = await listIds({ from: '2027-01-01', hasMedia: true }, partner, allPosts())
+    expect(listed).toHaveLength(1)
+    const { posts } = await allPosts().listPosts(partner, { ...EMPTY_ALL_POSTS_FILTERS, from: '2027-01-01', hasMedia: true })
+    expect(posts[0]).toMatchObject({ author: { fullName: 'Placeholder Manila Member' }, community: { isPrivate: true } })
+  })
+})
