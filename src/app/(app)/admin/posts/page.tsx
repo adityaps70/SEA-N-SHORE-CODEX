@@ -11,9 +11,11 @@ import {
   hasAllPostsFilters,
   parseAllPostsSearchParams,
 } from '@/features/admin/all-posts/filters'
+import { signAllPostsMedia } from '@/features/admin/all-posts/media'
 import { allPostsRepository, type AllPostsRow } from '@/features/admin/all-posts/repository'
 import { AdminChip, AdminEmptyState, AdminPageHeader, AdminPanel, looksLikeTestAccount } from '@/features/admin/components/admin-ui'
 import { AllPostsFiltersForm } from '@/features/admin/components/all-posts-filters'
+import { AllPostsPostContent } from '@/features/admin/components/all-posts-post-content'
 import { AllPostsRemovePanel } from '@/features/admin/components/all-posts-remove-panel'
 import { countryName } from '@/features/countries/catalog'
 import { pluralize } from '@/lib/format'
@@ -67,6 +69,8 @@ export default async function AdminAllPostsPage({
     allPostsRepository.listPlaceOptions(userId),
   ])
   const filtered = hasAllPostsFilters(filters)
+  // Signed only after the access checks above, for posts this admin's scope returned (and the originals they repost).
+  const views = await signAllPostsMedia(page.posts.flatMap((post) => [...post.media, ...(post.repostOf?.media ?? [])]))
 
   return (
     <div className="space-y-4">
@@ -111,15 +115,14 @@ export default async function AdminAllPostsPage({
                       {country ? <AdminChip>{country}</AdminChip> : null}
                       {post.reports.total > 0 ? (
                         <AdminChip tone={post.reports.open > 0 ? 'danger' : 'neutral'}>
-                          {pluralize(post.reports.total, 'report')}{post.reports.open > 0 ? ` · ${post.reports.open} open` : ''}
+                          Reported{post.reports.open > 0 ? ` · ${post.reports.open} open` : ''}
                         </AdminChip>
                       ) : null}
                     </div>
-                    {post.body ? (
-                      <p className="mt-2 line-clamp-4 whitespace-pre-wrap break-words text-sm leading-6 text-ink">{post.body}</p>
-                    ) : (
-                      <p className="mt-2 text-sm italic text-muted">{post.postType === 'repost' ? 'Repost without a comment.' : 'No text.'}</p>
-                    )}
+                    <AllPostsPostContent post={post} views={views} formatTime={postedAt} />
+                    <p className="mt-3 text-meta text-muted">
+                      {pluralize(post.counts.reactions, 'reaction')} · {pluralize(post.counts.comments, 'comment')} · {pluralize(post.reports.total, 'report')}
+                    </p>
                   </article>
                   <div className="flex flex-col gap-2 lg:items-stretch">
                     <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
