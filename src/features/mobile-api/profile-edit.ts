@@ -13,7 +13,7 @@ import {
 import type { ProfilePortfolio } from '@/features/profiles/profile-portfolio-types'
 import type { OwnProfile } from '@/features/profiles/types'
 import { FILE_SIGNATURE_BYTES } from '@/lib/uploads/file-signature'
-import { plainFieldErrors } from '@/lib/validation/plain-messages'
+import { plainFieldErrors, plainIssueMessage } from '@/lib/validation/plain-messages'
 import { mobileError, mobileJson, readMobileJsonBody } from './http'
 
 /**
@@ -215,12 +215,12 @@ export function createMobileProfileEdit(deps: MobileProfileEditDependencies) {
       switch (change.action) {
         case 'headline': {
           const headline = headlineSchema.safeParse(change.headline)
-          if (!headline.success) return fieldFailure({ headline: headline.error.issues.map((issue) => issue.message) })
+          if (!headline.success) return fieldFailure({ headline: headline.error.issues.map((issue) => plainIssueMessage(issue)) })
           return moderated(user, headline.data, () => deps.updateHeadline(user.id, headline.data), 'We could not save this section. Please try again.')
         }
         case 'about': {
           const summary = summarySchema.safeParse(change.summary)
-          if (!summary.success) return fieldFailure({ summary: summary.error.issues.map((issue) => issue.message) })
+          if (!summary.success) return fieldFailure({ summary: summary.error.issues.map((issue) => plainIssueMessage(issue)) })
           return moderated(user, summary.data, () => deps.updateSummary(user.id, summary.data), 'We could not save this section. Please try again.')
         }
         case 'photo':
