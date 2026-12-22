@@ -93,7 +93,7 @@ describe('the app’s post shape', () => {
       author: { slug: 'placeholder.member', fullName: 'Placeholder Member', avatarUrl: 'https://cdn.example/a.webp' },
       media: [{ kind: 'image', url: 'https://cdn.example/1.webp', altText: 'Bridge at dawn' }],
       counts: { reactions: 4, comments: 2 },
-      viewer: { reaction: 'celebrate', saved: false, owns: false },
+      viewer: { reaction: 'celebrate', saved: false, owns: false, canEdit: false, canDelete: false, followsAuthor: null },
       reasons: ['You follow Placeholder Member'],
       repostOf: { id: '00000000-0000-4000-8000-0000000000b2', body: 'Original' },
     })
