@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
+import { VESSEL_TYPES } from '@/features/jobs/catalog'
 import {
+  VESSEL_FILTER_CODES,
+  matchVesselTypes,
+  vesselFilterCodes,
   CERTIFICATE_TYPE_SEEDS,
   MARITIME_RANKS,
   VESSEL_TYPE_SEEDS,
@@ -101,5 +105,35 @@ describe('maritime taxonomy', () => {
     for (const [text, code] of cases) expect([text, certificateTypeForText(text)]).toEqual([text, code])
     // The stored codes stay the SQL lookup's (taxonomy_code), which does not know these word orders.
     expect(matchCertificateType('COC Second Officer')).toBeNull()
+  })
+})
+
+describe('vessel types typed by hand (bug fix 22 Dec: the Jobs vessel filter found none of them)', () => {
+  it('reads the standard vessel types out of typed text, exact names first', () => {
+    const cases: Array<[string, string[]]> = [
+      ['Panamax Bulk Carrier', ['bulk_carrier']],
+      ['PSV DP2', ['psv']],
+      ['Platform Supply Vessel (DP2)', ['psv']],
+      ['Oil/Chemical Tanker', ['chemical_tanker']],
+      ['Product/Chemical Tanker', ['chemical_tanker', 'product_tanker']],
+      ['LNG / LPG Carrier', ['lng_carrier', 'lpg_carrier']],
+      ['Container Feeder', ['container']],
+      ['VLCC Crude Oil Tanker', ['crude_tanker']],
+      ['Bulk Carrier', ['bulk_carrier']],
+      ['Anything else', []],
+      ['', []],
+    ]
+    for (const [text, codes] of cases) expect([text, matchVesselTypes(text)]).toEqual([text, codes])
+    expect(vesselTypeCodes(['Panamax Bulk Carrier', 'Supramax', 'PSV DP2'])).toEqual(['bulk_carrier', 'psv'])
+  })
+
+  it('gives every Jobs filter choice its codes, and each code is a known vessel type', () => {
+    expect(Object.keys(VESSEL_FILTER_CODES).sort()).toEqual([...VESSEL_TYPES].sort())
+    const known = new Set(VESSEL_TYPE_SEEDS.map((entry) => entry.code))
+    for (const codes of Object.values(VESSEL_FILTER_CODES)) for (const code of codes) expect(known.has(code), code).toBe(true)
+    // Each choice covers what its own name reads as, so the filter and Maritime Match agree on the standard names.
+    for (const name of VESSEL_TYPES) for (const code of matchVesselTypes(name)) expect(VESSEL_FILTER_CODES[name], name).toContain(code)
+    expect(vesselFilterCodes(['Bulk Carrier', 'PSV'])).toEqual(['bulk_carrier', 'psv'])
+    expect(vesselFilterCodes(['Panamax'])).toEqual(['bulk_carrier'])
   })
 })
