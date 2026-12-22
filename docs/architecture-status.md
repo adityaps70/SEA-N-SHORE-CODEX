@@ -37,6 +37,7 @@ Last updated: 21 Dec 2026.
 | Admin › All posts media deploy (17 Dec) | Posts shown in full for moderators | Live 17 Dec, run 50101622127 | Done (`staging-deploy`) |
 | App-route batch (21 Dec, owner's urgent decision) | 19 new app routes before the freeze | Live 21 Dec, run 50792994993 | Done (`staging-deploy`) |
 | First January deploy (2–3 Jan) | Held PRs, app push tables, Sign in with Apple, one-hop redirect | Planned, below | Yes: 0124, 0125, 0127, the Apple infra apply, the deploy, then the redirect apply |
+| Test / tutorial account flag (migration 0125; ships with deploy 1, owner 22 Dec) | Admins hide test accounts from people search, suggestions, other members' feeds and admin totals | Built, not applied (`test-accounts-migration` runner) | Yes: the 0125 migrate arm, then a deploy |
 
 ## Round DB
 

@@ -3,6 +3,7 @@ import type { QueryResultRow } from 'pg'
 import { query as databaseQuery, type DatabaseQueryClient } from '@/lib/db/client'
 import { hashtagBodySearchPattern } from '@/features/hashtags/parse'
 import { loadTestAuthorVisibleSql } from '@/features/load-test/load-test-sql'
+import { discoverableProfileSql, testAccountFlagReady } from '@/features/profiles/test-account-flag'
 import { organizationIdOpenSql } from '@/features/organizations/organization-closure'
 import type { FeedCommentRow, FeedPostRow, FeedViewerState, HiddenPostSourceRow } from './mappers'
 import type { FeedCursor, FeedPostType, PostAudience, PostCategory, PostReactionType, ReactionTargetType, RecentlyDeletedPost } from './types'
@@ -320,7 +321,13 @@ function repostSourceVisibilitySql() {
   `
 }
 
-function visibilitySql() {
+/**
+ * `hideTestAccounts` (owner decision, Dec 2026): posts by test / tutorial accounts (0125) stay out of other members'
+ * feeds: the home feed (Recent and Top for you), community, organization and hashtag feeds. Their author still sees
+ * them. The post page, the author's own profile activity, saved posts and reposted originals keep the plain rule
+ * (a direct link still opens, as for the profile). Pass the answer of `testAccountFlagReady()`.
+ */
+function visibilitySql(hideTestAccounts = false) {
   return `
     exists (
       select 1 from public.profiles viewer
@@ -334,6 +341,7 @@ function visibilitySql() {
         author.account_status = 'active'
         and author.onboarding_completed_at is not null
         and ${loadTestAuthorVisibleSql('author', '$1')}
+        and ${discoverableProfileSql('author', hideTestAccounts)}
         and not exists (
           select 1 from public.user_blocks b
           where (b.blocker_id = $1 and b.blocked_id = p.author_id)
@@ -447,12 +455,13 @@ function mapCommentMutation(row: CommentMutationRow | undefined) {
   } : null
 }
 
-export function createFeedRepository(input: { query?: FeedQuery } = {}) {
+export function createFeedRepository(input: { query?: FeedQuery; testAccountFlagReady?: () => Promise<boolean> } = {}) {
   const queryRows: FeedQuery = input.query ?? ((text, values) => databaseQuery(text, values))
+  const flagReady = input.testAccountFlagReady ?? testAccountFlagReady
 
   async function listFeedRows(lookup: FeedRowsLookup): Promise<FeedPostRow[]> {
     const values: unknown[] = [lookup.viewerProfileId]
-    const clauses = ['p.deleted_at is null', visibilitySql(), hiddenPostsSql()]
+    const clauses = ['p.deleted_at is null', visibilitySql(await flagReady()), hiddenPostsSql()]
     if (lookup.applyMutes) clauses.push(mutedSql())
     if (lookup.category) {
       values.push(lookup.category)
@@ -838,7 +847,7 @@ export function createFeedRepository(input: { query?: FeedQuery } = {}) {
     if (!postIds.length) return []
     return await queryRows(
       `${FEED_ROW_SELECT}
-       where p.id = any($2::uuid[]) and p.deleted_at is null and ${visibilitySql()} and ${hiddenPostsSql()} and ${mutedSql()}`,
+       where p.id = any($2::uuid[]) and p.deleted_at is null and ${visibilitySql(await flagReady())} and ${hiddenPostsSql()} and ${mutedSql()}`,
       [viewerProfileId, postIds],
     ) as FeedRow[]
   }

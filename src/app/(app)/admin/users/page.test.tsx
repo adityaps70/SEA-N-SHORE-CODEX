@@ -58,6 +58,7 @@ const deletedRecord: AdminUserSummary = {
   updatedAt: '2026-09-23T10:00:00.000Z',
   loginMethods: 0,
   loginKinds: [],
+  isTestAccount: false,
 }
 
 afterEach(() => {
