@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { AwsVerifiedUser } from '@/features/auth/aws-queries'
 import type { createFeedQueries } from '@/features/feed/queries'
 import { feedCursorSchema } from '@/features/feed/schemas'
-import type { FeedAuthor, FeedCursor, FeedMedia, FeedPage, FeedPost, FeedRepostSource } from '@/features/feed/types'
+import { EMPTY_REACTION_SUMMARY, type FeedAuthor, type FeedCursor, type FeedMedia, type FeedMention, type FeedOrganizationMention, type FeedPage, type FeedPost, type FeedRepostSource, type ReactionSummary } from '@/features/feed/types'
 import type { createAwsProfileQueries } from '@/features/profiles/aws-queries'
 import { mobileError, mobileJson } from './http'
 
@@ -52,10 +52,17 @@ export type MobilePostCore = {
   group: { slug: string; name: string } | null
   media: MobileMedia[]
   poll: { options: { id: string; label: string; votes: number }[]; totalVotes: number; viewerOptionId: string | null } | null
+  /** Members tagged with "@" in the body: the app turns "@<fullName>" into a link to their profile, as the website does. */
+  mentions: MobileMention[]
+  /** Organization pages tagged with "@" in the body ("@<name>"). */
+  organizationMentions: MobileOrganizationMention[]
 }
+export type MobileMention = { slug: string; fullName: string }
+export type MobileOrganizationMention = { slug: string; name: string }
 export type MobilePost = MobilePostCore & {
   repostOf: MobilePostCore | null
-  counts: { reactions: number; comments: number }
+  /** `byReaction`: how many of each reaction (like, support, respect, on_point), for the icons by the count. */
+  counts: { reactions: number; comments: number; byReaction: ReactionSummary }
   viewer: { reaction: string | null; saved: boolean; owns: boolean }
   /** "Why am I seeing this?" lines on "Top for you". */
   reasons: string[]
@@ -63,7 +70,7 @@ export type MobilePost = MobilePostCore & {
 }
 export type MobileFeedPage = { posts: MobilePost[]; next: string | null; caughtUp: boolean }
 
-type FeedQueries = Pick<ReturnType<typeof createFeedQueries>, 'getHomeFeed' | 'getTopFeedPage' | 'getRecentFeedPage' | 'getFeedPage' | 'getPostsByAuthor'>
+type FeedQueries = Pick<ReturnType<typeof createFeedQueries>, 'getHomeFeed' | 'getTopFeedPage' | 'getRecentFeedPage' | 'getFeedPage' | 'getPostsByAuthor' | 'getPostById'>
 type ProfileQueries = Pick<ReturnType<typeof createAwsProfileQueries>, 'getAwsPublicProfileBySlug'>
 
 /**
@@ -145,22 +152,39 @@ function core(post: FeedPost | FeedRepostSource, context: MobileMediaContext): M
       totalVotes: post.poll.totalVotes,
       viewerOptionId: post.poll.viewerOptionId,
     } : null,
+    mentions: toMobileMentions(post.mentions),
+    organizationMentions: toMobileOrganizationMentions(post.organizationMentions),
   }
+}
+
+export function toMobileMentions(mentions: FeedMention[] | undefined): MobileMention[] {
+  return (mentions ?? []).map((mention) => ({ slug: mention.slug, fullName: mention.fullName }))
+}
+
+export function toMobileOrganizationMentions(mentions: FeedOrganizationMention[] | undefined): MobileOrganizationMention[] {
+  return (mentions ?? []).map((mention) => ({ slug: mention.slug, name: mention.name }))
 }
 
 export function toMobilePost(post: FeedPost, context: MobileMediaContext = NO_VIDEOS): MobilePost {
   return {
     ...core(post, context),
     repostOf: post.repostOf ? core(post.repostOf, context) : null,
-    counts: { reactions: post.reactionCount ?? post.likeCount, comments: post.commentCount },
+    counts: {
+      reactions: post.reactionCount ?? post.likeCount,
+      comments: post.commentCount,
+      byReaction: post.reactionSummary ? { ...post.reactionSummary } : { ...EMPTY_REACTION_SUMMARY, like: post.likeCount },
+    },
     viewer: { reaction: post.viewerReaction ?? (post.viewerLiked ? 'like' : null), saved: post.viewerSaved, owns: post.viewerOwns ?? false },
     reasons: post.rank?.reasons ?? [],
     job: post.jobShare ? { ...post.jobShare } : null,
   }
 }
 
+const POST_ID = z.string().uuid()
+const POST_UNAVAILABLE = 'This post isn’t available.'
+
 const nextToken = z.discriminatedUnion('mode', [
-  z.object({ mode: z.enum(['v1', 'recent', 'hashtag']), cursor: feedCursorSchema }),
+  z.object({ mode: z.enum(['v1', 'recent', 'hashtag', 'organization']), cursor: feedCursorSchema }),
   z.object({ mode: z.literal('top'), sessionId: z.string().min(1).max(100), position: z.number().int().min(0).max(100_000) }),
 ])
 type NextToken = z.infer<typeof nextToken>
@@ -197,6 +221,8 @@ export function createMobileFeed(dependencies: {
   videos: MobileVideoUrls
   /** The website's /hashtags/[tag] rule: the normalised tag, or null when it is not one (features/hashtags). */
   hashtagFromParam: (raw: string) => string | null
+  /** An organisation's id by its page slug, or null (closed or unknown): features/organizations/workspace-repository. */
+  organizationIdForSlug?: (slug: string) => Promise<string | null>
 }) {
   const { videos } = dependencies
   return {
@@ -206,7 +232,7 @@ export function createMobileFeed(dependencies: {
       const nextParam = new URL(request.url).searchParams.get('next')
       if (nextParam !== null) {
         const token = decodeNext(nextParam)
-        if (!token || token.mode === 'hashtag') return mobileError(400, 'invalid_request', 'This page of the feed has expired. Pull to refresh.')
+        if (!token || token.mode === 'hashtag' || token.mode === 'organization') return mobileError(400, 'invalid_request', 'This page of the feed has expired. Pull to refresh.')
         if (token.mode === 'top') return mobileJson(await toPage('top', await queries.getTopFeedPage({ sessionId: token.sessionId, position: token.position }), videos))
         const page = token.mode === 'recent'
           ? await queries.getRecentFeedPage({ cursor: token.cursor })
@@ -235,6 +261,36 @@ export function createMobileFeed(dependencies: {
       }
       const page = await dependencies.feedQueriesFor(user).getFeedPage({ hashtag: tag, ...(cursor ? { cursor } : {}) })
       return mobileJson(await toPage('hashtag', page, videos))
+    },
+
+    /**
+     * GET /api/mobile/v1/organizations/:slug/posts[?next=<token>]: the organisation page's Posts tab, newest first, read
+     * with the website's feed query for the organisation (every visibility and block rule applies).
+     */
+    async organizationPosts(user: AwsVerifiedUser, slug: string, request: Request) {
+      const companyId = slug && slug.length <= 200 && dependencies.organizationIdForSlug ? await dependencies.organizationIdForSlug(slug) : null
+      if (!companyId) return mobileError(404, 'not_found', 'This organisation isn’t available.')
+      const nextParam = new URL(request.url).searchParams.get('next')
+      let cursor: FeedCursor | undefined
+      if (nextParam !== null) {
+        const token = decodeNext(nextParam)
+        if (!token || token.mode !== 'organization') return mobileError(400, 'invalid_request', 'This page of posts has expired. Pull to refresh.')
+        cursor = token.cursor
+      }
+      const page = await dependencies.feedQueriesFor(user).getFeedPage({ companyId, ...(cursor ? { cursor } : {}) })
+      return mobileJson(await toPage('organization', page, videos))
+    },
+
+    /**
+     * GET /api/mobile/v1/posts/:id: one post as the website's post page shows it to this viewer (blocks, private groups,
+     * deleted posts: not found), for a notification or a shared link.
+     */
+    async post(user: AwsVerifiedUser, postId: string) {
+      if (!POST_ID.safeParse(postId).success) return mobileError(404, 'not_found', POST_UNAVAILABLE)
+      const post = await dependencies.feedQueriesFor(user).getPostById(postId)
+      if (!post) return mobileError(404, 'not_found', POST_UNAVAILABLE)
+      const [mobile] = await toMobilePosts([post], videos)
+      return mobile ? mobileJson({ post: mobile }) : mobileError(404, 'not_found', POST_UNAVAILABLE)
     },
 
     /** GET /api/mobile/v1/profiles/:slug/posts: the member's own posts as the viewer may see them (the latest 30). */

@@ -45,6 +45,16 @@ function setup(overrides: Partial<MobileMessagesDependencies> = {}) {
     hydrate: vi.fn(async () => dto({ senderProfileId: viewer.id, body: 'On my way' })),
     countUnread: vi.fn(async () => 2),
     attachment: vi.fn(async () => ({ ok: true as const, url: 'https://files.example/signed', inline: true })),
+    attachments: {
+      isParticipant: vi.fn(async () => true),
+      createUpload: vi.fn(async (input: { profileId: string; conversationId: string; name: string; mimeType: string; size: number }) => ({
+        storagePath: `messages/${input.profileId}/${input.conversationId}/obj.jpg`, name: input.name, mimeType: input.mimeType, size: input.size,
+        kind: 'image' as const, uploadUrl: 'https://uploads.example/put',
+      })),
+      verify: vi.fn(async () => undefined),
+      removeIfUnreferenced: vi.fn(async () => undefined),
+      policyError: vi.fn((input: { mimeType: string }) => input.mimeType === 'application/x-msdownload' ? 'Choose a supported photo, video, PDF, Office document, text, CSV, or ZIP file.' : null),
+    },
     ...overrides,
   }
   return { messages: createMobileMessages(deps), deps, queries, service }
@@ -151,7 +161,8 @@ describe('mobile messages: send, read, delete, attachments', () => {
     const { messages, service } = setup()
     for (const body of [
       { conversationId, clientMessageId, body: '   ' },
-      { conversationId, clientMessageId, body: 'hi', attachment: { storagePath: 'x', name: 'a', mimeType: 'image/png', size: 1 } },
+      { conversationId, clientMessageId, body: 'hi', attachment: { storagePath: 'x', name: 'a', mimeType: 'image/png', size: 1, url: 'https://elsewhere' } },
+      { conversationId, clientMessageId, body: '', attachment: { storagePath: 'x', name: 'a', mimeType: 'image/png', size: 0 } },
       { conversationId, clientMessageId: 'nope', body: 'hi' },
       { conversationId, clientMessageId, body: 'x'.repeat(5001) },
       { clientMessageId, body: 'no conversation' },
@@ -191,6 +202,51 @@ describe('mobile messages: send, read, delete, attachments', () => {
     expect(deps.attachment).toHaveBeenCalledWith(viewer, { messageId, download: true })
     vi.mocked(deps.attachment).mockResolvedValueOnce({ ok: false, status: 404 })
     expect((await messages.attachment(viewer, messageId, new Request(url(`/attachments/${messageId}`)))).status).toBe(404)
+  })
+})
+
+describe('mobile messages: sending files', () => {
+  const file = { storagePath: `messages/${viewer.id}/${conversationId}/obj.jpg`, name: 'certificate.jpg', mimeType: 'image/jpeg', size: 120_000 }
+
+  it('gives a participant an upload link for an allowed file, and nobody else', async () => {
+    const { messages, deps } = setup()
+    const response = await messages.upload(viewer, json('/attachments', { conversationId, name: 'certificate.jpg', mimeType: 'image/jpeg', size: 120_000 }))
+    expect(await response.json()).toEqual({ upload: { uploadUrl: 'https://uploads.example/put', ...file, kind: 'image' } })
+    expect(deps.attachments.createUpload).toHaveBeenCalledWith({ profileId: viewer.id, conversationId, name: 'certificate.jpg', mimeType: 'image/jpeg', size: 120_000 })
+
+    const refused = await messages.upload(viewer, json('/attachments', { conversationId, name: 'setup.exe', mimeType: 'application/x-msdownload', size: 10 }))
+    expect(refused.status).toBe(400)
+    expect((await refused.json()).error.message).toBe('Choose a supported photo, video, PDF, Office document, text, CSV, or ZIP file.')
+    vi.mocked(deps.attachments.isParticipant).mockResolvedValueOnce(false)
+    expect((await messages.upload(viewer, json('/attachments', { conversationId, name: 'a.jpg', mimeType: 'image/jpeg', size: 1 }))).status).toBe(404)
+    for (const body of [{ conversationId, name: 'a.jpg', mimeType: 'image/jpeg' }, { conversationId: 'nope', name: 'a.jpg', mimeType: 'image/jpeg', size: 1 }, { conversationId, name: 'a.jpg', mimeType: 'image/jpeg', size: 1, storagePath: 'mine' }]) {
+      expect((await messages.upload(viewer, json('/attachments', body))).status).toBe(400)
+    }
+    expect(deps.attachments.createUpload).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends a file with or without text once the stored file checks out', async () => {
+    const { messages, deps, service } = setup()
+    expect((await messages.send(viewer, json('', { conversationId, clientMessageId, body: '', attachment: file }))).status).toBe(200)
+    expect(deps.attachments.verify).toHaveBeenCalledWith({ profileId: viewer.id, conversationId, ...file })
+    expect(service.sendMessage).toHaveBeenCalledWith(viewer.id, { conversationId, clientMessageId, body: '', attachment: file })
+    expect(deps.attachments.removeIfUnreferenced).not.toHaveBeenCalled()
+  })
+
+  it('refuses a file that isn’t what it claims (the website’s words) and removes one a failed send left', async () => {
+    const { messages, deps, service } = setup()
+    vi.mocked(deps.attachments.verify).mockRejectedValueOnce(new Error('messaging_attachment_content_mismatch'))
+    const mismatch = await messages.send(viewer, json('', { conversationId, clientMessageId, body: '', attachment: file }))
+    expect(mismatch.status).toBe(400)
+    expect((await mismatch.json()).error.message).toBe('This file does not match its type. Choose a real photo, video or document and try again.')
+    vi.mocked(deps.attachments.verify).mockRejectedValueOnce(new Error('messaging_attachment_not_found'))
+    expect((await (await messages.send(viewer, json('', { conversationId, clientMessageId, body: '', attachment: file }))).json()).error.message)
+      .toBe('We could not verify this attachment. Please attach it again.')
+    expect(service.sendMessage).not.toHaveBeenCalled()
+
+    service.sendMessage.mockRejectedValueOnce(new Error('messaging_not_allowed'))
+    expect((await messages.send(viewer, json('', { conversationId, clientMessageId, body: 'hi', attachment: file }))).status).toBe(403)
+    expect(deps.attachments.removeIfUnreferenced).toHaveBeenCalledWith(file.storagePath)
   })
 })
 

@@ -56,13 +56,15 @@ function setup(options: { home?: 'v1' | 'recent' | 'top'; profile?: PublicProfil
     getRecentFeedPage: vi.fn(async () => page([post()])),
     getFeedPage: vi.fn(async () => page([post()])),
     getPostsByAuthor: vi.fn(async () => [post()]),
+    getPostById: vi.fn(async (id: string): Promise<FeedPost | null> => id === post().id ? post() : null),
   }
   const profiles = { getAwsPublicProfileBySlug: vi.fn(async () => options.profile === undefined ? profile() : options.profile) }
   const feedQueriesFor = vi.fn(() => queries)
   const profileQueriesFor = vi.fn(() => profiles)
   const videos = videoUrls()
   const hashtagFromParam = vi.fn((raw: string) => /^#?[a-z0-9_]{1,64}$/i.test(raw) ? raw.replace(/^#/, '').toLowerCase() : null)
-  return { feed: createMobileFeed({ feedQueriesFor, profileQueriesFor, videos, hashtagFromParam }), profiles: createMobileProfiles({ profileQueriesFor }), queries, profileQueries: profiles, feedQueriesFor, cursor, videos }
+  const organizationIdForSlug = vi.fn(async (slug: string) => slug === 'placeholder-shipping' ? 'company-1' : null)
+  return { organizationIdForSlug, feed: createMobileFeed({ feedQueriesFor, profileQueriesFor, videos, hashtagFromParam, organizationIdForSlug }), profiles: createMobileProfiles({ profileQueriesFor }), queries, profileQueries: profiles, feedQueriesFor, cursor, videos }
 }
 
 function profile(overrides: Partial<PublicProfile> = {}): PublicProfile {
@@ -99,6 +101,23 @@ describe('the app’s post shape', () => {
     expect(JSON.stringify(mobile)).not.toContain('storagePath')
     expect(JSON.stringify(mobile)).not.toContain('avatars/a.webp')
     expect(mobile).not.toHaveProperty('comments')
+  })
+
+  it('lists the "@" mentions (slug and name only) and how many of each reaction, for the app to link and show them', () => {
+    const mobile = toMobilePost(post({
+      body: 'Happy birthday @Prakhar Pathak from @Sea N Shore',
+      mentions: [{ profileId: '00000000-0000-4000-8000-0000000000c1', slug: 'prakhar', fullName: 'Prakhar Pathak' }],
+      organizationMentions: [{ companyId: '00000000-0000-4000-8000-0000000000c2', slug: 'sea-n-shore', name: 'Sea N Shore', logoUrl: 'https://cdn.example/logo.webp' }],
+      reactionSummary: { like: 1, support: 2, respect: 0, on_point: 1 },
+    }))
+    expect(mobile.mentions).toEqual([{ slug: 'prakhar', fullName: 'Prakhar Pathak' }])
+    expect(mobile.organizationMentions).toEqual([{ slug: 'sea-n-shore', name: 'Sea N Shore' }])
+    expect(mobile.counts.byReaction).toEqual({ like: 1, support: 2, respect: 0, on_point: 1 })
+    // Internal ids stay on the server.
+    expect(JSON.stringify(mobile)).not.toContain('00000000-0000-4000-8000-0000000000c1')
+    // A post loaded without its summary counts its likes as likes.
+    expect(toMobilePost(post({ reactionSummary: undefined, likeCount: 3 })).counts.byReaction).toEqual({ like: 3, support: 0, respect: 0, on_point: 0 })
+    expect(toMobilePost(post({ mentions: undefined })).mentions).toEqual([])
   })
 
   it('never says "Edited" (posts have no edit time; updated_at moves on unrelated updates) and orders poll options', () => {
@@ -259,5 +278,40 @@ describe('profiles', () => {
     const result = await body<{ posts: unknown[] }>(await feed.authorPosts(viewer, 'placeholder.member'))
     expect(queries.getPostsByAuthor).toHaveBeenCalledWith(author.id)
     expect(result.posts).toHaveLength(1)
+  })
+})
+
+describe('GET /api/mobile/v1/organizations/:slug/posts', () => {
+  const orgRequest = (query = '') => new Request(`https://seanshore.net/api/mobile/v1/organizations/x/posts${query}`)
+
+  it('reads the organisation page’s posts (newest first) with its own next token', async () => {
+    const { feed, queries, cursor, organizationIdForSlug } = setup()
+    queries.getFeedPage.mockResolvedValueOnce(page([post()], { nextCursor: cursor }))
+    const first = await body<{ posts: unknown[]; next: string }>(await feed.organizationPosts(viewer, 'placeholder-shipping', orgRequest()))
+    expect(organizationIdForSlug).toHaveBeenCalledWith('placeholder-shipping')
+    expect(queries.getFeedPage).toHaveBeenCalledWith({ companyId: 'company-1' })
+    expect(decodeNext(first.next)).toEqual({ mode: 'organization', cursor })
+    await feed.organizationPosts(viewer, 'placeholder-shipping', orgRequest(`?next=${first.next}`))
+    expect(queries.getFeedPage).toHaveBeenLastCalledWith({ companyId: 'company-1', cursor })
+  })
+
+  it('is missing for an unknown or closed organisation, and refuses other feeds’ tokens (and they refuse its)', async () => {
+    const { feed, queries, cursor } = setup()
+    expect((await feed.organizationPosts(viewer, 'closed-or-unknown', orgRequest())).status).toBe(404)
+    expect((await feed.organizationPosts(viewer, 'placeholder-shipping', orgRequest(`?next=${encodeNext({ mode: 'hashtag', cursor })}`))).status).toBe(400)
+    expect(queries.getFeedPage).not.toHaveBeenCalled()
+    expect((await feed.home(viewer, request(`?next=${encodeNext({ mode: 'organization', cursor })}`))).status).toBe(400)
+    expect((await feed.hashtagPosts(viewer, 'ok', new Request(`https://seanshore.net/x?next=${encodeNext({ mode: 'organization', cursor })}`))).status).toBe(400)
+  })
+})
+
+describe('GET /api/mobile/v1/posts/:id', () => {
+  it('returns one post the viewer may see, and is missing otherwise', async () => {
+    const { feed, queries } = setup()
+    const found = await body<{ post: { id: string } }>(await feed.post(viewer, post().id))
+    expect(found.post.id).toBe(post().id)
+    expect((await feed.post(viewer, '00000000-0000-4000-8000-00000000ffff')).status).toBe(404)
+    expect((await feed.post(viewer, 'not-a-uuid')).status).toBe(404)
+    expect(queries.getPostById).toHaveBeenCalledTimes(2)
   })
 })
