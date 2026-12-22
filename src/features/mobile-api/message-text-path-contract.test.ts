@@ -22,7 +22,12 @@ describe('message text path (edge firewall exemption)', () => {
     const senders = routeFiles(ROOT).filter((file) => readFileSync(file, 'utf8').includes('mobileMessages.send('))
     expect(senders.map((file) => relative(ROOT, file))).toEqual(['messages/route.ts'])
     const source = readFileSync(join(ROOT, 'messages/route.ts'), 'utf8')
-    expect(source).toMatch(/export const POST = withMobileAuth\(verifyMobileRequest, async \(\{ user, request \}\) => mobileMessages\.send\(user, request\)\)/)
+    expect(source).toMatch(/export const POST = withMobileAuth\(verifyMobileRequest, async \(\{ user, request \}\) => \{\n  if \(await mobileBodyAction\(request\) === 'send_post'\) return mobileShare\.sendPost\(user, request\)\n  return mobileMessages\.send\(user, request\)\n\}\)/)
+  })
+
+  it('sends a post to a connection (its note is message text) only from POST /api/mobile/v1/messages', () => {
+    const senders = routeFiles(ROOT).filter((file) => readFileSync(file, 'utf8').includes('mobileShare.sendPost('))
+    expect(senders.map((file) => relative(ROOT, file))).toEqual(['messages/route.ts'])
   })
 
   it('keeps the conversation routes free of message text', () => {
@@ -61,6 +66,11 @@ describe('post text path (edge firewall exemption)', () => {
     const senders = routeFiles(ROOT).filter((file) => readFileSync(file, 'utf8').includes('mobileCreatePost.create('))
     expect(senders.map((file) => relative(ROOT, file))).toEqual(['posts/route.ts'])
     const source = readFileSync(join(ROOT, 'posts/route.ts'), 'utf8')
-    expect(source).toMatch(/export const POST = withMobileAuth\(verifyMobileRequest, async \(\{ user, request \}\) => mobileCreatePost\.create\(user, request\)\)/)
+    expect(source).toMatch(/export const POST = withMobileAuth\(verifyMobileRequest, async \(\{ user, request \}\) => \{\n  if \(await mobileBodyAction\(request, MOBILE_REPOST_BODY_MAX_BYTES\) === 'repost'\) return mobileShare\.repost\(user, request\)\n  return mobileCreatePost\.create\(user, request\)\n\}\)/)
+  })
+
+  it('reposts (with the member’s thoughts) only from POST /api/mobile/v1/posts', () => {
+    const senders = routeFiles(ROOT).filter((file) => readFileSync(file, 'utf8').includes('mobileShare.repost('))
+    expect(senders.map((file) => relative(ROOT, file))).toEqual(['posts/route.ts'])
   })
 })

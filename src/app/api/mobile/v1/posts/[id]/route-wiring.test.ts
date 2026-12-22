@@ -16,6 +16,8 @@ vi.mock('@/features/mobile-api/production-post-interactions', () => ({
   mobilePostInteractions: { react: mocks.react, comments: mocks.comments, commentOnPost: mocks.commentOnPost, comment: mocks.comment },
 }))
 vi.mock('@/features/mobile-api/production-create-post', () => ({ mobileCreatePost: { create: mocks.create, uploads: mocks.uploads } }))
+// POST /posts also takes reposts ({ action: 'repost' }); src/app/api/mobile/v1/messages/share-recipients/route-wiring.test.ts covers them.
+vi.mock('@/features/mobile-api/production-share', () => ({ mobileShare: { repost: vi.fn(), sendPost: vi.fn(), recipients: vi.fn() } }))
 vi.mock('@/features/mobile-api/production-feed', () => ({ mobileFeed: { hashtagPosts: mocks.hashtagPosts } }))
 vi.mock('@/features/auth/aws-queries', () => ({ AwsAuthenticationRequiredError: class extends Error {} }))
 

@@ -101,3 +101,16 @@ export async function readMobileJsonBody(request: Request, maxBytes = MOBILE_BOD
     return { ok: false, response: mobileError(400, 'invalid_request', 'The request is not valid JSON.') }
   }
 }
+
+/**
+ * The `action` named in a JSON body, read from a copy so the route's handler still reads the body itself. One text path
+ * the edge firewall exempts (POST /posts, POST /messages) serves more than one action, with every id in the body; a
+ * body without a string `action`, or one that can't be read, gives null and goes to the path's original handler,
+ * which answers any error.
+ */
+export async function mobileBodyAction(request: Request, maxBytes = MOBILE_BODY_MAX_BYTES): Promise<string | null> {
+  const body = await readMobileJsonBody(request.clone(), maxBytes)
+  if (!body.ok || typeof body.body !== 'object' || body.body === null || Array.isArray(body.body)) return null
+  const action = (body.body as { action?: unknown }).action
+  return typeof action === 'string' ? action : null
+}
