@@ -109,6 +109,14 @@ export function sessionEndsAt(session: Pick<BatchSession, 'startsAt' | 'duration
   return new Date(Date.parse(session.startsAt) + session.durationMinutes * 60_000)
 }
 
+/** Why Join is not open, in the learner's words (the website's Sessions tab and the app's join route). */
+export const JOIN_NOTICES: Record<string, string> = {
+  not_yet: 'Join opens 15 minutes before the session starts.',
+  ended: 'That session has ended. Its recording appears here once the trainer adds it.',
+  cancelled: 'That session was cancelled.',
+  no_link: 'The trainer has not added the meeting link yet. Check back closer to the start.',
+}
+
 /** Whether Join is open now: from 15 minutes before the start until the end of a scheduled session with a link. */
 export function joinState(session: Pick<BatchSession, 'startsAt' | 'durationMinutes' | 'status' | 'meetingUrl'>, now: Date): 'cancelled' | 'no_link' | 'not_yet' | 'open' | 'ended' {
   if (session.status === 'cancelled') return 'cancelled'

@@ -1,17 +1,10 @@
 import Link from 'next/link'
 import { CalendarPlus, PlayCircle, Video } from 'lucide-react'
 import type { LearnerBatchSessions, UpcomingLearnerSession } from '../session-repository'
-import { attendanceSummary, joinState, learnerSessionStatus, sessionEndsAt } from '../session-rules'
+import { attendanceSummary, JOIN_NOTICES, joinState, learnerSessionStatus, sessionEndsAt } from '../session-rules'
 import { LocalSessionTime } from './local-session-time'
 import { buttonClass } from '@/components/ui/interactive-styles'
 import { cn } from '@/lib/cn'
-
-const JOIN_NOTICES: Record<string, string> = {
-  not_yet: 'Join opens 15 minutes before the session starts.',
-  ended: 'That session has ended. Its recording appears here once the trainer adds it.',
-  cancelled: 'That session was cancelled.',
-  no_link: 'The trainer has not added the meeting link yet. Check back closer to the start.',
-}
 
 /**
  * Round D (D2): the learner's Sessions tab in the player: upcoming and past sessions of their batch (in their own
