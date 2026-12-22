@@ -17,6 +17,8 @@ vi.mock('@/features/mobile-api/production-post-menu', () => ({
   mobilePostMenu: { posts: mocks.posts, remove: mocks.remove, restore: mocks.restore, save: mocks.save, hide: mocks.hide, mute: mocks.mute, saved: mocks.saved },
 }))
 vi.mock('@/features/mobile-api/production-feed', () => ({ mobileFeed: { post: mocks.post } }))
+// POST /posts also takes reposts ({ action: 'repost' }); messages/share-recipients/route-wiring.test.ts covers them.
+vi.mock('@/features/mobile-api/production-share', () => ({ mobileShare: { repost: vi.fn(), sendPost: vi.fn(), recipients: vi.fn() } }))
 vi.mock('@/features/auth/aws-queries', () => ({ AwsAuthenticationRequiredError: class extends Error {} }))
 
 const USER = { id: 'profile-1', cognitoSub: 'sub-1', email: 'member@example.com' }
