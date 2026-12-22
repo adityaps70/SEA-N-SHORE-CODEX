@@ -35,6 +35,7 @@ export function JobAlertForm({ queryString = 'mode=for-you', plain = false }: { 
           if (result.ok) { setMessage('Alert created.'); setName('') } else setMessage(result.error)
         })} className="min-h-11 rounded-xl bg-navy-950 px-5 text-sm font-semibold text-white disabled:opacity-50 enabled:hover:bg-navy-800 transition-colors disabled:cursor-not-allowed">{pending ? 'Creating…' : 'Create alert'}</button>
       </div>
+      {frequency === 'instant' ? <p className="mt-3 text-xs leading-5 text-muted">Instant alerts email new matching jobs within about 15 minutes of posting, at most one email an hour.</p> : null}
       {message ? <p role="status" className="mt-3 text-xs font-medium text-muted">{message}</p> : null}
     </div>
   )

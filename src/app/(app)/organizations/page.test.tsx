@@ -194,6 +194,31 @@ describe('/organizations hub', () => {
     expect(document.body).not.toHaveTextContent(/submitted for Sea N Shore review/i)
   })
 
+  it('says a pending join request is waiting for approval instead of "not part of an organization yet"', async () => {
+    mocks.listUserOrganizations.mockResolvedValue([])
+    mocks.countPendingForManager.mockResolvedValue({})
+    mocks.listUserAccessRequests.mockResolvedValue([{
+      id: 'r1',
+      status: 'pending',
+      requestedRole: 'member',
+      grantedRole: null,
+      requestType: 'join_company',
+      message: null,
+      requestedAt: new Date().toISOString(),
+      reviewedAt: null,
+      reviewerNote: null,
+      decidedVia: null,
+      escalatedAt: null,
+      escalationNote: null,
+      company: { id: 'c2', slug: 'harbour-minds', name: 'Harbour Minds', verified: false },
+    }])
+    render(await OrganizationsPage({ searchParams: Promise.resolve({}) }))
+    const pages = screen.getByRole('region', { name: 'Your pages' })
+    expect(pages).toHaveTextContent('Your request to join is waiting for approval.')
+    expect(pages).not.toHaveTextContent(/not part of an organization/)
+    expect(within(pages).getByRole('link', { name: 'Your requests' })).toHaveAttribute('href', '#your-requests')
+  })
+
   it('explains why registration is unavailable while an application is being reviewed', async () => {
     mocks.listUserOrganizations.mockResolvedValue([])
     mocks.countPendingForManager.mockResolvedValue({})

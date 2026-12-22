@@ -4,7 +4,7 @@ import Link from 'next/link'
 import { useActionState } from 'react'
 import { ExternalLink } from 'lucide-react'
 import { accessRoleLabel } from '@/features/organizations/access-request-labels'
-import { organizationPageHref, type LinkedOrganization } from '../organization-link'
+import { organizationPageHref, type LinkedOrganization, type PendingProfileOrganization } from '../organization-link'
 import type { ProfileOrganization } from '../organization-link-repository'
 import { updateProfileCurrentOrganization, type ProfileInlineActionState } from '../profile-inline-actions'
 import { OrganizationLogo } from './organization-logo'
@@ -147,6 +147,7 @@ export function ProfileOrganizations({
   editable = false,
   current = { name: null, organization: null },
   organisationAccount = false,
+  pending = [],
 }: {
   organizations: ProfileOrganization[]
   /** The member's own profile: show an empty state and edit the current organization in place. */
@@ -155,6 +156,8 @@ export function ProfileOrganizations({
   current?: ProfileCurrentOrganizationValue
   /** Organisation accounts do not show a current organization in their header. */
   organisationAccount?: boolean
+  /** The member's own join requests and organization registration still awaiting approval. */
+  pending?: PendingProfileOrganization[]
 }) {
   const { editing: editorEditing, open: openEditor, close: closeEditor, markDirty: markEditorDirty, triggerRef: editorTriggerRef } = useProfileCardEditor('profile-organizations', 'Organizations')
   const canChooseCurrent = editable && !organisationAccount
@@ -186,6 +189,21 @@ export function ProfileOrganizations({
           <OrganizationGroup id="profile-organizations-manages" label="Owns or manages" organizations={manages} />
           <OrganizationGroup id="profile-organizations-works-at" label="Works at" organizations={worksAt} />
         </>
+      ) : pending.length ? (
+        <div className="mt-3 text-sm text-muted" data-testid="profile-organizations-pending">
+          <ul className="grid gap-1">
+            {pending.map((item) => (
+              <li key={item.id}>
+                {item.kind === 'application'
+                  ? <>Sea N Shore is reviewing <span className="font-semibold text-navy-950">{item.name}</span>. It appears here once approved.</>
+                  : <>Your request to join <span className="font-semibold text-navy-950">{item.name}</span> is waiting for approval.</>}
+              </li>
+            ))}
+          </ul>
+          <Link href={pending.some((item) => item.kind === 'request') ? '/organizations#your-requests' : '/organizations#your-pages'} className="mt-2 inline-block font-semibold text-ocean-700 hover:underline">
+            {pending.some((item) => item.kind === 'request') ? 'See your requests' : 'See your organization'}
+          </Link>
+        </div>
       ) : (
         <p className="mt-3 text-sm text-muted">
           You are not part of an organization on Sea N Shore yet.{' '}
