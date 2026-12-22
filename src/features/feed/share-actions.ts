@@ -8,15 +8,8 @@ import { getNetworkHub } from '@/features/network/queries'
 import { getPostById } from './queries'
 import { sendPostInputSchema, shareRecipientSearchSchema } from './schemas'
 import { composeSharedPostMessage, postShareUrl } from './share-message'
+import { SHARE_RECIPIENT_LIMIT, toShareRecipient, type ShareRecipient } from './share-recipients'
 import { plainFieldErrors } from '@/lib/validation/plain-messages'
-
-export type ShareRecipient = {
-  id: string
-  slug: string
-  fullName: string
-  avatarUrl: string | null
-  detail: string
-}
 
 export type ShareRecipientsResult =
   | { ok: true; recipients: ShareRecipient[]; totalConnections: number }
@@ -25,12 +18,6 @@ export type ShareRecipientsResult =
 export type SendPostResult =
   | { ok: true; conversationId: string }
   | { ok: false; error: string }
-
-const RECIPIENT_LIMIT = 20
-
-function recipientDetail(profile: { rank: string | null; currentCompany: string | null; headline: string | null }) {
-  return [profile.rank, profile.currentCompany].filter(Boolean).join(' · ') || profile.headline || 'Maritime professional'
-}
 
 /** Accepted connections of the signed-in member that match the search text. */
 export async function searchShareRecipients(query: string): Promise<ShareRecipientsResult> {
@@ -43,13 +30,7 @@ export async function searchShareRecipients(query: string): Promise<ShareRecipie
       return {
         ok: true,
         totalConnections: hub.totalCount,
-        recipients: hub.profiles.slice(0, RECIPIENT_LIMIT).map((profile) => ({
-          id: profile.id,
-          slug: profile.slug,
-          fullName: profile.fullName,
-          avatarUrl: profile.avatarUrl ?? null,
-          detail: recipientDetail(profile),
-        })),
+        recipients: hub.profiles.slice(0, SHARE_RECIPIENT_LIMIT).map(toShareRecipient),
       }
     } catch {
       return { ok: false, error: 'We could not load your connections. Check your internet connection and try again.' }

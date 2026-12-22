@@ -154,7 +154,7 @@ export type MobileMessagesDependencies = {
 }
 
 /** A messaging service code as the app's error; anything else is not the member's doing and goes to the 500 path. */
-function serviceFailure(error: unknown) {
+export function mobileMessagingFailure(error: unknown) {
   const code = error instanceof Error ? error.message : ''
   const message = messagingErrorMessage(code)
   switch (code) {
@@ -177,7 +177,7 @@ async function guarded(run: () => Promise<Response>) {
   try {
     return await run()
   } catch (error) {
-    return serviceFailure(error)
+    return mobileMessagingFailure(error)
   }
 }
 
@@ -303,7 +303,7 @@ export function createMobileMessages(deps: MobileMessagesDependencies) {
       } catch (error) {
         // As the website: a file that didn't make it into a message is removed (never one a message refers to).
         if (attachment) await deps.attachments.removeIfUnreferenced(attachment.storagePath).catch(() => undefined)
-        return serviceFailure(error)
+        return mobileMessagingFailure(error)
       }
     },
 
