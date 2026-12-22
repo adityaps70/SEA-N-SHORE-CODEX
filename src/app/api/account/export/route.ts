@@ -1,35 +1,26 @@
-import { accountExportRepository } from '@/features/account-export/repository'
-import { createAccountExportZip, type AccountExportPayload } from '@/features/account-export/zip'
+import {
+  ACCOUNT_EXPORT_FAILED,
+  ACCOUNT_EXPORT_FORMAT_INVALID,
+  ACCOUNT_EXPORT_HEADERS,
+  accountExportDownload,
+  accountExportFormat,
+} from '@/features/account-export/download'
 import { AwsAuthenticationRequiredError, requireAwsUser } from '@/features/auth/aws-queries'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
-const EXPORT_HEADERS = {
-  'Cache-Control': 'private, no-store',
-  'Pragma': 'no-cache',
-  'X-Content-Type-Options': 'nosniff',
-}
-
 function errorResponse(error: string, status: number) {
   return Response.json({ ok: false, error }, {
     status,
-    headers: EXPORT_HEADERS,
+    headers: ACCOUNT_EXPORT_HEADERS,
   })
 }
 
-function exportFormat(request?: Request) {
-  if (!request) {
-    return 'json'
-  }
-
-  return new URL(request.url).searchParams.get('format') ?? 'json'
-}
-
 export async function GET(request?: Request) {
-  const format = exportFormat(request)
-  if (format !== 'json' && format !== 'zip') {
-    return errorResponse('Choose either ZIP or JSON for your data export.', 400)
+  const format = accountExportFormat(request ? new URL(request.url).searchParams.get('format') : null)
+  if (!format) {
+    return errorResponse(ACCOUNT_EXPORT_FORMAT_INVALID, 400)
   }
 
   let user: Awaited<ReturnType<typeof requireAwsUser>>
@@ -39,44 +30,12 @@ export async function GET(request?: Request) {
     if (error instanceof AwsAuthenticationRequiredError) {
       return errorResponse('Your session has expired. Sign in again to download your data.', 401)
     }
-    return errorResponse('We could not prepare your data export right now. Please try again.', 500)
+    return errorResponse(ACCOUNT_EXPORT_FAILED, 500)
   }
 
   try {
-    const data = await accountExportRepository.exportAccountData(user.id)
-    const generatedAt = new Date().toISOString()
-    const date = generatedAt.slice(0, 10)
-    const payload: AccountExportPayload = {
-      schemaVersion: 1,
-      generatedAt,
-      account: {
-        profileId: user.id,
-        email: user.email,
-      },
-      data,
-    }
-
-    if (format === 'zip') {
-      const zip = createAccountExportZip(payload)
-      return new Response(zip, {
-        status: 200,
-        headers: {
-          ...EXPORT_HEADERS,
-          'Content-Type': 'application/zip',
-          'Content-Disposition': 'attachment; filename="sea-n-shore-data-export-' + date + '.zip"',
-        },
-      })
-    }
-
-    return new Response(JSON.stringify(payload, null, 2) + '\n', {
-      status: 200,
-      headers: {
-        ...EXPORT_HEADERS,
-        'Content-Type': 'application/json; charset=utf-8',
-        'Content-Disposition': 'attachment; filename="sea-n-shore-data-export-' + date + '.json"',
-      },
-    })
+    return await accountExportDownload({ profileId: user.id, email: user.email }, format)
   } catch {
-    return errorResponse('We could not prepare your data export right now. Please try again.', 500)
+    return errorResponse(ACCOUNT_EXPORT_FAILED, 500)
   }
 }
