@@ -30,6 +30,7 @@ vi.mock('@/features/auth/aws-queries', () => ({
 vi.mock('@/features/mobile-api/production-auth', () => ({ verifyMobileRequest: mocks.verifyMobileRequest }))
 // The other actions on the same paths (creating a post, sending a message) have their own tests.
 vi.mock('@/features/mobile-api/production-create-post', () => ({ mobileCreatePost: { create: vi.fn(async () => Response.json({ created: true }, { status: 201 })) } }))
+vi.mock('@/features/mobile-api/production-post-menu', () => ({ mobilePostMenu: { posts: vi.fn(async () => Response.json({ created: true }, { status: 201 })) } }))
 vi.mock('@/features/mobile-api/production-messages', () => ({ mobileMessages: { send: vi.fn(async () => Response.json({ sent: true })), inbox: vi.fn() } }))
 vi.mock('@/features/feed/queries', () => ({ feedQueriesFor: mocks.feedQueriesFor, getPostById: mocks.noCookie }))
 vi.mock('@/features/feed/service', () => ({ repostPostWithAurora: mocks.repostPostWithAurora }))
