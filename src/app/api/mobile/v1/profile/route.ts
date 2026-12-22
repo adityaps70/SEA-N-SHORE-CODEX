@@ -12,11 +12,14 @@ export const GET = withMobileAuth(verifyMobileRequest, async ({ user }) => mobil
 
 /**
  * Mobile app (API v1): every change to the member's own profile, with every id in the JSON body. The one profile
- * path that carries the member's text (the edge firewall's exact-path exemption), finishing onboarding included
- * ({ action: 'onboard', … }).
+ * path that carries the member's text (the edge firewall's exact-path exemption), finishing onboarding
+ * ({ action: 'onboard', … }) and changing the username ({ action: 'username', username }) included.
  */
 export const POST = withMobileAuth(verifyMobileRequest, async ({ user, request }) => {
-  // Batch 2: finishing onboarding ({ action: 'onboard', … }, features/mobile-api/onboarding.ts) shares the profile text path.
-  if (await mobileBodyAction(request) === 'onboard') return mobileOnboarding.complete(user, request)
+  // Batch 2: finishing onboarding ({ action: 'onboard', … }) and changing the username ({ action: 'username', … },
+  // owner 22 Dec), both in features/mobile-api/onboarding.ts, share the profile text path.
+  const action = await mobileBodyAction(request)
+  if (action === 'onboard') return mobileOnboarding.complete(user, request)
+  if (action === 'username') return mobileOnboarding.changeUsername(user, request)
   return mobileProfileEdit.change(user, request)
 })

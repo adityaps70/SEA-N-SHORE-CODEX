@@ -12,6 +12,9 @@ const ADAPTER = 'src/features/mobile-api/production-onboarding.ts'
 const FACTORY = 'src/features/mobile-api/onboarding.ts'
 const OPTIONS = 'src/features/mobile-api/onboarding-options.ts'
 const CORE = 'src/features/profiles/onboarding-activation.ts'
+/** Changing the username after onboarding (owner, 22 Dec): the website's rules, for the member it is given. */
+const USERNAME_CHANGE = 'src/features/profiles/username-change.ts'
+const EDIT_SERVICE = 'src/features/profiles/profile-inline-edit-service.ts'
 const ROUTES: Record<string, string> = {
   'src/app/api/mobile/v1/onboarding/route.ts': 'mobileOnboarding.setup(user)',
   'src/app/api/mobile/v1/profile/route.ts': 'mobileOnboarding.complete(user, request)',
@@ -39,10 +42,12 @@ describe('onboarding: no website cookie session', () => {
       expect(source, file).toMatch(/withMobileAuth(<.+?>)?\(verifyMobileRequest, async \(\{ user/)
       expect(source, file).toContain(call)
     }
+    // The username change (owner, 22 Dec) shares the profile route, with the same bearer member.
+    expect(readFileSync('src/app/api/mobile/v1/profile/route.ts', 'utf8')).toContain('mobileOnboarding.changeUsername(user, request)')
   })
 
   it('imports no server-action module from the factory, the adapter, the shared steps or the routes', () => {
-    const files = [FACTORY, ADAPTER, OPTIONS, CORE, ...Object.keys(ROUTES)]
+    const files = [FACTORY, ADAPTER, OPTIONS, CORE, USERNAME_CHANGE, EDIT_SERVICE, ...Object.keys(ROUTES)]
     const offending = files.flatMap((file) => valueImports(readFileSync(file, 'utf8'))
       .flatMap((specifier) => {
         const path = resolveImport(specifier, file)
@@ -59,12 +64,18 @@ describe('onboarding: no website cookie session', () => {
     expect(wiring).toContain("setupFor: (user) => getOnboardingSetupFor(user)")
     expect(wiring).toContain("activate: (user, formData) => activateProfileFor(user, formData, 'app')")
     expect(wiring).toContain('checkUsername: (profileId, username) => checkUsernameAvailabilityFromAurora(profileId, username)')
+    expect(wiring).toContain('changeUsername: (user, username) => changeUsernameFor(user, username)')
     expect(wiring).not.toMatch(/requireAwsUser|getAwsVerifiedUser|getOwnOnboardingSetup/)
   })
 
   it('keeps the shared steps free of the cookie session and of redirects', () => {
     const core = readFileSync(CORE, 'utf8')
     expect(core).not.toMatch(/requireAwsUser|getAwsVerifiedUser|next\/navigation|return-path-cookie|next\/headers/)
+    for (const file of [USERNAME_CHANGE, EDIT_SERVICE]) {
+      expect(readFileSync(file, 'utf8'), file).not.toMatch(/requireAwsUser|getAwsVerifiedUser|getAwsOwnProfile|next\/navigation|next\/headers|revalidatePath/)
+    }
+    // The username change saves for the member it is given, with the header form's counting rules.
+    expect(readFileSync(USERNAME_CHANGE, 'utf8')).toMatch(/deps\.save\(user\.id, username\)/)
     expect(core).toMatch(/termsAcceptanceRepository\.record\(user\.id, source\)/)
     // The website keeps its own session read, then runs the same steps.
     const website = readFileSync('src/features/profiles/actions.ts', 'utf8')

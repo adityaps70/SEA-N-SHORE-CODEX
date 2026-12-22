@@ -4,6 +4,7 @@ import type { CountryOption } from '@/features/countries/catalog'
 import type { ActivationOutcome } from '@/features/profiles/onboarding-activation'
 import type { OnboardingSetup } from '@/features/profiles/queries'
 import type { UsernameAvailability } from '@/features/profiles/username-availability'
+import type { UsernameChangeOutcome } from '@/features/profiles/username-change'
 import { ROLE_FIELDS_MARKER, PROFILE_ROLE_FIELD_NAMES } from '@/features/roles/profile-role-input'
 import { mobileError, mobileJson, readMobileJsonBody } from './http'
 
@@ -15,6 +16,7 @@ import { mobileError, mobileJson, readMobileJsonBody } from './http'
  * GET  /onboarding                       → { completed, fullName, suggestedUsername, initialValues, options }
  * POST /profile { action: 'onboard', … } → 200 { completed: true }
  * GET  /profile/username?u=<name>        → { username, available, current, message? }
+ * POST /profile { action: 'username', username } → 200 { username, changesLeft }
  *
  * The finishing step goes through POST /profile, the app's exact text path for profile text (the edge firewall's
  * exemption covers it once batch 2's firewall change is applied), with every field in the JSON body:
@@ -28,6 +30,11 @@ import { mobileError, mobileJson, readMobileJsonBody } from './http'
  *
  * Errors: 400 invalid_request with `fields` (the website's words per field), 403 content_blocked (the safety filter),
  * 409 conflict (onboarding is already finished). Never 401 for these: the app signs out on 401.
+ *
+ * Changing the username after onboarding (owner, 22 Dec) also goes through POST /profile, with the website's rules
+ * and words (features/profiles/username-change.ts): at most two changes, a change away from a generated username is
+ * free. 400 invalid_request with `fields.username` for an invalid, reserved or taken username; 403 content_blocked;
+ * 409 limit_reached once both changes are used; 409 onboarding_required while the profile is not set up.
  */
 
 export type MobileOnboardingOptions = {
@@ -47,6 +54,7 @@ export type MobileOnboardingDependencies = {
   setupFor: (user: AwsVerifiedUser) => Promise<OnboardingSetup>
   activate: (user: AwsVerifiedUser, formData: FormData) => Promise<ActivationOutcome>
   checkUsername: (profileId: string, username: string) => Promise<UsernameAvailability>
+  changeUsername: (user: AwsVerifiedUser, username: string) => Promise<UsernameChangeOutcome>
   /** The form's choices, with the live rank list (added ranks included). */
   options: () => Promise<MobileOnboardingOptions>
 }
@@ -77,6 +85,8 @@ const onboardBody = z.object({
 }).strict()
 
 export type MobileOnboardBody = z.infer<typeof onboardBody>
+
+const usernameBody = z.object({ action: z.literal('username'), username: z.string().max(80) }).strict()
 
 /** The JSON body as the website's form would have posted it (strings; a ticked box is 'on'). */
 export function onboardingFormData(body: MobileOnboardBody): FormData {
@@ -136,6 +146,29 @@ export function createMobileOnboarding(deps: MobileOnboardingDependencies) {
       // The safety filter's refusal keeps its own code, as for posts and messages.
       if (outcome.blocked) return mobileError(403, 'content_blocked', message)
       return mobileError(400, 'invalid_request', message)
+    },
+
+    /** POST /api/mobile/v1/profile { action: 'username', username } (dispatched by the /profile route). */
+    async changeUsername(user: AwsVerifiedUser, request: Request) {
+      const read = await readMobileJsonBody(request)
+      if (!read.ok) return read.response
+      const parsed = usernameBody.safeParse(read.body)
+      if (!parsed.success) return mobileError(400, 'invalid_request', 'Choose a valid username.')
+
+      const outcome = await deps.changeUsername(user, parsed.data.username)
+      if (outcome.ok) return mobileJson({ username: outcome.username, changesLeft: outcome.changesLeft })
+      switch (outcome.reason) {
+        case 'invalid':
+        case 'reserved':
+        case 'taken':
+          return fieldFailure({ username: [outcome.message] })
+        case 'blocked':
+          return mobileError(403, 'content_blocked', outcome.message)
+        case 'limit':
+          return mobileError(409, 'limit_reached', outcome.message)
+        case 'unavailable':
+          return mobileError(409, 'onboarding_required', outcome.message)
+      }
     },
 
     /** GET /api/mobile/v1/profile/username?u=<name>: the website's live username check. */

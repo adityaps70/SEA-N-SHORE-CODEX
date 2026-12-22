@@ -33,6 +33,7 @@ function build(overrides: Partial<MobileOnboardingDependencies> = {}) {
     setupFor: vi.fn(async () => setup()),
     activate: vi.fn(async () => ({ ok: true as const })),
     checkUsername: vi.fn(async (_id: string, username: string) => ({ username, available: true, current: false })),
+    changeUsername: vi.fn(async (_user: unknown, username: string) => ({ ok: true as const, username, changesLeft: 1 })),
     options: vi.fn(async () => OPTIONS),
     ...overrides,
   }
@@ -137,5 +138,42 @@ describe('mobile onboarding', () => {
     expect(deps.checkUsername).toHaveBeenCalledWith(USER.id, 'ab')
     expect(await response.json()).toEqual({ username: 'ab', available: false, current: false, message: 'Too short.' })
     expect((await onboarding.username(USER, new Request('https://seanshore.example/api/mobile/v1/profile/username'))).status).toBe(400)
+  })
+
+  describe('changing the username after onboarding (owner, 22 Dec)', () => {
+    it('answers { username, changesLeft } for the bearer member', async () => {
+      const { deps, onboarding } = build()
+      const response = await onboarding.changeUsername(USER, post({ action: 'username', username: 'new-name' }))
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({ username: 'new-name', changesLeft: 1 })
+      expect(deps.changeUsername).toHaveBeenCalledWith(USER, 'new-name')
+    })
+
+    it('refuses a body that is not exactly { action: "username", username }', async () => {
+      const { deps, onboarding } = build()
+      for (const body of [{ action: 'username' }, { action: 'username', username: 'a', extra: 1 }, { action: 'username', username: 'x'.repeat(81) }]) {
+        expect((await onboarding.changeUsername(USER, post(body))).status).toBe(400)
+      }
+      expect(deps.changeUsername).not.toHaveBeenCalled()
+    })
+
+    it('maps the website’s refusals: 400 with fields.username, 403 content_blocked, 409 limit_reached and onboarding_required, never 401', async () => {
+      const cases = [
+        [{ ok: false, reason: 'invalid', message: 'Too short.' }, 400, 'invalid_request'],
+        [{ ok: false, reason: 'reserved', message: 'This username isn’t allowed.' }, 400, 'invalid_request'],
+        [{ ok: false, reason: 'taken', message: 'That username is already in use.' }, 400, 'invalid_request'],
+        [{ ok: false, reason: 'blocked', message: 'Blocked.' }, 403, 'content_blocked'],
+        [{ ok: false, reason: 'limit', message: 'You have used both username changes. Your username is now locked.' }, 409, 'limit_reached'],
+        [{ ok: false, reason: 'unavailable', message: 'We could not load your profile. Please refresh and try again.' }, 409, 'onboarding_required'],
+      ] as const
+      for (const [outcome, status, code] of cases) {
+        const { onboarding } = build({ changeUsername: vi.fn(async () => outcome) })
+        const response = await onboarding.changeUsername(USER, post({ action: 'username', username: 'new-name' }))
+        expect(response.status, outcome.reason).toBe(status)
+        const body = await response.json()
+        expect(body.error).toMatchObject({ code, message: outcome.message })
+        if (status === 400) expect(body.error.fields).toEqual({ username: [outcome.message] })
+      }
+    })
   })
 })
