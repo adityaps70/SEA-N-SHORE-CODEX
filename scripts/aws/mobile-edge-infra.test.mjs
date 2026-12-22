@@ -87,7 +87,12 @@ test('the mobile client and cache policy are planned by this runner only', async
     const text = await readFile(new URL(name, dir), 'utf8')
     if (/aws_cognito_user_pool_client\.mobile\b/.test(text)) owners.push(name)
   }
-  assert.deepEqual(owners, ['mobile-edge-infra.sh'])
+  // Sign in with Apple (January 2027) also plans the mobile client, and may only add ALLOW_CUSTOM_AUTH to it
+  // (scripts/aws/check-apple-sign-in-plan.py).
+  assert.deepEqual(owners, ['apple-sign-in-infra.sh', 'mobile-edge-infra.sh'])
+  const apple = await readFile(new URL('check-apple-sign-in-plan.py', dir), 'utf8')
+  assert.match(apple, /    if changed != \{'explicit_auth_flows'\}:\n        refuse\(f'the mobile client update changes more than its sign-in flows/)
+  assert.match(apple, /FLOWS_AFTER = \['ALLOW_CUSTOM_AUTH', 'ALLOW_USER_PASSWORD_AUTH', 'ALLOW_USER_SRP_AUTH'\]/)
 })
 
 test('post-apply evidence reads the live client, web ACL, distribution and a request through the edge', () => {
@@ -123,11 +128,12 @@ test('Terraform: the mobile client is the web client\'s twin for the app (no sec
   assert.equal(callback, 'net.seanshore.app://auth/callback')
   assert.match(mobileClient, /callback_urls\s+= \["net\.seanshore\.app:\/\/auth\/callback", "net\.seanshore\.app\.preview:\/\/auth\/callback"\]\n/)
   assert.match(mobileClient, /generate_secret\s+= false\n/)
-  assert.match(mobileClient, /explicit_auth_flows = \[\n    "ALLOW_USER_PASSWORD_AUTH",\n    "ALLOW_USER_SRP_AUTH",\n  \]/)
+  // January 2027: Sign in with Apple adds CUSTOM_AUTH (apple-sign-in.tf), on this client only.
+  assert.match(mobileClient, /explicit_auth_flows = \[\n    "ALLOW_CUSTOM_AUTH",\n    "ALLOW_USER_PASSWORD_AUTH",\n    "ALLOW_USER_SRP_AUTH",\n  \]/)
   assert.match(mobileClient, /refresh_token_rotation \{\n    feature                    = "ENABLED"\n    retry_grace_period_seconds = 60\n  \}/)
   assert.match(mobileClient, /access_token_validity  = 60\n  id_token_validity      = 60\n  refresh_token_validity = 3650\n/)
   assert.match(mobileClient, /enable_token_revocation\s+= true/)
-  assert.doesNotMatch(mobileClient, /logout_urls|ALLOW_CUSTOM_AUTH|ALLOW_REFRESH_TOKEN_AUTH|implicit|client_credentials|https?:\/\//)
+  assert.doesNotMatch(mobileClient, /logout_urls|ALLOW_REFRESH_TOKEN_AUTH|implicit|client_credentials|https?:\/\//)
   for (const line of ['allowed_oauth_scopes', 'supported_identity_providers']) {
     assert.equal(mobileClient.match(new RegExp(`\n  ${line}\\s+= (.+)\n`))[1], webClient.match(new RegExp(`\n  ${line}\\s+= (.+)\n`))[1], line)
   }

@@ -6,8 +6,10 @@ import {
   getAwsPublicProfilesByIds,
 } from './aws-queries'
 import { requireAwsUser } from '@/features/auth/aws-queries'
+import { organizationRepository } from '@/features/organizations/repository'
 import type { PickerOrganization } from './components/organization-picker'
 import { getOnboardingProfileFromAurora, type OnboardingProfile } from './onboarding-repository'
+import type { PendingProfileOrganization } from './organization-link'
 import { organizationLinkRepository, type ProfileOrganization } from './organization-link-repository'
 import type { ProfileDocumentSummary } from './profile-document-policy'
 import { getOwnDgProfileDocument } from './profile-document-service'
@@ -89,6 +91,31 @@ export async function getOwnRegisteredOrganization(value: unknown): Promise<Pick
     return listed ? { id: listed.id, name: listed.name, logoUrl: listed.logoUrl, verified: listed.verified, unclaimed: listed.unclaimed } : null
   } catch {
     return null
+  }
+}
+
+/**
+ * The member's own pending join requests and organization registration still awaiting approval, so the profile's
+ * empty Organizations section says what is pending instead of "not part of an organization yet". Empty when they
+ * cannot be loaded.
+ */
+export async function getPendingProfileOrganizations(profileId: string): Promise<PendingProfileOrganization[]> {
+  try {
+    const [state, requests] = await Promise.all([
+      organizationRepository.getUserOrganizationState(profileId),
+      organizationRepository.listUserAccessRequests(profileId),
+    ])
+    const pending: PendingProfileOrganization[] = []
+    if (state.kind === 'application' && state.status === 'pending') {
+      pending.push({ id: state.company.id, name: state.company.name, slug: state.company.slug, kind: 'application' })
+    }
+    for (const request of requests) {
+      if (request.status !== 'pending' || pending.some((item) => item.id === request.company.id)) continue
+      pending.push({ id: request.company.id, name: request.company.name, slug: request.company.slug, kind: 'request' })
+    }
+    return pending
+  } catch {
+    return []
   }
 }
 

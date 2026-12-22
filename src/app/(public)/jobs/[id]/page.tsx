@@ -45,11 +45,12 @@ function formatDate(value: string | null) {
  */
 const loadJobDetail = cache(async (id: string) => {
   const viewer = await getVerifiedUser()
-  const [state, canShare] = viewer
-    ? await Promise.all([getJobDetailState(id), jobShareService.canShare(viewer.id, id).catch(() => false)])
-    : [await getSignedOutJobDetailState(id), false]
-  // Round I (I1): canShare: the viewer posted the job (or manages it for a verified organization), or is a platform admin.
-  return { ...state, signedOut: !viewer, canShare }
+  const [state, shareStanding] = viewer
+    ? await Promise.all([getJobDetailState(id), jobShareService.shareStanding(viewer.id, id).catch(() => null)])
+    : [await getSignedOutJobDetailState(id), null]
+  // Round I (I1): the share panel: 'manager' when the viewer posted the job (or manages it for a verified
+  // organization), 'admin' for a platform admin who does neither (labelled "Admin view"), null for everyone else.
+  return { ...state, signedOut: !viewer, shareStanding }
 })
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
@@ -68,7 +69,7 @@ export default async function JobDetailPage({ params, searchParams }: { params: 
   if (!isJobId(id)) notFound()
   const rawSource = (await searchParams)?.src
   const source = typeof rawSource === 'string' && APPLY_SOURCES.has(rawSource) ? rawSource : 'job_page'
-  const { job, alreadyApplied, isSaved, match, gateMatch, profileReady, signedOut, canShare } = await loadJobDetail(id)
+  const { job, alreadyApplied, isSaved, match, gateMatch, profileReady, signedOut, shareStanding } = await loadJobDetail(id)
   if (!job) notFound()
   // Round H (H7): the applicant range and similar jobs, public like the job itself.
   const { applicantCount, similarJobs } = await getJobPageExtras(job)
@@ -128,9 +129,9 @@ export default async function JobDetailPage({ params, searchParams }: { params: 
             </div>
           </div>
 
-          {canShare && acceptingApplications ? (
+          {shareStanding && acceptingApplications ? (
             <div className="mt-5 flex flex-col gap-3 rounded-2xl border border-ocean-700/15 bg-mist-50 p-4 sm:flex-row sm:items-center sm:justify-between" data-testid="job-poster-share">
-              <p className="text-sm text-navy-900"><span className="font-bold">You manage this job.</span> Make an image for social media or post it to the feed.</p>
+              <p className="text-sm text-navy-900"><span className="font-bold">{shareStanding === 'admin' ? 'Admin view.' : 'You manage this job.'}</span> Make an image for social media or post it to the feed.</p>
               <JobShareButton jobId={job.id} />
             </div>
           ) : null}

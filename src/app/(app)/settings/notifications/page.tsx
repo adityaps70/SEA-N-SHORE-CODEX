@@ -63,7 +63,7 @@ export default async function EmailNotificationsPage() {
           <RankingEmailToggle
             topic="job_alerts"
             title="Job alert emails"
-            description="New jobs that match your job alerts and your profile, daily or weekly as each alert is set. At most 10 jobs an email, and nothing when nothing new matches."
+            description="New jobs that match your job alerts and your profile, instantly (at most one email an hour), daily or weekly as each alert is set. At most 10 jobs an email, and nothing when nothing new matches."
             onText="Job alert emails are on."
             offText="Job alert emails are off. Matches still appear in Notifications."
             initiallyEnabled={topics.job_alerts}
