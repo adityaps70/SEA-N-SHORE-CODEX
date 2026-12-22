@@ -3,13 +3,18 @@
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { requireAwsUser } from '@/features/auth/aws-queries'
-import { BatchError } from '../batches/batch-repository'
-import { batchRefusalMessage } from '../batches/batch-rules'
 import { crewRepository } from './crew-repository'
-import { CrewError, crewRefusalMessage, crewTagsSchema, parseInviteEmails } from './crew-rules'
+import { crewRefusalMessage, crewTagsSchema, parseInviteEmails } from './crew-rules'
 import { seatRepository } from './seat-repository'
-import { SeatError, seatRefusalMessage } from './seat-rules'
+import { seatRefusalMessage } from './seat-rules'
 import { trainingRepository } from './training-repository'
+import {
+  companyTrainingErrorMessage,
+  invitationAcceptedMessage,
+  invitationDeclinedMessage,
+  MEMBER_ANSWER_FAILED,
+  STOPPED_SHARING_MESSAGE,
+} from './member-answers'
 
 /**
  * D3 company training crew and seats. The company side (owner, administrators, learning managers of a verified
@@ -21,13 +26,7 @@ export type CrewActionResult = { ok: true; message: string } | { ok: false; erro
 
 const uuid = z.string().uuid()
 
-function errorMessage(error: unknown, fallback: string) {
-  if (error instanceof CrewError) return crewRefusalMessage(error.code)
-  if (error instanceof SeatError) return seatRefusalMessage(error.code)
-  if (error instanceof BatchError) return batchRefusalMessage(error.code) ?? fallback
-  console.error('company_training_action_failed', { message: error instanceof Error ? error.message : null })
-  return fallback
-}
+const errorMessage = companyTrainingErrorMessage
 
 async function refreshCompany(companyId: string) {
   const slug = await trainingRepository.companySlug(companyId).catch(() => null)
@@ -155,9 +154,9 @@ export async function acceptCompanyInvitationAction(invitationId: string): Promi
     const invitation = await crewRepository.accept(user.id, invitationId)
     refreshMember()
     await refreshCompany(invitation.companyId)
-    return { ok: true, message: `You joined ${invitation.companyName}'s crew training. Courses it assigns you appear in My Learning.` }
+    return { ok: true, message: invitationAcceptedMessage(invitation.companyName) }
   } catch (error) {
-    return { ok: false, error: errorMessage(error, 'We could not accept this invitation. Please try again.') }
+    return { ok: false, error: errorMessage(error, MEMBER_ANSWER_FAILED.accept) }
   }
 }
 
@@ -168,9 +167,9 @@ export async function declineCompanyInvitationAction(invitationId: string): Prom
     const invitation = await crewRepository.decline(user.id, invitationId)
     refreshMember()
     await refreshCompany(invitation.companyId)
-    return { ok: true, message: `Declined. ${invitation.companyName} has not been given anything.` }
+    return { ok: true, message: invitationDeclinedMessage(invitation.companyName) }
   } catch (error) {
-    return { ok: false, error: errorMessage(error, 'We could not decline this invitation. Please try again.') }
+    return { ok: false, error: errorMessage(error, MEMBER_ANSWER_FAILED.decline) }
   }
 }
 
@@ -181,8 +180,8 @@ export async function stopSharingAction(companyId: string): Promise<CrewActionRe
     await crewRepository.withdraw(user.id, companyId)
     refreshMember()
     await refreshCompany(companyId)
-    return { ok: true, message: 'You stopped sharing. Your courses stay yours; the company now sees only that you stopped sharing.' }
+    return { ok: true, message: STOPPED_SHARING_MESSAGE }
   } catch (error) {
-    return { ok: false, error: errorMessage(error, 'We could not change this just now. Please try again.') }
+    return { ok: false, error: errorMessage(error, MEMBER_ANSWER_FAILED.stopSharing) }
   }
 }
