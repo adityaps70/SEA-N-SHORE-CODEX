@@ -14,7 +14,7 @@ How to read it:
 
 Run numbers are GitHub Actions runs, taken from the rearm commits on feat.
 
-Last updated: 21 Dec 2026.
+Last updated: 22 Dec 2026.
 
 ## Summary
 
@@ -36,8 +36,8 @@ Last updated: 21 Dec 2026.
 | Mobile interactions deploy (17 Dec) | App likes, comments, video; privacy wording | Live 17 Dec, run 50046658995 | Done (`staging-deploy`) |
 | Admin › All posts media deploy (17 Dec) | Posts shown in full for moderators | Live 17 Dec, run 50101622127 | Done (`staging-deploy`) |
 | App-route batch (21 Dec, owner's urgent decision) | 19 new app routes before the freeze | Live 21 Dec, run 50792994993 | Done (`staging-deploy`) |
-| First January deploy (2–3 Jan) | Held PRs, app push tables, Sign in with Apple, one-hop redirect | Planned, below | Yes: 0124, 0125, 0127, the Apple infra apply, the deploy, then the redirect apply |
-| Test / tutorial account flag (migration 0125; ships with deploy 1, owner 22 Dec) | Admins hide test accounts from people search, suggestions, other members' feeds and admin totals | Built, not applied (`test-accounts-migration` runner) | Yes: the 0125 migrate arm, then a deploy |
+| Deploy 1 (brought forward to 22 Dec; owner cancelled the freeze) | Held PRs, app push tables, Sign in with Apple infra | Live 22 Dec: 0124 (run 51059745789), 0125 (run 51082444696), 0127 (run 51088624809), Apple infra (run 51094206585; `APPLE_SIGN_IN_READY` off), deploy `af512f2c` (run 51109539706) | Done. The one-hop redirect (#761) follows with its own infra arm |
+| Test / tutorial account flag (migration 0125) | Admins hide test accounts from people search, suggestions, other members' feeds and admin totals | Live 22 Dec (0125 run 51082444696, deploy run 51109539706) | Done |
 
 ## Round DB
 
