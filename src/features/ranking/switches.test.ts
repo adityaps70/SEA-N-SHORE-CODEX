@@ -42,4 +42,29 @@ describe('ranking switches', () => {
     await switches.modeFor('feed')
     expect(query.mock.calls.filter(([text]) => text.includes('select key, mode')).length).toBe(3)
   })
+
+  it('looks up many members at once: everyone, nobody, or the administrators among them with one query (bug fix, Dec)', async () => {
+    const adminQuery = vi.fn(async (text: string, values?: readonly unknown[]) => {
+      if (text.includes('from public.ranking_settings')) return [{ key: 'jobs', mode: 'admins' }, { key: 'people', mode: 'everyone' }]
+      if (text.includes('from public.user_roles')) return (values?.[0] as string[]).filter((id) => id === 'admin-1').map((id) => ({ user_id: id }))
+      return []
+    })
+    const switches = createRankingSwitches({ query: adminQuery })
+    expect(await switches.enabledAmong('people', ['member-1', 'admin-1'])).toEqual(new Set(['member-1', 'admin-1']))
+    expect(await switches.enabledAmong('feed', ['member-1', 'admin-1'])).toEqual(new Set())
+    expect(await switches.enabledAmong('jobs', ['member-1', 'admin-1', 'member-2', 'member-1'])).toEqual(new Set(['admin-1']))
+    expect(adminQuery.mock.calls.filter(([text]) => text.includes('user_roles'))).toHaveLength(1)
+    // Cached like isEnabled: the same members again need no lookup, and isEnabled agrees.
+    expect(await switches.enabledAmong('jobs', ['admin-1', 'member-2'])).toEqual(new Set(['admin-1']))
+    expect(await switches.isEnabled('jobs', 'member-1')).toBe(false)
+    expect(adminQuery.mock.calls.filter(([text]) => text.includes('user_roles'))).toHaveLength(1)
+  })
+
+  it('treats a failed administrator lookup as not an administrator', async () => {
+    const query = vi.fn(async (text: string) => {
+      if (text.includes('from public.ranking_settings')) return [{ key: 'jobs', mode: 'admins' }]
+      throw new Error('down')
+    })
+    expect(await createRankingSwitches({ query }).enabledAmong('jobs', ['admin-1'])).toEqual(new Set())
+  })
 })

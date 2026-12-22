@@ -16,7 +16,7 @@ import { hiringRepository, managedJobLifecycle } from '@/features/jobs/hiring-re
 import { jobStatusPresentation, todayIsoDate } from '@/features/jobs/job-lifecycle'
 import { JOB_APPLICATION_STATUSES, type JobApplicationStatus } from '@/features/jobs/types'
 import { formatYears } from '@/lib/format'
-import { isRankingEnabled } from '@/features/ranking/switches'
+import { isRankingEnabled, memberJobsMatching } from '@/features/ranking/switches'
 
 export const metadata: Metadata = { title: 'Applicants' }
 
@@ -61,10 +61,11 @@ export default async function HiringApplicantsPage({
   const job = jobs.find((item) => item.id === jobId)
   if (!job) notFound()
 
-  // Round G (G3): Best match (default) or Newest, scored with matching v2 when the jobs switch is on.
+  // Round G (G3): Best match (default) or Newest when the jobs switch is on for the recruiter. Bug fix (Dec): each
+  // applicant is scored with the matcher they see themself on the job page, so both sides of an application agree.
   const v2 = await isRankingEnabled('jobs', user.id).catch(() => false)
   const sort = v2 && firstValue(query.sort) === 'newest' ? 'newest' : 'best'
-  const allApplicants = await hiringRepository.listApplicants(user.id, jobId, undefined, { matching: v2 ? 'v2' : 'v1', sort })
+  const allApplicants = await hiringRepository.listApplicants(user.id, jobId, undefined, { matching: memberJobsMatching, sort })
   const withSort = (href: string) => (sort === 'newest' ? `${href}${href.includes('?') ? '&' : '?'}sort=newest` : href)
   const counts = new Map<JobApplicationStatus, number>()
   for (const applicant of allApplicants) counts.set(applicant.status, (counts.get(applicant.status) ?? 0) + 1)

@@ -6,7 +6,7 @@ import { getCognitoEnvironment } from '@/lib/env'
 import { accountSecurityKey } from '@/features/account-security/keys'
 import { createCognitoUserAdmin } from '@/features/auth/cognito-user-admin'
 import { createAppleClient } from '@/features/mobile-api/apple/apple-client'
-import { appleSignInConfig } from '@/features/mobile-api/apple/config'
+import { appleConfigFor, appleSignInConfig } from '@/features/mobile-api/apple/config'
 import { openAppleToken } from '@/features/mobile-api/apple/token-vault'
 import { stopAutoRenewForClosingAccount } from '@/features/billing/account-closure'
 import { clearOrganizationPublicPage } from '@/features/organizations/public-page-refresh'
@@ -35,12 +35,13 @@ export function runtimeAccountDeletionEffects(): AccountDeletionEffects {
         region: environment.AWS_COGNITO_REGION,
       }).deleteUser(username)
     },
-    revokeAppleSignIn: async (encrypted) => {
+    revokeAppleSignIn: async (signIn) => {
       const config = appleSignInConfig()
       const key = accountSecurityKey('apple-refresh-token')
-      const token = key ? openAppleToken(key, encrypted) : null
+      const token = key ? openAppleToken(key, signIn.refreshTokenCiphertext) : null
       if (!config || !token) throw new Error('apple_revoke_unavailable')
-      await createAppleClient(config).revokeRefreshToken(token)
+      // Apple only revokes a token for the bundle id it was issued to: the store app or the staff test build.
+      await createAppleClient(appleConfigFor(config, signIn.clientId)).revokeRefreshToken(token)
     },
     clearOrganizationPage: (companyId) => clearOrganizationPublicPage({ companyId }, { immediate: true }),
   }

@@ -186,7 +186,7 @@ describe('account deletion repository', () => {
         if (/to_regclass\('public\.apple_sign_ins'\)/.test(sql)) return [{ present: true }]
         if (/delete from public\.apple_sign_ins/.test(sql)) {
           calls.push({ sql, values })
-          return [{ refresh_token_ciphertext: 'v1.sealed-1' }]
+          return [{ refresh_token_ciphertext: 'v1.sealed-1', apple_client_id: 'net.seanshore.app.preview' }, { refresh_token_ciphertext: 'v1.sealed-2', apple_client_id: null }]
         }
         return base(sql, values)
       }) as typeof base)
@@ -195,7 +195,11 @@ describe('account deletion repository', () => {
       const removed = calls.find((call) => /delete from public\.apple_sign_ins/.test(call.sql))
       // The signed-in user's own link too: deleting the account ends every Apple sign-in to it.
       expect(removed?.values).toEqual([['email-user', 'phone-user']])
-      expect(result.appleRefreshTokens).toEqual(['v1.sealed-1'])
+      // Each token with the app it was issued for; a row from before 0127 is the store app's.
+      expect(result.appleSignIns).toEqual([
+        { refreshTokenCiphertext: 'v1.sealed-1', clientId: 'net.seanshore.app.preview' },
+        { refreshTokenCiphertext: 'v1.sealed-2', clientId: 'net.seanshore.app' },
+      ])
     })
 
     it('touches no Apple table before migration 0123 has created it', async () => {
@@ -203,7 +207,7 @@ describe('account deletion repository', () => {
       const repository = createAccountDeletionRepository({ transaction: transactionFor(query as TestQuery) })
       const result = await repository.deleteAccountWithIdentity(profileId, vi.fn(async () => undefined))
       expect(calls.some((call) => /delete from public\.apple_sign_ins/.test(call.sql))).toBe(false)
-      expect(result.appleRefreshTokens).toEqual([])
+      expect(result.appleSignIns).toEqual([])
     })
 
     it('builds the delete-account screen plan from the same data without changing anything', async () => {
