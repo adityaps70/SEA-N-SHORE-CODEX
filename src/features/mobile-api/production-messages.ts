@@ -1,5 +1,6 @@
 import { createMessageAttachmentAccess } from '@/features/messaging/attachment-access'
-import { createMessageAttachmentReadUrl } from '@/features/messaging/media'
+import { createMessageAttachmentReadUrl, createPendingMessageAttachmentUpload, removeMessageAttachment, verifyPendingMessageAttachment } from '@/features/messaging/media'
+import { validateMessageAttachmentMetadata } from '@/features/messaging/media-policy'
 import { hydratedMessagingMessageDto, messagingQueriesFor } from '@/features/messaging/queries'
 import { getConversationPeerFor } from '@/features/messaging/recipient-queries'
 import { getRecruiterContact } from '@/features/messaging/recruiter-contact-queries'
@@ -29,4 +30,16 @@ export const mobileMessages = createMobileMessages({
     findMessageForParticipant: (profileId, messageId) => messagingRepository.findMessageAccessibleToParticipant(profileId, messageId),
     createReadUrl: createMessageAttachmentReadUrl,
   })(input),
+  attachments: {
+    isParticipant: (profileId, conversationId) => messagingRepository.isParticipant(profileId, conversationId),
+    createUpload: createPendingMessageAttachmentUpload,
+    verify: verifyPendingMessageAttachment,
+    removeIfUnreferenced: async (storagePath) => {
+      if (!await messagingRepository.isAttachmentReferenced(storagePath)) await removeMessageAttachment(storagePath)
+    },
+    policyError: (input) => {
+      const result = validateMessageAttachmentMetadata(input)
+      return result.ok ? null : result.error
+    },
+  },
 })

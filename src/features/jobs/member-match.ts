@@ -1,5 +1,4 @@
-import { scoreJobForMember } from '@/features/ranking/job-match'
-import { scoreJobMatch } from './matching'
+import { memberJobMatches } from '@/features/ranking/job-match'
 import type { JobCandidateProfile, JobListing, JobMatchResult } from './types'
 
 /**
@@ -15,7 +14,6 @@ export function memberJobMatch(
   v2: boolean,
 ): { match: JobMatchResult | null; gateMatch: JobMatchResult | null } {
   if (!profile) return { match: null, gateMatch: null }
-  if (v2) return scoreJobForMember(job, profile)
-  const gateMatch = scoreJobMatch(job, profile)
-  return { match: gateMatch, gateMatch }
+  // The same rule the recruiter's candidate screens use (memberJobMatches), so every side reads one match.
+  return memberJobMatches(job, profile, v2)
 }

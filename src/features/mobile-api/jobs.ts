@@ -17,8 +17,8 @@ import { jobDepartments, rolesFor } from '@/features/roles/taxonomy'
 import { mobileError, mobileJson } from './http'
 
 /**
- * Mobile app (API v1): the Jobs tab, read-only. The app lists open jobs and shows one; Apply opens the job's page on
- * the website (`applyUrl`). There is nothing here to post, edit, save or apply to a job.
+ * Mobile app (API v1): the Jobs tab. The app lists open jobs and shows one; applying is job-apply.ts (in the app with
+ * the Maritime Passport), and `applyUrl` stays for app versions that open the website. Nothing here posts or edits a job.
  *
  * GET /jobs[?q=<search>][&rank=<key>][&vesselType=<name>][&cursor=<token>]
  *                                          { jobs: MobileJobSummary[], nextCursor: string | null }

@@ -5,8 +5,8 @@ import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { requireAwsUser, type AwsVerifiedUser } from '@/features/auth/aws-queries'
 import { messageForErrorCode } from '@/lib/errors/user-messages'
-import { assessPlatformText, automatedModerationDetails, moderationBlockMessage, type AutomatedModerationAssessment } from '@/features/moderation/automated'
-import { moderationRepository } from '@/features/moderation/repository'
+import { assessPlatformText, moderationBlockMessage } from '@/features/moderation/automated'
+import { flagAutomatedModeration } from './automated-moderation-flag'
 import {
   createPendingPostMediaUpload,
   removeFeedImage,
@@ -175,30 +175,6 @@ function safePostValues(formData: FormData): PostComposerState['values'] {
     body: typeof raw.body === 'string' && raw.body.length <= 5000 ? raw.body : undefined,
     mode: raw.mode,
     pollOptions: raw.pollOptions.flatMap((value) => typeof value === 'string' && value.length <= 120 ? [value] : []),
-  }
-}
-
-async function flagAutomatedModeration(
-  targetType: 'post' | 'comment',
-  targetId: string,
-  assessment: AutomatedModerationAssessment,
-) {
-  if (assessment.decision !== 'review' || !assessment.reason) return
-  const details = automatedModerationDetails(assessment)
-  if (!details) return
-  try {
-    await moderationRepository.flagContentAutomatically({
-      targetType,
-      targetId,
-      reason: assessment.reason,
-      details,
-    })
-  } catch (error) {
-    console.error('[automated_moderation_flag_failed]', {
-      targetType,
-      targetId,
-      errorCode: safeErrorCode(error),
-    })
   }
 }
 

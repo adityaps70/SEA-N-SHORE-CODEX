@@ -272,8 +272,10 @@ describe('Maritime Match', () => {
   })
 
   it('shows the website’s badge text and score on the list and the job (round 12: "Strong match · 100%")', async () => {
-    const { jobs } = setup({ profile: SEAFARER })
-    const website = jobMatchDisplay(memberJobMatch(job(1), SEAFARER, false).match)!
+    // Round 12 now reads certificates by code, as matching v2 does (#762): the member's CoC carries the job's code.
+    const HOLDER: JobCandidateProfile = { ...SEAFARER, certificates: [{ name: 'COC: Chief Mate', code: 'coc_cm', expiresAt: '2028-01-01', verified: true }] }
+    const { jobs } = setup({ profile: HOLDER })
+    const website = jobMatchDisplay(memberJobMatch(job(1), HOLDER, false).match)!
     const expected = { score: website.score, label: website.text, band: website.band, showPercent: true, eligible: true }
     expect(expected).toEqual({ score: 100, label: 'Strong match · 100%', band: 'strong', showPercent: true, eligible: true })
     const list = await body<{ jobs: Array<{ match: Match | null }> }>(await jobs.list(USER, request()))
@@ -281,7 +283,7 @@ describe('Maritime Match', () => {
     const detail = await body<{ job: Detail }>(await jobs.byId(USER, JOB_ID))
     expect(detail.job.match).toEqual(expected)
     expect(detail.job.matchDetail).toEqual({
-      reasons: memberJobMatch(job(1), SEAFARER, false).match!.reasons,
+      reasons: memberJobMatch(job(1), HOLDER, false).match!.reasons,
       checks: [],
       notice: null,
     })
