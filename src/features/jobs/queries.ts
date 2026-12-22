@@ -1,12 +1,13 @@
 import { requireAwsUser, type AwsVerifiedUser } from '@/features/auth/aws-queries'
 import { rankingSwitches } from '@/features/ranking/switches'
 import { compareRankedJobs } from '@/features/ranking/job-scorer'
-import { memberJobMatches, scoreJobForMember } from '@/features/ranking/job-match'
+import { scoreJobForMember } from '@/features/ranking/job-match'
 import { JOB_WEIGHTS } from '@/features/ranking/job-weights'
 import { jobPoolOptions } from '@/features/ranking/job-pool'
+import { memberJobMatch } from './member-match'
 import { jobsRepository, type JobsRepository } from './repository'
 import { parseJobSearchParams } from './search'
-import type { JobCandidateProfile, JobListing, JobMatchResult } from './types'
+import type { JobListing, JobMatchResult } from './types'
 
 type RequireUser = () => Promise<AwsVerifiedUser>
 type RawJobSearchParams = Record<string, string | string[] | undefined>
@@ -41,11 +42,8 @@ function pageNumber(raw: string | string[] | undefined) {
 export function createJobsQueries(input: { requireUser: RequireUser; repository: JobsRepository; ranking?: RankingSwitch }) {
   const ranking: RankingSwitch = input.ranking ?? rankingSwitches
 
-  /** Matching v2 for display and ordering, with the round-12 match kept for the apply gate. */
-  function matchesFor(job: JobListing, profile: JobCandidateProfile | null, v2: boolean) {
-    if (!profile) return { match: null, gateMatch: null }
-    return memberJobMatches(job, profile, v2)
-  }
+  /** Matching v2 for display and ordering, with the round-12 match kept for the apply gate (shared with the app). */
+  const matchesFor = memberJobMatch
   async function getPublishedJobs() {
     await input.requireUser()
     return input.repository.listPublishedJobs(50)

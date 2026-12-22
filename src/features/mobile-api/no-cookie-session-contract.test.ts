@@ -54,6 +54,7 @@ const NOT_SESSION_BOUND: Record<string, string> = {
   hydratedMessagingMessageDto: 'pure row-to-DTO mapper',
   createNotificationQueries: 'factory; the adapter injects requireUser and getProfiles bound to the bearer member',
   getRecruiterContact: 'takes the viewer id as an argument',
+  getProfilePortfolioById: 'takes the profile id; reads the stored portfolio and shown certificates, never the session',
 }
 
 function sessionBoundQueryImports(source: string) {
