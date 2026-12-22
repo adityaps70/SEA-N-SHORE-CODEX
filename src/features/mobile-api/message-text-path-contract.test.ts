@@ -41,7 +41,7 @@ describe('comment text path (edge firewall exemption)', () => {
     const source = readFileSync(join(ROOT, 'comments/route.ts'), 'utf8')
     expect(source).toMatch(/export const POST = withMobileAuth\(verifyMobileRequest, async \(\{ user, request \}\) => mobilePostInteractions\.comment\(user, request\)\)/)
     const edge = readFileSync(join(process.cwd(), 'infra/aws/app/edge.tf'), 'utf8')
-    expect(edge).toContain('regex_string = "^/api/mobile/v1/(messages|reports|posts|comments|account/delete)$"')
+    expect(edge).toContain('regex_string = "^/api/mobile/v1/(messages|reports|posts|comments|account/delete|profile|support)$"')
   })
 
   it('sends comment text only from the two comment routes', () => {
@@ -50,9 +50,8 @@ describe('comment text path (edge firewall exemption)', () => {
   })
 })
 
-// Proposed to Architecture (Dec 2026): add `profile` to the exemption above. Until then ordinary profile text passes
-// the managed rule as it is; only text that looks like script is refused at the edge.
-describe('profile text path (requested edge firewall exemption)', () => {
+// Batch 2 (Jan 2027 route plan): `profile` and `support` join the exemption above (applied with the mobile edge runner).
+describe('profile text path (edge firewall exemption)', () => {
   it('takes every profile change at POST /api/mobile/v1/profile and nowhere else', () => {
     const source = readFileSync(join(ROOT, 'profile/route.ts'), 'utf8')
     expect(source).toMatch(/export const POST = withMobileAuth\(verifyMobileRequest, async \(\{ user, request \}\) => mobileProfileEdit\.change\(user, request\)\)/)

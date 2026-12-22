@@ -424,11 +424,16 @@ if mobile_live:
     method = method['ByteMatchStatement']
     assert set(method['FieldToMatch']) == {'Method'} and method['PositionalConstraint'] == 'EXACTLY'
     assert decoded(method['SearchString']) == 'POST' and method['TextTransformations'] == [{'Priority': 0, 'Type': 'NONE'}]
-    assert path['RegexMatchStatement'] == {
-        'RegexString': '^/api/mobile/v1/(messages|reports|posts|comments|account/delete)$',
+    # Batch 2 (Jan 2027 route plan): profile and support join the exact paths. Until the mobile edge runner's apply
+    # lands, the live list is still the previous one; no other list is accepted.
+    assert path['RegexMatchStatement'] in [{
+        'RegexString': paths,
         'FieldToMatch': {'UriPath': {}},
         'TextTransformations': [{'Priority': 0, 'Type': 'NONE'}],
-    }
+    } for paths in (
+        '^/api/mobile/v1/(messages|reports|posts|comments|account/delete|profile|support)$',
+        '^/api/mobile/v1/(messages|reports|posts|comments|account/delete)$',
+    )]
     bearer_header(bearer['ByteMatchStatement'])
     content_type = content_type['ByteMatchStatement']
     assert content_type['FieldToMatch'] == {'SingleHeader': {'Name': 'content-type'}}

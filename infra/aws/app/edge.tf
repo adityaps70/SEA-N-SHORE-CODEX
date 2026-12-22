@@ -109,6 +109,8 @@ resource "aws_wafv2_web_acl" "edge" {
         # filter. messages and reports exist (src/app/api/mobile/v1); posts and comments are reserved for the app's
         # next routes. account/delete (owner 15 Dec, for in-app account deletion): its JSON body may carry the
         # member's password, which can look like script to the managed rule; GET on that path is not exempted.
+        # profile and support (Jan 2027 route plan, batch 2): the member's profile text (finishing onboarding and
+        # profile edits) and support requests, POST only, every id in the JSON body.
         statement {
           not_statement {
             statement {
@@ -132,7 +134,7 @@ resource "aws_wafv2_web_acl" "edge" {
                     field_to_match {
                       uri_path {}
                     }
-                    regex_string = "^/api/mobile/v1/(messages|reports|posts|comments|account/delete)$"
+                    regex_string = "^/api/mobile/v1/(messages|reports|posts|comments|account/delete|profile|support)$"
                     text_transformation {
                       priority = 0
                       type     = "NONE"
