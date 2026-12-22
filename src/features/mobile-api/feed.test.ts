@@ -139,6 +139,23 @@ describe('the app’s post shape', () => {
   })
 })
 
+describe('authors', () => {
+  it('carries the current organisation the website’s post card shows under the name, on the post and its repost', () => {
+    const working = { ...author, currentCompany: 'Placeholder Shipping' }
+    const original = post({ id: '00000000-0000-4000-8000-0000000000b2', author: working })
+    const mobile = toMobilePost(post({
+      author: working,
+      repostOf: { id: original.id, category: original.category, body: original.body, postType: 'standard', createdAt: original.createdAt, updatedAt: original.updatedAt, author: working, media: null, poll: null },
+    }))
+    expect(mobile.author).toEqual({
+      id: author.id, slug: author.slug, fullName: author.fullName, avatarUrl: author.avatarUrl, headline: author.headline, rank: author.rank,
+      currentOrganization: 'Placeholder Shipping',
+    })
+    expect(mobile.repostOf?.author.currentOrganization).toBe('Placeholder Shipping')
+    expect(toMobilePost(post()).author.currentOrganization).toBeNull()
+  })
+})
+
 describe('videos', () => {
   const video = { storagePath: VIDEO, mimeType: 'video/mp4', altText: 'Mooring', signedUrl: `/api/feed-media/${VIDEO}`, fileName: 'mooring.mp4' }
 
