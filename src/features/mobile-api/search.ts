@@ -4,16 +4,19 @@ import type { SearchTab } from '@/features/search/search-service'
 import { mobileError, mobileJson } from './http'
 
 /**
- * Mobile app (API v1): search people, jobs and organisations, with the website's own search service
- * (features/search/search-service.ts, the /search page): its relevance, typo matching, rank synonyms, people boosts
- * and every visibility rule (blocks, hidden profiles, closed jobs) are the website's.
+ * Mobile app (API v1): search people, jobs, organisations, posts and communities, with the website's own search
+ * service (features/search/search-service.ts, the /search page): its relevance, typo matching, rank synonyms, people
+ * boosts and every visibility rule (blocks, hidden profiles, closed jobs; for posts the feed's rules: deleted, private
+ * communities the member is not in, hidden posts, muted people and pages) are the website's.
  *
- * GET /search?q=<text>[&type=all|people|jobs|orgs][&page=N]
- *   all (default): a few of each, { people, jobs, orgs }; one type: 20 a page with `hasMore`.
- *   → { query, type, page, people, jobs, orgs, hasMore, partial }
+ * GET /search?q=<text>[&type=all|people|jobs|orgs|posts|communities][&page=N]
+ *   all (default): a few of each, { people, jobs, orgs, posts, communities }; one type: 20 a page with `hasMore`.
+ *   → { query, type, page, people, jobs, orgs, posts, communities, hasMore, partial }
  *     each result { id, slug, name, subtitle, avatarUrl } (people also `connected`); `partial` when the search ran out
- *     of time and some results may be missing (the website's rule: never an error for that).
+ *     of time and some results may be missing (the website's rule: never an error for that). Jobs and posts open by
+ *     id (slug null); a post result has no picture, as on the website.
  * Photos and logos are signed media-CDN addresses, as the website's search shows them (no cookies needed).
+ * Recent searches (the empty search box) are features/mobile-api/recent-searches.ts.
  */
 export type MobileSearchResult = {
   id: string
@@ -25,8 +28,10 @@ export type MobileSearchResult = {
   connected?: boolean
 }
 
-export type MobileSearchType = 'all' | 'people' | 'jobs' | 'orgs'
-const TYPES: readonly MobileSearchType[] = ['all', 'people', 'jobs', 'orgs']
+export type MobileSearchType = 'all' | 'people' | 'jobs' | 'orgs' | 'posts' | 'communities'
+const TYPES: readonly MobileSearchType[] = ['all', 'people', 'jobs', 'orgs', 'posts', 'communities']
+/** Each type and the website's kind of result it lists. */
+const TYPE_KIND = { people: 'person', jobs: 'job', orgs: 'org', posts: 'post', communities: 'community' } as const satisfies Record<Exclude<MobileSearchType, 'all'>, SearchHit['kind']>
 const MAX_QUERY = 80
 const MAX_PAGE = 50
 
@@ -38,10 +43,11 @@ export function createMobileSearch(deps: {
   sign: (path: string) => Promise<string>
 }) {
   async function toResult(hit: SearchHit): Promise<MobileSearchResult> {
-    const avatarUrl = hit.avatarPath ? await deps.sign(hit.avatarPath).catch(() => null) : null
+    // The website's search shows no picture for a post (features/search/search-service.ts toItem).
+    const avatarUrl = hit.avatarPath && hit.kind !== 'post' ? await deps.sign(hit.avatarPath).catch(() => null) : null
     return {
       id: hit.id,
-      slug: hit.kind === 'job' ? null : hit.slug,
+      slug: hit.kind === 'job' || hit.kind === 'post' ? null : hit.slug,
       name: hit.name,
       subtitle: hit.subtitle,
       avatarUrl,
@@ -56,19 +62,19 @@ export function createMobileSearch(deps: {
       const query = (params.get('q') ?? '').trim()
       const type = (params.get('type') ?? 'all') as MobileSearchType
       const page = Number(params.get('page') ?? '1')
-      if (!TYPES.includes(type)) return mobileError(400, 'invalid_request', 'Choose people, jobs or organisations.')
+      if (!TYPES.includes(type)) return mobileError(400, 'invalid_request', 'Choose people, jobs, organisations, posts or communities.')
       if (!Number.isInteger(page) || page < 1 || page > MAX_PAGE) return mobileError(400, 'invalid_request', 'That page of results isn’t available.')
       if (query.length > MAX_QUERY) return mobileError(400, 'invalid_request', 'Search with 80 characters or fewer.')
-      if (!query) return mobileJson({ query, type, page, people: [], jobs: [], orgs: [], hasMore: false, partial: false })
+      const empty = { people: [], jobs: [], orgs: [], posts: [], communities: [] }
+      if (!query) return mobileJson({ query, type, page, ...empty, hasMore: false, partial: false })
 
       const tab: SearchTab = type
       const result = await deps.page(user.id, query, tab, type === 'all' ? 1 : page)
-      const [people, jobs, orgs] = await Promise.all([
-        type === 'all' || type === 'people' ? Promise.all((result.groups.person ?? []).map(toResult)) : [],
-        type === 'all' || type === 'jobs' ? Promise.all((result.groups.job ?? []).map(toResult)) : [],
-        type === 'all' || type === 'orgs' ? Promise.all((result.groups.org ?? []).map(toResult)) : [],
-      ])
-      return mobileJson({ query, type, page: type === 'all' ? 1 : page, people, jobs, orgs, hasMore: type !== 'all' && result.hasMore, partial: result.partial })
+      const lists = await Promise.all(Object.entries(TYPE_KIND).map(async ([listType, kind]) => [
+        listType,
+        type === 'all' || type === listType ? await Promise.all((result.groups[kind] ?? []).map(toResult)) : [],
+      ] as const))
+      return mobileJson({ query, type, page: type === 'all' ? 1 : page, ...Object.fromEntries(lists), hasMore: type !== 'all' && result.hasMore, partial: result.partial })
     },
   }
 }
