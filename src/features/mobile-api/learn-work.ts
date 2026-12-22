@@ -4,6 +4,7 @@ import type { AssignmentSubmissionTarget, LearnerAssignmentState, VerifiedAssign
 import { assignmentErrorMessage, assignmentFileSchema, assignmentSubmissionSchema } from '@/features/learning/learner-assignment-rules'
 import type { LearnerQuiz, LearnerQuizAnswerInput, LearnerQuizAttemptResult, LearnerQuizSession } from '@/features/learning/learner-quiz-repository'
 import { QUIZ_SUBMIT_FAILED, quizAnswersSchema, quizErrorMessage } from '@/features/learning/learner-quiz-rules'
+import type { LearnerCourse } from '@/features/learning/learner-course-repository'
 import type { MarketplaceCourse } from '@/features/learning/marketplace-repository'
 import { mobileError, mobileJson, readMobileJsonBody } from './http'
 import { isAppCourse } from './learn'
@@ -15,7 +16,7 @@ import { isAppCourse } from './learn'
  * used for every refusal (features/learning/learner-quiz-rules.ts, learner-assignment-rules.ts).
  *
  * GET  /learn/courses/:slug/lessons/:id/quiz                  { quiz: MobileQuiz }
- * GET  /learn/courses/:slug/lessons/:id/assignment            { assignment: LearnerAssignmentState }
+ * GET  /learn/courses/:slug/lessons/:id/assignment            { assignment: MobileAssignment }   the state plus `instructions`
  * POST /learn/courses/:slug/lessons/:id/assignment/uploads    { submissionId, file: { name, mimeType, size } } → { upload }
  * GET  /learn/assignment-attachments/:id                      { url }   a five-minute signed link, as the website's
  * POST /learn/answers   (written answers: one exact path for the edge firewall, every id in the body)
@@ -30,6 +31,13 @@ export type MobileQuiz = Pick<LearnerQuiz,
   | 'usesSessions' | 'questionCount' | 'session' | 'awaitingGrading'
 > & { attempts: NonNullable<LearnerQuiz['attemptHistory']> }
 
+/**
+ * The assignment as the app shows it: the website's state plus the instructions the course player shows above the
+ * submission form (assignment-activity.tsx). Plain text, as on the website: keep its line breaks (the website renders
+ * it with white-space: pre-wrap). Null when the lesson has none or is not open to the member.
+ */
+export type MobileAssignment = LearnerAssignmentState & { instructions: string | null }
+
 export type MobileLearnWorkDependencies = {
   getPublishedCourseBySlug: (slug: string) => Promise<MarketplaceCourse | null>
   getQuiz: (learnerId: string, slug: string, lessonId: string) => Promise<LearnerQuiz | null>
@@ -39,6 +47,8 @@ export type MobileLearnWorkDependencies = {
   >
   submitQuiz: (learnerId: string, slug: string, lessonId: string, answers: LearnerQuizAnswerInput[], submissionKey: string, sessionId: string | null) => Promise<LearnerQuizAttemptResult>
   getAssignment: (learnerId: string, slug: string, lessonId: string) => Promise<LearnerAssignmentState | null>
+  /** The website's learner course (the course player's source): lesson access and the assignment instructions. */
+  getLearnerCourse: (learnerId: string, slug: string) => Promise<LearnerCourse | null>
   getSubmissionTarget: (learnerId: string, slug: string, lessonId: string) => Promise<AssignmentSubmissionTarget>
   createUpload: (input: AssignmentSubmissionTarget & { submissionId: string; name: string; mimeType: string; size: number }) => Promise<{ storagePath: string; uploadUrl: string; mimeType: string; name: string }>
   verifyUpload: (input: AssignmentSubmissionTarget & { submissionId: string; storagePath: string; name: string; mimeType: string; size: number }) => Promise<VerifiedAssignmentAttachment>
@@ -153,9 +163,12 @@ export function createMobileLearnWork(deps: MobileLearnWorkDependencies) {
 
     async assignment(user: AwsVerifiedUser, slug: string, lessonId: string) {
       if (!await inAppCourse(slug, lessonId)) return mobileError(404, 'not_found', NOT_IN_APP)
-      const state = await deps.getAssignment(user.id, slug, lessonId)
+      const [state, learner] = await Promise.all([deps.getAssignment(user.id, slug, lessonId), deps.getLearnerCourse(user.id, slug)])
       if (!state) return mobileError(403, 'not_permitted', 'This assignment is not available.')
-      return mobileJson({ assignment: state })
+      const lesson = learner?.sections.flatMap((section) => section.lessons).find((item) => item.id === lessonId)
+      const instructions = lesson?.isAvailable && lesson.assignment?.instructions ? lesson.assignment.instructions : null
+      const assignment: MobileAssignment = { ...state, instructions }
+      return mobileJson({ assignment })
     },
 
     async upload(user: AwsVerifiedUser, slug: string, lessonId: string, request: Request) {

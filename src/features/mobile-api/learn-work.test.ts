@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import type { LearnerCourse } from '@/features/learning/learner-course-repository'
 import type { MarketplaceCourse } from '@/features/learning/marketplace-repository'
 import { createMobileLearnWork, type MobileLearnWorkDependencies } from './learn-work'
 
@@ -14,6 +15,12 @@ const ATTACHMENT = '77777777-7777-4777-8777-777777777777'
 const course = (overrides: Partial<MarketplaceCourse> = {}) => ({
   id: 'course-1', slug: 'ballast', accessType: 'free', priceMinor: 0, courseFormat: 'recorded', ...overrides,
 }) as unknown as MarketplaceCourse
+
+const INSTRUCTIONS = 'Write up the ballast exchange log.\n\nAttach the signed sheet.'
+/** The website's learner course with one open assignment lesson (the course player's source). */
+const learnerCourse = (lesson: Record<string, unknown> = {}) => ({
+  sections: [{ id: 's-1', title: 'Ballast', lessons: [{ id: LESSON, isAvailable: true, assignment: { instructions: INSTRUCTIONS, acceptedExtensions: [], maxUploadBytes: 1 }, ...lesson }] }],
+}) as unknown as LearnerCourse
 
 const RULES = { acceptedExtensions: [], maxUploadBytes: 100 * 1024 * 1024, maxFiles: 2 }
 const TARGET = { enrollmentId: 'enrol-1', lessonId: LESSON, rules: RULES }
@@ -31,6 +38,7 @@ function setup(overrides: Partial<MobileLearnWorkDependencies> = {}) {
     saveQuizAnswers: vi.fn(async () => ({ saved: true as const, savedAt: '2026-12-22T08:00:00.000Z' })),
     submitQuiz: vi.fn(async () => RESULT),
     getAssignment: vi.fn(async () => ({ completed: false, maxPoints: 10, passingPercentage: 60, maxAttempts: null, attemptsUsed: 0, attemptsRemaining: null, reviewPending: false, latestAttempt: null, attempts: [], attachmentRules: RULES })),
+    getLearnerCourse: vi.fn(async () => learnerCourse()),
     getSubmissionTarget: vi.fn(async () => TARGET),
     createUpload: vi.fn(async (input) => ({ storagePath: `learning-submissions/x/${input.name}`, uploadUrl: 'https://upload.example/u', mimeType: input.mimeType, name: input.name })),
     verifyUpload: vi.fn(async (input) => ({ storagePath: input.storagePath, fileName: input.name, contentType: input.mimeType, sizeBytes: input.size })),
@@ -124,6 +132,27 @@ describe('mobile Learn: assignments', () => {
     expect(assignment).toMatchObject({ maxPoints: 10, attachmentRules: RULES })
     expect(deps.getAssignment).toHaveBeenCalledWith(viewer.id, 'ballast', LESSON)
     expect((await setup({ getAssignment: vi.fn(async () => null) }).work.assignment(viewer, 'ballast', LESSON)).status).toBe(403)
+  })
+
+  it('returns the instructions the website shows above the submission form, line breaks kept', async () => {
+    const { work, deps } = setup()
+    const { assignment } = await (await work.assignment(viewer, 'ballast', LESSON)).json()
+    expect(assignment.instructions).toBe(INSTRUCTIONS)
+    expect(deps.getLearnerCourse).toHaveBeenCalledWith(viewer.id, 'ballast')
+  })
+
+  it('gives null instructions when the lesson has none, is not open, or is missing from the learner course', async () => {
+    for (const getLearnerCourse of [
+      vi.fn(async () => learnerCourse({ assignment: null })),
+      vi.fn(async () => learnerCourse({ assignment: { instructions: '', acceptedExtensions: [], maxUploadBytes: 1 } })),
+      vi.fn(async () => learnerCourse({ isAvailable: false })),
+      vi.fn(async () => learnerCourse({ id: '99999999-9999-4999-8999-999999999999' })),
+      vi.fn(async () => null),
+    ]) {
+      const { assignment } = await (await setup({ getLearnerCourse }).work.assignment(viewer, 'ballast', LESSON)).json()
+      expect(assignment.instructions).toBeNull()
+      expect(assignment.maxPoints).toBe(10)
+    }
   })
 
   it('signs an upload only for a submission the member can make now, under the website’s file rules', async () => {

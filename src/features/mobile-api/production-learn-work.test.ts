@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => {
     getQuizForLearner: vi.fn(async () => ({ id: 'quiz-1', lessonId: LESSON, passPercentage: 70, instructions: null, maxAttempts: null, attemptsUsed: 0, questions: [] })),
     submitQuizAttempt: vi.fn(async () => ({ attemptId: 'a-1', passed: true })),
     getState: vi.fn(async () => ({ completed: false, attempts: [] })),
+    getLearnerCourse: vi.fn(async () => ({ sections: [{ lessons: [{ id: LESSON, isAvailable: true, assignment: { instructions: 'Log the exchange.', acceptedExtensions: [], maxUploadBytes: 1 } }] }] })),
     getAttachmentForViewer: vi.fn(async () => ({ storagePath: 'learning-submissions/x/a.pdf', fileName: 'a.pdf', contentType: 'application/pdf' })),
     createAssignmentAttachmentDownloadUrl: vi.fn(async () => 'https://media.example/a.pdf?signed'),
   }
@@ -34,6 +35,7 @@ vi.mock('@/features/learning/learner-quiz-repository', () => ({
 vi.mock('@/features/learning/learner-assignment-repository', () => ({
   learnerAssignmentRepository: { getState: mocks.getState, getAttachmentForViewer: mocks.getAttachmentForViewer, getSubmissionTarget: vi.fn(), submit: vi.fn() },
 }))
+vi.mock('@/features/learning/learner-course-repository', () => ({ learnerCourseRepository: { getLearnerCourse: mocks.getLearnerCourse } }))
 vi.mock('@/features/learning/assignment-attachments', () => ({
   AssignmentAttachmentError: class extends Error {},
   createAssignmentAttachmentDownloadUrl: mocks.createAssignmentAttachmentDownloadUrl,
@@ -68,8 +70,11 @@ describe('production quizzes and assignments (bearer sign-in, no cookie session)
 
   it('GET …/assignment reads the assignment for the member behind the bearer token', async () => {
     const route = await import(`${LESSON_ROUTES}/assignment/route`) as Record<string, Route>
-    expect((await route.GET!(get(`learn/courses/ballast/lessons/${LESSON}/assignment`), lessonParams)).status).toBe(200)
+    const response = await route.GET!(get(`learn/courses/ballast/lessons/${LESSON}/assignment`), lessonParams)
+    expect(response.status).toBe(200)
+    expect((await response.json()).assignment.instructions).toBe('Log the exchange.')
     expect(mocks.getState).toHaveBeenCalledWith(USER.id, 'ballast', LESSON)
+    expect(mocks.getLearnerCourse).toHaveBeenCalledWith(USER.id, 'ballast')
     expect(mocks.noCookie).not.toHaveBeenCalled()
   })
 

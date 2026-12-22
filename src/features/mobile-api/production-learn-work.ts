@@ -1,5 +1,6 @@
 import { createAssignmentAttachmentDownloadUrl, createPendingAssignmentUpload, verifyAssignmentUpload } from '@/features/learning/assignment-attachments'
 import { learnerAssignmentRepository } from '@/features/learning/learner-assignment-repository'
+import { learnerCourseRepository } from '@/features/learning/learner-course-repository'
 import { learnerQuizRepository } from '@/features/learning/learner-quiz-repository'
 import { marketplaceRepository } from '@/features/learning/marketplace-repository'
 import { createMobileLearnWork } from './learn-work'
@@ -18,6 +19,7 @@ export const mobileLearnWork = createMobileLearnWork({
       : learnerQuizRepository.submitQuizAttempt(learnerId, slug, lessonId, answers, submissionKey as SubmissionUuid)
   ),
   getAssignment: (learnerId, slug, lessonId) => learnerAssignmentRepository.getState(learnerId, slug, lessonId),
+  getLearnerCourse: (learnerId, slug) => learnerCourseRepository.getLearnerCourse(learnerId, slug),
   getSubmissionTarget: (learnerId, slug, lessonId) => learnerAssignmentRepository.getSubmissionTarget(learnerId, slug, lessonId),
   createUpload: (input) => createPendingAssignmentUpload(input),
   verifyUpload: (input) => verifyAssignmentUpload(input),
