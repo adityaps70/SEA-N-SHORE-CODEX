@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { displayName, firstNameOf, nameCaseSuggestion } from './display-name'
+import { displayName, firstNameOf, nameCaseSuggestion, nameInitials } from './display-name'
 
 describe('firstNameOf', () => {
   it('returns the first name', () => {
@@ -67,5 +67,35 @@ describe('displayName (Round H, H7)', () => {
     expect(nameCaseSuggestion('Placeholder mEMBER')).toBeNull()
     expect(nameCaseSuggestion('j')).toBeNull()
     expect(nameCaseSuggestion('')).toBeNull()
+  })
+})
+
+describe('nameInitials (avatar initials, one rule everywhere: owner, 21 Dec 2026)', () => {
+  it('takes the first letter of the first word and of the last word', () => {
+    expect(nameInitials('Aditya pratap singh')).toBe('AS')
+    expect(nameInitials('Placeholder Member')).toBe('PM')
+    expect(nameInitials('placeholder middle member')).toBe('PM')
+    expect(nameInitials('Capt. Placeholder Rao')).toBe('CR')
+  })
+
+  it('ignores words in brackets and words without a letter (owner, 19 Dec: "D(" in the top bar)', () => {
+    expect(nameInitials('Demo Seafarer (Tutorial)')).toBe('DS')
+    expect(nameInitials('(Tutorial) Demo Seafarer')).toBe('DS')
+    expect(nameInitials('Placeholder (Second Officer) Member')).toBe('PM')
+    expect(nameInitials('Placeholder Member [Ops')).toBe('PM')
+    expect(nameInitials('"Placeholder" 2 Officer')).toBe('PO')
+    expect(nameInitials('— Placeholder · Member 3')).toBe('PM')
+  })
+
+  it('one word gives one letter, in brackets too when that is all there is; any script counts', () => {
+    expect(nameInitials('Placeholder')).toBe('P')
+    expect(nameInitials('Placeholder (Tutorial)')).toBe('P')
+    expect(nameInitials('[Placeholder] (Member)')).toBe('PM')
+    expect(nameInitials('élodie de ångström')).toBe('ÉÅ')
+  })
+
+  it('nothing to show gives the fallback', () => {
+    expect(nameInitials('  ')).toBe('?')
+    expect(nameInitials('(1) 2', '')).toBe('')
   })
 })

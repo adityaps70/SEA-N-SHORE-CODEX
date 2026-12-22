@@ -14,7 +14,7 @@ How to read it:
 
 Run numbers are GitHub Actions runs, taken from the rearm commits on feat.
 
-Last updated: 21 Dec 2026.
+Last updated: 22 Dec 2026.
 
 ## Summary
 
@@ -36,7 +36,8 @@ Last updated: 21 Dec 2026.
 | Mobile interactions deploy (17 Dec) | App likes, comments, video; privacy wording | Live 17 Dec, run 50046658995 | Done (`staging-deploy`) |
 | Admin › All posts media deploy (17 Dec) | Posts shown in full for moderators | Live 17 Dec, run 50101622127 | Done (`staging-deploy`) |
 | App-route batch (21 Dec, owner's urgent decision) | 19 new app routes before the freeze | Live 21 Dec, run 50792994993 | Done (`staging-deploy`) |
-| First January deploy (2–3 Jan) | Held PRs, app push tables, Sign in with Apple, one-hop redirect | Planned, below | Yes: 0124, 0125, 0127, the Apple infra apply, the deploy, then the redirect apply |
+| Deploy 1 (brought forward to 22 Dec; owner cancelled the freeze) | Held PRs, app push tables, Sign in with Apple infra | Live 22 Dec: 0124 (run 51059745789), 0125 (run 51082444696), 0127 (run 51088624809), Apple infra (run 51094206585; `APPLE_SIGN_IN_READY` off), deploy `af512f2c` (run 51109539706) | Done. The one-hop redirect (#761) follows with its own infra arm |
+| Test / tutorial account flag (migration 0125) | Admins hide test accounts from people search, suggestions, other members' feeds and admin totals | Live 22 Dec (0125 run 51082444696, deploy run 51109539706) | Done |
 
 ## Round DB
 
@@ -282,6 +283,25 @@ Last updated: 21 Dec 2026.
   made-up token, so each route is live and refuses strangers. Home, health, mobile config, Help, Privacy, Jobs, Learn
   and the app views answer 200; members-only pages send a signed-out visitor to sign-in. The signed-in check is the
   mobile session's, on the emulator.
+
+## Notifications hotfix (21 Dec; live)
+- **Found by the owner:** the app signed out right after sign-in. `GET /api/mobile/v1/notifications` read actor
+  profiles with the website's cookie-bound `getAwsPublicProfilesByIds`. For an app request (bearer token, no cookie)
+  that threw `AwsAuthenticationRequiredError`, which the app API answers as 401 `auth_required`.
+- **Fix, #806:** read actors through `profileQueriesFor(user)`, as the feed already did. `POST /notifications/read`
+  was not affected. New tests:
+  - GET /notifications works with a bearer user and no website cookie;
+  - a contract test: `production-*.ts` adapters take only the `...For(user)` versions from query modules, with four
+    hand-checked exceptions.
+- **The other seven routes of the batch** were checked for the same pattern; none had it.
+- **Arm:** PR #808 deployed feat `25f65b18` once (merge `41c2d8a7`). Run 50889187190 passed. Back to `plan` in
+  `ca2338d1`. App code only: no Terraform, migration or new monthly cost.
+- **Checked after the deploy:**
+  - health, home and mobile config answer 200;
+  - `/api/mobile/v1/notifications` with no token or a made-up token, and `POST /notifications/read` with no token,
+    answer 401 `auth_required`.
+
+  The signed-in check is one sign-in on the staff build (mobile session).
 
 ## First January deploy (2–3 Jan; planned)
 - **In it:** #802 (app live-connection and typing passes), #785, #798 with migration 0124 (push stays switched off),

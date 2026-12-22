@@ -9,9 +9,10 @@ import type { NetworkProfile } from '../types'
 import { personContextParts } from '../person-context'
 import { ConnectionPrimaryAction } from './connection-primary-action'
 import { PersonCardActions } from './person-card-actions'
+import { nameInitials } from '@/features/profiles/display-name'
 
 function initials(name: string) {
-  return name.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]?.toUpperCase()).join('')
+  return nameInitials(name, '')
 }
 
 /**

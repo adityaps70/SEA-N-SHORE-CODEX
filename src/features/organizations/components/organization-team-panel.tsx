@@ -67,6 +67,8 @@ export function OrganizationTeamPanel({
   const [menuFor, setMenuFor] = useState<OrganizationWorkspaceMember | null>(null)
   const [confirmFor, setConfirmFor] = useState<OrganizationWorkspaceMember | null>(null)
   const [removeError, setRemoveError] = useState<string | null>(null)
+  // UX fixes (J): a role change waits for confirmation; the select keeps the current role until then.
+  const [roleChange, setRoleChange] = useState<{ member: OrganizationWorkspaceMember; role: Exclude<OrganizationAccessRole, 'owner'> } | null>(null)
   const ownerCount = rows.filter((member) => member.role === 'owner').length
 
   function removable(member: OrganizationWorkspaceMember) {
@@ -105,7 +107,14 @@ export function OrganizationTeamPanel({
     })
   }
 
+  function askToChangeRole(member: OrganizationWorkspaceMember, role: Exclude<OrganizationAccessRole, 'owner'>) {
+    if (role === member.role) return
+    setFeedback(null)
+    setRoleChange({ member, role })
+  }
+
   function changeRole(memberId: string, role: Exclude<OrganizationAccessRole, 'owner'>) {
+    setRoleChange(null)
     setPendingMember(memberId)
     setFeedback(null)
     startTransition(async () => {
@@ -156,7 +165,7 @@ export function OrganizationTeamPanel({
                       aria-label={'Role for ' + member.fullName}
                       value={member.role}
                       disabled={isPending && pendingMember === member.userId}
-                      onChange={(event) => changeRole(member.userId, event.target.value as Exclude<OrganizationAccessRole, 'owner'>)}
+                      onChange={(event) => askToChangeRole(member, event.target.value as Exclude<OrganizationAccessRole, 'owner'>)}
                       className="min-h-10 rounded-xl border border-mist-100 bg-white px-3 text-sm font-semibold text-navy-950 max-md:min-h-11 max-md:min-w-0 max-md:flex-1"
                     >
                       {assignable.map((role) => <option key={role} value={role}>{labels[role]}</option>)}
@@ -205,6 +214,41 @@ export function OrganizationTeamPanel({
               </Link>
             ) : null}
             <SheetRow role="menuitem" tone="danger" icon={<UserMinus aria-hidden="true" />} label={removeLabel(menuFor)} onClick={() => askToRemove(menuFor)} />
+          </div>
+        ) : null}
+      </BottomSheet>
+
+      <BottomSheet
+        open={roleChange !== null}
+        onClose={() => setRoleChange(null)}
+        title={roleChange ? `Change ${roleChange.member.fullName}’s role?` : undefined}
+        footer={roleChange ? (
+          <div className="flex flex-col-reverse gap-2 md:flex-row md:justify-end">
+            <button
+              type="button"
+              onClick={() => setRoleChange(null)}
+              className="inline-flex min-h-11 cursor-pointer items-center justify-center rounded-full border border-mist-300 px-5 text-sm font-semibold text-navy-700 transition hover:bg-mist-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ocean-500"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => changeRole(roleChange.member.userId, roleChange.role)}
+              className="inline-flex min-h-11 cursor-pointer items-center justify-center rounded-full bg-navy-950 px-5 text-sm font-bold text-white hover:bg-navy-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ocean-500"
+            >
+              Make {labels[roleChange.role]}
+            </button>
+          </div>
+        ) : null}
+      >
+        {roleChange ? (
+          <div className="space-y-2 px-3 pb-2 text-sm leading-6 text-ink" data-testid="team-role-change-confirm">
+            <p>{roleChange.member.fullName} will change from {labels[roleChange.member.role]} to {labels[roleChange.role]}.</p>
+            {roleChange.role === 'administrator' ? (
+              <p className="font-semibold text-navy-950">This gives them administrator access to this organization’s workspace.</p>
+            ) : roleChange.member.role === 'administrator' ? (
+              <p className="font-semibold text-navy-950">They will no longer have administrator access to this organization’s workspace.</p>
+            ) : null}
           </div>
         ) : null}
       </BottomSheet>

@@ -1,0 +1,22 @@
+-- Test / tutorial accounts (owner, Dec 2026): Admin > Users > a member > "Test / tutorial account".
+--
+-- public.profiles.is_test_account: true for an account Sea N Shore keeps for testing or for recording tutorials. The
+-- account still signs in and uses everything; the app only keeps it out of what other members use to find people:
+-- people search (the search page and Network), People you may know and "People similar to", the @-mention and
+-- photo-tag pickers, community member lists, the public profile sitemap (its page carries noindex) and member counts
+-- (Admin > Countries, the About page, community member counts). Its posts stay out of other members' feeds, and admin
+-- report and analytics totals leave it out (owner decisions, Dec 2026); moderation lists and billing reports do not.
+-- Its owner and administrators still open it. Only a platform administrator sets it, after the admin authenticator
+-- check, and each change is written to the audit log.
+-- The admin lists' "Test account" marker (a guess from the name or email) is separate and hides no one.
+--
+-- Numbered 0125 (owner, Dec 2026): 0121 and 0122 are used, 0123 and 0124 are reserved for the mobile app session. Needs
+-- 0001 (public.profiles).
+--
+-- Until it is applied the code keeps working: the app looks for the column (again every minute while it is missing),
+-- hides no one, and the admin switch says the database update has not been applied yet.
+--
+-- Additive and safe to run more than once: one boolean column with a constant default (a catalog change; no row is
+-- rewritten). Reversible: drop the column.
+-- statement-breakpoint
+alter table public.profiles add column if not exists is_test_account boolean not null default false;

@@ -58,6 +58,7 @@ const deletedRecord: AdminUserSummary = {
   updatedAt: '2026-09-23T10:00:00.000Z',
   loginMethods: 0,
   loginKinds: [],
+  isTestAccount: false,
 }
 
 afterEach(() => {
@@ -177,6 +178,19 @@ describe('/admin/users', () => {
     expect(photos[0]).toHaveAttribute('src', 'https://media.example/profiles/u-photo/avatar-1.jpg?signed')
     expect(photos[0]).toHaveClass('rounded-full')
     expect(within(container.querySelector('tbody') as HTMLElement).getByText('AR')).toBeInTheDocument()
+  })
+
+  it('gives photo-less members the site-wide initials: first and last word, brackets ignored (owner, 21 Dec)', async () => {
+    const tutorial: AdminUserSummary = { ...deletedRecord, id: 'u-tutorial', fullName: 'Demo Seafarer (Tutorial)', slug: 'demo-seafarer', email: 'demo@example.net', status: 'active', avatarPath: null }
+    const threeWords: AdminUserSummary = { ...deletedRecord, id: 'u-three', fullName: 'Placeholder middle member', slug: 'placeholder-m', email: 'pm@example.net', status: 'active', avatarPath: null }
+    mocks.searchUsers.mockResolvedValue([tutorial, threeWords])
+
+    const { container } = render(await AdminUsersPage({ searchParams: Promise.resolve({}) }))
+
+    const table = within(container.querySelector('tbody') as HTMLElement)
+    expect(table.getByText('DS')).toBeInTheDocument()
+    expect(table.getByText('PM')).toBeInTheDocument()
+    expect(table.queryByText('D(')).not.toBeInTheDocument()
   })
 
   it('renders phones a card list (name first, role and status as label/value, actions in a "…" sheet) and keeps the table for desktop', async () => {

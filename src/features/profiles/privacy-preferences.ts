@@ -7,6 +7,7 @@ import {
   type ConnectionsVisibility,
   type MessagePermission,
 } from './privacy-choices'
+import { testAccountFlagReady } from './test-account-flag'
 
 /**
  * Round G (G2): two privacy switches in Settings › Privacy.
@@ -41,8 +42,9 @@ export function canBeOpenToRecruiters(persona: string | null | undefined) {
   return (OPEN_TO_WORK_PERSONAS as readonly (string | null | undefined)[]).includes(persona)
 }
 
-export function createPrivacyPreferences(input: { query?: Query } = {}) {
+export function createPrivacyPreferences(input: { query?: Query; testAccountFlagReady?: () => Promise<boolean> } = {}) {
   const queryRows: Query = input.query ?? ((text, values) => databaseQuery(text, values))
+  const flagReady = input.testAccountFlagReady ?? testAccountFlagReady
 
   async function get(profileId: string): Promise<PrivacyPreferences> {
     const rows = await queryRows(
@@ -58,12 +60,16 @@ export function createPrivacyPreferences(input: { query?: Query } = {}) {
 
   /**
    * Round H (H5): whether the member lets search engines list their public profile page. No row, or a
-   * failed read, means no: the page then carries noindex and stays out of the sitemap.
+   * failed read, means no: the page then carries noindex and stays out of the sitemap. A test / tutorial account
+   * (0125) is never listed, whatever its own setting.
    */
   async function allowsSearchIndexing(profileId: string): Promise<boolean> {
     try {
+      const testAccounts = await flagReady()
+        ? `\n         and not exists (select 1 from public.profiles test_account where test_account.id = $1 and test_account.is_test_account)`
+        : ''
       const rows = await queryRows(
-        `select allow_search_indexing from public.member_preferences where profile_id = $1`,
+        `select allow_search_indexing from public.member_preferences where profile_id = $1${testAccounts}`,
         [profileId],
       )
       return rows[0]?.allow_search_indexing === true
