@@ -23,7 +23,7 @@ import { mobileError, mobileJson, readMobileJsonBody } from './http'
  *
  * Every access rule is the website's own: the learner course (getLearnerCourse) decides which lessons are open
  * (release, drip, prerequisites, access end), lesson media is signed only for an open lesson, and a lesson is
- * completed by hand only when its rule is manual or view (quizzes, assignments and SCORM stay on the website).
+ * completed by hand only when its rule is manual or view (SCORM stays on the website; quizzes and assignments: learn-work.ts).
  */
 
 export type MobileCourseSummary = {
@@ -91,6 +91,11 @@ export type MobileLesson = {
   completion: 'manual' | 'view' | 'media' | 'website'
   /** The lesson on the website. */
   url: string
+  /**
+   * Batch 8: a quiz or an assignment the app answers natively (GET …/quiz or …/assignment, POST /learn/answers).
+   * `content` stays { type: 'website' } for these, for app versions that open them on the website.
+   */
+  task: 'quiz' | 'assignment' | null
   content:
     | { type: 'video' | 'audio'; url: string; hlsUrl: string | null; expiresAt: string | null; resumeAt: number; watermark: string | null }
     | { type: 'article'; blocks: ArticleBlock[] }
@@ -392,7 +397,8 @@ export function createMobileLearn(deps: MobileLearnDependencies) {
           : rule === 'view' ? 'view'
             : rule === 'manual' ? 'manual'
               : 'website'
-      const result: MobileLesson = { id: lesson.id, title: lesson.title, typeLabel: lessonTypeLabel(lesson.lessonType), completed: lesson.completed, completion, url, content }
+      const task = lesson.lessonType === 'quiz' || lesson.lessonType === 'assignment' ? lesson.lessonType : null
+      const result: MobileLesson = { id: lesson.id, title: lesson.title, typeLabel: lessonTypeLabel(lesson.lessonType), completed: lesson.completed, completion, url, task, content }
       return mobileJson({ lesson: result })
     },
 

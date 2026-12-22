@@ -1,0 +1,220 @@
+import { z } from 'zod'
+import type { AwsVerifiedUser } from '@/features/auth/aws-queries'
+import type { AssignmentSubmissionTarget, LearnerAssignmentState, VerifiedAssignmentAttachment } from '@/features/learning/learner-assignment-repository'
+import { assignmentErrorMessage, assignmentFileSchema, assignmentSubmissionSchema } from '@/features/learning/learner-assignment-rules'
+import type { LearnerQuiz, LearnerQuizAnswerInput, LearnerQuizAttemptResult, LearnerQuizSession } from '@/features/learning/learner-quiz-repository'
+import { QUIZ_SUBMIT_FAILED, quizAnswersSchema, quizErrorMessage } from '@/features/learning/learner-quiz-rules'
+import type { MarketplaceCourse } from '@/features/learning/marketplace-repository'
+import { mobileError, mobileJson, readMobileJsonBody } from './http'
+import { isAppCourse } from './learn'
+
+/**
+ * Mobile app (API v1, batch 8): quizzes and assignments in the courses the app shows (free and recorded, as the rest
+ * of Learn in the app). Every rule is the website's own: the learner quiz and assignment repositories decide access
+ * (enrolment, release, drip, prerequisites, attempts, time limits, the answer policy), and the website's words are
+ * used for every refusal (features/learning/learner-quiz-rules.ts, learner-assignment-rules.ts).
+ *
+ * GET  /learn/courses/:slug/lessons/:id/quiz                  { quiz: MobileQuiz }
+ * GET  /learn/courses/:slug/lessons/:id/assignment            { assignment: LearnerAssignmentState }
+ * POST /learn/courses/:slug/lessons/:id/assignment/uploads    { submissionId, file: { name, mimeType, size } } → { upload }
+ * GET  /learn/assignment-attachments/:id                      { url }   a five-minute signed link, as the website's
+ * POST /learn/answers   (written answers: one exact path for the edge firewall, every id in the body)
+ *   { action: 'quiz_start', slug, lessonId }                                       → { session }
+ *   { action: 'quiz_save', slug, lessonId, sessionId, answers }                    → { savedAt } | { timeUp: true, result }
+ *   { action: 'quiz_submit', slug, lessonId, answers, submissionKey, sessionId? }  → { result }
+ *   { action: 'assignment_submit', slug, lessonId, responseText, submissionId, attachments } → { submission }
+ */
+
+export type MobileQuiz = Pick<LearnerQuiz,
+  'id' | 'lessonId' | 'passPercentage' | 'instructions' | 'maxAttempts' | 'attemptsUsed' | 'questions' | 'settings'
+  | 'usesSessions' | 'questionCount' | 'session' | 'awaitingGrading'
+> & { attempts: NonNullable<LearnerQuiz['attemptHistory']> }
+
+export type MobileLearnWorkDependencies = {
+  getPublishedCourseBySlug: (slug: string) => Promise<MarketplaceCourse | null>
+  getQuiz: (learnerId: string, slug: string, lessonId: string) => Promise<LearnerQuiz | null>
+  startQuiz: (learnerId: string, slug: string, lessonId: string) => Promise<LearnerQuizSession>
+  saveQuizAnswers: (learnerId: string, slug: string, lessonId: string, sessionId: string, answers: LearnerQuizAnswerInput[]) => Promise<
+    { saved: true; savedAt: string } | { saved: false; result: LearnerQuizAttemptResult }
+  >
+  submitQuiz: (learnerId: string, slug: string, lessonId: string, answers: LearnerQuizAnswerInput[], submissionKey: string, sessionId: string | null) => Promise<LearnerQuizAttemptResult>
+  getAssignment: (learnerId: string, slug: string, lessonId: string) => Promise<LearnerAssignmentState | null>
+  getSubmissionTarget: (learnerId: string, slug: string, lessonId: string) => Promise<AssignmentSubmissionTarget>
+  createUpload: (input: AssignmentSubmissionTarget & { submissionId: string; name: string; mimeType: string; size: number }) => Promise<{ storagePath: string; uploadUrl: string; mimeType: string; name: string }>
+  verifyUpload: (input: AssignmentSubmissionTarget & { submissionId: string; storagePath: string; name: string; mimeType: string; size: number }) => Promise<VerifiedAssignmentAttachment>
+  submitAssignment: (learnerId: string, slug: string, lessonId: string, submission: { responseText: string | null; submissionId: string | null; attachments: VerifiedAssignmentAttachment[] }) => Promise<{
+    attemptId: string; attemptNumber: number; status: 'submitted'; submittedAt: string; completed: false
+  }>
+  getAttachment: (viewerId: string, attachmentId: string) => Promise<{ storagePath: string; fileName: string; contentType: string } | null>
+  attachmentUrl: (attachment: { storagePath: string; fileName: string; contentType: string }) => Promise<string>
+}
+
+const slugSchema = z.string().min(1).max(120).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
+const uuid = z.string().uuid()
+const NOT_IN_APP = 'This course isn’t available in the app.'
+/** An assignment's written response may be 50,000 characters, as on the website. */
+export const LEARN_ANSWERS_BODY_MAX_BYTES = 256 * 1024
+
+const where = { slug: slugSchema, lessonId: uuid }
+const answersBody = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('quiz_start'), ...where }).strict(),
+  z.object({ action: z.literal('quiz_save'), ...where, sessionId: uuid, answers: quizAnswersSchema }).strict(),
+  z.object({ action: z.literal('quiz_submit'), ...where, answers: quizAnswersSchema, submissionKey: uuid, sessionId: uuid.nullable().optional() }).strict(),
+  z.object({ action: z.literal('assignment_submit'), ...where, ...assignmentSubmissionSchema.shape }).strict(),
+])
+const uploadBody = z.object({ submissionId: uuid, file: assignmentFileSchema }).strict()
+
+/** Quiz refusals: the website's words, with a status the app can branch on. */
+function quizRefusal(error: unknown, fallback = QUIZ_SUBMIT_FAILED) {
+  const code = error instanceof Error ? error.message : ''
+  const text = quizErrorMessage(error)
+  const message = text === QUIZ_SUBMIT_FAILED ? fallback : text
+  if (code === 'quiz_not_accessible') return mobileError(403, 'not_permitted', message)
+  if (code === 'quiz_answers_invalid') return mobileError(400, 'invalid_request', message)
+  if (code === 'learning_attempt_limit_reached') return mobileError(409, 'limit_reached', message)
+  if (['quiz_not_ready', 'quiz_awaiting_grading', 'quiz_session_closed', 'quiz_already_passed', 'quiz_session_stale', 'quiz_time_up', 'quiz_session_not_needed'].includes(code)) {
+    return mobileError(409, 'conflict', code === 'quiz_session_not_needed' ? 'This quiz is answered without starting an attempt.' : message)
+  }
+  return mobileError(500, 'server_error', message)
+}
+
+function assignmentRefusal(error: unknown) {
+  const code = error instanceof Error ? error.message : ''
+  const message = assignmentErrorMessage(error)
+  if (code === 'assignment_not_accessible') return mobileError(403, 'not_permitted', message)
+  if (code === 'learning_attempt_limit_reached') return mobileError(409, 'limit_reached', message)
+  if (code === 'assignment_already_completed' || code === 'assignment_review_pending') return mobileError(409, 'conflict', message)
+  if (['assignment_submission_empty', 'assignment_too_many_files', 'assignment_attachment_invalid'].includes(code) || (error instanceof Error && error.name === 'AssignmentAttachmentError')) {
+    return mobileError(400, 'invalid_request', message)
+  }
+  return mobileError(500, 'server_error', message)
+}
+
+export function createMobileLearnWork(deps: MobileLearnWorkDependencies) {
+  /** The website's learner repositories check enrolment and access; this keeps the app to the courses it shows. */
+  async function inAppCourse(slug: string, lessonId: string) {
+    if (!slugSchema.safeParse(slug).success || !uuid.safeParse(lessonId).success) return false
+    const course = await deps.getPublishedCourseBySlug(slug)
+    return Boolean(course && isAppCourse(course))
+  }
+
+  async function quizAnswers(user: AwsVerifiedUser, input: z.infer<typeof answersBody>) {
+    if (input.action === 'quiz_start') {
+      try {
+        return mobileJson({ session: await deps.startQuiz(user.id, input.slug, input.lessonId) })
+      } catch (error) {
+        return quizRefusal(error, 'We could not start this quiz. Please try again.')
+      }
+    }
+    if (input.action === 'quiz_save') {
+      try {
+        const saved = await deps.saveQuizAnswers(user.id, input.slug, input.lessonId, input.sessionId, input.answers)
+        // After the deadline the server submits the attempt with the saved answers instead.
+        return saved.saved ? mobileJson({ savedAt: saved.savedAt }) : mobileJson({ timeUp: true, result: saved.result })
+      } catch (error) {
+        return quizRefusal(error, 'Your answers could not be saved. Check your connection; they are saved again with your next answer.')
+      }
+    }
+    if (input.action === 'quiz_submit') {
+      const sessionId = input.sessionId ?? null
+      // A plain quiz is submitted with every answer; a started attempt may be submitted with none (time up).
+      if (!sessionId && input.answers.length === 0) return mobileError(400, 'invalid_request', 'Invalid quiz submission.')
+      try {
+        return mobileJson({ result: await deps.submitQuiz(user.id, input.slug, input.lessonId, input.answers, input.submissionKey, sessionId) })
+      } catch (error) {
+        return quizRefusal(error)
+      }
+    }
+    return null
+  }
+
+  return {
+    async quiz(user: AwsVerifiedUser, slug: string, lessonId: string) {
+      if (!await inAppCourse(slug, lessonId)) return mobileError(404, 'not_found', NOT_IN_APP)
+      const quiz = await deps.getQuiz(user.id, slug, lessonId)
+      if (!quiz) return mobileError(403, 'not_permitted', 'This quiz is not available in your learning enrollment.')
+      const result: MobileQuiz = {
+        id: quiz.id,
+        lessonId: quiz.lessonId,
+        passPercentage: quiz.passPercentage,
+        instructions: quiz.instructions,
+        maxAttempts: quiz.maxAttempts,
+        attemptsUsed: quiz.attemptsUsed,
+        questions: quiz.questions,
+        settings: quiz.settings,
+        usesSessions: quiz.usesSessions,
+        questionCount: quiz.questionCount,
+        session: quiz.session ?? null,
+        awaitingGrading: Boolean(quiz.awaitingGrading),
+        attempts: quiz.attemptHistory ?? [],
+      }
+      return mobileJson({ quiz: result })
+    },
+
+    async assignment(user: AwsVerifiedUser, slug: string, lessonId: string) {
+      if (!await inAppCourse(slug, lessonId)) return mobileError(404, 'not_found', NOT_IN_APP)
+      const state = await deps.getAssignment(user.id, slug, lessonId)
+      if (!state) return mobileError(403, 'not_permitted', 'This assignment is not available.')
+      return mobileJson({ assignment: state })
+    },
+
+    async upload(user: AwsVerifiedUser, slug: string, lessonId: string, request: Request) {
+      if (!await inAppCourse(slug, lessonId)) return mobileError(404, 'not_found', NOT_IN_APP)
+      const body = await readMobileJsonBody(request)
+      if (!body.ok) return body.response
+      const parsed = uploadBody.safeParse(body.body)
+      if (!parsed.success) return mobileError(400, 'invalid_request', 'This file is empty or larger than 100 MB.')
+      try {
+        const target = await deps.getSubmissionTarget(user.id, slug, lessonId)
+        const upload = await deps.createUpload({ ...target, submissionId: parsed.data.submissionId, ...parsed.data.file })
+        return mobileJson({ upload })
+      } catch (error) {
+        return assignmentRefusal(error)
+      }
+    },
+
+    async attachment(user: AwsVerifiedUser, attachmentId: string) {
+      // The learner, the course's trainers or a platform administrator (the website's rule); 404 for everyone else.
+      const found = uuid.safeParse(attachmentId).success ? await deps.getAttachment(user.id, attachmentId) : null
+      if (!found) return mobileError(404, 'not_found', 'This file is not available.')
+      return mobileJson({ url: await deps.attachmentUrl(found) })
+    },
+
+    async answers(user: AwsVerifiedUser, request: Request) {
+      const body = await readMobileJsonBody(request, LEARN_ANSWERS_BODY_MAX_BYTES)
+      if (!body.ok) return body.response
+      const parsed = answersBody.safeParse(body.body)
+      if (!parsed.success) return mobileError(400, 'invalid_request', 'Invalid quiz or assignment submission.')
+      const input = parsed.data
+      if (!await inAppCourse(input.slug, input.lessonId)) return mobileError(404, 'not_found', NOT_IN_APP)
+
+      const quiz = await quizAnswers(user, input)
+      if (quiz) return quiz
+      if (input.action !== 'assignment_submit') return mobileError(400, 'invalid_request', 'Invalid quiz or assignment submission.')
+
+      if (!input.responseText && input.attachments.length === 0) {
+        return mobileError(400, 'invalid_request', 'Write a response or attach a file before submitting.')
+      }
+      if (input.attachments.length > 0 && !input.submissionId) return mobileError(400, 'invalid_request', 'Invalid assignment submission.')
+      try {
+        const target = await deps.getSubmissionTarget(user.id, input.slug, input.lessonId)
+        if (input.attachments.length > target.rules.maxFiles) {
+          return mobileError(400, 'invalid_request', `This assignment accepts up to ${target.rules.maxFiles} file${target.rules.maxFiles === 1 ? '' : 's'}. Remove some and submit again.`)
+        }
+        const verified: VerifiedAssignmentAttachment[] = []
+        for (const attachment of input.attachments) {
+          verified.push(await deps.verifyUpload({ ...target, submissionId: input.submissionId!, ...attachment }))
+        }
+        const submission = await deps.submitAssignment(user.id, input.slug, input.lessonId, {
+          responseText: input.responseText || null,
+          submissionId: input.submissionId,
+          attachments: verified,
+        })
+        return mobileJson({ submission })
+      } catch (error) {
+        return assignmentRefusal(error)
+      }
+    },
+  }
+}
+
