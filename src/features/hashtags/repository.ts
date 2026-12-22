@@ -1,6 +1,7 @@
 import { createSharedCache } from '@/lib/server/shared-cache'
 import type { QueryResultRow } from 'pg'
 import { query as databaseQuery } from '@/lib/db/client'
+import { isTestAccountProfileSql, testAccountFlagReady } from '@/features/profiles/test-account-flag'
 import { hashtagBodySearchPattern, isStorableHashtag, normaliseHashtag } from './parse'
 
 /**
@@ -38,20 +39,23 @@ function likeLiteral(value: string) {
   return value.replace(/[\\%_]/g, '\\$&')
 }
 
-const LIVE_PUBLIC_POSTS_SQL = `select count(*)::int
+/** `testAccountFlag` (0125 applied): posts by test / tutorial accounts are not counted, as they are not in the tag's feed. */
+const livePublicPostsSql = (testAccountFlag: boolean) => `select count(*)::int
   from public.post_hashtags ph
   join public.posts p on p.id = ph.post_id
-  where ph.hashtag_id = h.id and p.deleted_at is null and p.group_id is null`
+  where ph.hashtag_id = h.id and p.deleted_at is null and p.group_id is null
+    and not ${isTestAccountProfileSql('p.author_id', testAccountFlag)}`
 
-export function createHashtagRepository(input: { query?: HashtagQuery } = {}) {
+export function createHashtagRepository(input: { query?: HashtagQuery; testAccountFlagReady?: () => Promise<boolean> } = {}) {
   const queryRows: HashtagQuery = input.query ?? ((text, values) => databaseQuery(text, values))
+  const flagReady = input.testAccountFlagReady ?? testAccountFlagReady
 
   /** Existing tags starting with the typed text, most used first. An empty query lists the most used tags. */
   async function searchHashtags(query: string, limit = HASHTAG_SUGGESTIONS_LIMIT): Promise<HashtagSuggestion[]> {
     const prefix = normaliseHashtag(query).slice(0, 64)
     if (prefix && !isStorableHashtag(prefix)) return []
     const rows = await queryRows(
-      `select h.tag, (${LIVE_PUBLIC_POSTS_SQL}) as post_count
+      `select h.tag, (${livePublicPostsSql(await flagReady())}) as post_count
        from public.hashtags h
        where h.tag like $1 escape '\\'
        order by post_count desc, h.tag asc
@@ -75,6 +79,7 @@ export function createHashtagRepository(input: { query?: HashtagQuery } = {}) {
                 from public.posts p
                 where p.deleted_at is null
                   and p.group_id is null
+                  and not ${isTestAccountProfileSql('p.author_id', await flagReady())}
                   and (
                     exists (
                       select 1
