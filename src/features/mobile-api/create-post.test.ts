@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { AwsVerifiedUser } from '@/features/auth/aws-queries'
 import type { FeedPost } from '@/features/feed/types'
 import type { AutomatedModerationAssessment } from '@/features/moderation/automated'
+import type { CheckedPostMediaUploadBatch, CheckedPostVideoPosterUpload } from '@/features/feed/media-upload-rules'
 import { createMobileCreatePost, MOBILE_POST_BODY_MAX_BYTES } from './create-post'
 
 const member: AwsVerifiedUser = { id: '00000000-0000-4000-8000-000000000001', cognitoSub: 'sub', email: 'member@example.org' }
@@ -19,7 +20,14 @@ function feedPost(id: string): FeedPost {
   } as FeedPost
 }
 
-function setup(options: { assessment?: AutomatedModerationAssessment; verify?: () => Promise<void>; create?: () => Promise<string>; shown?: boolean } = {}) {
+function setup(options: {
+  assessment?: AutomatedModerationAssessment
+  verify?: () => Promise<void>
+  create?: () => Promise<string>
+  shown?: boolean
+  createUploads?: () => Promise<{ ok: false; error: string }>
+  discard?: () => Promise<{ ok: false; error: string }>
+} = {}) {
   const deps = {
     feedQueriesFor: vi.fn(() => ({ getPostById: vi.fn(async (id: string) => options.shown === false ? null : feedPost(id)) })),
     videos: { videoUrl: () => null, posterUrls: async () => new Map() } as never,
@@ -27,6 +35,14 @@ function setup(options: { assessment?: AutomatedModerationAssessment; verify?: (
       ...input, storagePath: `posts/${input.profileId}/${input.postId}/x.jpg`, uploadUrl: 'https://upload.example/signed',
     })),
     verifyUpload: vi.fn(options.verify ?? (async () => undefined)),
+    createUploads: vi.fn(options.createUploads ?? (async (profileId: string, batch: CheckedPostMediaUploadBatch) => ({
+      ok: true as const,
+      uploads: batch.files.map((file, n) => ({
+        postId: batch.postId ?? UPLOAD_POST, storagePath: `${profileId}/${batch.postId ?? UPLOAD_POST}/f${n}`, mimeType: file.mimeType, size: file.size, uploadUrl: 'https://upload.example/signed',
+      })),
+    }))),
+    createPosterUpload: vi.fn(async (_profileId: string, poster: CheckedPostVideoPosterUpload) => ({ ok: true as const, uploadUrl: 'https://upload.example/poster', posterPath: poster.posterPath })),
+    discardUpload: vi.fn(options.discard ?? (async () => ({ ok: true as const }))),
     createStandardPost: vi.fn(options.create ?? (async (_actor: string, post: { id?: string }) => post.id ?? NEW_POST)),
     createPollPost: vi.fn(options.create ?? (async () => NEW_POST)),
     assessText: vi.fn(() => options.assessment ?? allow),
@@ -148,5 +164,123 @@ describe('mobile create post', () => {
     expect((await unready.api.create(member, json('posts', { category: 'achievement', body: 'x' }))).status).toBe(403)
     const other = setup({ create: async () => { throw new Error('boom') } })
     await expect(other.api.create(member, json('posts', { category: 'achievement', body: 'x' }))).rejects.toThrow('boom')
+  })
+})
+
+const VIDEO_OBJECT = '00000000-0000-4000-8000-0000000000d1'
+const VIDEO_PATH = `${member.id}/${UPLOAD_POST}/${VIDEO_OBJECT}.mp4`
+const MB = 1024 * 1024
+
+describe('mobile video and document uploads (batch 6)', () => {
+  it('signs one video, one PDF with its page count, or up to 10 photos, by the website’s rules', async () => {
+    const { api, deps } = setup()
+    const video = await read(await api.uploads(member, json('posts/uploads', { files: [{ mimeType: 'video/mp4', size: 90 * MB }] })))
+    expect(video.status).toBe(200)
+    expect(video.body).toEqual({ postId: UPLOAD_POST, uploads: [{ storagePath: `${member.id}/${UPLOAD_POST}/f0`, uploadUrl: 'https://upload.example/signed', mimeType: 'video/mp4', size: 90 * MB }] })
+    expect(deps.createUploads).toHaveBeenCalledWith(member.id, { ok: true, postId: undefined, files: [{ mimeType: 'video/mp4', size: 90 * MB }] })
+
+    expect((await api.uploads(member, json('posts/uploads', { files: [{ mimeType: 'application/pdf', size: 2 * MB, pageCount: 12 }] }))).status).toBe(200)
+    const photos = Array.from({ length: 10 }, () => ({ mimeType: 'image/webp', size: 1000 }))
+    expect((await api.uploads(member, json('posts/uploads', { files: photos, postId: UPLOAD_POST }))).status).toBe(200)
+    expect(deps.createUploads).toHaveBeenLastCalledWith(member.id, expect.objectContaining({ postId: UPLOAD_POST }))
+    // The old photo-only shape is unchanged and never reaches the batch step.
+    expect((await api.uploads(member, json('posts/uploads', { photos: [{ mimeType: 'image/jpeg', size: 1 }] }))).status).toBe(200)
+    expect(deps.createUploads).toHaveBeenCalledTimes(3)
+  })
+
+  it('answers with the website’s words for a file it would refuse, and signs nothing', async () => {
+    const { api, deps } = setup()
+    const refused = async (body: unknown) => read(await api.uploads(member, json('posts/uploads', body)))
+    expect((await refused({ files: [{ mimeType: 'video/mp4', size: 100 * MB + 1 }] })).body.error).toEqual({ code: 'invalid_request', message: 'Videos must be 100 MB or smaller.' })
+    expect((await refused({ files: [{ mimeType: 'application/pdf', size: 25 * MB + 1, pageCount: 1 }] })).body.error?.message).toBe('PDF documents must be 25 MB or smaller.')
+    expect((await refused({ files: [{ mimeType: 'application/pdf', size: MB }] })).body.error?.message).toBe('PDF documents can have no more than 50 pages.')
+    expect((await refused({ files: [{ mimeType: 'application/pdf', size: MB, pageCount: 51 }] })).status).toBe(400)
+    expect((await refused({ files: [{ mimeType: 'video/mp4', size: MB }, { mimeType: 'image/jpeg', size: 1 }] })).body.error?.message).toBe('Choose up to 10 photos, or attach one video or one PDF document.')
+    expect((await refused({ files: [{ mimeType: 'image/gif', size: 1 }] })).body.error?.message).toBe('Choose a JPEG, PNG, WebP, MP4, WebM, or PDF file.')
+    expect((await refused({ files: [{ mimeType: 'image/jpeg', size: 5 * MB + 1 }] })).body.error?.message).toBe('Images must be 5 MiB or smaller.')
+    expect((await refused({ files: Array.from({ length: 11 }, () => ({ mimeType: 'image/jpeg', size: 1 })) })).status).toBe(400)
+    expect((await refused({ files: [] })).status).toBe(400)
+    expect((await refused({ files: [{ mimeType: 'video/mp4', size: 1, fileName: 'x.mp4' }] })).status).toBe(400)
+    expect(deps.createUploads).not.toHaveBeenCalled()
+  })
+
+  it('answers 503 when the website could not sign the upload', async () => {
+    const { api } = setup({ createUploads: async () => ({ ok: false, error: 'We could not prepare your media upload. Please try again.' }) })
+    const { status, body } = await read(await api.uploads(member, json('posts/uploads', { files: [{ mimeType: 'video/webm', size: 1 }] })))
+    expect(status).toBe(503)
+    expect(body.error).toEqual({ code: 'temporarily_unavailable', message: 'We could not prepare your media upload. Please try again.' })
+  })
+
+  it('signs a poster only for the member’s own video, a JPEG of up to 512 KB', async () => {
+    const { api, deps } = setup()
+    const own = await api.posterUpload(member, json('posts/uploads/poster', { videoStoragePath: VIDEO_PATH, size: 4000 }))
+    expect(own.status).toBe(200)
+    expect(await own.json()).toEqual({ uploadUrl: 'https://upload.example/poster', posterPath: `${member.id}/${UPLOAD_POST}/${VIDEO_OBJECT}.poster.jpg` })
+    expect(deps.createPosterUpload).toHaveBeenCalledWith(member.id, expect.objectContaining({ videoStoragePath: VIDEO_PATH, size: 4000 }))
+
+    const other = VIDEO_PATH.replace(member.id, '00000000-0000-4000-8000-0000000000e1')
+    expect((await read(await api.posterUpload(member, json('posts/uploads/poster', { videoStoragePath: other, size: 4000 })))).body.error?.code).toBe('not_permitted')
+    expect((await api.posterUpload(member, json('posts/uploads/poster', { videoStoragePath: VIDEO_PATH.replace('.mp4', '.jpg'), size: 1 }))).status).toBe(400)
+    expect((await api.posterUpload(member, json('posts/uploads/poster', { videoStoragePath: VIDEO_PATH, size: 512 * 1024 + 1 }))).status).toBe(400)
+    expect(deps.createPosterUpload).toHaveBeenCalledTimes(1)
+  })
+
+  it('discards an upload the member took out, with the website’s rules', async () => {
+    const { api, deps } = setup()
+    const media = { postId: UPLOAD_POST, storagePath: VIDEO_PATH, mimeType: 'video/mp4' }
+    expect(await (await api.discardUpload(member, json('posts/uploads/discard', media))).json()).toEqual({ discarded: true })
+    expect(deps.discardUpload).toHaveBeenCalledWith(member.id, { ok: true, ...media })
+    expect((await api.discardUpload(member, json('posts/uploads/discard', { ...media, mimeType: 'text/plain' }))).status).toBe(400)
+
+    const invalid = setup({ discard: async () => ({ ok: false, error: 'Invalid media.' }) })
+    expect((await invalid.api.discardUpload(member, json('posts/uploads/discard', media))).status).toBe(400)
+    const failed = setup({ discard: async () => ({ ok: false, error: 'We could not remove this media.' }) })
+    expect((await failed.api.discardUpload(member, json('posts/uploads/discard', media))).status).toBe(503)
+  })
+})
+
+describe('mobile video and document posts (batch 6)', () => {
+  it('publishes a video after the website’s stored-file check', async () => {
+    const { api, deps } = setup()
+    const media = { postId: UPLOAD_POST, items: [{ storagePath: VIDEO_PATH, mimeType: 'video/mp4', size: 90 * MB, altText: 'Mooring' }] }
+    expect((await api.create(member, json('posts', { category: 'achievement', body: 'Berthing', media }))).status).toBe(201)
+    expect(deps.verifyUpload).toHaveBeenCalledWith({ profileId: member.id, postId: UPLOAD_POST, storagePath: VIDEO_PATH, mimeType: 'video/mp4', size: 90 * MB, pageCount: null })
+    expect(deps.createStandardPost).toHaveBeenCalledWith(member.id, {
+      id: UPLOAD_POST, category: 'achievement', body: 'Berthing', audience: 'members',
+      media: [{ storagePath: VIDEO_PATH, mimeType: 'video/mp4', altText: 'Mooring', position: 0, fileName: 'video-1.mp4', pageCount: null }],
+    })
+  })
+
+  it('publishes a PDF with its file name and page count, which the website checks against the stored file', async () => {
+    const { api, deps } = setup()
+    const path = `${member.id}/${UPLOAD_POST}/${VIDEO_OBJECT}.pdf`
+    const media = { postId: UPLOAD_POST, items: [{ storagePath: path, mimeType: 'application/pdf', size: MB, fileName: 'Stability booklet.pdf', pageCount: 12 }] }
+    expect((await api.create(member, json('posts', { category: 'technical_discussion', body: 'Notes', media }))).status).toBe(201)
+    expect(deps.verifyUpload).toHaveBeenCalledWith(expect.objectContaining({ storagePath: path, pageCount: 12 }))
+    expect(deps.createStandardPost).toHaveBeenCalledWith(member.id, expect.objectContaining({
+      media: [{ storagePath: path, mimeType: 'application/pdf', altText: null, position: 0, fileName: 'Stability booklet.pdf', pageCount: 12 }],
+    }))
+  })
+
+  it('refuses what the website refuses: a PDF without its page count, a video with photos, media twice, media in a poll', async () => {
+    const { api, deps } = setup()
+    const pdf = { storagePath: 'p.pdf', mimeType: 'application/pdf', size: 1 }
+    expect((await read(await api.create(member, json('posts', { category: 'achievement', body: 'x', media: { postId: UPLOAD_POST, items: [pdf] } })))).body.error?.message).toBe('PDF page count is required.')
+    const mixed = [{ storagePath: 'v.mp4', mimeType: 'video/mp4', size: 1 }, { storagePath: 'a.jpg', mimeType: 'image/jpeg', size: 1 }]
+    expect((await api.create(member, json('posts', { category: 'achievement', body: 'x', media: { postId: UPLOAD_POST, items: mixed } }))).status).toBe(400)
+    const photo = { postId: UPLOAD_POST, items: [{ storagePath: 'a.jpg', mimeType: 'image/jpeg', size: 1 }] }
+    expect((await api.create(member, json('posts', { category: 'achievement', body: 'x', media: photo, photos: photo }))).status).toBe(400)
+    expect((await api.create(member, json('posts', { category: 'achievement', body: 'x', poll: { options: ['A', 'B'] }, media: photo }))).status).toBe(400)
+    expect(deps.createStandardPost).not.toHaveBeenCalled()
+    expect(deps.createPollPost).not.toHaveBeenCalled()
+  })
+
+  it('says the video or document did not upload when the stored file fails the website’s check', async () => {
+    const { api, deps } = setup({ verify: async () => { throw new Error('feed_media_document_page_mismatch') } })
+    const media = { postId: UPLOAD_POST, items: [{ storagePath: 'p.pdf', mimeType: 'application/pdf', size: 1, pageCount: 3 }] }
+    const { status, body } = await read(await api.create(member, json('posts', { category: 'achievement', body: 'x', media })))
+    expect(status).toBe(400)
+    expect(body.error?.message).toBe('Your video or document didn’t finish uploading. Add it again and post.')
+    expect(deps.createStandardPost).not.toHaveBeenCalled()
   })
 })

@@ -19,10 +19,28 @@ export async function videoPosterUrl(videoStoragePath: string): Promise<string |
   }
 }
 
+/**
+ * Batch 6: a post's PDF for the app, as a signed storage URL (inline, hour-stable like the posters). The website reads
+ * PDFs through its cookie-checked /api/feed-media route; the app has no cookie. Only made for posts the website's feed
+ * code already returned for this member. Null when it cannot be signed: the document is then left out.
+ */
+export async function postDocumentUrl(storagePath: string): Promise<string | null> {
+  if (!storagePath.toLowerCase().endsWith('.pdf')) return null
+  try {
+    return await createMediaDownloadUrl({ key: storagePath, contentType: 'application/pdf', contentDisposition: 'inline', cacheWindow: true })
+  } catch {
+    return null
+  }
+}
+
 export const mobileVideoUrls: MobileVideoUrls = {
   videoUrl: (storagePath, mimeType) => cdnFileUrl(storagePath, mimeType),
   async posterUrls(paths) {
     const entries = await Promise.all(paths.map(async (path) => [path, await videoPosterUrl(path)] as const))
+    return new Map(entries.flatMap(([path, url]) => url ? [[path, url] as const] : []))
+  },
+  async documentUrls(paths) {
+    const entries = await Promise.all(paths.map(async (path) => [path, await postDocumentUrl(path)] as const))
     return new Map(entries.flatMap(([path, url]) => url ? [[path, url] as const] : []))
   },
 }
