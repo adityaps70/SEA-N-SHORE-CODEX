@@ -16,6 +16,9 @@ export type LinkedOrganization = {
   unclaimed?: boolean
 }
 
+/** An organization the member is waiting on: a join request, or a registration Sea N Shore is reviewing. */
+export type PendingProfileOrganization = { id: string; name: string; slug: string; kind: 'request' | 'application' }
+
 /** One type-ahead result from the organization picker search. */
 export type OrganizationSearchResult = LinkedOrganization & {
   /** Display label for the organization type, e.g. "Ship manager". */

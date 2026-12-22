@@ -7,6 +7,7 @@ import { FormErrorSummary, focusFirstFormError } from '@/components/ui/form-erro
 import { organizationReturnHref, type OrganizationReturnPath } from '@/features/profiles/organization-link'
 import { resubmitOrganizationApplication, submitOrganizationApplication } from '../actions'
 import { submitOrganizationClaim } from '../unclaimed-organization-actions'
+import { ORGANIZATION_PRO_TOOLS_NOTE } from '../organization-pro-note'
 import {
   WELLBEING_SERVICES,
   getOrganizationType,
@@ -443,6 +444,10 @@ export function OrganizationApplicationForm(props: OrganizationApplicationFormPr
           </div>
         ) : null}
       </section>
+
+      <p className="rounded-lg border border-mist-100 bg-mist-50 px-3 py-2.5 text-sm leading-6 text-navy-900" data-testid="organization-pro-note">
+        {ORGANIZATION_PRO_TOOLS_NOTE}
+      </p>
 
       <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-end">
         {props.mode === 'create' && props.onCancel ? (

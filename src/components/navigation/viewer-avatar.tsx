@@ -1,5 +1,6 @@
 import { avatarPx, avatarSizes } from '@/lib/images/media-image-source'
 import { MediaImage } from '@/components/ui/media-image'
+import { nameInitials } from '@/features/profiles/display-name'
 
 export type HeaderViewer = {
   name: string
@@ -12,10 +13,9 @@ export type HeaderViewer = {
   profileCompletion?: number | null
 }
 
+/** The top bar's initials: the profile page's rule (features/profiles/display-name.ts › nameInitials). */
 export function viewerInitials(name: string) {
-  const parts = name.trim().split(/\s+/).filter(Boolean)
-  const letters = parts.length >= 2 ? `${parts[0][0]}${parts[parts.length - 1][0]}` : (parts[0] ?? '').slice(0, 2)
-  return letters.toUpperCase() || '?'
+  return nameInitials(name)
 }
 
 export function ViewerAvatar({ viewer, className = 'size-8' }: { viewer: HeaderViewer; className?: string }) {

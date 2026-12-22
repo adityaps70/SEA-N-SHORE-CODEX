@@ -11,6 +11,7 @@ import {
   roleByKey,
 } from '@/features/roles/taxonomy'
 import { certificateCheck, experienceCheck, pushCheck, rankCheck, roleExperienceCheck, vesselCheck } from './match-checks'
+import { credentialSatisfies, exactVesselMatch, memberVesselCodes, memberVesselNames, requirementCode, vesselLabel } from './match-signals'
 import type { JobCandidateProfile, JobListing, JobMatchBand, JobMatchCheck, JobMatchResult, JobProfileGap } from './types'
 
 /**
@@ -236,17 +237,18 @@ export function scoreJobMatch(job: JobListing, profile: JobCandidateProfile, tod
     }
   }
 
-  // Vessel background: satisfied by any required vessel type.
+  // Vessel background: satisfied by any required vessel type, from the profile's vessel types and its
+  // sea-service history (the same reading as matching v2, match-signals.ts).
   if (job.vesselTypes.length) {
     possible += MATCH_WEIGHTS.vessel
-    if (!profile.vesselTypes.length && persona === 'seafarer') profileGaps.push({ key: 'vessel_types', label: 'Vessel types you have sailed on' })
-    const matchedVessel = job.vesselTypes.find((vessel) => includesCI(profile.vesselTypes, vessel))
+    if (!profile.vesselTypes.length && !memberVesselCodes(profile).length && persona === 'seafarer') profileGaps.push({ key: 'vessel_types', label: 'Vessel types you have sailed on' })
+    const matchedVessel = exactVesselMatch(job, profile)
     if (matchedVessel) {
       earned += MATCH_WEIGHTS.vessel
-      reasons.push(`${matchedVessel} vessel experience matches`)
+      reasons.push(`${vesselLabel(matchedVessel)} vessel experience matches`)
     } else {
       job.vesselTypes.forEach((vessel) => pushUnique(missingRequirements, vessel))
-      pushCheck(checks, vesselCheck(job.vesselTypes, profile.vesselTypes))
+      pushCheck(checks, vesselCheck(job.vesselTypes, memberVesselNames(profile)))
     }
   }
 
@@ -255,10 +257,19 @@ export function scoreJobMatch(job: JobListing, profile: JobCandidateProfile, tod
     possible += MATCH_WEIGHTS.certificates
     if (!profile.certificates.length) profileGaps.push({ key: 'certificates', label: 'Your certificates' })
     let matchedCertificates = 0
+    // The same certificate reading as matching v2 (match-signals.ts): taxonomy codes, COC grades in any
+    // word order, a higher COC grade covering a lower one; a valid (verified first) credential wins.
+    const memberKeys = candidateRoleKeys(profile, persona)
     for (const required of job.certificateRequirements) {
-      const credential = profile.certificates.find((item) => normalize(item.name) === normalize(required))
-      const expiry = parseDate(credential?.expiresAt)
-      const expired = Boolean(expiry && expiry.getTime() < today.getTime())
+      const code = requirementCode(job, required)
+      const matches = profile.certificates.filter((item) => credentialSatisfies(item, required, code, memberKeys))
+      const isExpired = (item: (typeof matches)[number]) => {
+        const expiry = parseDate(item.expiresAt)
+        return Boolean(expiry && expiry.getTime() < today.getTime())
+      }
+      const valid = matches.filter((item) => !isExpired(item))
+      const credential = valid.find((item) => item.verified) ?? valid[0] ?? matches[0]
+      const expired = Boolean(credential && isExpired(credential))
       if (credential && !expired) {
         matchedCertificates += credential.verified ? 1 : 0.75
         if (!credential.verified) {
