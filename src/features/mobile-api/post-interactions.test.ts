@@ -153,7 +153,7 @@ describe('GET /api/mobile/v1/posts/:id/comments', () => {
       id: commentId(1),
       createdAt: '2026-12-10T08:01:00.000Z',
       body: 'Comment 1',
-      author: { id: author.id, slug: author.slug, fullName: author.fullName, avatarUrl: author.avatarUrl, headline: author.headline, rank: author.rank },
+      author: { id: author.id, slug: author.slug, fullName: author.fullName, avatarUrl: author.avatarUrl, headline: author.headline, rank: author.rank, currentOrganization: null },
       organization: null,
       parentId: null,
       replies: [expect.objectContaining({ id: commentId(3), parentId: commentId(1), replies: [], viewer: { owns: false } })],

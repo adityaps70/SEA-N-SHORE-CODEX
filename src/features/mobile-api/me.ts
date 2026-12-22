@@ -21,6 +21,8 @@ export type MobileMe = {
     location: string | null
     avatarUrl: string | null
     coverUrl: string | null
+    /** The current organisation from the profile (as typed), or null. */
+    currentOrganization: string | null
   } | null
 }
 
@@ -38,6 +40,7 @@ export function toMobileMe(user: AwsVerifiedUser, profile: OwnProfile | null): M
       location: profile.location,
       avatarUrl: profile.avatarUrl ?? null,
       coverUrl: profile.coverUrl ?? null,
+      currentOrganization: profile.currentCompany ?? null,
     } : null,
   }
 }
