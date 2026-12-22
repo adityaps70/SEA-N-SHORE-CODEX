@@ -1,4 +1,4 @@
-import { requireAwsUser } from '@/features/auth/aws-queries'
+import { requireAwsUser, type AwsVerifiedUser } from '@/features/auth/aws-queries'
 import { jobsRepository } from '@/features/jobs/repository'
 import { candidatePersona } from '@/features/jobs/matching'
 import { organizationWorkspaceRepository, type OrganizationWorkspace } from '@/features/organizations/workspace-repository'
@@ -30,7 +30,11 @@ export async function getDiscoverOrganizationsForYou(limit = 6) {
 
 /** Round G (G5): the events "For you" tab (null when the suggestions switch is off for this member). */
 export async function getEventsForYou(limit = 24) {
-  const user = await requireAwsUser()
+  return getEventsForYouFor(await requireAwsUser(), limit)
+}
+
+/** getEventsForYou for a member already known (the app's bearer member): the same rule and switch. */
+export async function getEventsForYouFor(user: Pick<AwsVerifiedUser, 'id'>, limit = 24) {
   if (!await isRankingEnabled('suggestions', user.id)) return null
   const profile = await jobsRepository.getCandidateProfile(user.id).catch(() => null)
   const department = rankDepartmentGroup(profile?.roleKey ?? profile?.targetRoleKey ?? null)
