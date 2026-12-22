@@ -222,7 +222,37 @@ describe('GET /api/mobile/v1/feed', () => {
   it('says when the end is reached', async () => {
     const { feed, queries } = setup()
     queries.getHomeFeed.mockResolvedValueOnce({ mode: 'recent', page: page([]) })
-    expect(await body(await feed.home(viewer, request()))).toEqual({ posts: [], next: null, caughtUp: true })
+    expect(await body(await feed.home(viewer, request()))).toEqual({ posts: [], next: null, caughtUp: true, mode: 'recent', modeSwitch: true })
+  })
+
+  it('says on every page which feed it is, as the website’s Top for you · Recent switch shows it', async () => {
+    const mode = async (response: Response) => {
+      const { mode, modeSwitch } = await body<{ mode: string; modeSwitch: boolean }>(response)
+      return { mode, modeSwitch }
+    }
+    const top = setup({ home: 'top' })
+    const firstTop = await body<{ next: string }>(await top.feed.home(viewer, request()))
+    expect(firstTop).toMatchObject({ mode: 'top', modeSwitch: true })
+    expect(await mode(await top.feed.home(viewer, request(`?next=${firstTop.next}`)))).toEqual({ mode: 'top', modeSwitch: true })
+
+    const recent = setup({ home: 'recent' })
+    const firstRecent = await body<{ next: string }>(await recent.feed.home(viewer, request()))
+    expect(firstRecent).toMatchObject({ mode: 'recent', modeSwitch: true })
+    expect(await mode(await recent.feed.home(viewer, request(`?next=${firstRecent.next}`)))).toEqual({ mode: 'recent', modeSwitch: true })
+
+    // The ranked feed switched off for the member: the website shows a plain newest-first feed with no switch.
+    const plain = setup({ home: 'v1' })
+    const firstPlain = await body<{ next: string }>(await plain.feed.home(viewer, request()))
+    expect(firstPlain).toMatchObject({ mode: 'recent', modeSwitch: false })
+    expect(decodeNext(firstPlain.next)).toMatchObject({ mode: 'v1' })
+    expect(await mode(await plain.feed.home(viewer, request(`?next=${firstPlain.next}`)))).toEqual({ mode: 'recent', modeSwitch: false })
+  })
+
+  it('leaves the switch off other feeds (hashtag and organisation pages)', async () => {
+    const { feed } = setup()
+    const tag = await body(await feed.hashtagPosts(viewer, 'bridgewatch', new Request('https://seanshore.net/api/mobile/v1/hashtags/bridgewatch/posts')))
+    expect(tag).not.toHaveProperty('mode')
+    expect(tag).not.toHaveProperty('modeSwitch')
   })
 })
 
