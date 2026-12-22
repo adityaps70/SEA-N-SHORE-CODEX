@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/features/mobile-api/production-auth', () => ({ verifyMobileRequest: mocks.verifyMobileRequest }))
 vi.mock('@/features/mobile-api/production-notifications', () => ({ mobileNotifications: { list: mocks.list, markRead: mocks.markRead } }))
 vi.mock('@/features/mobile-api/production-feed', () => ({ mobileFeed: { post: mocks.post } }))
+// GET /posts/:id shares its route file with DELETE (the post menu, batch 1).
+vi.mock('@/features/mobile-api/production-post-menu', () => ({ mobilePostMenu: { remove: vi.fn() } }))
 vi.mock('@/features/auth/aws-queries', () => ({ AwsAuthenticationRequiredError: class extends Error {} }))
 
 const USER = { id: 'profile-1', cognitoSub: 'sub-1', email: 'member@example.com' }
@@ -37,7 +39,7 @@ describe('mobile notification and post routes', () => {
     const all = await routes()
     expect(methods(all.list)).toEqual(['GET'])
     expect(methods(all.read)).toEqual(['POST'])
-    expect(methods(all.post)).toEqual(['GET'])
+    expect(methods(all.post).sort()).toEqual(['DELETE', 'GET'])
     mocks.verifyMobileRequest.mockResolvedValue({ user: null, sessionRevoked: false, tokenPresent: false })
     expect((await all.list.GET!(request('notifications'), undefined)).status).toBe(401)
     expect((await all.read.POST!(request('notifications/read', 'POST'), undefined)).status).toBe(401)

@@ -62,11 +62,17 @@ describe('profile text path (requested edge firewall exemption)', () => {
 })
 
 describe('post text path (edge firewall exemption)', () => {
-  it('publishes posts only from POST /api/mobile/v1/posts, the exact path the firewall exempts', () => {
-    const senders = routeFiles(ROOT).filter((file) => readFileSync(file, 'utf8').includes('mobileCreatePost.create('))
+  it('publishes and edits posts only from POST /api/mobile/v1/posts, the exact path the firewall exempts', () => {
+    // Batch 1: the route takes a new post, or { action: 'edit', postId, body } (features/mobile-api/post-menu.ts).
+    const senders = routeFiles(ROOT).filter((file) => readFileSync(file, 'utf8').includes('mobilePostMenu.posts('))
     expect(senders.map((file) => relative(ROOT, file))).toEqual(['posts/route.ts'])
     const source = readFileSync(join(ROOT, 'posts/route.ts'), 'utf8')
-    expect(source).toMatch(/export const POST = withMobileAuth\(verifyMobileRequest, async \(\{ user, request \}\) => \{\n  if \(await mobileBodyAction\(request, MOBILE_REPOST_BODY_MAX_BYTES\) === 'repost'\) return mobileShare\.repost\(user, request\)\n  return mobileCreatePost\.create\(user, request\)\n\}\)/)
+    expect(source).toMatch(/export const POST = withMobileAuth\(verifyMobileRequest, async \(\{ user, request \}\) => \{\n  if \(await mobileBodyAction\(request, MOBILE_REPOST_BODY_MAX_BYTES\) === 'repost'\) return mobileShare\.repost\(user, request\)\n  return mobilePostMenu\.posts\(user, request\)\n\}\)/)
+    // No other route reaches the post-writing code directly.
+    const direct = routeFiles(ROOT).filter((file) => /mobileCreatePost\.(create|createFromBody)\(/.test(readFileSync(file, 'utf8')))
+    expect(direct).toEqual([])
+    const wiring = readFileSync(join(process.cwd(), 'src/features/mobile-api/production-post-menu.ts'), 'utf8')
+    expect(wiring).toMatch(/createPost: \(user, body\) => mobileCreatePost\.createFromBody\(user, body\)/)
   })
 
   it('reposts (with the member’s thoughts) only from POST /api/mobile/v1/posts', () => {
