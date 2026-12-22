@@ -83,6 +83,9 @@ describe('jobs repository', () => {
     expect(seen[0]?.text).toContain('j.job_domain = $1')
     expect(seen[0]?.values).toContain('sea')
     expect(seen[0]?.text).toContain('j.vessel_types &&')
+    // Bug fix 22 Dec: typed vessel types match through their codes; "Oil Tanker" covers crude and product tankers.
+    expect(seen[0]?.text).toContain("coalesce(j.vessel_type_codes, '{}'::text[]) &&")
+    expect(seen[0]?.values).toContainEqual(['oil_tanker', 'crude_tanker', 'product_tanker'])
     expect(seen[0]?.text).toContain('c.is_verified')
     expect(seen[0]?.text).toContain('j.urgent = true')
     expect(seen[0]?.text).toContain('job_certificate_requirements')

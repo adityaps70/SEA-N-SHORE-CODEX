@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest'
+import { VESSEL_TYPES } from '@/features/jobs/catalog'
 import {
+  VESSEL_FILTER_CODES,
+  matchVesselTypes,
+  vesselFilterCodes,
   CERTIFICATE_TYPE_SEEDS,
   MARITIME_RANKS,
   VESSEL_TYPE_SEEDS,
+  certificateTypeForText,
   matchCertificateType,
   matchRank,
   matchVesselType,
@@ -73,5 +78,62 @@ describe('maritime taxonomy', () => {
     for (const certificate of CERTIFICATE_TYPE_SEEDS) {
       if (certificate.cocRankCode) expect(MARITIME_RANKS.some((rank) => rank.code === certificate.cocRankCode)).toBe(true)
     }
+  })
+
+  it('reads a COC named by its grade rank in any word order, for matching only (bug fix, Dec)', () => {
+    const cases: Array<[string, string | null]> = [
+      ['COC Second Officer', 'coc_oow_deck'],
+      ['Second Officer COC', 'coc_oow_deck'],
+      ['CoC - 2nd Mate', 'coc_oow_deck'],
+      ['coc: third officer', 'coc_oow_deck'],
+      ['Certificate of Competency (Chief Officer)', 'coc_chief_mate'],
+      ['Chief Officer COC', 'coc_chief_mate'],
+      ['Licence as Master', 'coc_master'],
+      ['COC Third Engineer', 'coc_oow_engine'],
+      ['Second Engineer Licence', 'coc_second_engineer'],
+      ['COC Class 3 Deck', 'coc_oow_deck'],
+      // Unchanged: names the lookup already knows.
+      ['Master COC', 'coc_master'],
+      ['COC', 'coc'],
+      ['Advanced Fire Fighting', 'aff'],
+      // No COC word, no rank, a rank with no COC grade, or another certificate kind: nothing is guessed.
+      ['Second Officer', null],
+      ['COC Spaceship Pilot', null],
+      ['COC Deck Cadet', null],
+      ['GMDSS Licence', null],
+    ]
+    for (const [text, code] of cases) expect([text, certificateTypeForText(text)]).toEqual([text, code])
+    // The stored codes stay the SQL lookup's (taxonomy_code), which does not know these word orders.
+    expect(matchCertificateType('COC Second Officer')).toBeNull()
+  })
+})
+
+describe('vessel types typed by hand (bug fix 22 Dec: the Jobs vessel filter found none of them)', () => {
+  it('reads the standard vessel types out of typed text, exact names first', () => {
+    const cases: Array<[string, string[]]> = [
+      ['Panamax Bulk Carrier', ['bulk_carrier']],
+      ['PSV DP2', ['psv']],
+      ['Platform Supply Vessel (DP2)', ['psv']],
+      ['Oil/Chemical Tanker', ['chemical_tanker']],
+      ['Product/Chemical Tanker', ['chemical_tanker', 'product_tanker']],
+      ['LNG / LPG Carrier', ['lng_carrier', 'lpg_carrier']],
+      ['Container Feeder', ['container']],
+      ['VLCC Crude Oil Tanker', ['crude_tanker']],
+      ['Bulk Carrier', ['bulk_carrier']],
+      ['Anything else', []],
+      ['', []],
+    ]
+    for (const [text, codes] of cases) expect([text, matchVesselTypes(text)]).toEqual([text, codes])
+    expect(vesselTypeCodes(['Panamax Bulk Carrier', 'Supramax', 'PSV DP2'])).toEqual(['bulk_carrier', 'psv'])
+  })
+
+  it('gives every Jobs filter choice its codes, and each code is a known vessel type', () => {
+    expect(Object.keys(VESSEL_FILTER_CODES).sort()).toEqual([...VESSEL_TYPES].sort())
+    const known = new Set(VESSEL_TYPE_SEEDS.map((entry) => entry.code))
+    for (const codes of Object.values(VESSEL_FILTER_CODES)) for (const code of codes) expect(known.has(code), code).toBe(true)
+    // Each choice covers what its own name reads as, so the filter and Maritime Match agree on the standard names.
+    for (const name of VESSEL_TYPES) for (const code of matchVesselTypes(name)) expect(VESSEL_FILTER_CODES[name], name).toContain(code)
+    expect(vesselFilterCodes(['Bulk Carrier', 'PSV'])).toEqual(['bulk_carrier', 'psv'])
+    expect(vesselFilterCodes(['Panamax'])).toEqual(['bulk_carrier'])
   })
 })

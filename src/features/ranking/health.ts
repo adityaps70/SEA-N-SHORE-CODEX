@@ -1,8 +1,10 @@
 import { query as databaseQuery } from '@/lib/db/client'
+import { isTestAccountProfileSql, testAccountFlagReady } from '@/features/profiles/test-account-flag'
 
 /**
  * Round G (MEASURE): the numbers behind Admin › Ranking health, for the last 7 and 28 days.
- * Totals only (ranking_metrics_daily and table counts); never a member, a name or an id.
+ * Totals only (ranking_metrics_daily and table counts); never a member, a name or an id. What test / tutorial
+ * accounts (0125, once applied) saw or searched is not counted.
  */
 type Query = (text: string, values?: readonly unknown[]) => Promise<Array<Record<string, unknown>>>
 
@@ -20,10 +22,12 @@ export type RankingHealth = Record<HealthWindow, {
   zeroResultSearches: number
 }>
 
-export function createRankingHealth(input: { query?: Query } = {}) {
+export function createRankingHealth(input: { query?: Query; testAccountFlagReady?: () => Promise<boolean> } = {}) {
   const queryRows: Query = input.query ?? ((text, values) => databaseQuery(text, values) as Promise<Array<Record<string, unknown>>>)
+  const flagReady = input.testAccountFlagReady ?? testAccountFlagReady
 
   async function window(days: HealthWindow) {
+    const testAccountFlag = await flagReady()
     const [metricRows, activity, searches] = await Promise.all([
       queryRows(
         `select metric, sum(value)::bigint as total from public.ranking_metrics_daily
@@ -43,12 +47,14 @@ export function createRankingHealth(input: { query?: Query } = {}) {
                   where c.post_id = i.post_id and c.author_id = i.viewer_id and c.deleted_at is null and c.created_at >= i.first_seen_at
                 ))::bigint as commented
          from public.post_impressions i
-         where i.first_seen_at > now() - make_interval(days => $1::int)`,
+         where i.first_seen_at > now() - make_interval(days => $1::int)
+           and not ${isTestAccountProfileSql('i.viewer_id', testAccountFlag)}`,
         [days],
       ),
       queryRows(
         `select count(*)::bigint as searches, count(*) filter (where result_count = 0)::bigint as zero
-         from public.search_queries where created_at > now() - make_interval(days => $1::int)`,
+         from public.search_queries q where q.created_at > now() - make_interval(days => $1::int)
+           and not ${isTestAccountProfileSql('q.viewer_id', testAccountFlag)}`,
         [days],
       ).catch(() => [{ searches: 0, zero: 0 }]),
     ])
