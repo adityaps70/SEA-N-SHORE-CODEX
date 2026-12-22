@@ -209,6 +209,51 @@ export function matchCertificateType(text: string | null | undefined): string | 
   return certificateLookup.get(normaliseRoleText(text)) ?? null
 }
 
+/** Words that mark a Certificate of Competency in free text, and filler words around its grade. */
+const COC_MARKERS = ['certificate of competency', 'certificate of competence', 'coc', 'licence', 'license'] as const
+const COC_FILLER_WORDS = new Set(['as', 'for', 'grade'])
+
+/** The most senior COC grade a holder of this rank can have (a Second Officer holds the OOW COC). */
+function cocCodeForRank(rankCode: string | null): string | null {
+  if (!rankCode) return null
+  let best: { code: string; distance: number } | null = null
+  for (const certificate of CERTIFICATE_TYPE_SEEDS) {
+    if (certificate.category !== 'coc' || !certificate.cocRankCode) continue
+    const distance = ladderDistance(rankCode, certificate.cocRankCode)
+    if (distance === null || distance > 0) continue
+    if (!best || distance > best.distance) best = { code: certificate.code, distance }
+  }
+  return best?.code ?? null
+}
+
+/**
+ * Bug fix (Dec): the certificate type of free text for matching. The taxonomy lookup first (exactly
+ * matchCertificateType, the same as taxonomy_code('certificate', …) in SQL); when that finds nothing,
+ * a COC named by its grade's rank in any word order: "COC Second Officer", "Second Officer COC",
+ * "CoC - 2nd Mate", "Certificate of Competency (Chief Officer)". Recruiters and members write the same
+ * COC both ways, so the job's requirement and the member's credential land on one code. Never stored:
+ * the stored codes stay the SQL lookup's.
+ */
+export function certificateTypeForText(text: string | null | undefined): string | null {
+  const direct = matchCertificateType(text)
+  if (direct || !text) return direct
+  let rest = ` ${normaliseRoleText(text)} `
+  let marked = false
+  for (const marker of COC_MARKERS) {
+    const needle = ` ${marker} `
+    while (rest.includes(needle)) {
+      marked = true
+      rest = rest.replace(needle, ' ')
+    }
+  }
+  if (!marked) return null
+  const grade = rest.trim().split(' ').filter((word) => word && !COC_FILLER_WORDS.has(word)).join(' ')
+  if (!grade) return null
+  const named = matchCertificateType(grade)
+  if (named) return certificateTypeByCode(named)?.category === 'coc' ? named : null
+  return cocCodeForRank(matchRank(grade))
+}
+
 export function vesselTypeByCode(code: string | null | undefined) {
   return code ? vesselByCode.get(code) : undefined
 }

@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { AwsVerifiedUser } from '@/features/auth/aws-queries'
 import type { createFeedQueries } from '@/features/feed/queries'
 import { feedCursorSchema } from '@/features/feed/schemas'
-import { EMPTY_REACTION_SUMMARY, type FeedAuthor, type FeedCursor, type FeedMedia, type FeedMention, type FeedOrganizationMention, type FeedPage, type FeedPost, type FeedRepostSource, type ReactionSummary } from '@/features/feed/types'
+import { EMPTY_REACTION_SUMMARY, type FeedAuthor, type FeedCursor, type FeedMedia, type FeedMode, type FeedMention, type FeedOrganizationMention, type FeedPage, type FeedPost, type FeedRepostSource, type ReactionSummary } from '@/features/feed/types'
 import type { createAwsProfileQueries } from '@/features/profiles/aws-queries'
 import { mobileError, mobileJson } from './http'
 
@@ -30,7 +30,19 @@ import { mobileError, mobileJson } from './http'
  * `editedAt` is always null: posts carry no edit time (updated_at also moves on counter and moderation updates), and
  * the website shows no "Edited" on posts. The field stays so the app can show one if a real edit time is added.
  */
-export type MobileAuthor = { id: string; slug: string; fullName: string; avatarUrl: string | null; headline: string | null; rank: string | null }
+/**
+ * `currentOrganization`: the member's current organisation as they typed it on their profile, the text the website's
+ * post card shows under the name ("rank · organisation"), or null.
+ */
+export type MobileAuthor = {
+  id: string
+  slug: string
+  fullName: string
+  avatarUrl: string | null
+  headline: string | null
+  rank: string | null
+  currentOrganization: string | null
+}
 export type MobileMedia = {
   kind: 'image' | 'video' | 'document'
   url: string
@@ -69,6 +81,14 @@ export type MobilePost = MobilePostCore & {
   job: { jobId: string; title: string; companyName: string; location: string | null; open: boolean } | null
 }
 export type MobileFeedPage = { posts: MobilePost[]; next: string | null; caughtUp: boolean }
+/**
+ * GET /feed pages also say which feed this is, as the website's "Top for you · Recent" switch shows it:
+ * - `mode`: 'top' or 'recent', the member's saved choice (POST /feed/mode changes it; 'top' until they choose);
+ * - `modeSwitch`: whether the website shows the switch at all. While the ranked feed is switched off for the member
+ *   the website shows a plain newest-first feed with no switch: those pages say `mode: 'recent', modeSwitch: false`.
+ * Every page of one visit says the same (the `next` token carries the mode it was opened in).
+ */
+export type MobileHomeFeedPage = MobileFeedPage & { mode: FeedMode; modeSwitch: boolean }
 
 type FeedQueries = Pick<ReturnType<typeof createFeedQueries>, 'getHomeFeed' | 'getTopFeedPage' | 'getRecentFeedPage' | 'getFeedPage' | 'getPostsByAuthor' | 'getPostById'>
 type ProfileQueries = Pick<ReturnType<typeof createAwsProfileQueries>, 'getAwsPublicProfileBySlug'>
@@ -89,7 +109,15 @@ export type MobileMediaContext = { videoUrl: MobileVideoUrls['videoUrl']; poster
 const NO_VIDEOS: MobileMediaContext = { videoUrl: () => null, posters: new Map() }
 
 export function toMobileAuthor(value: FeedAuthor): MobileAuthor {
-  return { id: value.id, slug: value.slug, fullName: value.fullName, avatarUrl: value.avatarUrl ?? null, headline: value.headline, rank: value.rank }
+  return {
+    id: value.id,
+    slug: value.slug,
+    fullName: value.fullName,
+    avatarUrl: value.avatarUrl ?? null,
+    headline: value.headline,
+    rank: value.rank,
+    currentOrganization: value.currentCompany ?? null,
+  }
 }
 
 function mediaKind(mimeType: string): MobileMedia['kind'] {
@@ -203,6 +231,11 @@ export function decodeNext(value: string): NextToken | null {
   }
 }
 
+/** The switch as the website shows it for a page of this kind (see MobileHomeFeedPage). */
+function homePage(mode: 'v1' | FeedMode, page: MobileFeedPage): MobileHomeFeedPage {
+  return mode === 'v1' ? { ...page, mode: 'recent', modeSwitch: false } : { ...page, mode, modeSwitch: true }
+}
+
 async function toPage(mode: NextToken['mode'], page: FeedPage, videos: MobileVideoUrls): Promise<MobileFeedPage> {
   const posts = await toMobilePosts(page.posts, videos)
   if (mode === 'top') {
@@ -226,23 +259,23 @@ export function createMobileFeed(dependencies: {
 }) {
   const { videos } = dependencies
   return {
-    /** GET /api/mobile/v1/feed[?next=<token>]: the member's home feed, in the mode they chose on the website. */
+    /** GET /api/mobile/v1/feed[?next=<token>]: the member's home feed, in the mode they chose (MobileHomeFeedPage). */
     async home(user: AwsVerifiedUser, request: Request) {
       const queries = dependencies.feedQueriesFor(user)
       const nextParam = new URL(request.url).searchParams.get('next')
       if (nextParam !== null) {
         const token = decodeNext(nextParam)
         if (!token || token.mode === 'hashtag' || token.mode === 'organization') return mobileError(400, 'invalid_request', 'This page of the feed has expired. Pull to refresh.')
-        if (token.mode === 'top') return mobileJson(await toPage('top', await queries.getTopFeedPage({ sessionId: token.sessionId, position: token.position }), videos))
+        if (token.mode === 'top') return mobileJson(homePage('top', await toPage('top', await queries.getTopFeedPage({ sessionId: token.sessionId, position: token.position }), videos)))
         const page = token.mode === 'recent'
           ? await queries.getRecentFeedPage({ cursor: token.cursor })
           : await queries.getFeedPage({ cursor: token.cursor })
-        return mobileJson(await toPage(token.mode, page, videos))
+        return mobileJson(homePage(token.mode, await toPage(token.mode, page, videos)))
       }
       const home = await queries.getHomeFeed({})
       // "Top for you": the website's page loads its first page separately too.
-      if (home.mode === 'top') return mobileJson(await toPage('top', await queries.getTopFeedPage({}), videos))
-      return mobileJson(await toPage(home.mode, home.page, videos))
+      if (home.mode === 'top') return mobileJson(homePage('top', await toPage('top', await queries.getTopFeedPage({}), videos)))
+      return mobileJson(homePage(home.mode, await toPage(home.mode, home.page, videos)))
     },
 
     /**

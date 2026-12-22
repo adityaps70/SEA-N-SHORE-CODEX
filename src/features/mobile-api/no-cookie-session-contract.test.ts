@@ -1,5 +1,5 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 /**
@@ -43,6 +43,33 @@ function namedImports(source: string) {
 
 const files = [...sourceFiles('src/features/mobile-api'), ...sourceFiles('src/app/api/mobile')]
 
+/** Every module a source file imports, values and types alike (`import ... from 'm'`, `export ... from 'm'`). */
+function importedModules(source: string) {
+  return [...source.matchAll(/(?:import|export)\s[^'";]*?\sfrom\s+'([^']+)'|import\s+'([^']+)'/g)].map((match) => (match[1] ?? match[2])!)
+}
+
+/** The file an `@/` or relative import resolves to (src/x, x.ts, x.tsx, x/index.ts, x/index.tsx), or null. */
+function resolveImport(module: string, fromFile: string) {
+  const base = module.startsWith('@/') ? join('src', module.slice(2)) : module.startsWith('.') ? join(dirname(fromFile), module) : null
+  if (!base) return null
+  for (const candidate of [base, `${base}.ts`, `${base}.tsx`, join(base, 'index.ts'), join(base, 'index.tsx')]) {
+    if (existsSync(candidate) && statSync(candidate).isFile()) return candidate
+  }
+  return null
+}
+
+/**
+ * Server actions ('use server' modules: features/x/actions.ts, share-actions.ts, ...) find the member from the website's
+ * cookie session (requireAwsUser), so app code calls the services and repositories they wrap, with the bearer member's
+ * id, instead. A type-only import is harmless but refused too, to keep the rule simple to read.
+ */
+function serverActionImports(source: string, fromFile: string) {
+  return importedModules(source).filter((module) => {
+    const target = resolveImport(module, fromFile)
+    return target !== null && /^\s*(?:\/\/[^\n]*\n\s*|\/\*[\s\S]*?\*\/\s*)*['"]use server['"]/.test(readFileSync(target, 'utf8'))
+  })
+}
+
 /**
  * The stricter rule for the production wiring (owner, 22 Dec): a production-*.ts adapter takes from a query module
  * (features/x/aws-queries, features/x/queries, features/x/y-queries) only the "...For(user)" versions. The exceptions
@@ -54,6 +81,7 @@ const NOT_SESSION_BOUND: Record<string, string> = {
   hydratedMessagingMessageDto: 'pure row-to-DTO mapper',
   createNotificationQueries: 'factory; the adapter injects requireUser and getProfiles bound to the bearer member',
   getRecruiterContact: 'takes the viewer id as an argument',
+  getProfilePortfolioById: 'takes the profile id; reads the stored portfolio and shown certificates, never the session',
 }
 
 function sessionBoundQueryImports(source: string) {
@@ -91,6 +119,21 @@ describe('app code never uses the website cookie session', () => {
     expect(sessionBoundQueryImports(`import { getConversationPeer } from '@/features/messaging/recipient-queries'`)).toHaveLength(1)
     expect(sessionBoundQueryImports(`import { profileQueriesFor } from '@/features/profiles/aws-queries'`)).toEqual([])
     expect(sessionBoundQueryImports(`import type { AwsVerifiedUser } from '@/features/auth/aws-queries'`)).toEqual([])
+  })
+
+  it('imports no server action module (they read the cookie session)', () => {
+    const offending = files.flatMap((file) => serverActionImports(readFileSync(file, 'utf8'), file).map((module) => `${file}: ${module}`))
+    expect(offending).toEqual([])
+    // The rule sees the website's actions however they are imported, and lets the services they wrap through.
+    const here = 'src/features/mobile-api/example.ts'
+    expect(serverActionImports(`import { setFeedMode } from '@/features/feed/actions'`, here)).toEqual(['@/features/feed/actions'])
+    expect(serverActionImports(`import type { FeedActionResult } from '@/features/feed/actions'`, here)).toEqual(['@/features/feed/actions'])
+    expect(serverActionImports(`import {\n  sendPostToConnection,\n} from '@/features/feed/share-actions'`, here)).toEqual(['@/features/feed/share-actions'])
+    expect(serverActionImports(`import { muteMemberAction } from '../signals/actions'`, here)).toEqual(['../signals/actions'])
+    expect(serverActionImports(`import { followProfile } from '@/features/network/actions'`, here)).toEqual(['@/features/network/actions'])
+    expect(serverActionImports(`import { feedPreferences } from '@/features/feed/preferences'`, here)).toEqual([])
+    expect(serverActionImports(`import { setPostSavedWithAurora } from '@/features/feed/service'`, here)).toEqual([])
+    expect(serverActionImports(`import { z } from 'zod'`, here)).toEqual([])
   })
 
   it('reads notification actors for the bearer member (GET /notifications)', () => {

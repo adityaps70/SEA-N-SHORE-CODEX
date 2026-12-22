@@ -53,7 +53,7 @@ export const MOBILE_COMMENTS_PAGE_SIZE = 10
 
 const POST_UNAVAILABLE = 'This post isn’t available.'
 const COMMENT_UNAVAILABLE = 'The comment you’re replying to isn’t available.'
-const DELETED_AUTHOR: MobileAuthor = { id: '', slug: '', fullName: 'Comment deleted', avatarUrl: null, headline: null, rank: null }
+const DELETED_AUTHOR: MobileAuthor = { id: '', slug: '', fullName: 'Comment deleted', avatarUrl: null, headline: null, rank: null, currentOrganization: null }
 
 type FeedQueries = Pick<ReturnType<typeof createFeedQueries>, 'getPostById' | 'getAllPostComments'>
 

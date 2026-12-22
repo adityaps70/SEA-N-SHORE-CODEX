@@ -181,6 +181,28 @@ describe('HiringJobForm rules (Round H, H7)', () => {
     expect(description).toHaveAccessibleDescription(/At least 120 characters.*Describe the role in at least 120 characters/)
   })
 
+  it('counts the description as you type, next to the 120-character rule', () => {
+    render(<HiringJobForm mode="create" publisherOptions={[publisher]} />)
+    const description = screen.getByRole('textbox', { name: 'Description' })
+    const count = screen.getByTestId('hiring-job-description-count')
+    expect(count).toHaveTextContent('0 of 120 characters')
+
+    fireEvent.change(description, { target: { value: '  Full command.  ' } })
+    expect(count).toHaveTextContent('13 of 120 characters')
+    expect(description).toHaveAccessibleDescription(/At least 120 characters, and more than the job title\. 13 of 120 characters/)
+
+    fireEvent.change(description, { target: { value: 'x'.repeat(120) } })
+    expect(count).toHaveTextContent('120 characters')
+    expect(count).not.toHaveTextContent('of 120')
+  })
+
+  it('shows the minimum match default and what it does', () => {
+    render(<HiringJobForm mode="create" publisherOptions={[publisher]} />)
+    const minimum = screen.getByRole('spinbutton', { name: /Minimum match to apply/ })
+    expect(minimum).toHaveValue(70)
+    expect(minimum).toHaveAccessibleDescription('The default is 70%. Candidates below this match can’t apply; 0 turns it off.')
+  })
+
   it('blocks publishing a salary minimum above the maximum and a conflicting location and region', async () => {
     render(<HiringJobForm mode="create" publisherOptions={[publisher]} />)
     fireEvent.change(screen.getByRole('combobox', { name: 'Department' }), { target: { value: 'technical_fleet' } })

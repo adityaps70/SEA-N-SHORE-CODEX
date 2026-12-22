@@ -1,4 +1,5 @@
 import { isLoadTestProfileSql } from '@/features/load-test/load-test-sql'
+import { isTestAccountProfileSql, testAccountFlagReady } from '@/features/profiles/test-account-flag'
 import { query as databaseQuery } from '@/lib/db/client'
 import { createMetricBatch, type MetricIncrement } from './metric-batch'
 
@@ -23,8 +24,9 @@ export function isSuggestionKind(value: unknown): value is SuggestionKind {
   return (SUGGESTION_KINDS as readonly unknown[]).includes(value)
 }
 
-export function createSignalsRepository(input: { query?: Query } = {}) {
+export function createSignalsRepository(input: { query?: Query; testAccountFlagReady?: () => Promise<boolean> } = {}) {
   const queryRows: Query = input.query ?? ((text, values) => databaseQuery(text, values))
+  const flagReady = input.testAccountFlagReady ?? testAccountFlagReady
 
   /**
    * Records that the viewer saw these posts (≥50% visible for ≥1 s, reported by the client).
@@ -148,20 +150,21 @@ export function createSignalsRepository(input: { query?: Query } = {}) {
 
   /**
    * Adds `amount` to today's total for an admin health metric (counts only, no member ids). When the action's member
-   * is given and is a load-test account (Round ARCH), nothing is counted.
+   * is given and is a load-test account (Round ARCH) or a test / tutorial account (0125, once applied), nothing is
+   * counted.
    */
   async function incrementMetric(metric: string, amount = 1, actorProfileId: string | null = null) {
     if (amount <= 0) return
     await queryRows(
       `insert into public.ranking_metrics_daily (day, metric, value)
        select (now() at time zone 'utc')::date, $1, $2
-       where $3::uuid is null or not ${isLoadTestProfileSql('$3::uuid')}
+       where $3::uuid is null or (not ${isLoadTestProfileSql('$3::uuid')} and not ${isTestAccountProfileSql('$3::uuid', await flagReady())})
        on conflict (day, metric) do update set value = public.ranking_metrics_daily.value + excluded.value`,
       [metric, amount, actorProfileId],
     )
   }
 
-  /** Owner (18 Nov, fix 3d): many increments in one statement, load-test accounts left out exactly as above. */
+  /** Owner (18 Nov, fix 3d): many increments in one statement, load-test and test accounts left out exactly as above. */
   async function incrementMetrics(increments: readonly MetricIncrement[]) {
     const kept = increments.filter((increment) => increment.amount > 0)
     if (kept.length === 0) return
@@ -169,7 +172,7 @@ export function createSignalsRepository(input: { query?: Query } = {}) {
       `insert into public.ranking_metrics_daily (day, metric, value)
        select (now() at time zone 'utc')::date, t.metric, sum(t.amount)::int
        from unnest($1::text[], $2::int[], $3::uuid[]) as t(metric, amount, actor)
-       where t.actor is null or not ${isLoadTestProfileSql('t.actor')}
+       where t.actor is null or (not ${isLoadTestProfileSql('t.actor')} and not ${isTestAccountProfileSql('t.actor', await flagReady())})
        group by t.metric
        on conflict (day, metric) do update set value = public.ranking_metrics_daily.value + excluded.value`,
       [kept.map((i) => i.metric), kept.map((i) => i.amount), kept.map((i) => i.actorProfileId)],
