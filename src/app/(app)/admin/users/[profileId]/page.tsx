@@ -12,6 +12,7 @@ import { adminMembershipRepository } from '@/features/admin/membership-repositor
 import { adminRepository, type AdminUserStatus } from '@/features/admin/repository'
 import { signInMethodsLabel } from '@/features/admin/sign-in-methods'
 import { requireAdminAccess } from '@/features/admin/admin-access'
+import { nameInitials } from '@/features/profiles/display-name'
 
 export const metadata: Metadata = { title: 'User account · Admin' }
 
@@ -39,8 +40,7 @@ function planLabel(plan: string | null | undefined) {
 }
 
 function initials(name: string) {
-  const parts = name.trim().split(/\s+/).filter(Boolean)
-  return ((parts[0]?.[0] ?? '') + (parts.length > 1 ? parts[parts.length - 1][0] : '')).toUpperCase() || '?'
+  return nameInitials(name)
 }
 
 function Section({ title, description, children }: { title: string; description?: string; children: React.ReactNode }) {
