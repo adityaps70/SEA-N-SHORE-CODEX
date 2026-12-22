@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   comment: vi.fn(async () => Response.json({}, { status: 201 })),
   hashtagPosts: vi.fn(async () => Response.json({ posts: [], next: null, caughtUp: true })),
   create: vi.fn(async () => Response.json({}, { status: 201 })),
+  // POST /posts publishes a new post or, with { action: 'edit' }, edits one (features/mobile-api/post-menu.ts).
+  posts: vi.fn(async () => Response.json({}, { status: 201 })),
   uploads: vi.fn(async () => Response.json({ postId: 'p', uploads: [] })),
 }))
 
@@ -16,6 +18,7 @@ vi.mock('@/features/mobile-api/production-post-interactions', () => ({
   mobilePostInteractions: { react: mocks.react, comments: mocks.comments, commentOnPost: mocks.commentOnPost, comment: mocks.comment },
 }))
 vi.mock('@/features/mobile-api/production-create-post', () => ({ mobileCreatePost: { create: mocks.create, uploads: mocks.uploads } }))
+vi.mock('@/features/mobile-api/production-post-menu', () => ({ mobilePostMenu: { posts: mocks.posts } }))
 vi.mock('@/features/mobile-api/production-feed', () => ({ mobileFeed: { hashtagPosts: mocks.hashtagPosts } }))
 vi.mock('@/features/auth/aws-queries', () => ({ AwsAuthenticationRequiredError: class extends Error {} }))
 
@@ -59,12 +62,12 @@ describe('mobile post interaction routes', () => {
     mocks.verifyMobileRequest.mockResolvedValue({ user: null, sessionRevoked: false, tokenPresent: false })
     expect((await create.POST!(request('posts', 'POST'), undefined)).status).toBe(401)
     expect((await uploads.POST!(request('posts/uploads', 'POST'), undefined)).status).toBe(401)
-    expect(mocks.create).not.toHaveBeenCalled()
+    expect(mocks.posts).not.toHaveBeenCalled()
     expect(mocks.uploads).not.toHaveBeenCalled()
 
     mocks.verifyMobileRequest.mockResolvedValue({ user: USER, sessionRevoked: false, tokenPresent: true })
     expect((await create.POST!(request('posts', 'POST'), undefined)).status).toBe(201)
-    expect(mocks.create).toHaveBeenCalledWith(USER, expect.any(Request))
+    expect(mocks.posts).toHaveBeenCalledWith(USER, expect.any(Request))
     expect((await uploads.POST!(request('posts/uploads', 'POST'), undefined)).status).toBe(200)
   })
 

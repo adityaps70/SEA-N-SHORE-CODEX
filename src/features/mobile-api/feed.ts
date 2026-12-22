@@ -75,7 +75,11 @@ export type MobilePost = MobilePostCore & {
   repostOf: MobilePostCore | null
   /** `byReaction`: how many of each reaction (like, support, respect, on_point), for the icons by the count. */
   counts: { reactions: number; comments: number; byReaction: ReactionSummary }
-  viewer: { reaction: string | null; saved: boolean; owns: boolean }
+  /**
+   * The post menu (as the website's): `canEdit` / `canDelete` show Edit and Delete (the author, or an admin of the
+   * organization it was published as); `followsAuthor` shows Unfollow, null when the website does not say.
+   */
+  viewer: { reaction: string | null; saved: boolean; owns: boolean; canEdit: boolean; canDelete: boolean; followsAuthor: boolean | null }
   /** "Why am I seeing this?" lines on "Top for you". */
   reasons: string[]
   job: { jobId: string; title: string; companyName: string; location: string | null; open: boolean } | null
@@ -202,7 +206,15 @@ export function toMobilePost(post: FeedPost, context: MobileMediaContext = NO_VI
       comments: post.commentCount,
       byReaction: post.reactionSummary ? { ...post.reactionSummary } : { ...EMPTY_REACTION_SUMMARY, like: post.likeCount },
     },
-    viewer: { reaction: post.viewerReaction ?? (post.viewerLiked ? 'like' : null), saved: post.viewerSaved, owns: post.viewerOwns ?? false },
+    viewer: {
+      reaction: post.viewerReaction ?? (post.viewerLiked ? 'like' : null),
+      saved: post.viewerSaved,
+      owns: post.viewerOwns ?? false,
+      // The website's menu: Edit and Delete default to the author when the post does not say.
+      canEdit: post.viewerCanEdit ?? post.viewerOwns ?? false,
+      canDelete: post.viewerCanDelete ?? post.viewerOwns ?? false,
+      followsAuthor: post.viewerFollowsAuthor ?? null,
+    },
     reasons: post.rank?.reasons ?? [],
     job: post.jobShare ? { ...post.jobShare } : null,
   }
