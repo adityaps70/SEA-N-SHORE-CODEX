@@ -13,7 +13,8 @@ below, one batch at a time. Each batch is one set of server PRs and one staging 
   join/approval/removal notifications and 0127 the Apple sign-in's bundle id are taken).
 - Out of scope: admin, Learn Studio, hiring and organisation management. Those stay on the website.
 - **Text and the edge firewall.** The firewall relaxes its script-in-body rule only for exact app paths:
-  `messages`, `reports`, `posts`, `comments`, `account/delete`, and from batch 1 `profile` and `support`.
+  `messages`, `reports`, `posts`, `comments`, `account/delete`, and, in one firewall change (#825) applied after deploy 1,
+  `profile` and `support` (batch 2) and `learn/answers` (batch 8).
   - Edits use those same paths with every id in the JSON body: post edits at `/posts`, comment edits at `/comments`,
     message edits at `/messages`. The firewall exempts only POST there, so an edit is a POST with an `action` field
     (`{ action: 'edit', postId, body }`); a body without `action` keeps its existing meaning (create or send).
@@ -25,6 +26,19 @@ below, one batch at a time. Each batch is one set of server PRs and one staging 
   `POST /api/mobile/v1/reports`. Reporting a job needs only the app screen.
 - **Realtime.** The app gets its live-connection pass from `POST /api/mobile/v1/realtime/ticket` and its typing pass
   from `POST /api/mobile/v1/realtime/typing-token`. It opens the WebSocket with `Origin: https://seanshore.net`.
+
+## Owner decisions, 22 Dec
+
+1. **Username after onboarding:** yes, as on the website: up to two changes, with the website's rules.
+2. **Job alerts and recent searches:** no firewall change; free text behaves as it does on the website.
+3. **Document links:** the app opens documents through short-lived signed links.
+4. **DG profile document:** the app sends a plain file name such as `dg-profile.pdf`; those paths are not relaxed.
+5. **Data export:** keeps the 10-minute recent sign-in.
+6. **Live sessions:** include sessions for paid courses the member already bought.
+7. **Firewall:** one change for batches 2 and 8 (#825 with #829's `learn/answers`), applied once with its own arm
+   after deploy 1 has settled.
+8. **Account security:** password, email, devices and two-step stay on the website; the app links to the website.
+9. **Held for 1 Jan:** #684 (USD prices) and the Creator Pro wording on the verifications screen (#840).
 
 ## Order
 
