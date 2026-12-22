@@ -1,6 +1,6 @@
 import { CognitoApiError, type CognitoSignInResult } from '@/lib/auth/cognito-api'
 import { deleteMediaObject as runtimeDeleteMediaObject } from '@/lib/aws/storage'
-import { accountDeletionRepository, type AccountDeletionResult } from './repository'
+import { accountDeletionRepository, type AccountDeletionResult, type AppleSignInToRevoke } from './repository'
 
 export type CognitoDeletionApi = {
   signIn(input: { username: string; password: string }): Promise<CognitoSignInResult>
@@ -31,8 +31,8 @@ export type AccountDeletionEffects = {
   notifyEventCancelled?: (input: { profileId: string; eventId: string; eventTitle: string }) => Promise<void>
   /** Removes another Cognito user that signed in to this profile (e.g. a mobile sign-in). */
   deleteOtherSignIn?: (username: string) => Promise<void>
-  /** Sign in with Apple: revokes one of the member's Apple refresh tokens (encrypted, as stored) at Apple. */
-  revokeAppleSignIn?: (encryptedRefreshToken: string) => Promise<void>
+  /** Sign in with Apple: revokes one of the member's Apple refresh tokens (encrypted, as stored) at Apple, for its app. */
+  revokeAppleSignIn?: (signIn: AppleSignInToRevoke) => Promise<void>
   /** Round ARCH (Phase 2): clears the public page of an organization the deletion left unclaimed. Never throws. */
   clearOrganizationPage?: (companyId: string) => Promise<void>
   log?: (message: string, details?: Record<string, unknown>) => void
@@ -126,18 +126,18 @@ export function createAccountDeletionService(input: {
 
     // Apple requires the app's access to the member's Apple ID to be revoked when the account is deleted.
     let appleFailures = 0
-    for (const token of result.appleRefreshTokens ?? []) {
+    for (const signIn of result.appleSignIns ?? []) {
       if (!effects.revokeAppleSignIn) {
-        appleFailures = result.appleRefreshTokens?.length ?? 0
+        appleFailures = result.appleSignIns?.length ?? 0
         break
       }
       try {
-        await effects.revokeAppleSignIn(token)
+        await effects.revokeAppleSignIn(signIn)
       } catch {
         appleFailures += 1
       }
     }
-    if (appleFailures) log('account_deletion_apple_revoke_incomplete', { attempted: result.appleRefreshTokens?.length ?? 0, failures: appleFailures })
+    if (appleFailures) log('account_deletion_apple_revoke_incomplete', { attempted: result.appleSignIns?.length ?? 0, failures: appleFailures })
 
     for (const companyId of result.unmanagedCompanyIds ?? []) {
       if (!effects.clearOrganizationPage) break

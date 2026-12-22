@@ -285,6 +285,39 @@ test('SEO Google: the web task gets the three OAuth parameters, the outbox worke
   assert.doesNotMatch(workflow, /ssm get-parameter|get-parameters? |--with-decryption|WithDecryption/)
 })
 
+test('Sign in with Apple: the web task gets the four parameters only after APPLE_SIGN_IN_READY, never a value', () => {
+  const workflow = readFileSync(workflowPath, 'utf8')
+  assert.match(workflow, /^      APPLE_SIGN_IN_PARAMETER_PREFIX: \/sea-n-shore\/staging\/apple-sign-in$/m)
+  assert.match(workflow, /^      APPLE_SIGN_IN_PARAMETER_ARN_PREFIX: arn:aws:ssm:ap-south-1:310356785722:parameter\/sea-n-shore\/staging\/apple-sign-in$/m)
+  // The same names Terraform gives the parameters (infra/aws/app/apple-sign-in.tf).
+  const terraform = readFileSync('infra/aws/app/apple-sign-in.tf', 'utf8')
+  assert.match(terraform, /apple_sign_in_parameter_prefix = "\/\$\{var\.project_name\}\/\$\{var\.environment\}\/apple-sign-in"/)
+  const parameters = [['APPLE_SIGN_IN_PROOF_KEY', 'proof-key'], ['APPLE_SIGN_IN_PRIVATE_KEY', 'private-key'], ['APPLE_TEAM_ID', 'team-id'], ['APPLE_SIGN_IN_KEY_ID', 'key-id']]
+  for (const [, name] of parameters) assert.match(terraform, new RegExp(`\\$\\{local\\.apple_sign_in_parameter_prefix\\}/${name}"`), name)
+
+  // Added only after the owner sets APPLE_SIGN_IN_READY=true (once the runner's apply has created the parameters).
+  assert.match(workflow, /^      APPLE_SIGN_IN_READY: \$\{\{ vars\.APPLE_SIGN_IN_READY \}\}$/m)
+  const resolve = workflow.slice(workflow.indexOf('- name: Resolve Sign in with Apple parameters'), workflow.indexOf('- name: Login to Amazon ECR'))
+  assert.match(resolve, /if: env\.DEPLOY_TO_ECS == 'true'/)
+  assert.doesNotMatch(resolve, /\baws /)
+  assert.match(resolve, /true\) echo "APPLE_SIGN_IN_SECRETS=true" >> "\$GITHUB_ENV"/)
+  assert.match(resolve, /''\|false\) echo "APPLE_SIGN_IN_SECRETS=false" >> "\$GITHUB_ENV"/)
+  assert.match(resolve, /\*\) echo "APPLE_SIGN_IN_READY must be true or unset\." >&2; exit 1 ;;/)
+  assert.ok(workflow.indexOf('- name: Resolve Sign in with Apple parameters') < workflow.indexOf('Build and push immutable application image'))
+
+  // Web only: the drop-then-add pattern, only when APPLE_SIGN_IN_SECRETS is true; the workers never get them.
+  const web = workflow.slice(workflow.indexOf('- name: Create new ECS task definition revision'), workflow.indexOf('- name: Deploy ECS service and wait for stability'))
+  assert.match(web, /--arg APPLE_SIGN_IN_PARAMETER_ARN_PREFIX "\$APPLE_SIGN_IN_PARAMETER_ARN_PREFIX"/)
+  assert.match(web, /--arg APPLE_SIGN_IN_SECRETS "\$\{APPLE_SIGN_IN_SECRETS:-false\}"/)
+  for (const [name, parameter] of parameters) {
+    assert.match(web, new RegExp(`and \\.name != "${name}"`), name)
+    assert.match(web, new RegExp(`\\{"name":"${name}","valueFrom":\\(\\$APPLE_SIGN_IN_PARAMETER_ARN_PREFIX \\+ "/${parameter}"\\)\\}`), name)
+  }
+  assert.match(web, /\+ \(if \$APPLE_SIGN_IN_SECRETS != "true" then \[\] else \[\n\s+\{"name":"APPLE_SIGN_IN_PROOF_KEY"/)
+  const workers = workflow.slice(workflow.indexOf('- name: Promote event worker task definitions'), workflow.indexOf('- name: Deploy event workers and wait for stability'))
+  assert.doesNotMatch(workers, /APPLE_/)
+})
+
 test('the job that waits for exact-head CI can read the Actions API (a job-level permissions block replaces the workflow one)', () => {
   const workflow = readFileSync(workflowPath, 'utf8')
   // Each job is a two-space-indented key under jobs:; find the one that runs the exact-head CI wait.

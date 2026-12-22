@@ -158,6 +158,28 @@ describe('jobs hiring repository', () => {
     expect(seen.some((entry) => entry.text.includes('job_visa_requirements'))).toBe(true)
   })
 
+  it('bug fix 22 Dec: gives a new job the vessel-type codes read from typed vessel types, keeping the text', async () => {
+    const seen: Array<{ text: string; values?: readonly unknown[] }> = []
+    const query = async (text: string, values?: readonly unknown[]) => {
+      seen.push({ text, values })
+      if (text.includes('from public.companies c')) return [companyRow]
+      if (text.includes('insert into public.jobs')) return [{ id: 'job-1' }]
+      return []
+    }
+    const repository = createHiringRepository({ query, transaction: async (work) => work(query) })
+
+    await repository.createJob('user-1', { ...jobInput(), vesselTypes: ['Panamax Bulk Carrier', 'PSV DP2'] })
+    const insert = seen.find((entry) => entry.text.includes('insert into public.jobs'))
+    expect(insert?.values).toContainEqual(['Panamax Bulk Carrier', 'PSV DP2'])
+    const codes = seen.find((entry) => entry.text.includes('set vessel_type_codes ='))
+    expect(codes?.values).toEqual(['job-1', ['bulk_carrier', 'psv']])
+    expect(codes?.text).not.toContain('vessel_types =')
+
+    seen.length = 0
+    await repository.createJob('user-1', { ...jobInput(), vesselTypes: ['Something unknown'] })
+    expect(seen.some((entry) => entry.text.includes('set vessel_type_codes ='))).toBe(false)
+  })
+
   it('lists only company vacancies visible through an approved hiring membership', async () => {
     const seen: Array<{ text: string; values?: readonly unknown[] }> = []
     const repository = createHiringRepository({

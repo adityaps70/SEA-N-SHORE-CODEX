@@ -209,6 +209,51 @@ export function matchCertificateType(text: string | null | undefined): string | 
   return certificateLookup.get(normaliseRoleText(text)) ?? null
 }
 
+/** Words that mark a Certificate of Competency in free text, and filler words around its grade. */
+const COC_MARKERS = ['certificate of competency', 'certificate of competence', 'coc', 'licence', 'license'] as const
+const COC_FILLER_WORDS = new Set(['as', 'for', 'grade'])
+
+/** The most senior COC grade a holder of this rank can have (a Second Officer holds the OOW COC). */
+function cocCodeForRank(rankCode: string | null): string | null {
+  if (!rankCode) return null
+  let best: { code: string; distance: number } | null = null
+  for (const certificate of CERTIFICATE_TYPE_SEEDS) {
+    if (certificate.category !== 'coc' || !certificate.cocRankCode) continue
+    const distance = ladderDistance(rankCode, certificate.cocRankCode)
+    if (distance === null || distance > 0) continue
+    if (!best || distance > best.distance) best = { code: certificate.code, distance }
+  }
+  return best?.code ?? null
+}
+
+/**
+ * Bug fix (Dec): the certificate type of free text for matching. The taxonomy lookup first (exactly
+ * matchCertificateType, the same as taxonomy_code('certificate', …) in SQL); when that finds nothing,
+ * a COC named by its grade's rank in any word order: "COC Second Officer", "Second Officer COC",
+ * "CoC - 2nd Mate", "Certificate of Competency (Chief Officer)". Recruiters and members write the same
+ * COC both ways, so the job's requirement and the member's credential land on one code. Never stored:
+ * the stored codes stay the SQL lookup's.
+ */
+export function certificateTypeForText(text: string | null | undefined): string | null {
+  const direct = matchCertificateType(text)
+  if (direct || !text) return direct
+  let rest = ` ${normaliseRoleText(text)} `
+  let marked = false
+  for (const marker of COC_MARKERS) {
+    const needle = ` ${marker} `
+    while (rest.includes(needle)) {
+      marked = true
+      rest = rest.replace(needle, ' ')
+    }
+  }
+  if (!marked) return null
+  const grade = rest.trim().split(' ').filter((word) => word && !COC_FILLER_WORDS.has(word)).join(' ')
+  if (!grade) return null
+  const named = matchCertificateType(grade)
+  if (named) return certificateTypeByCode(named)?.category === 'coc' ? named : null
+  return cocCodeForRank(matchRank(grade))
+}
+
 export function vesselTypeByCode(code: string | null | undefined) {
   return code ? vesselByCode.get(code) : undefined
 }
@@ -221,12 +266,65 @@ export function vesselGroupOf(code: string | null | undefined): VesselGroup | nu
   return vesselTypeByCode(code)?.group ?? null
 }
 
-/** Codes for a list of free-text vessel types (unknown values are left out). */
+/** The vessel lookup's terms as words, longest first, for reading vessel types out of typed text. */
+const vesselTermsLongestFirst = [...vesselLookup.entries()]
+  .map(([term, code]) => ({ words: term.split(' '), code }))
+  .sort((a, b) => b.words.length - a.words.length || b.words.join(' ').length - a.words.join(' ').length)
+
+/**
+ * The vessel types in one typed value. An exact name or synonym wins ("Oil/Chemical Tanker" is a chemical
+ * tanker); otherwise each known name or synonym found as whole words counts, longest first, and its words
+ * are used up so a shorter term inside it does not count again. "Panamax Bulk Carrier" is a bulk carrier,
+ * "PSV DP2" a PSV, "Product/Chemical Tanker" a chemical and a product tanker. Unknown text gives none.
+ */
+export function matchVesselTypes(text: string | null | undefined): string[] {
+  const exact = matchVesselType(text)
+  if (exact) return [exact]
+  const words = normaliseRoleText(text ?? '').split(' ').filter(Boolean)
+  if (!words.length) return []
+  const used = new Array<boolean>(words.length).fill(false)
+  const codes: string[] = []
+  for (const term of vesselTermsLongestFirst) {
+    for (let start = 0; start + term.words.length <= words.length; start += 1) {
+      const span = term.words.every((word, offset) => !used[start + offset] && words[start + offset] === word)
+      if (!span) continue
+      for (let offset = 0; offset < term.words.length; offset += 1) used[start + offset] = true
+      if (!codes.includes(term.code)) codes.push(term.code)
+    }
+  }
+  return codes.sort()
+}
+
+/** Codes for a list of free-text vessel types, read the same way as matchVesselTypes (unknown values are left out). */
 export function vesselTypeCodes(values: readonly string[]): string[] {
-  return [...new Set(values.flatMap((value) => {
-    const code = matchVesselType(value)
-    return code ? [code] : []
-  }))]
+  return [...new Set(values.flatMap((value) => matchVesselTypes(value)))]
+}
+
+/**
+ * The vessel-type codes each choice in the Jobs "Vessel type" filter covers (catalog VESSEL_TYPES).
+ * "Oil Tanker" covers crude and product tankers, "Passenger" ferries, "Offshore Support" DP vessels.
+ */
+export const VESSEL_FILTER_CODES: Readonly<Record<string, readonly string[]>> = {
+  'Oil Tanker': ['oil_tanker', 'crude_tanker', 'product_tanker'],
+  'Chemical Tanker': ['chemical_tanker'],
+  LNG: ['lng_carrier'],
+  LPG: ['lpg_carrier'],
+  'Bulk Carrier': ['bulk_carrier'],
+  Container: ['container'],
+  'General Cargo': ['general_cargo'],
+  'Ro-Ro': ['ro_ro'],
+  'Car Carrier': ['car_carrier'],
+  Passenger: ['passenger', 'ferry'],
+  Cruise: ['cruise'],
+  AHTS: ['ahts'],
+  PSV: ['psv'],
+  'Offshore Support': ['osv', 'dp_vessel'],
+  Dredger: ['dredger'],
+}
+
+/** The codes a vessel-type filter matches: each standard choice's codes, else the codes read from the text. */
+export function vesselFilterCodes(values: readonly string[]): string[] {
+  return [...new Set(values.flatMap((value) => VESSEL_FILTER_CODES[value] ?? matchVesselTypes(value)))]
 }
 
 /** Vessel groups for a list of vessel-type codes. */

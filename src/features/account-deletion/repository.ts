@@ -1,5 +1,6 @@
 import type { QueryResultRow } from 'pg'
 import { query as databaseQuery, withTransaction as databaseTransaction, type DatabaseQueryClient } from '@/lib/db/client'
+import { appleClientIdOrDefault } from '@/features/mobile-api/apple/config'
 import { planAccountDeletion, type AccountDeletionPlan, type DeletionFacts } from './plan'
 
 type Row = QueryResultRow & Record<string, unknown>
@@ -15,6 +16,9 @@ type MediaRow = Row & {
   storage_path: string | null
 }
 
+/** One Sign in with Apple to revoke at Apple after the commit: the refresh token (encrypted, as stored) and its app. */
+export type AppleSignInToRevoke = { refreshTokenCiphertext: string; clientId: string }
+
 /** Only mediaPaths is required, so older callers (admin deletion) and their test doubles keep working. */
 export type AccountDeletionResult = {
   mediaPaths: string[]
@@ -27,29 +31,32 @@ export type AccountDeletionResult = {
   /** Round ARCH (Phase 2): organizations left without a manager (now unclaimed): their public page is cleared after the commit. */
   unmanagedCompanyIds?: string[]
   /**
-   * Sign in with Apple (Dec 2026): Apple's refresh tokens (encrypted) for this member's Cognito users. Their rows are
+   * Sign in with Apple (Dec 2026): Apple's refresh tokens (encrypted, with their app) for this member's Cognito users. Their rows are
    * removed in the deletion transaction; after the commit each token is revoked at Apple, as Apple requires.
    */
-  appleRefreshTokens?: string[]
+  appleSignIns?: AppleSignInToRevoke[]
   plan?: AccountDeletionPlan
 }
 
 /**
  * Sign in with Apple: removes the member's apple_sign_ins rows (migration 0123) and returns their encrypted refresh
- * tokens. Checked by name first: before 0123 has run there is nothing to remove, and a missing table must not abort
- * the deletion's transaction.
+ * tokens, each with the app (bundle id) it was issued for. Checked by name first: before 0123 has run there is nothing
+ * to remove, and a missing table must not abort the deletion's transaction. The app is read from the row as JSON, so
+ * this works before and after 0127 added its column; a row without one is the store app's.
  */
-async function takeAppleSignIns(query: Query, usernames: string[]): Promise<string[]> {
+export async function takeAppleSignIns(query: Query, usernames: string[]): Promise<AppleSignInToRevoke[]> {
   if (!usernames.length) return []
   const exists = await query(`select to_regclass('public.apple_sign_ins') is not null as present`)
   if (exists[0]?.present !== true) return []
   const rows = await query(
-    `delete from public.apple_sign_ins
-     where cognito_username = any($1::text[])
-     returning refresh_token_ciphertext`,
+    `delete from public.apple_sign_ins a
+     where a.cognito_username = any($1::text[])
+     returning a.refresh_token_ciphertext, to_jsonb(a) ->> 'apple_client_id' as apple_client_id`,
     [usernames],
   )
-  return rows.flatMap((row) => (typeof row.refresh_token_ciphertext === 'string' ? [row.refresh_token_ciphertext] : []))
+  return rows.flatMap((row) => (typeof row.refresh_token_ciphertext === 'string'
+    ? [{ refreshTokenCiphertext: row.refresh_token_ciphertext, clientId: appleClientIdOrDefault(row.apple_client_id) }]
+    : []))
 }
 
 /** Events the deletion takes away: personal ones ($1) and those of organizations losing their only manager ($2). */
@@ -383,7 +390,7 @@ async function cleanupAccount(query: Query, profileId: string, currentSub: strin
     [profileId],
   )
   const owned = await removeOwnedContent(query, profileId, plan.strippedCompanyIds)
-  const appleRefreshTokens = await takeAppleSignIns(query, [...new Set(signIns.flatMap((row) => (
+  const appleSignIns = await takeAppleSignIns(query, [...new Set(signIns.flatMap((row) => (
     typeof row.provider_username === 'string' && row.provider_username.trim() ? [row.provider_username.trim()] : []
   )))])
 
@@ -811,6 +818,15 @@ async function cleanupAccount(query: Query, profileId: string, currentSub: strin
      where profile_id = $1`,
     [profileId],
   )
+  // App push notifications (migration 0124): the member's phones. Read first, so a deletion before 0124 runs still works.
+  const pushTable = await query(`select to_regclass('public.mobile_push_devices') is not null as present`)
+  if (pushTable[0]?.present === true) {
+    await query(
+      `delete from public.mobile_push_devices
+       where profile_id = $1`,
+      [profileId],
+    )
+  }
   await query(
     `update public.profiles
      set slug = null,
@@ -848,7 +864,7 @@ async function cleanupAccount(query: Query, profileId: string, currentSub: strin
         ? [row.provider_username.trim()]
         : []
     )),
-    appleRefreshTokens,
+    appleSignIns,
     plan,
   }
 }

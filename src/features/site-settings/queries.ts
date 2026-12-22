@@ -2,6 +2,7 @@ import { createSharedCache } from '@/lib/server/shared-cache'
 import type { QueryResultRow } from 'pg'
 import { query as databaseQuery } from '@/lib/db/client'
 import { siteSettingsRepository } from './repository'
+import { discoverableProfileSql, testAccountFlagReady } from '@/features/profiles/test-account-flag'
 import { SITE_SETTING_DEFAULTS, type AboutPageContent, type GrievanceOfficer, type MemberNumbersChoice } from './schemas'
 
 /**
@@ -43,24 +44,30 @@ const MEMBER_NUMBER_LABELS: Record<MemberNumber['key'], { one: string; many: str
 
 /**
  * Live counts from existing tables, only the ones the admin chose, and only numbers above zero:
- * members = active profiles that finished onboarding; organizations = verified organization pages;
+ * members = active profiles that finished onboarding (not load-test or, from 0125, test / tutorial accounts);
+ * organizations = verified organization pages;
  * courses = live published courses (not removed, not a revision draft).
  */
 // Round CAP (shared cache): the About page's live member numbers, the same for every viewer.
 const memberNumbersCache = createSharedCache<MemberNumber[]>({ name: 'member_numbers', ttlMs: 30_000, maxEntries: 16 })
 
-export async function getMemberNumbers(choice: MemberNumbersChoice, query?: Query): Promise<MemberNumber[]> {
-  if (query) return readMemberNumbers(choice, query)
+export async function getMemberNumbers(
+  choice: MemberNumbersChoice,
+  query?: Query,
+  flagReady: () => Promise<boolean> = testAccountFlagReady,
+): Promise<MemberNumber[]> {
+  if (query) return readMemberNumbers(choice, query, flagReady)
   const key = [choice.enabled, choice.members, choice.organizations, choice.courses].map((value) => (value ? 1 : 0)).join('')
-  return [...await memberNumbersCache.get(key, () => readMemberNumbers(choice, (text, values) => databaseQuery<QueryResultRow>(text, values)))]
+  return [...await memberNumbersCache.get(key, () => readMemberNumbers(choice, (text, values) => databaseQuery<QueryResultRow>(text, values), flagReady))]
 }
 
-async function readMemberNumbers(choice: MemberNumbersChoice, query: Query): Promise<MemberNumber[]> {
+async function readMemberNumbers(choice: MemberNumbersChoice, query: Query, flagReady: () => Promise<boolean>): Promise<MemberNumber[]> {
   if (!choice.enabled || !(choice.members || choice.organizations || choice.courses)) return []
   try {
+    const counted = discoverableProfileSql('p', await flagReady())
     const rows = await query(
       `select
-         case when $1::boolean then (select count(*) from public.profiles p where p.account_status = 'active' and p.onboarding_completed_at is not null and not p.is_load_test) else 0 end as members,
+         case when $1::boolean then (select count(*) from public.profiles p where p.account_status = 'active' and p.onboarding_completed_at is not null and not p.is_load_test and ${counted}) else 0 end as members,
          case when $2::boolean then (select count(*) from public.companies c where c.is_verified = true and c.closed_at is null) else 0 end as organizations,
          case when $3::boolean then (select count(*) from public.learning_courses lc where lc.status = 'published' and lc.removed_at is null and lc.revision_of_course_id is null) else 0 end as courses`,
       [choice.members, choice.organizations, choice.courses],

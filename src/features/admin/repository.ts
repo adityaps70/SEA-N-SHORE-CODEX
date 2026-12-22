@@ -2,6 +2,7 @@ import type { QueryResultRow } from 'pg'
 import { LIVE_JOB_SQL } from '@/features/jobs/repository'
 import { memberCountryCtes, memberCountryValues } from '@/features/countries/member-country-sql'
 import { CountrySchemaMissingError, countrySchemaReady } from '@/features/countries/country-schema'
+import { isTestAccountProfileSql, TestAccountFlagMissingError, testAccountFlagReady } from '@/features/profiles/test-account-flag'
 import { queueOrganizationReviewNotice } from '@/features/organizations/organization-review-notice'
 import { eventCountrySql, reportTargetCountrySql } from '@/features/country-admins/item-country-sql'
 import { resolveSectionScope, scopeCoversCountry, SectionForbiddenError, type SectionScope } from '@/features/country-admins/scope'
@@ -163,6 +164,11 @@ export type AdminUserSummary = {
   loginMethods: number
   /** Which kinds of sign-in those are, e.g. ['email', 'google']. */
   loginKinds: AdminSignInKind[]
+  /**
+   * Test / tutorial account (migration 0125): hidden from people search, suggestions, pickers, the sitemap and member
+   * counts. False before 0125 is applied.
+   */
+  isTestAccount: boolean
 }
 
 export const ADMIN_SIGN_IN_KINDS = ['email', 'google', 'phone'] as const
@@ -383,6 +389,7 @@ type AdminUserRow = QueryResultRow & {
   avatar_path?: string | null
   login_methods?: number | string | null
   login_kinds?: string[] | null
+  is_test_account?: boolean | null
 }
 type AdminSignInRow = QueryResultRow & {
   provider_subject: string
@@ -700,6 +707,7 @@ function mapAdminUser(row: AdminUserRow): AdminUserSummary {
     avatarPath: row.account_status === 'deletion_requested' ? null : row.avatar_path ?? null,
     loginMethods: Number(row.login_methods ?? 0),
     loginKinds: ADMIN_SIGN_IN_KINDS.filter((kind) => kinds.has(kind)),
+    isTestAccount: row.is_test_account === true,
   }
 }
 
@@ -812,6 +820,8 @@ export function createAdminRepository(input: {
   transaction?: AdminTransaction
   now?: () => number
   countrySchemaReady?: () => Promise<boolean>
+  /** Whether migration 0125 (profiles.is_test_account) is applied; see profiles/test-account-flag.ts. */
+  testAccountFlagReady?: () => Promise<boolean>
   /** Tests only: the section that opens Admin › All posts to country admins (defaults to all-posts/access.ts). */
   allPostsCountrySection?: CountryAdminSection | null
 } = {}) {
@@ -820,6 +830,11 @@ export function createAdminRepository(input: {
   const now = input.now ?? (() => Date.now())
   // Round GP safety net: before migration 0108 organizations read as "Country not set" and members by estimate only.
   const countryColumnsReady = input.countrySchemaReady ?? countrySchemaReady
+  // Test / tutorial accounts: before migration 0125 every account reads as not flagged and the switch says so.
+  const testAccountColumnReady = input.testAccountFlagReady ?? testAccountFlagReady
+  async function testAccountColumnSql() {
+    return await testAccountColumnReady() ? 'p.is_test_account' : 'false as is_test_account'
+  }
 
   async function organizationReviewSelect() {
     return ORGANIZATION_REVIEW_SELECT.replace('@@COMPANY_COUNTRY@@', await countryColumnsReady() ? 'c.country' : 'null::text')
@@ -899,7 +914,8 @@ export function createAdminRepository(input: {
              and ${urgentReportSql('cr')}
          ) as high_priority_reports,
          (select count(*) from public.content_reports cr where cr.created_at >= now() - interval '24 hours') as reports_last_24h,
-         (select count(*) from public.posts p where p.deleted_at is null) as active_posts,
+         (select count(*) from public.posts p where p.deleted_at is null
+           and not ${isTestAccountProfileSql('p.author_id', await testAccountColumnReady())}) as active_posts,
          (select count(*) from public.jobs j where ${LIVE_JOB_SQL}) as published_jobs,
          (select count(*) from public.events e where e.status = 'published') as published_events
        from public.organization_applications oa`,
@@ -1682,6 +1698,7 @@ export function createAdminRepository(input: {
       offsetSql = ` offset ${String.fromCharCode(36)}${values.length}`
     }
     const whereSql = where.length ? `where ${where.join(' and ')}` : ''
+    const testAccountColumn = await testAccountColumnSql()
 
     const rows = await queryRows(
       `select
@@ -1702,7 +1719,8 @@ export function createAdminRepository(input: {
              and target_admin.role::text = 'administrator'
          ) as is_administrator,
          p.created_at,
-         p.updated_at
+         p.updated_at,
+         ${testAccountColumn}
        from public.profiles p
        ${ADMIN_USER_IDENTITY_JOINS_SQL}
        ${whereSql}
@@ -1724,6 +1742,7 @@ export function createAdminRepository(input: {
 
   async function getAdminUser(adminId: string, profileId: string): Promise<AdminUserSummary | null> {
     await requirePlatformAdministrator(queryRows, adminId)
+    const testAccountColumn = await testAccountColumnSql()
     const rows = await queryRows(
       `select
          p.id as profile_id,
@@ -1743,7 +1762,8 @@ export function createAdminRepository(input: {
              and target_admin.role::text = 'administrator'
          ) as is_administrator,
          p.created_at,
-         p.updated_at
+         p.updated_at,
+         ${testAccountColumn}
        from public.profiles p
        ${ADMIN_USER_IDENTITY_JOINS_SQL}
        where p.id = $1
@@ -1882,6 +1902,46 @@ export function createAdminRepository(input: {
             previousStatus,
             nextStatus,
           }),
+        ],
+      )
+      return true
+    })
+  }
+
+  /**
+   * Test / tutorial accounts (migration 0125): a platform administrator marks (or unmarks) an account. A marked account
+   * still signs in and uses everything; other members cannot find it (people search, suggestions, pickers, community
+   * member lists, the sitemap, member counts). Written to the account's history in the audit log with the reason. A
+   * marked account also leaves everyone's precomputed People you may know at once (the read path re-checks it too).
+   * Returns false when the account was already in that state (nothing written).
+   */
+  async function setUserTestAccount(adminId: string, profileId: string, testAccount: boolean, reason: string) {
+    if (!await testAccountColumnReady()) throw new TestAccountFlagMissingError()
+    return transaction(async (txQuery) => {
+      await requirePlatformAdministrator(txQuery, adminId, true)
+      const rows = await txQuery(
+        `select p.account_status::text as account_status, p.is_test_account
+         from public.profiles p
+         where p.id = $1
+         for update of p`,
+        [profileId],
+      ) as Array<QueryResultRow & { account_status: string; is_test_account: boolean | null }>
+      const target = rows[0]
+      if (!target) throw new Error('admin_user_not_found')
+      if (target.account_status === 'deletion_requested') throw new Error('admin_user_deleted')
+      const previous = target.is_test_account === true
+      if (previous === testAccount) return false
+
+      await txQuery(`update public.profiles set is_test_account = $2 where id = $1`, [profileId, testAccount])
+      if (testAccount) await txQuery(`delete from public.people_suggestions where candidate_id = $1`, [profileId])
+      await txQuery(
+        `insert into public.audit_events (actor_id, action, target_type, target_id, metadata)
+         values ($1, $2, 'user_account', $3, $4::jsonb)`,
+        [
+          adminId,
+          testAccount ? 'account.marked_as_test' : 'account.unmarked_as_test',
+          profileId,
+          JSON.stringify({ reason: reason.trim(), previousTestAccount: previous, testAccount }),
         ],
       )
       return true
@@ -2443,6 +2503,7 @@ export function createAdminRepository(input: {
     listUserSignIns,
     listUserAccountHistory,
     setUserAccountStatus,
+    setUserTestAccount,
     recordUserDeletionAudit,
     listOrganizations,
     listOrganizationApplications,

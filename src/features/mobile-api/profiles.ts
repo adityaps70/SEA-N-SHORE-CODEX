@@ -1,5 +1,14 @@
 import type { AwsVerifiedUser } from '@/features/auth/aws-queries'
+import type { ProfileLearningCertificate } from '@/features/learning/certificate-repository'
 import type { createAwsProfileQueries } from '@/features/profiles/aws-queries'
+import { EXPERIENCE_TRACK_LABELS } from '@/features/profiles/profile-persona-rules'
+import {
+  credentialVerificationLabel,
+  type ProfileCredentialRecord,
+  type ProfileExperienceRecord,
+  type ProfileExperienceTrack,
+  type ProfilePortfolio,
+} from '@/features/profiles/profile-portfolio-types'
 import type { PublicProfile } from '@/features/profiles/types'
 import { mobileError, mobileJson } from './http'
 
@@ -8,6 +17,12 @@ import { mobileError, mobileJson } from './http'
  * (features/profiles), so it is missing exactly when the website's is: suspended, deleting or not yet onboarded
  * accounts, and either member having blocked the other. The website's public profile carries no contact details;
  * only the fields listed here leave the server.
+ *
+ * `experience` and `certificates` are the public profile page's Experience and Licences & Credentials sections
+ * (/people/[slug]: ProfileCareerTimeline and ProfileCredentialWallet), read with the website's own portfolio query
+ * (features/profiles/profile-portfolio-queries, getProfilePortfolioById) and in its order. Sea N Shore certificates
+ * the member hid from their profile are left out, as on the website. Credential and certificate numbers are not sent.
+ * The website has no separate Education section: training appears in Experience as "Training / education".
  */
 export type MobileProfile = {
   id: string
@@ -25,10 +40,117 @@ export type MobileProfile = {
   vesselTypes: string[]
   tradingAreas: string[]
   skills: string[]
+  /** Experience, current roles first, then newest first (the website's order). */
+  experience: MobileProfileExperience[]
+  /** Licences & Credentials: Sea N Shore certificates first (newest first), then the member's own credentials. */
+  certificates: MobileProfileCertificate[]
   isViewer: boolean
 }
 
-export function toMobileProfile(profile: PublicProfile, viewerId: string): MobileProfile {
+/** One Experience entry, as the public profile shows it. */
+export type MobileProfileExperience = {
+  type: ProfileExperienceTrack
+  /** The website's badge: "Sea service", "Shore role", "Training / education" or "Work / other role". */
+  typeLabel: string
+  /** Rank / role, or the course or role title. */
+  title: string
+  /** Company / ship manager or institution, as the member typed it (not linked to an organization page). */
+  company: string | null
+  vessel: string | null
+  location: string | null
+  /** Sea service only (the website shows these four for sea service). */
+  vesselType: string | null
+  cargo: string[]
+  engine: string[]
+  tradingAreas: string[]
+  /** YYYY-MM-DD (the website shows month and year). */
+  startDate: string | null
+  /** YYYY-MM-DD; null while `current` (the website says "Present"). */
+  endDate: string | null
+  current: boolean
+  /** Plain text with line breaks. */
+  description: string | null
+}
+
+/** One Licences & Credentials entry, as the public profile shows it. */
+export type MobileProfileCertificate = {
+  /** sea_n_shore: earned on Sea N Shore Learning; credential: added by the member (self-reported until reviewed). */
+  source: 'sea_n_shore' | 'credential'
+  name: string
+  /** For a Sea N Shore certificate, its course's publisher (the website adds "· Sea N Shore Learning"). */
+  issuer: string | null
+  /** YYYY-MM-DD. */
+  issuedAt: string | null
+  /** YYYY-MM-DD; null with `noExpiry` ("No expiry") or when the member gave no date. */
+  expiresAt: string | null
+  noExpiry: boolean
+  /** The website's "Expired" badge (Sea N Shore certificates). */
+  expired: boolean
+  /** A Sea N Shore certificate not self-issued, or a credential a review verified. */
+  verified: boolean
+  /**
+   * The website's badge: "Verified by Sea N Shore" or "Self-issued" for Sea N Shore certificates; "Verified",
+   * "Verification pending", "Needs review" or "Self-reported" for credentials.
+   */
+  status: string
+}
+
+function dateOnly(value: string | null) {
+  return value ? value.slice(0, 10) : null
+}
+
+export function toMobileExperience(record: ProfileExperienceRecord): MobileProfileExperience {
+  const seaService = record.track === 'sea_service'
+  return {
+    type: record.track,
+    typeLabel: EXPERIENCE_TRACK_LABELS[record.track],
+    title: record.title,
+    company: record.organization,
+    vessel: record.vessel,
+    location: record.location,
+    vesselType: seaService ? record.vesselType : null,
+    cargo: seaService ? [...record.cargoExperience] : [],
+    engine: seaService ? [...record.engineExperience] : [],
+    tradingAreas: seaService ? [...record.tradingAreas] : [],
+    startDate: record.startedOn,
+    endDate: record.isCurrent ? null : record.endedOn,
+    current: record.isCurrent,
+    description: record.description,
+  }
+}
+
+export function toMobileLearningCertificate(certificate: ProfileLearningCertificate): MobileProfileCertificate {
+  return {
+    source: 'sea_n_shore',
+    name: certificate.courseTitle,
+    issuer: certificate.issuer,
+    issuedAt: dateOnly(certificate.issuedAt),
+    expiresAt: dateOnly(certificate.expiresAt),
+    noExpiry: !certificate.expiresAt,
+    expired: certificate.expired,
+    // Round H (H2): a certificate from the member's own course or organization is not shown as verified.
+    verified: !certificate.selfIssued,
+    status: certificate.selfIssued ? 'Self-issued' : 'Verified by Sea N Shore',
+  }
+}
+
+export function toMobileCredential(credential: ProfileCredentialRecord): MobileProfileCertificate {
+  return {
+    source: 'credential',
+    name: credential.name,
+    issuer: credential.issuer || null,
+    issuedAt: dateOnly(credential.issuedOn),
+    expiresAt: credential.noExpiry ? null : dateOnly(credential.expiresOn),
+    noExpiry: credential.noExpiry,
+    expired: false,
+    verified: credential.verificationState === 'verified',
+    status: credentialVerificationLabel(credential.verificationState),
+  }
+}
+
+const NO_PORTFOLIO: ProfilePortfolio = { experiences: [], credentials: [], learningCertificates: [] }
+
+export function toMobileProfile(profile: PublicProfile, viewerId: string, portfolio: ProfilePortfolio = NO_PORTFOLIO): MobileProfile {
   return {
     id: profile.id,
     slug: profile.slug,
@@ -47,12 +169,22 @@ export function toMobileProfile(profile: PublicProfile, viewerId: string): Mobil
     vesselTypes: [...profile.vesselTypes],
     tradingAreas: [...profile.tradingAreas],
     skills: [...profile.skills],
+    experience: portfolio.experiences.map(toMobileExperience),
+    certificates: [
+      ...(portfolio.learningCertificates ?? []).filter((certificate) => !certificate.hidden).map(toMobileLearningCertificate),
+      ...portfolio.credentials.map(toMobileCredential),
+    ],
     isViewer: profile.id === viewerId,
   }
 }
 
 export function createMobileProfiles(dependencies: {
   profileQueriesFor: (user: AwsVerifiedUser) => Pick<ReturnType<typeof createAwsProfileQueries>, 'getAwsPublicProfileBySlug'>
+  /**
+   * The public profile's portfolio (production: getProfilePortfolioById, see production-profiles.ts). Without it the
+   * profile has no Experience or Licences & Credentials entries.
+   */
+  portfolioFor?: (profileId: string) => Promise<ProfilePortfolio>
 }) {
   return {
     async bySlug(user: AwsVerifiedUser, slug: string) {
@@ -60,7 +192,9 @@ export function createMobileProfiles(dependencies: {
       if (!slug || slug.length > 100) return mobileError(404, 'not_found', 'This profile isn’t available.')
       const profile = await dependencies.profileQueriesFor(user).getAwsPublicProfileBySlug(slug)
       if (!profile) return mobileError(404, 'not_found', 'This profile isn’t available.')
-      return mobileJson({ profile: toMobileProfile(profile, user.id) })
+      // Read only for a profile this viewer may see, as the website page reads it after the profile.
+      const portfolio = dependencies.portfolioFor ? await dependencies.portfolioFor(profile.id) : NO_PORTFOLIO
+      return mobileJson({ profile: toMobileProfile(profile, user.id, portfolio) })
     },
   }
 }
