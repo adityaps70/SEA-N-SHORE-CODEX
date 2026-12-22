@@ -54,7 +54,7 @@ function post(overrides: Partial<FeedPost> = {}): FeedPost {
 
 const allow: AutomatedModerationAssessment = { decision: 'allow', category: null, reason: null, ruleIds: [] }
 
-function setup(options: { post?: FeedPost | null; after?: FeedPost | null; comments?: FeedComment[] | null; assessment?: AutomatedModerationAssessment } = {}) {
+function setup(options: { post?: FeedPost | null; after?: FeedPost | null; comments?: FeedComment[] | null; assessment?: AutomatedModerationAssessment; target?: { postId: string } | null } = {}) {
   const visible = options.post === undefined ? post() : options.post
   const queries = {
     getPostById: vi.fn(async () => visible),
@@ -65,6 +65,10 @@ function setup(options: { post?: FeedPost | null; after?: FeedPost | null; comme
     feedQueriesFor: vi.fn(() => queries),
     setPostReaction: vi.fn<(actorId: string, postId: string, reaction: PostReactionType | null) => Promise<boolean>>(async () => true),
     addComment: vi.fn(async () => NEW_COMMENT),
+    commentForInteraction: vi.fn(async (): Promise<{ postId: string } | null> => options.target === undefined ? { postId: POST_ID } : options.target),
+    setCommentReaction: vi.fn<(actorId: string, commentId: string, reaction: PostReactionType | null) => Promise<unknown>>(async () => true),
+    updateComment: vi.fn<(actorId: string, commentId: string, body: string, mentionProfileIds: string[], organizationMentionIds: string[]) => Promise<unknown>>(async () => ({})),
+    deleteComment: vi.fn<(actorId: string, commentId: string) => Promise<unknown>>(async () => ({})),
     assessText: vi.fn(() => options.assessment ?? allow),
     moderationBlockMessage: () => 'Website safety words.',
     flagForReview: vi.fn(async () => undefined),
@@ -156,8 +160,10 @@ describe('GET /api/mobile/v1/posts/:id/comments', () => {
       author: { id: author.id, slug: author.slug, fullName: author.fullName, avatarUrl: author.avatarUrl, headline: author.headline, rank: author.rank, currentOrganization: null },
       organization: null,
       parentId: null,
-      replies: [expect.objectContaining({ id: commentId(3), parentId: commentId(1), replies: [], viewer: { owns: false } })],
-      viewer: { owns: true },
+      replies: [expect.objectContaining({ id: commentId(3), parentId: commentId(1), replies: [], viewer: { owns: false, reaction: null, canEdit: false } })],
+      editedAt: null,
+      counts: { reactions: 0, byReaction: { like: 0, support: 0, respect: 0, on_point: 0 } },
+      viewer: { owns: true, reaction: null, canEdit: false },
       mentions: [],
       organizationMentions: [],
     })
@@ -167,7 +173,7 @@ describe('GET /api/mobile/v1/posts/:id/comments', () => {
   it('keeps a deleted top-level comment with live replies as a placeholder, without its author', async () => {
     const { interactions } = setup({ comments: [comment(1, { deleted: true, body: '', viewerOwns: false, mentions: [{ profileId: 'p9', slug: 'gone', fullName: 'Gone Member' }] }), comment(2, { parentCommentId: commentId(1), body: 'Thanks @Anna Rao', mentions: [{ profileId: 'p8', slug: 'anna', fullName: 'Anna Rao' }] })] })
     const [root] = (await body<{ comments: MobileComment[] }>(await interactions.comments(viewer, POST_ID, get()))).comments
-    expect(root).toMatchObject({ id: commentId(1), body: '', author: { id: '', slug: '', fullName: 'Comment deleted', avatarUrl: null }, viewer: { owns: false } })
+    expect(root).toMatchObject({ id: commentId(1), body: '', author: { id: '', slug: '', fullName: 'Comment deleted', avatarUrl: null }, viewer: { owns: false, reaction: null, canEdit: false } })
     expect(root!.replies.map((reply) => reply.id)).toEqual([commentId(2)])
     // A deleted comment shows no one's name; a live reply lists its mentions.
     expect(root!.mentions).toEqual([])
@@ -207,6 +213,7 @@ describe('POST comments', () => {
     const result = await body<{ comment: MobileComment; comments: number }>(response)
     expect(result.comments).toBe(3)
     expect(result.comment).toMatchObject({ id: NEW_COMMENT, body: 'Well said', parentId: commentId(1), replies: [], viewer: { owns: true }, organization: null })
+    expect(deps.updateComment).not.toHaveBeenCalled()
     expect(deps.assessText).toHaveBeenCalledWith(['Well said'])
     expect(deps.addComment).toHaveBeenCalledWith(viewer.id, POST_ID, 'Well said', commentId(1), [], [])
     expect(deps.flagForReview).toHaveBeenCalledWith('comment', NEW_COMMENT, review)
@@ -262,5 +269,153 @@ describe('POST comments', () => {
     expect(response.status).toBe(429)
     expect(await body(response)).toEqual({ error: { code: 'rate_limited', message: 'Website words for feed_comment_rate_limited.' } })
     expect(deps.flagForReview).not.toHaveBeenCalled()
+  })
+})
+
+describe('comment reactions, counts and "Edited" in the thread (batch 1)', () => {
+  it('shows each comment’s reaction total, breakdown, the viewer’s reaction, Edit and Edited as the website does', async () => {
+    const { interactions } = setup({
+      comments: [
+        comment(1, {
+          reactionCount: 3,
+          reactionSummary: { like: 2, support: 1, respect: 0, on_point: 0 },
+          viewerReaction: 'like',
+          viewerOwns: true,
+          canEdit: true,
+          updatedAt: '2026-12-10T08:05:00.000Z',
+        }),
+        comment(2, { deleted: true, body: '', reactionCount: 4, viewerReaction: 'support', canEdit: true, updatedAt: '2026-12-10T09:00:00.000Z' }),
+        comment(3, { parentCommentId: commentId(2) }),
+      ],
+    })
+    const [first, deleted] = (await body<{ comments: MobileComment[] }>(await interactions.comments(viewer, POST_ID, get()))).comments
+    expect(first).toMatchObject({
+      editedAt: '2026-12-10T08:05:00.000Z',
+      counts: { reactions: 3, byReaction: { like: 2, support: 1, respect: 0, on_point: 0 } },
+      viewer: { owns: true, reaction: 'like', canEdit: true },
+    })
+    expect(deleted).toMatchObject({ editedAt: null, counts: { reactions: 0 }, viewer: { owns: false, reaction: null, canEdit: false } })
+  })
+})
+
+describe('POST /api/mobile/v1/comments/:id/reaction', () => {
+  const C = commentId(1)
+  it('likes a comment with the website’s service as the bearer member, and answers the thread’s new total', async () => {
+    const { interactions, deps, queries } = setup({ comments: [comment(1, { reactionCount: 2, viewerReaction: 'like' })] })
+    const response = await interactions.reactToComment(viewer, C, json(`/comments/${C}/reaction`, { reaction: 'like' }))
+    expect(response.status).toBe(200)
+    expect(await body(response)).toEqual({ reaction: 'like', reactions: 2 })
+    expect(deps.commentForInteraction).toHaveBeenCalledWith(viewer.id, C)
+    expect(deps.setCommentReaction).toHaveBeenCalledWith(viewer.id, C, 'like')
+    expect(deps.feedQueriesFor).toHaveBeenCalledWith(viewer)
+    expect(queries.getAllPostComments).toHaveBeenCalledWith(POST_ID)
+  })
+
+  it('unlikes with null', async () => {
+    const { interactions, deps } = setup({ comments: [comment(1, { reactionCount: 0 })] })
+    expect(await body(await interactions.reactToComment(viewer, C, json('/r', { reaction: null })))).toEqual({ reaction: null, reactions: 0 })
+    expect(deps.setCommentReaction).toHaveBeenCalledWith(viewer.id, C, null)
+  })
+
+  it('refuses a bad reaction, 404s a comment the viewer can’t act on, and passes the quota on as 429 (never 401)', async () => {
+    const bad = setup()
+    expect((await bad.interactions.reactToComment(viewer, C, json('/r', { reaction: 'love' }))).status).toBe(400)
+    expect((await bad.interactions.reactToComment(viewer, 'nope', json('/r', { reaction: 'like' }))).status).toBe(404)
+    expect(bad.deps.setCommentReaction).not.toHaveBeenCalled()
+
+    const hidden = setup({ target: null })
+    expect((await hidden.interactions.reactToComment(viewer, C, json('/r', { reaction: 'like' }))).status).toBe(404)
+    expect(hidden.deps.setCommentReaction).not.toHaveBeenCalled()
+
+    const limited = setup()
+    limited.deps.setCommentReaction.mockRejectedValueOnce(new Error('feed_reaction_rate_limited'))
+    const response = await limited.interactions.reactToComment(viewer, C, json('/r', { reaction: 'like' }))
+    expect(response.status).toBe(429)
+    expect(await body(response)).toEqual({ error: { code: 'rate_limited', message: 'Website words for feed_reaction_rate_limited.' } })
+  })
+})
+
+describe('POST /api/mobile/v1/comments { action: "edit" }', () => {
+  const C = commentId(1)
+  const mine = (overrides: Partial<FeedComment> = {}) => comment(1, { viewerOwns: true, canEdit: true, ...overrides })
+
+  it('edits through the website’s service, keeps mentions still named in the text, flags for review and answers the comment', async () => {
+    const review: AutomatedModerationAssessment = { decision: 'review', category: 'spam_scams', reason: 'spam', ruleIds: ['r'] }
+    const before = mine({
+      body: 'Thanks @Anna Rao and @Ravi Kumar at @Harbour Co',
+      mentions: [{ profileId: 'p-anna', slug: 'anna', fullName: 'Anna Rao' }, { profileId: 'p-ravi', slug: 'ravi', fullName: 'Ravi Kumar' }],
+      organizationMentions: [{ companyId: 'c-harbour', slug: 'harbour', name: 'Harbour Co', logoUrl: null }],
+    })
+    const after = mine({ body: 'Thanks @Anna Rao', updatedAt: '2026-12-10T08:09:00.000Z' })
+    const { interactions, deps, queries } = setup({ assessment: review })
+    queries.getAllPostComments.mockResolvedValueOnce([before]).mockResolvedValueOnce([after])
+    const response = await interactions.comment(viewer, json('/comments', { action: 'edit', commentId: C, body: '  Thanks @Anna Rao  ' }))
+    expect(response.status).toBe(200)
+    const result = await body<{ comment: MobileComment }>(response)
+    expect(result.comment).toMatchObject({ id: C, body: 'Thanks @Anna Rao', editedAt: '2026-12-10T08:09:00.000Z', viewer: { owns: true, canEdit: true } })
+    expect(deps.updateComment).toHaveBeenCalledWith(viewer.id, C, 'Thanks @Anna Rao', ['p-anna'], [])
+    expect(deps.flagForReview).toHaveBeenCalledWith('comment', C, review)
+    expect(deps.addComment).not.toHaveBeenCalled()
+  })
+
+  it('refuses empty text, blocked text (storing nothing) and unknown actions', async () => {
+    const { interactions, deps } = setup({ assessment: { decision: 'block', category: 'spam_scams', reason: 'spam', ruleIds: ['r'] } })
+    expect((await interactions.comment(viewer, json('/comments', { action: 'edit', commentId: C, body: '   ' }))).status).toBe(400)
+    const blocked = await interactions.comment(viewer, json('/comments', { action: 'edit', commentId: C, body: 'spam' }))
+    expect(blocked.status).toBe(403)
+    expect(await body(blocked)).toEqual({ error: { code: 'content_blocked', message: 'Website safety words.' } })
+    expect((await interactions.comment(viewer, json('/comments', { action: 'remove', commentId: C }))).status).toBe(400)
+    expect(deps.updateComment).not.toHaveBeenCalled()
+  })
+
+  it('answers the website’s words for someone else’s comment and a closed edit window, and 404 for one it can’t see', async () => {
+    const forbidden = setup({ comments: [mine()] })
+    forbidden.deps.updateComment.mockRejectedValueOnce(new Error('feed_comment_mutation_forbidden'))
+    expect(await body(await forbidden.interactions.comment(viewer, json('/comments', { action: 'edit', commentId: C, body: 'x' }))))
+      .toEqual({ error: { code: 'not_permitted', message: 'You can only change your own comments.' } })
+
+    const expired = setup({ comments: [mine()] })
+    expired.deps.updateComment.mockRejectedValueOnce(new Error('feed_comment_edit_expired'))
+    const late = await expired.interactions.comment(viewer, json('/comments', { action: 'edit', commentId: C, body: 'x' }))
+    expect(late.status).toBe(403)
+    expect(await body(late)).toEqual({ error: { code: 'not_permitted', message: 'Comments can only be edited for 15 minutes after posting.' } })
+    expect(expired.deps.flagForReview).not.toHaveBeenCalled()
+
+    const hidden = setup({ target: null })
+    expect((await hidden.interactions.comment(viewer, json('/comments', { action: 'edit', commentId: C, body: 'x' }))).status).toBe(404)
+    expect((await hidden.interactions.comment(viewer, json('/comments', { action: 'edit', commentId: 'nope', body: 'x' }))).status).toBe(404)
+    expect(hidden.deps.updateComment).not.toHaveBeenCalled()
+  })
+})
+
+describe('DELETE /api/mobile/v1/comments/:id', () => {
+  it('deletes through the website’s service and answers the placeholder while replies remain, and the new total', async () => {
+    const { interactions, deps, queries } = setup({
+      post: post({ commentCount: 1 }),
+      comments: [comment(1, { deleted: true, body: '' }), comment(2, { parentCommentId: commentId(1) })],
+    })
+    const response = await interactions.deleteComment(viewer, commentId(1))
+    expect(response.status).toBe(200)
+    const result = await body<{ commentId: string; comment: MobileComment | null; comments: number | null }>(response)
+    expect(deps.deleteComment).toHaveBeenCalledWith(viewer.id, commentId(1))
+    expect(queries.getPostById).toHaveBeenCalledWith(POST_ID)
+    expect(result.commentId).toBe(commentId(1))
+    expect(result.comments).toBe(1)
+    expect(result.comment).toMatchObject({ body: '', author: { fullName: 'Comment deleted' }, replies: [expect.objectContaining({ id: commentId(2) })] })
+  })
+
+  it('answers comment null when nothing of it is left to show', async () => {
+    const { interactions } = setup({ post: post({ commentCount: 0 }), comments: [] })
+    expect(await body(await interactions.deleteComment(viewer, commentId(1)))).toEqual({ commentId: commentId(1), comment: null, comments: 0 })
+  })
+
+  it('refuses someone else’s comment (403) and one it can’t see (404)', async () => {
+    const other = setup()
+    other.deps.deleteComment.mockRejectedValueOnce(new Error('feed_comment_mutation_forbidden'))
+    expect((await other.interactions.deleteComment(viewer, commentId(1))).status).toBe(403)
+    const hidden = setup({ target: null })
+    expect((await hidden.interactions.deleteComment(viewer, commentId(1))).status).toBe(404)
+    expect((await hidden.interactions.deleteComment(viewer, 'nope')).status).toBe(404)
+    expect(hidden.deps.deleteComment).not.toHaveBeenCalled()
   })
 })
