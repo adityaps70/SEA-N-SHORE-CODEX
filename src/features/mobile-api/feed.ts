@@ -30,7 +30,19 @@ import { mobileError, mobileJson } from './http'
  * `editedAt` is always null: posts carry no edit time (updated_at also moves on counter and moderation updates), and
  * the website shows no "Edited" on posts. The field stays so the app can show one if a real edit time is added.
  */
-export type MobileAuthor = { id: string; slug: string; fullName: string; avatarUrl: string | null; headline: string | null; rank: string | null }
+/**
+ * `currentOrganization`: the member's current organisation as they typed it on their profile, the text the website's
+ * post card shows under the name ("rank · organisation"), or null.
+ */
+export type MobileAuthor = {
+  id: string
+  slug: string
+  fullName: string
+  avatarUrl: string | null
+  headline: string | null
+  rank: string | null
+  currentOrganization: string | null
+}
 export type MobileMedia = {
   kind: 'image' | 'video' | 'document'
   url: string
@@ -97,7 +109,15 @@ export type MobileMediaContext = { videoUrl: MobileVideoUrls['videoUrl']; poster
 const NO_VIDEOS: MobileMediaContext = { videoUrl: () => null, posters: new Map() }
 
 export function toMobileAuthor(value: FeedAuthor): MobileAuthor {
-  return { id: value.id, slug: value.slug, fullName: value.fullName, avatarUrl: value.avatarUrl ?? null, headline: value.headline, rank: value.rank }
+  return {
+    id: value.id,
+    slug: value.slug,
+    fullName: value.fullName,
+    avatarUrl: value.avatarUrl ?? null,
+    headline: value.headline,
+    rank: value.rank,
+    currentOrganization: value.currentCompany ?? null,
+  }
 }
 
 function mediaKind(mimeType: string): MobileMedia['kind'] {
