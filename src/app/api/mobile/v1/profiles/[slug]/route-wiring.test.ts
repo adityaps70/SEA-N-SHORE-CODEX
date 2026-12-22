@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('@/features/mobile-api/production-auth', () => ({ verifyMobileRequest: mocks.verifyMobileRequest }))
-vi.mock('@/features/mobile-api/production-feed', () => ({ mobileProfiles: { bySlug: mocks.bySlug } }))
+vi.mock('@/features/mobile-api/production-profiles', () => ({ mobileProfiles: { bySlug: mocks.bySlug } }))
 vi.mock('@/features/auth/aws-queries', () => ({ AwsAuthenticationRequiredError: class extends Error {} }))
 
 const USER = { id: 'profile-1', cognitoSub: 'sub-1', email: 'member@example.com' }

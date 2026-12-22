@@ -18,6 +18,7 @@ import {
   unfollowProfile,
 } from '../actions'
 import type { RelationshipState } from '../types'
+import { RemoveConnectionConfirm } from './remove-connection-confirm'
 
 /**
  * The full action set of a person card, as on the network cards: the primary relationship
@@ -57,6 +58,7 @@ export function PersonCardActions({
   const [error, setError] = useState('')
   const [menuOpen, setMenuOpen] = useState(false)
   const [reporting, setReporting] = useState(false)
+  const [confirmingRemove, setConfirmingRemove] = useState(false)
   const menuTriggerRef = useRef<HTMLButtonElement | null>(null)
 
   if (lastCanonicalKey !== canonicalKey) {
@@ -162,7 +164,7 @@ export function PersonCardActions({
           <ActionMenuItem disabled={pending || awaitingRefresh} onClick={() => { setMenuOpen(false); decline() }} icon={<X aria-hidden="true" />}>Decline</ActionMenuItem>
         ) : null}
         {connection.kind === 'connected' ? (
-          <ActionMenuItem disabled={pending || awaitingRefresh} onClick={() => { setMenuOpen(false); remove() }} icon={<UserMinus aria-hidden="true" />}>Remove connection</ActionMenuItem>
+          <ActionMenuItem disabled={pending || awaitingRefresh} onClick={() => { setMenuOpen(false); setConfirmingRemove(true) }} icon={<UserMinus aria-hidden="true" />}>Remove connection</ActionMenuItem>
         ) : null}
         {row || connection.kind !== 'none' ? <ActionMenuSeparator /> : null}
         <ActionMenuItem tone="danger" onClick={() => { setMenuOpen(false); setReporting(true) }} icon={<Flag aria-hidden="true" />}>Report</ActionMenuItem>
@@ -197,6 +199,13 @@ export function PersonCardActions({
       {reporting ? (
         <ReportContentButton targetType="profile" targetId={profileId} label="Report profile" hideTrigger defaultOpen onClose={() => setReporting(false)} />
       ) : null}
+      {/* UX fixes (J): Remove connection asks first. */}
+      <RemoveConnectionConfirm
+        open={confirmingRemove}
+        name={fullName}
+        onCancel={() => setConfirmingRemove(false)}
+        onConfirm={() => { setConfirmingRemove(false); remove() }}
+      />
       {error ? <p role="alert" className={cn('text-xs font-medium text-red-700', row && 'max-w-40')}>{error}</p> : null}
     </div>
   )

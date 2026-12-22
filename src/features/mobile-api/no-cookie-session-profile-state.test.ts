@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest'
  */
 const FILES = [
   'src/features/mobile-api/profiles.ts',
-  'src/features/mobile-api/production-feed.ts',
+  'src/features/mobile-api/production-profiles.ts',
   'src/app/api/mobile/v1/profiles/[slug]/route.ts',
 ]
 
@@ -48,7 +48,8 @@ describe('profile connection state and counts never use the website cookie sessi
   })
 
   it('wires the relationship and counts with the bearer member', () => {
-    const wiring = readFileSync('src/features/mobile-api/production-feed.ts', 'utf8')
+    // The profile route's production wiring (production-profiles.ts, with #785's portfolio).
+    const wiring = readFileSync('src/features/mobile-api/production-profiles.ts', 'utf8')
     expect(wiring).toMatch(/relationshipFor: \(user, targetId\) => getRelationshipStateFor\(user, targetId\),/)
     expect(wiring).toMatch(/networkSummary: \(viewerId, profileId\) => getProfileNetworkSummary\(viewerId, profileId\),/)
     const profiles = readFileSync('src/features/mobile-api/profiles.ts', 'utf8')

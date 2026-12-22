@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 /**
  * Batch 3 (profile connection state and counts): GET /api/mobile/v1/profiles/:slug through the real route, the
- * production wiring (production-feed.ts mobileProfiles) and the website's real relationship and count code
+ * production wiring (production-profiles.ts mobileProfiles) and the website's real relationship and count code
  * (features/network/queries.ts getRelationshipStateFor, features/profiles/profile-network-stats.ts), for a member
  * signed in with a bearer token and no website cookie session. Only storage reads are replaced; every cookie-bound
  * read throws, as it would for an app request.

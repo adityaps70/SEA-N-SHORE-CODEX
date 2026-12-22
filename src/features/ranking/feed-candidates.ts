@@ -1,6 +1,7 @@
 import { query as databaseQuery } from '@/lib/db/client'
 import { FEED_WEIGHTS } from './feed-weights'
 import { loadTestAuthorVisibleSql } from '@/features/load-test/load-test-sql'
+import { discoverableProfileSql, testAccountFlagReady } from '@/features/profiles/test-account-flag'
 import { organizationIdOpenSql } from '@/features/organizations/organization-closure'
 
 /**
@@ -131,13 +132,17 @@ export function viewerGraphCtes() {
   )`
 }
 
-/** The visibility rule of the feed (repository.ts visibilitySql) for candidate rows, plus mutes. $1 = viewer. */
-export function candidateVisibilitySql() {
+/**
+ * The visibility rule of the feed (repository.ts visibilitySql) for candidate rows, plus mutes. $1 = viewer.
+ * `hideTestAccounts`: posts by test / tutorial accounts (0125) stay out of other members' feeds, as in visibilitySql.
+ */
+export function candidateVisibilitySql(hideTestAccounts = false) {
   return `
     p.deleted_at is null
     and (p.author_id = $1 or (
       author.account_status = 'active' and author.onboarding_completed_at is not null
       and ${loadTestAuthorVisibleSql('author', '$1')}
+      and ${discoverableProfileSql('author', hideTestAccounts)}
       and not exists (
         select 1 from public.user_blocks b
         where (b.blocker_id = $1 and b.blocked_id = p.author_id) or (b.blocker_id = p.author_id and b.blocked_id = $1)
@@ -280,7 +285,7 @@ export function viewerAuthorEngagementCte() {
 }
 
 /** Every candidate column. Engagement and the seen check use the content id (the original of a repost). */
-export function candidateSql(mode: 'network' | 'explore') {
+export function candidateSql(mode: 'network' | 'explore', hideTestAccounts = false) {
   return `
   with ${viewerGraphCtes()},
   ${poolSql(mode)},
@@ -370,7 +375,7 @@ export function candidateSql(mode: 'network' | 'explore') {
     limit 1
   ) second_degree on true
   left join public.profiles actor_profile on actor_profile.id = second_degree.actor_id
-  where ${candidateVisibilitySql()}
+  where ${candidateVisibilitySql(hideTestAccounts)}
     and (
       (p.author_id = $1 and p.created_at > now() - make_interval(mins => $5))
       or coalesce(p.repost_of_post_id, p.id) not in (select id from viewer_seen where id is not null)
@@ -437,13 +442,14 @@ export function mapCandidate(row: Record<string, unknown>): FeedCandidate {
   }
 }
 
-export function createFeedCandidateRepository(input: { query?: Query } = {}) {
+export function createFeedCandidateRepository(input: { query?: Query; testAccountFlagReady?: () => Promise<boolean> } = {}) {
   const queryRows: Query = input.query ?? ((text, values) => databaseQuery(text, values))
+  const flagReady = input.testAccountFlagReady ?? testAccountFlagReady
 
   async function listCandidates(options: CandidateOptions): Promise<FeedCandidate[]> {
     const mode = options.mode ?? 'network'
     const since = new Date(Date.now() - options.windowDays * 86_400_000)
-    const rows = await queryRows(candidateSql(mode), [
+    const rows = await queryRows(candidateSql(mode, await flagReady()), [
       options.viewerId,
       since.toISOString(),
       [...(options.excludeContentIds ?? [])],
@@ -525,7 +531,7 @@ export function createFeedCandidateRepository(input: { query?: Query } = {}) {
            or p.company_id in (select id from viewer_followed_orgs)
            or p.group_id in (select id from viewer_groups)
          )
-         and ${candidateVisibilitySql()}
+         and ${candidateVisibilitySql(await flagReady())}
          and coalesce(p.repost_of_post_id, p.id) not in (select id from viewer_seen where id is not null)`,
       [viewerId, since.toISOString()],
     )
