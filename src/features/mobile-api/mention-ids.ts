@@ -19,7 +19,7 @@ export function mentionIssueMessage(issues: ZodError['issues']): string | null {
   return issue.code === 'too_big' ? issue.message : 'Tag the people and organizations again.'
 }
 
-/** The website's limit on each list (features/feed/schemas.ts), and its words; mention-ids.test.ts keeps them equal. */
+/** The website's limit on each list (features/feed/schemas.ts), and its words; mention-writes.test.ts keeps them equal. */
 export const MENTION_LIMIT = 20
 export const TOO_MANY_MEMBERS = 'Mention no more than 20 members.'
 export const TOO_MANY_ORGANIZATIONS = 'Tag no more than 20 organizations.'
