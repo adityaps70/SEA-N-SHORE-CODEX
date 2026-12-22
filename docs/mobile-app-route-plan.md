@@ -42,7 +42,7 @@ The website fixes in the same deploy (#760–#764, #768, #770, #800) need no app
 
 ### Batch 1: feed actions
 
-The app already has these screens, hidden behind flags until each route is live. Five draft PRs, written during the
+The app already has these screens, hidden behind flags until each route is live. Six draft PRs, written during the
 freeze and merged from 3 Jan:
 
 - **Feed mode:** `mode` ('top' | 'recent') on every `GET /feed` page, and `POST /feed/mode` saving the member's choice
@@ -58,11 +58,11 @@ freeze and merged from 3 Jan:
   organisation the website shows under the name.
 - **Comments:** like and unlike, the like count and the member's own reaction, edit (the website's 15-minute
   window) and delete own comments. Comments stay oldest first: the website has no "Most relevant" order.
-- Still to do in this batch: poll voting, and the "new posts since" count (realtime already carries
-  `feed.post_created` and `feed.post_reaction_changed`; the website polls).
-- Waiting on the owner: a verified tick on people, the connection degree (1st/2nd/3rd) and a repost count. The
-  website shows none of these today (it shows "Verified" only on organisations), so the app would get data the
-  website does not show.
+- **Polls and new posts:** poll voting, and the "new posts since" count the website polls for (realtime also
+  carries `feed.post_created` and `feed.post_reaction_changed`).
+- Left out (owner, 22 Dec), on the website and in the app: a verified tick on people, the connection degree
+  (1st/2nd/3rd) and a repost count. The website shows "Verified" only on organisations. A repost count may come back
+  later as a website change first.
 
 ### Batch 2: onboarding and profile basics
 
