@@ -30,7 +30,7 @@ describe('GET /api/mobile/v1/terms', () => {
       accepted: false,
       required: true,
       checkboxLabel: TERMS_CHECKBOX_LABEL,
-      links: { terms: 'https://seanshore.net/terms', privacy: 'https://seanshore.net/privacy' },
+      links: { terms: 'https://seanshore.net/app-view/terms', privacy: 'https://seanshore.net/app-view/privacy' },
     })
     expect(repository.hasAccepted).toHaveBeenCalledWith(PROFILE, TERMS_VERSION)
     expect(TERMS_CHECKBOX_LABEL).toBe('I am 18 or older and I agree to the Terms of Use and Privacy Policy.')

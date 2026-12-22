@@ -145,6 +145,27 @@ export type PaymentRecord = {
  */
 export const DUPLICATE_CYCLE_RAW_STATUS = 'DUPLICATE_CYCLE'
 
+/**
+ * How many of a member's or organization's newest payments the billing page loads (SubjectBilling.payments). A list
+ * this long may leave older payments out (billing-view.ts paymentTaken).
+ */
+export const SUBJECT_PAYMENTS_LIMIT = 24
+
+/**
+ * Owner (16 Dec): when a subscription payment shows as paid (history, billing page, receipt). Rows stored before the
+ * charged-date fix hold the request date in paid_at, a day or two before the debit, and are left as they are: a
+ * successful CHARGE shows the later of paid_at and its due date (scheduled_for), so those rows show the day the money
+ * moved. Any other row shows paid_at, else its due date, else when it was created.
+ */
+export function paymentShownAt(payment: { paymentType: string; status: string; paidAt: string | null; scheduledFor: string | null; createdAt: string | null }) {
+  if (payment.paymentType === 'CHARGE' && payment.status === 'success' && payment.paidAt && payment.scheduledFor) {
+    const paid = Date.parse(payment.paidAt)
+    const due = Date.parse(payment.scheduledFor)
+    if (Number.isFinite(paid) && Number.isFinite(due)) return due > paid ? payment.scheduledFor : payment.paidAt
+  }
+  return payment.paidAt ?? payment.scheduledFor ?? payment.createdAt
+}
+
 export type PaymentInsert = Omit<PaymentRecord, 'id' | 'createdAt' | 'updatedAt'>
 export type PaymentPatch = Partial<Pick<PaymentRecord,
   'providerPaymentId' | 'cfPaymentId' | 'status' | 'rawStatus' | 'failureReason' | 'periodStart' | 'periodEnd' | 'paidAt' | 'amountMinor' | 'scheduledFor'>>

@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { AwsVerifiedUser } from '@/features/auth/aws-queries'
 import type { createFeedQueries } from '@/features/feed/queries'
 import { feedCursorSchema } from '@/features/feed/schemas'
-import type { FeedAuthor, FeedMedia, FeedPage, FeedPost, FeedRepostSource } from '@/features/feed/types'
+import { EMPTY_REACTION_SUMMARY, type FeedAuthor, type FeedCursor, type FeedMedia, type FeedMention, type FeedOrganizationMention, type FeedPage, type FeedPost, type FeedRepostSource, type ReactionSummary } from '@/features/feed/types'
 import type { createAwsProfileQueries } from '@/features/profiles/aws-queries'
 import { mobileError, mobileJson } from './http'
 
@@ -14,9 +14,32 @@ import { mobileError, mobileJson } from './http'
  * Paging: GET /feed returns `next`, an opaque token; GET /feed?next=<token> returns the following page. The token
  * holds the website's own cursor (newest-first: created time and id; "Top for you": snapshot session and position),
  * so the app never needs to know which mode the member's feed is in.
+ *
+ * GET /hashtags/:tag/posts[?next=<token>] is the website's hashtag page (/hashtags/[tag]): every post carrying the tag
+ * that the viewer may see, newest first, in the same page shape. The tag is given without '#', in any case.
+ *
+ * Media URLs need no cookies (the app has none):
+ * - photos: the signed media-CDN size the website shows (unchanged);
+ * - videos: the signed media-CDN copy of the file (`/m/f/...?<signature>`, relative to the site), never the website's
+ *   cookie-checked /api/feed-media route; `posterUrl` is the poster frame the website's player shows (stored next to
+ *   the video as `<video>.poster.jpg`), as a signed storage URL, or null when the video has none. A video the CDN
+ *   cannot sign (not configured) is left out, as any media without a URL is;
+ * - documents: the website's URL (unchanged).
+ * URLs are only made for posts the website's feed code already returned for this viewer.
+ *
+ * `editedAt` is always null: posts carry no edit time (updated_at also moves on counter and moderation updates), and
+ * the website shows no "Edited" on posts. The field stays so the app can show one if a real edit time is added.
  */
 export type MobileAuthor = { id: string; slug: string; fullName: string; avatarUrl: string | null; headline: string | null; rank: string | null }
-export type MobileMedia = { kind: 'image' | 'video' | 'document'; url: string; mimeType: string; altText: string | null; fileName: string | null }
+export type MobileMedia = {
+  kind: 'image' | 'video' | 'document'
+  url: string
+  mimeType: string
+  altText: string | null
+  fileName: string | null
+  /** Videos: the poster frame to show before playing, or null. Always null for photos and documents. */
+  posterUrl: string | null
+}
 export type MobilePostCore = {
   id: string
   createdAt: string
@@ -29,10 +52,17 @@ export type MobilePostCore = {
   group: { slug: string; name: string } | null
   media: MobileMedia[]
   poll: { options: { id: string; label: string; votes: number }[]; totalVotes: number; viewerOptionId: string | null } | null
+  /** Members tagged with "@" in the body: the app turns "@<fullName>" into a link to their profile, as the website does. */
+  mentions: MobileMention[]
+  /** Organization pages tagged with "@" in the body ("@<name>"). */
+  organizationMentions: MobileOrganizationMention[]
 }
+export type MobileMention = { slug: string; fullName: string }
+export type MobileOrganizationMention = { slug: string; name: string }
 export type MobilePost = MobilePostCore & {
   repostOf: MobilePostCore | null
-  counts: { reactions: number; comments: number }
+  /** `byReaction`: how many of each reaction (like, support, respect, on_point), for the icons by the count. */
+  counts: { reactions: number; comments: number; byReaction: ReactionSummary }
   viewer: { reaction: string | null; saved: boolean; owns: boolean }
   /** "Why am I seeing this?" lines on "Top for you". */
   reasons: string[]
@@ -40,10 +70,25 @@ export type MobilePost = MobilePostCore & {
 }
 export type MobileFeedPage = { posts: MobilePost[]; next: string | null; caughtUp: boolean }
 
-type FeedQueries = Pick<ReturnType<typeof createFeedQueries>, 'getHomeFeed' | 'getTopFeedPage' | 'getRecentFeedPage' | 'getFeedPage' | 'getPostsByAuthor'>
+type FeedQueries = Pick<ReturnType<typeof createFeedQueries>, 'getHomeFeed' | 'getTopFeedPage' | 'getRecentFeedPage' | 'getFeedPage' | 'getPostsByAuthor' | 'getPostById'>
 type ProfileQueries = Pick<ReturnType<typeof createAwsProfileQueries>, 'getAwsPublicProfileBySlug'>
 
-function author(value: FeedAuthor): MobileAuthor {
+/**
+ * How video URLs are made (production: features/mobile-api/production-feed.ts). `videoUrl` is the signed media-CDN
+ * URL of a stored video, or null when the CDN cannot sign it; `posterUrls` maps video storage paths to their poster's
+ * signed URL, leaving out videos with no poster.
+ */
+export type MobileVideoUrls = {
+  videoUrl: (storagePath: string, mimeType: string) => string | null
+  posterUrls: (videoStoragePaths: string[]) => Promise<Map<string, string>>
+}
+
+/** What toMobilePost needs to show videos: their URLs, and the posters already looked up. */
+export type MobileMediaContext = { videoUrl: MobileVideoUrls['videoUrl']; posters: ReadonlyMap<string, string> }
+
+const NO_VIDEOS: MobileMediaContext = { videoUrl: () => null, posters: new Map() }
+
+export function toMobileAuthor(value: FeedAuthor): MobileAuthor {
   return { id: value.id, slug: value.slug, fullName: value.fullName, avatarUrl: value.avatarUrl ?? null, headline: value.headline, rank: value.rank }
 }
 
@@ -53,45 +98,93 @@ function mediaKind(mimeType: string): MobileMedia['kind'] {
   return 'document'
 }
 
-/** Only media the server could sign: an item without a URL is left out rather than shown broken. */
-function media(items: FeedMedia[] | undefined, single: FeedMedia | null): MobileMedia[] {
-  const list = items?.length ? items : single ? [single] : []
-  return list.flatMap((item) => item.signedUrl
-    ? [{ kind: mediaKind(item.mimeType), url: item.signedUrl, mimeType: item.mimeType, altText: item.altText, fileName: item.fileName ?? null }]
-    : [])
+function mediaList(items: FeedMedia[] | undefined, single: FeedMedia | null): FeedMedia[] {
+  return items?.length ? items : single ? [single] : []
 }
 
-function core(post: FeedPost | FeedRepostSource): MobilePostCore {
+/**
+ * Only media the server could sign: an item without a URL is left out rather than shown broken. Videos use the
+ * media CDN's signed copy (the website's URL for them is its cookie-checked /api/feed-media route).
+ */
+function media(items: FeedMedia[] | undefined, single: FeedMedia | null, context: MobileMediaContext): MobileMedia[] {
+  return mediaList(items, single).flatMap((item): MobileMedia[] => {
+    const kind = mediaKind(item.mimeType)
+    const url = kind === 'video' ? context.videoUrl(item.storagePath, item.mimeType) : item.signedUrl
+    if (!url) return []
+    const posterUrl = kind === 'video' ? context.posters.get(item.storagePath) ?? null : null
+    return [{ kind, url, mimeType: item.mimeType, altText: item.altText, fileName: item.fileName ?? null, posterUrl }]
+  })
+}
+
+/**
+ * Storage paths of the videos in these posts (reposted originals included) that the app will be sent, to look up
+ * their posters: only those with a video URL.
+ */
+export function videoStoragePaths(posts: FeedPost[], videoUrl: MobileVideoUrls['videoUrl']): string[] {
+  const paths = posts.flatMap((post) => [
+    ...mediaList(post.mediaItems, post.media),
+    ...(post.repostOf ? mediaList(post.repostOf.mediaItems, post.repostOf.media) : []),
+  ].filter((item) => mediaKind(item.mimeType) === 'video' && videoUrl(item.storagePath, item.mimeType)).map((item) => item.storagePath))
+  return [...new Set(paths)]
+}
+
+/** The posts in the app's shape, with video URLs and posters (one poster lookup per page). */
+export async function toMobilePosts(posts: FeedPost[], videos: MobileVideoUrls): Promise<MobilePost[]> {
+  const paths = videoStoragePaths(posts, videos.videoUrl)
+  const posters = paths.length ? await videos.posterUrls(paths) : new Map<string, string>()
+  const context: MobileMediaContext = { videoUrl: videos.videoUrl, posters }
+  return posts.map((post) => toMobilePost(post, context))
+}
+
+function core(post: FeedPost | FeedRepostSource, context: MobileMediaContext): MobilePostCore {
   return {
     id: post.id,
     createdAt: post.createdAt,
-    editedAt: post.updatedAt && post.updatedAt !== post.createdAt ? post.updatedAt : null,
+    // Posts have no edit time: updated_at moves on unrelated updates, and the website shows no "Edited" on posts.
+    editedAt: null,
     body: post.body,
-    author: author(post.author),
+    author: toMobileAuthor(post.author),
     organization: post.organization ? { slug: post.organization.slug, name: post.organization.name, logoUrl: post.organization.logoUrl } : null,
     group: post.group ? { slug: post.group.slug, name: post.group.name } : null,
-    media: media(post.mediaItems, post.media),
+    media: media(post.mediaItems, post.media, context),
     poll: post.poll ? {
       options: [...post.poll.options].sort((a, b) => a.position - b.position).map((option) => ({ id: option.id, label: option.label, votes: option.voteCount })),
       totalVotes: post.poll.totalVotes,
       viewerOptionId: post.poll.viewerOptionId,
     } : null,
+    mentions: toMobileMentions(post.mentions),
+    organizationMentions: toMobileOrganizationMentions(post.organizationMentions),
   }
 }
 
-export function toMobilePost(post: FeedPost): MobilePost {
+export function toMobileMentions(mentions: FeedMention[] | undefined): MobileMention[] {
+  return (mentions ?? []).map((mention) => ({ slug: mention.slug, fullName: mention.fullName }))
+}
+
+export function toMobileOrganizationMentions(mentions: FeedOrganizationMention[] | undefined): MobileOrganizationMention[] {
+  return (mentions ?? []).map((mention) => ({ slug: mention.slug, name: mention.name }))
+}
+
+export function toMobilePost(post: FeedPost, context: MobileMediaContext = NO_VIDEOS): MobilePost {
   return {
-    ...core(post),
-    repostOf: post.repostOf ? core(post.repostOf) : null,
-    counts: { reactions: post.reactionCount ?? post.likeCount, comments: post.commentCount },
+    ...core(post, context),
+    repostOf: post.repostOf ? core(post.repostOf, context) : null,
+    counts: {
+      reactions: post.reactionCount ?? post.likeCount,
+      comments: post.commentCount,
+      byReaction: post.reactionSummary ? { ...post.reactionSummary } : { ...EMPTY_REACTION_SUMMARY, like: post.likeCount },
+    },
     viewer: { reaction: post.viewerReaction ?? (post.viewerLiked ? 'like' : null), saved: post.viewerSaved, owns: post.viewerOwns ?? false },
     reasons: post.rank?.reasons ?? [],
     job: post.jobShare ? { ...post.jobShare } : null,
   }
 }
 
+const POST_ID = z.string().uuid()
+const POST_UNAVAILABLE = 'This post isn’t available.'
+
 const nextToken = z.discriminatedUnion('mode', [
-  z.object({ mode: z.enum(['v1', 'recent']), cursor: feedCursorSchema }),
+  z.object({ mode: z.enum(['v1', 'recent', 'hashtag', 'organization']), cursor: feedCursorSchema }),
   z.object({ mode: z.literal('top'), sessionId: z.string().min(1).max(100), position: z.number().int().min(0).max(100_000) }),
 ])
 type NextToken = z.infer<typeof nextToken>
@@ -110,8 +203,8 @@ export function decodeNext(value: string): NextToken | null {
   }
 }
 
-function toPage(mode: 'v1' | 'recent' | 'top', page: FeedPage): MobileFeedPage {
-  const posts = page.posts.map(toMobilePost)
+async function toPage(mode: NextToken['mode'], page: FeedPage, videos: MobileVideoUrls): Promise<MobileFeedPage> {
+  const posts = await toMobilePosts(page.posts, videos)
   if (mode === 'top') {
     const top = page.top
     const next = top && top.nextPosition !== null && !top.caughtUp ? encodeNext({ mode: 'top', sessionId: top.sessionId, position: top.nextPosition }) : null
@@ -120,10 +213,18 @@ function toPage(mode: 'v1' | 'recent' | 'top', page: FeedPage): MobileFeedPage {
   return { posts, next: page.nextCursor ? encodeNext({ mode, cursor: page.nextCursor }) : null, caughtUp: !page.nextCursor }
 }
 
+const HASHTAG_UNAVAILABLE = 'This hashtag isn’t available.'
+
 export function createMobileFeed(dependencies: {
   feedQueriesFor: (user: AwsVerifiedUser) => FeedQueries
   profileQueriesFor: (user: AwsVerifiedUser) => ProfileQueries
+  videos: MobileVideoUrls
+  /** The website's /hashtags/[tag] rule: the normalised tag, or null when it is not one (features/hashtags). */
+  hashtagFromParam: (raw: string) => string | null
+  /** An organisation's id by its page slug, or null (closed or unknown): features/organizations/workspace-repository. */
+  organizationIdForSlug?: (slug: string) => Promise<string | null>
 }) {
+  const { videos } = dependencies
   return {
     /** GET /api/mobile/v1/feed[?next=<token>]: the member's home feed, in the mode they chose on the website. */
     async home(user: AwsVerifiedUser, request: Request) {
@@ -131,17 +232,65 @@ export function createMobileFeed(dependencies: {
       const nextParam = new URL(request.url).searchParams.get('next')
       if (nextParam !== null) {
         const token = decodeNext(nextParam)
-        if (!token) return mobileError(400, 'invalid_request', 'This page of the feed has expired. Pull to refresh.')
-        if (token.mode === 'top') return mobileJson(toPage('top', await queries.getTopFeedPage({ sessionId: token.sessionId, position: token.position })))
+        if (!token || token.mode === 'hashtag' || token.mode === 'organization') return mobileError(400, 'invalid_request', 'This page of the feed has expired. Pull to refresh.')
+        if (token.mode === 'top') return mobileJson(await toPage('top', await queries.getTopFeedPage({ sessionId: token.sessionId, position: token.position }), videos))
         const page = token.mode === 'recent'
           ? await queries.getRecentFeedPage({ cursor: token.cursor })
           : await queries.getFeedPage({ cursor: token.cursor })
-        return mobileJson(toPage(token.mode, page))
+        return mobileJson(await toPage(token.mode, page, videos))
       }
       const home = await queries.getHomeFeed({})
       // "Top for you": the website's page loads its first page separately too.
-      if (home.mode === 'top') return mobileJson(toPage('top', await queries.getTopFeedPage({})))
-      return mobileJson(toPage(home.mode, home.page))
+      if (home.mode === 'top') return mobileJson(await toPage('top', await queries.getTopFeedPage({}), videos))
+      return mobileJson(await toPage(home.mode, home.page, videos))
+    },
+
+    /**
+     * GET /api/mobile/v1/hashtags/:tag/posts[?next=<token>]: the website's hashtag page, newest first, 12 at a time,
+     * read with the website's feed query for the tag (every visibility, block and group rule applies).
+     */
+    async hashtagPosts(user: AwsVerifiedUser, rawTag: string, request: Request) {
+      const tag = rawTag.length <= 200 ? dependencies.hashtagFromParam(rawTag) : null
+      if (!tag) return mobileError(404, 'not_found', HASHTAG_UNAVAILABLE)
+      const nextParam = new URL(request.url).searchParams.get('next')
+      let cursor: FeedCursor | undefined
+      if (nextParam !== null) {
+        const token = decodeNext(nextParam)
+        if (!token || token.mode !== 'hashtag') return mobileError(400, 'invalid_request', 'This page of posts has expired. Pull to refresh.')
+        cursor = token.cursor
+      }
+      const page = await dependencies.feedQueriesFor(user).getFeedPage({ hashtag: tag, ...(cursor ? { cursor } : {}) })
+      return mobileJson(await toPage('hashtag', page, videos))
+    },
+
+    /**
+     * GET /api/mobile/v1/organizations/:slug/posts[?next=<token>]: the organisation page's Posts tab, newest first, read
+     * with the website's feed query for the organisation (every visibility and block rule applies).
+     */
+    async organizationPosts(user: AwsVerifiedUser, slug: string, request: Request) {
+      const companyId = slug && slug.length <= 200 && dependencies.organizationIdForSlug ? await dependencies.organizationIdForSlug(slug) : null
+      if (!companyId) return mobileError(404, 'not_found', 'This organisation isn’t available.')
+      const nextParam = new URL(request.url).searchParams.get('next')
+      let cursor: FeedCursor | undefined
+      if (nextParam !== null) {
+        const token = decodeNext(nextParam)
+        if (!token || token.mode !== 'organization') return mobileError(400, 'invalid_request', 'This page of posts has expired. Pull to refresh.')
+        cursor = token.cursor
+      }
+      const page = await dependencies.feedQueriesFor(user).getFeedPage({ companyId, ...(cursor ? { cursor } : {}) })
+      return mobileJson(await toPage('organization', page, videos))
+    },
+
+    /**
+     * GET /api/mobile/v1/posts/:id: one post as the website's post page shows it to this viewer (blocks, private groups,
+     * deleted posts: not found), for a notification or a shared link.
+     */
+    async post(user: AwsVerifiedUser, postId: string) {
+      if (!POST_ID.safeParse(postId).success) return mobileError(404, 'not_found', POST_UNAVAILABLE)
+      const post = await dependencies.feedQueriesFor(user).getPostById(postId)
+      if (!post) return mobileError(404, 'not_found', POST_UNAVAILABLE)
+      const [mobile] = await toMobilePosts([post], videos)
+      return mobile ? mobileJson({ post: mobile }) : mobileError(404, 'not_found', POST_UNAVAILABLE)
     },
 
     /** GET /api/mobile/v1/profiles/:slug/posts: the member's own posts as the viewer may see them (the latest 30). */
@@ -150,7 +299,7 @@ export function createMobileFeed(dependencies: {
       const profile = await dependencies.profileQueriesFor(user).getAwsPublicProfileBySlug(slug)
       if (!profile) return mobileError(404, 'not_found', 'This profile isn’t available.')
       const posts = await dependencies.feedQueriesFor(user).getPostsByAuthor(profile.id)
-      return mobileJson({ posts: posts.map(toMobilePost) })
+      return mobileJson({ posts: await toMobilePosts(posts, videos) })
     },
   }
 }

@@ -237,7 +237,43 @@ export function createProfileInlineEditService(input: { withTransaction: Transac
     })
   }
 
-  return { updateIdentity, updateAbout, updateProfessional, updateGoals, setCurrentOrganization, updateRole }
+  /** Mobile app: the headline alone (the website saves it with the rest of the header). */
+  async function updateHeadline(profileId: string, headline: string) {
+    return input.withTransaction(async (client) => {
+      const result = await client.query<ReturningIdRow>(
+        `update public.profiles
+         set headline = $2,
+             updated_at = now()
+         where id = $1
+           and account_status = 'active'
+           and onboarding_completed_at is not null
+         returning id`,
+        [profileId, headline],
+      )
+      if (result.rows[0]?.id !== profileId) unavailable()
+      return true
+    })
+  }
+
+  /** Mobile app: the About text alone, leaving the member's skills as they are. */
+  async function updateSummary(profileId: string, summary: string) {
+    return input.withTransaction(async (client) => {
+      const result = await client.query<ReturningIdRow>(
+        `update public.profiles
+         set summary = $2,
+             updated_at = now()
+         where id = $1
+           and account_status = 'active'
+           and onboarding_completed_at is not null
+         returning id`,
+        [profileId, summary],
+      )
+      if (result.rows[0]?.id !== profileId) unavailable()
+      return true
+    })
+  }
+
+  return { updateIdentity, updateAbout, updateProfessional, updateGoals, setCurrentOrganization, updateRole, updateHeadline, updateSummary }
 }
 
 const productionService = createProfileInlineEditService({
@@ -250,3 +286,5 @@ export const updateProfileProfessionalSectionWithAurora = productionService.upda
 export const updateProfileGoalsSectionWithAurora = productionService.updateGoals
 export const setProfileCurrentOrganizationWithAurora = productionService.setCurrentOrganization
 export const updateProfileRoleWithAurora = productionService.updateRole
+export const updateProfileHeadlineWithAurora = productionService.updateHeadline
+export const updateProfileSummaryWithAurora = productionService.updateSummary

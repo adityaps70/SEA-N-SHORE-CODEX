@@ -148,6 +148,12 @@ describe('sitemap.xml and robots.txt', () => {
     expect(await sitemap({ id: Promise.resolve('communities') })).toEqual([])
   })
 
+  it('leaves the app view (/app-view, the pages the store apps open) out of every sitemap', async () => {
+    const urls = (await allEntries()).map((entry) => entry.url)
+    expect(urls).toContain('https://seanshore.in/terms')
+    expect(urls.some((url) => url.includes('/app-view'))).toBe(false)
+  })
+
   it('keeps the other sitemaps when one lookup fails', async () => {
     mocks.listSitemapJobs.mockRejectedValue(new Error('db down'))
     mocks.listSearchIndexableProfiles.mockRejectedValue(new Error('db down'))

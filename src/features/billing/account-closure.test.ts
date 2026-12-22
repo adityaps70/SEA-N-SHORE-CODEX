@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { stopAutoRenewForClosingAccount } from './account-closure'
+import { hasAutoRenewToStop, stopAutoRenewForClosingAccount } from './account-closure'
 import { NothingToCancelError } from './subscription-service'
 
 const profileId = '33333333-3333-4333-8333-333333333333'
@@ -27,5 +27,15 @@ describe('stopping auto-renew before an account is deleted', () => {
     await expect(stopAutoRenewForClosingAccount(profileId, {
       query, getCheckout, cancelCheckout: vi.fn(async () => { throw new Error('billing_gateway_error') }),
     })).rejects.toThrow('billing_gateway_error')
+  })
+})
+
+describe('whether closing the account would stop auto-renew', () => {
+  it('looks for the same mandates the closure stops', async () => {
+    const query = vi.fn<(text: string, values?: readonly unknown[]) => Promise<Array<Record<string, unknown>>>>(async () => [{ found: 1 }])
+    expect(await hasAutoRenewToStop('profile-1', { query })).toBe(true)
+    expect(query.mock.calls[0]![0]).toContain(`status in ('pending_approval', 'active', 'on_hold', 'paused')`)
+    expect(query.mock.calls[0]![1]).toEqual(['profile-1'])
+    expect(await hasAutoRenewToStop('profile-1', { query: vi.fn(async () => []) })).toBe(false)
   })
 })

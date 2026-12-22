@@ -6,6 +6,8 @@ import { queueOrganizationReviewNotice } from '@/features/organizations/organiza
 import { eventCountrySql, reportTargetCountrySql } from '@/features/country-admins/item-country-sql'
 import { resolveSectionScope, scopeCoversCountry, SectionForbiddenError, type SectionScope } from '@/features/country-admins/scope'
 import { actorRoleFor, recordAdminAudit } from './admin-audit'
+import { resolveAllPostsScope } from './all-posts/access'
+import type { CountryAdminSection } from '@/features/country-admins/sections'
 import { query as databaseQuery, withTransaction as databaseTransaction, type DatabaseQueryClient } from '@/lib/db/client'
 import { liveCashfreeCheckoutSql } from '@/features/billing/live-checkout-sql'
 import { organizationClosureFromRow, type OrganizationClosure } from '@/features/organizations/organization-closure'
@@ -810,6 +812,8 @@ export function createAdminRepository(input: {
   transaction?: AdminTransaction
   now?: () => number
   countrySchemaReady?: () => Promise<boolean>
+  /** Tests only: the section that opens Admin › All posts to country admins (defaults to all-posts/access.ts). */
+  allPostsCountrySection?: CountryAdminSection | null
 } = {}) {
   const queryRows: AdminQuery = input.query ?? ((text, values) => databaseQuery<QueryResultRow>(text, values))
   const transaction = input.transaction ?? defaultTransaction
@@ -975,6 +979,25 @@ export function createAdminRepository(input: {
     // Member profiles and private messages are handled by platform administrators only.
     if (scope.kind === 'country' && (targetType === 'profile' || targetType === 'message')) throw new Error('moderation_profile_platform_only')
     return { scope, section }
+  }
+
+  /**
+   * Admin › All posts: removing one post from the feed of every post, reported or not. Only "remove" on a post; who may
+   * do it, and in which countries, is all-posts/access.ts. Everything after this (the post update, the reports closed,
+   * moderation_actions and the audit entry) is the Moderation remove path itself.
+   */
+  async function allPostsRemovalScope(
+    query: AdminQuery,
+    adminId: string,
+    targetType: ModerationTargetType,
+    action: ModerationAction,
+  ): Promise<{ scope: AdminScope; section: 'all_posts' }> {
+    if (targetType !== 'post' || action !== 'remove') throw new Error('admin_forbidden')
+    const scope = await resolveAllPostsScope(query, adminId, 'act', {
+      lock: true,
+      ...(input.allPostsCountrySection === undefined ? {} : { countrySection: input.allPostsCountrySection }),
+    })
+    return { scope, section: 'all_posts' }
   }
 
   /**
@@ -1341,9 +1364,14 @@ export function createAdminRepository(input: {
       action: ModerationAction
       note: string | null
     },
+    /** 'all_posts': from Admin › All posts, where a post need not have been reported (see allPostsRemovalScope). */
+    options: { via?: 'all_posts' } = {},
   ) {
+    const fromAllPosts = options.via === 'all_posts'
     return transaction(async (txQuery) => {
-      const { scope, section } = await moderationScope(txQuery, adminId, input.targetType, input.action)
+      const { scope, section } = fromAllPosts
+        ? await allPostsRemovalScope(txQuery, adminId, input.targetType, input.action)
+        : await moderationScope(txQuery, adminId, input.targetType, input.action)
 
       const reportRows = await txQuery(
         `select id, status
@@ -1352,7 +1380,7 @@ export function createAdminRepository(input: {
          for update`,
         [input.targetType, input.targetId],
       ) as ModerationReportLockRow[]
-      if (!reportRows.length) throw new Error('moderation_case_not_found')
+      if (!reportRows.length && !fromAllPosts) throw new Error('moderation_case_not_found')
 
       // Round GP Part E: the reported item's country; a country admin acts only inside their countries.
       const countryRows = await txQuery(
@@ -1366,6 +1394,8 @@ export function createAdminRepository(input: {
       const target = targetRows[0]
       if (!target) throw new Error('moderation_target_not_found')
       const previousState = target.state
+      // All posts lists live posts only; one removed meanwhile (by its author or another moderator) is left as it is.
+      if (fromAllPosts && previousState === 'removed') throw new Error('all_posts_already_removed')
 
       if (input.action === 'restore') {
         const latestActionRows = await txQuery(

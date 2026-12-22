@@ -1,0 +1,94 @@
+import { LegalList, LegalPage, LegalSection, RelatedPolicies, TextLink } from '@/components/legal/legal-page'
+import { BUSINESS, businessAddressLine, complaintHandlingText, grievanceContact } from '@/config/business'
+
+/**
+ * The Privacy Policy, as shown on /privacy and in the app view (/app-view/privacy): one component, so the wording is
+ * the same in both. Links go through the app-view-aware link, which is the site's normal link on the website.
+ */
+export function PrivacyContent() {
+  const grievance = grievanceContact()
+
+  return (
+    <LegalPage
+      eyebrow="Privacy"
+      title="Privacy on Sea N Shore"
+      updated="16 December 2026"
+      sections={[
+        { href: '#how-we-use', label: 'How we use it' },
+        { href: '#mobile-apps', label: 'Our apps' },
+        { href: '#payments', label: 'Payments' },
+        { href: '#age', label: '18+ only' },
+        { href: '#your-rights', label: 'Your requests' },
+      ]}
+      intro={
+        <p>
+          {BUSINESS.brandName} is operated by <strong className="text-navy-950">{BUSINESS.legalName}</strong>, {businessAddressLine()}, which is responsible for the personal information described here.
+        </p>
+      }
+    >
+      <LegalSection id="how-we-use" title="How we use your information">
+        <p>We use your account and profile information to run Sea N Shore: your profile, search and suggestions, jobs, learning, messages and communities. Where you choose who can see something, we show it only to those people.</p>
+        <p>Private photos and files are served through expiring links, only to people allowed to see them.</p>
+        <p>Only share what you&apos;re comfortable with your chosen audience seeing; don&apos;t put passwords, document numbers or other sensitive details in public posts.</p>
+        <p>
+          <strong className="text-navy-950">Safety and reports.</strong> Our automated safety filters check posts, comments, profiles and messages for threats, scams and abuse. When you report something, including a private message, our moderation team sees the reported content and your reason, and a message the filters flag is shown to them too. Only Sea N Shore administrators see reported private messages. We keep reports and what we did about them to keep the platform safe.
+        </p>
+        <p>
+          To stop automated sign-ups, our sign-up form uses Cloudflare Turnstile, which checks your browser in the background. Cloudflare&apos;s handling of that information is described in the{' '}
+          <TextLink href="https://www.cloudflare.com/turnstile-privacy-policy/">Cloudflare Turnstile Privacy Addendum</TextLink>.
+        </p>
+        <p>
+          <strong className="text-navy-950">Signed-in devices.</strong> When you sign in, on the website or in our apps, we note how you signed in (for example with a password, Google or Apple), the kind of device and browser or app, the approximate city and country worked out from your internet address, and a scrambled (hashed) form of that address. We use this to keep your account safe, and you can see these devices and sign them out on the website in Settings → Password, email &amp; sessions.
+        </p>
+        <p>
+          We count anonymous page visits on our own servers to see which pages people find useful. This uses no cookies and no outside analytics service, and we do not store IP addresses.
+        </p>
+      </LegalSection>
+
+      <LegalSection id="mobile-apps" title="Our iPhone and Android apps">
+        <p>The {BUSINESS.brandName} apps use the same account and the same information as the website. In addition:</p>
+        <LegalList>
+          <li><strong className="text-navy-950">Signing in with Apple or Google.</strong> We receive your name and email address as Apple or Google share them with us. With Sign in with Apple you can choose to hide your email address.</li>
+          <li>The apps don&apos;t use your phone&apos;s location. We note only the approximate city and country of each signed-in device, from its internet address.</li>
+          <li>The apps do not read your contacts, do not use advertising identifiers, and do not track you across other companies&apos; apps or websites. We do not sell your information.</li>
+        </LegalList>
+      </LegalSection>
+
+      <LegalSection id="payments" title="Payments">
+        <p>
+          Payments are processed by our payment gateway, Cashfree Payments. The card, UPI or bank details you enter at checkout go to Cashfree; {BUSINESS.brandName} keeps the order ID, amount, status and date so we can show receipts, give access and handle refunds.
+        </p>
+      </LegalSection>
+
+      <LegalSection id="age" title="Only for people aged 18 and over">
+        <p>{BUSINESS.brandName} is only for people aged 18 and over. We do not knowingly collect information about anyone under 18. If we learn that an account belongs to someone under 18, we close it and delete its information.</p>
+      </LegalSection>
+
+      <LegalSection id="your-rights" title="Your data requests and grievances">
+        <LegalList>
+          <li>
+            Signed-in members can download a copy of their data or permanently delete their account in <TextLink href="/settings#your-data">Settings → Your data &amp; privacy</TextLink>, or in the app under Settings.
+          </li>
+          <li>
+            When you delete your account, your profile, posts, comments, applications, connections and sent messages are deleted. We keep only the records the law requires us to keep, such as tax invoices and payment records, for as long as the law requires.
+          </li>
+          <li>
+            For any other request about your personal data, or a complaint, write to{' '}
+            {grievance.name ? <>{grievance.name}, Grievance Officer, at </> : null}
+            <TextLink href={`mailto:${grievance.email}`}>{grievance.email}</TextLink>
+            {grievance.phone ? <> or call {grievance.phone}</> : null} with the subject &quot;Grievance&quot;. {complaintHandlingText()}
+          </li>
+        </LegalList>
+      </LegalSection>
+
+      <RelatedPolicies
+        links={[
+          { href: '/contact', label: 'Contact us' },
+          { href: '/terms', label: 'Terms' },
+          { href: '/refunds', label: 'Refunds & cancellation' },
+          { href: '/shipping', label: 'Shipping & delivery' },
+        ]}
+      />
+    </LegalPage>
+  )
+}

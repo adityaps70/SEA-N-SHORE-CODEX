@@ -14,7 +14,7 @@ How to read it:
 
 Run numbers are GitHub Actions runs, taken from the rearm commits on feat.
 
-Last updated: 15 Dec 2026.
+Last updated: 21 Dec 2026.
 
 ## Summary
 
@@ -31,8 +31,13 @@ Last updated: 15 Dec 2026.
 | Lambda Node.js 22 → 24 (January) | Stay on a supported runtime | Not started | Yes, the infra runners that own each Lambda |
 | Retire the pinned social worker image (8 Dec) | A rollback or recreate can't run September code | Not started | Yes (see below) |
 | Faster signed-out public pages (SEO audit, 9 Dec) | Real mobile visitors get the main content sooner | Steps 1–3 approved 9 Dec, being built; not live | Yes: a deploy, then an edge apply (see below) |
-| Mobile app edge (approved 14 Dec, about +$1 a month) | Staff can test the Android app before Christmas | Built, not applied | Yes: `mobile-edge-infra` apply, then a deploy (see below) |
-| seaandshore.in in one hop (after 1 Jan) | Old domain lands on seanshore.net in one redirect, not two | Built, not applied (draft PR) | Yes: `seaandshore-domain` `one-hop-once` (see below) |
+| Mobile app edge (approved 14 Dec, about +$1 a month) | Staff can test the Android app before Christmas | Live 16 Dec: edge (run 49786836329), 0123, and the app deploy (run 49804518938) | Done |
+| Pre-Christmas app deploy (17 Dec) | Mobile follow-ups, billing fix, Admin › All posts, how-to videos | Live 17 Dec, run 49982226097 | Done (`staging-deploy`) |
+| Mobile interactions deploy (17 Dec) | App likes, comments, video; privacy wording | Live 17 Dec, run 50046658995 | Done (`staging-deploy`) |
+| Admin › All posts media deploy (17 Dec) | Posts shown in full for moderators | Live 17 Dec, run 50101622127 | Done (`staging-deploy`) |
+| App-route batch (21 Dec, owner's urgent decision) | 19 new app routes before the freeze | Live 21 Dec, run 50792994993 | Done (`staging-deploy`) |
+| First January deploy (2–3 Jan) | Held PRs, app push tables, Sign in with Apple, one-hop redirect | Planned, below | Yes: 0124, 0125, 0127, the Apple infra apply, the deploy, then the redirect apply |
+| seaandshore.in in one hop (after deploy 1, owner 22 Dec) | Old domain lands on seanshore.net in one redirect, not two | Built, not applied (draft PR) | Yes: `seaandshore-domain` `one-hop-once` (see below) |
 
 ## Round DB
 
@@ -201,20 +206,165 @@ Last updated: 15 Dec 2026.
 - **Cost:** steps 1–3 add nothing; invalidations stay within the 1,000 free paths a month. Origin Shield is the only item with a monthly cost.
 - **Split with the SEO session:** the "Sea N Shore SEO" session does page-level SEO and touches no infra or billing.
 
-## Mobile app edge (approved 14 Dec; built, not applied)
+## Mobile app edge (approved 14 Dec; live 16 Dec)
 - **What** (`scripts/aws/mobile-edge-infra.sh`, plan checked by `scripts/aws/check-mobile-edge-plan.py`):
   - a Cognito "mobile" app client: no secret, password and SRP sign-in, refresh token rotation, Google sign-in back to
     the app only (the store app's scheme, and the staff test APK's `net.seanshore.app.preview`);
   - CloudFront `/api/mobile/*`: the Authorization header reaches the app (`mobile_api` cache policy, https-only);
   - WAF: `PerBearerRateLimit` (1,000 requests per 5 minutes per token, about $1 a month), `PerIpRateLimit` skips
     requests with a bearer token (as it skips the session cookie; `PerIpCeiling` still applies), and the body-XSS block
-    skips a JSON POST with a bearer token to the app's exact text routes (messages, reports, posts, comments).
+    skips a JSON POST with a bearer token to the app's exact text routes (messages, reports, posts, comments) and
+    `account/delete` (added 15 Dec for in-app account deletion: its body may carry the password).
 - **Order** (after the 16 Dec trial payment): the 0123 migration arm, this apply arm, a PR that passes the printed
   client id to the web task as `AWS_COGNITO_MOBILE_CLIENT_ID`, then a deploy arm.
+- **Done 16 Dec:**
+  - 0123 migration applied (run 49780359763);
+  - edge applied (run 49786836329): drift-free, client, WAF (`PerBearerRateLimit`, capacity 813), policy and behavior
+    all verified. The run's last probe failed only because its made-up token was not JWT-shaped, so the app read it as
+    no token. A JWT-shaped token through CloudFront gets `Bearer error="invalid_token"`, so the header reaches the app.
+    The probe now uses a JWT-shaped token;
+  - the client id is set on the web task (`.github/workflows/aws-staging-deploy.yml`), live since the 16 Dec deploy
+    (run 49804518938): config 200 with `redirectUris`, a made-up token gets `invalid_token`, sign-in routes answer.
 - Apple sign-in, Play Integrity, `.well-known` and `auth.seanshore.net` stay in January.
 - `edge-recovery.sh` checks the new behavior and policy, and its live WAF check accepts the web ACL before and after
   this apply.
 
+## Pre-Christmas app deploy (17 Dec; live)
+- **Arm:** PR #782 (`d76e883d`) deployed feat `7213f755` once. Run 49982226097: gate, approval and deploy all passed.
+  Back to `plan` in `6e741a28`. App code only: no Terraform, migration or new monthly cost.
+- **What went out:**
+  - mobile follow-ups: in-app account deletion (#765), the app's privacy wording (#766), the mobile jobs API (#767)
+    and the in-app Help and Privacy views (#769);
+  - billing: a merchant-side cancel and the paid-until date (#772);
+  - Admin › All posts (#775), and for country admins through the existing Moderation section (#780): view shows
+    posts by members from their countries, act can remove them. No new section, no migration;
+  - Help how-to videos (#774, filled in #781): seven MP4s and posters in the staging media bucket under
+    `help-videos/`. `/api/help-videos/<slug>/<asset>` redirects to a short-lived signed S3 link, so the bucket stays
+    private and no CDN change was needed.
+- **Checked after the deploy:** home, health, mobile config, `/help`, `/app-view/help` and `/app-view/privacy` answer
+  200; `/admin/posts` sends a signed-out visitor to sign-in; `/help` lists all seven videos, and the video route
+  returns signed links. Frames from videos 2 and 5 show no free-trial, plan-price or payment screen (video 5 mentions
+  Pro once, with no price), so all seven keep `showsTrialOrPayment: false`.
+- **Held until after 1 Jan:** #760–#764, #768 and #770, the 0125 migration and redirect arms, and the 0126
+  notifications.
+
+## Mobile interactions deploy (17 Dec; live)
+- **Arm:** PR #787 deployed feat `fa3a9d3c` once. Run 50046658995: gate, approval and deploy all passed. Back to `plan`
+  in `d8e794f6`. App code only: no Terraform, migration or new monthly cost.
+- **What went out:** #784, the mobile API's signed video URLs and posters, likes, comments (`POST /api/mobile/v1/comments`,
+  already on the firewall's bearer-token text exemption), the hashtag feed, and no false "Edited"; #786, the Privacy
+  Policy's "How we use your information" in plain words.
+- **Checked after the deploy:** site, health, mobile config, Help, Privacy and the app views answer 200; the new mobile
+  routes ask for sign-in, and a made-up token gets `invalid_token`, including a comment with HTML in it (it reaches the
+  app, not a firewall block); both Privacy pages show the new wording and none of the old.
+- **Next:** freeze 24 Dec – 2 Jan apart from anything urgent. #785 (profile sections, Maritime Match, job filters)
+  waits with #762 until after 1 Jan.
+
+## Admin › All posts media deploy (17 Dec; live)
+- **Arm:** PR #797 deployed feat once (merge `6151df78`). Run 50101622127 passed. Back to `plan` in `3f982181`. App code
+  only: no Terraform, migration or new monthly cost.
+- **What went out:** #796. Admin › All posts shows each post in full: photos at their own shape, videos with a poster,
+  documents, polls, links, reposts, the full text with "Show more", reaction, comment and report counts, a Reported
+  badge, and a "Has photos or videos" filter. Media links are signed on the server after the admin check; country
+  admins still see only their countries.
+- **Checked after the deploy:** site pages, health, mobile config and the app views answer 200; `/admin/posts` (with
+  and without the filter) sends a signed-out visitor to sign-in.
+
+## App-route batch (21 Dec; live)
+- **Owner's decision (21 Dec):** deploy the app-route PRs as one batch before the freeze.
+- **Merged into feat one by one**, each with Application verify green: #791 (notifications, with the allow-list that
+  keeps admin and desk-work alerts out of the app, and single posts), #790 (search, organisation pages), #789
+  (create a post), #792 (photos and files in messages), #794 (apply for jobs), #795 (Learn, free courses), #799
+  (@mentions, per-reaction counts) and #793 (edit your own profile). The branches took feat by merge, not rebase,
+  so nothing was force-pushed.
+- **Arm:** PR #801 deployed feat `19500067` once (merge `fb67b0d5`). Run 50792994993 passed. Back to `plan` in
+  `bfbbc682`. App code only: no Terraform, migration or new monthly cost.
+- **Checked after the deploy:** all 19 new app routes answer 401 `auth_required`, both with no sign-in and with a
+  made-up token, so each route is live and refuses strangers. Home, health, mobile config, Help, Privacy, Jobs, Learn
+  and the app views answer 200; members-only pages send a signed-out visitor to sign-in. The signed-in check is the
+  mobile session's, on the emulator.
+
+## Notifications hotfix (21 Dec; live)
+- **Found by the owner:** the app signed out right after sign-in. `GET /api/mobile/v1/notifications` read actor
+  profiles with the website's cookie-bound `getAwsPublicProfilesByIds`. For an app request (bearer token, no cookie)
+  that threw `AwsAuthenticationRequiredError`, which the app API answers as 401 `auth_required`.
+- **Fix, #806:** read actors through `profileQueriesFor(user)`, as the feed already did. `POST /notifications/read`
+  was not affected. New tests:
+  - GET /notifications works with a bearer user and no website cookie;
+  - a contract test: `production-*.ts` adapters take only the `...For(user)` versions from query modules, with four
+    hand-checked exceptions.
+- **The other seven routes of the batch** were checked for the same pattern; none had it.
+- **Arm:** PR #808 deployed feat `25f65b18` once (merge `41c2d8a7`). Run 50889187190 passed. Back to `plan` in
+  `ca2338d1`. App code only: no Terraform, migration or new monthly cost.
+- **Checked after the deploy:**
+  - health, home and mobile config answer 200;
+  - `/api/mobile/v1/notifications` with no token or a made-up token, and `POST /notifications/read` with no token,
+    answer 401 `auth_required`.
+
+  The signed-in check is one sign-in on the staff build (mobile session).
+
+## First January deploy (2–3 Jan; planned)
+- **In it:** #802 (app live-connection and typing passes), #785, #798 with migration 0124 (push stays switched off),
+  #800, the held PRs #760–#764, #768 and #770, and Sign in with Apple for the app (owner, 21 Dec: Apple rejects
+  iPhone apps that offer Google sign-in without Apple's).
+- **Before 2 Jan (no merges during the freeze):** bring each branch up to date with feat by merge, resolve the
+  conflicts (#761 and #764 have some), run the full checks on the combined tree, and write the guarded runner for
+  0124 (#798 has none yet). Build the two Apple PRs (below), the code one with migration 0127 and its runner. Every
+  PR's CI green before 2 Jan.
+- **2 Jan, in this order, one arm at a time, each guard back to `plan` before the next:**
+  1. Merge into feat: #800, #760, #768, #770, #763, #762, #785, #802, then #798 and #764. Nothing changes live: every
+     guard stays `plan`.
+  2. Arm A: migration 0124 (app push tables), on feat's head.
+  3. Arm B: migration 0125 (test accounts), on feat's head after A's rearm. Then arm F: migration 0127 (the Apple
+     sign-in's bundle id column).
+  4. Arm E: the Apple infra apply (below). Its plan goes to the owner first. It must come before the deploy: the web
+     task will read the new parameters, and ECS can't start a task whose parameter doesn't exist.
+  5. The owner sets the Apple key, team id and key id in Parameter Store (below). Until then Apple sign-in answers
+     "not available" and the app hides the button, so the order is safe either way.
+  6. Arm C: the staging deploy, on feat's head after E's rearm. Then the site checks, the new routes' checks, and
+     `GET /api/mobile/v1/config` reporting Apple sign-in on. The mobile session signs in with Apple on an iPhone build.
+- **3 Jan:** #761 (seaandshore.in in one hop). Its merge runs a plan, which goes to the owner first. Then arm D
+  (`one-hop-once`), whose run checks the live redirects itself.
+- **Not in it:** #684 (USD) and 0126 (join/approval/removal notifications).
+
+### Sign in with Apple (first January deploy)
+- **Already built and live:** the app route `POST /api/mobile/v1/auth/apple` (Apple's token checked, the code exchanged
+  for Apple's refresh token, kept encrypted for the revocation Apple requires at account deletion), the
+  `apple_sign_ins` table (in 0123, live), and the Cognito CUSTOM_AUTH Lambda's code
+  (`infra/aws/app/lambda/cognito-apple-custom-auth.mjs`). Until its settings exist the route answers 503
+  `not_available` and the app hides the button.
+- **Code PR to build (mobile session's request, 21 Dec): the staff test build too.** Staff builds are
+  `net.seanshore.app.preview`, and today only `net.seanshore.app` is accepted, so Apple sign-in can't be tested before
+  submission. The identity token may name either bundle id. That sign-in's code exchange uses the token's own bundle
+  id, and the `apple_sign_ins` row stores it, so the revocation at account deletion uses the same one. The new
+  column is migration **0127** (additive; existing rows, of which there are none yet, mean the store app), with its
+  own guarded runner and arm.
+- **Infra PR to build (Terraform, applied with an arm, same pattern as `signup-protection.tf`):**
+  - the Lambda from that code, with its role (read one SSM parameter), a 14-day log group and Cognito's permission
+    to call it;
+  - the user pool's three CUSTOM_AUTH triggers pointing at it (pre sign-up and the email sender stay as they are);
+  - `ALLOW_CUSTOM_AUTH` on the app's Cognito client only (the website's client doesn't get it);
+  - four free SSM parameters under `/sea-n-shore/staging/apple-sign-in/`: `proof-key` (generated by Terraform,
+    shared by the web task and the Lambda), and `private-key`, `team-id` and `key-id`, created with the placeholder
+    for the owner to set;
+  - the web task reads the four through the execution role (`.github/workflows/aws-staging-deploy.yml`);
+  - the runner's plan check (`check-mobile-edge-plan.py`) allows exactly these changes and refuses anything else.
+- **Cost:** about $0 a month (a few Lambda calls, standard parameters, a small log group).
+- **Owner's Apple Developer steps** (nothing goes in the repo or the chat):
+  1. Identifiers › the App ID `net.seanshore.app` › turn on Sign in with Apple as the primary App ID. On
+     `net.seanshore.app.preview`, turn it on grouped with `net.seanshore.app`, so one key and the same Apple user
+     work for both.
+  2. Keys › new key › tick Sign in with Apple › configure it for `net.seanshore.app` › download the `.p8` (Apple
+     allows one download) and note the Key ID.
+  3. The Team ID is under Membership.
+  4. After the infra apply: Parameter Store › paste the whole `.p8` into `private-key`, and set `team-id` and `key-id`.
+- **No Services ID or return URL:** the app uses Apple's native sheet, so the client id is the bundle id.
+- **Accounts:** an Apple sign-in matches the account recorded before, else the account with that verified email, else
+  creates one (as Google sign-in in the app does). Apple's private relay addresses are allowed: the pre-sign-up
+  Lambda never blocks admin-created accounts. `APPLE_TEAM_ID` also feeds App Attest, which stays inactive while app
+  sign-up (`MOBILE_APP_SIGN_UP_ENABLED`) is off.
+- **After it:** the app routes in the order of `docs/mobile-app-route-plan.md`, starting with onboarding and the
+  firewall's `profile` and `support` paths.
 ## seaandshore.in in one hop (built, not applied; after 1 Jan, after the mobile deploy is verified)
 - **What:** the redirect function of seaandshore.in (and www) sends visitors straight to `https://seanshore.net`
   instead of `https://seanshore.in`, which redirected again. Same old-page map (`/FAQs` → `/help`, ...), query
@@ -229,4 +379,6 @@ Last updated: 15 Dec 2026.
 
 ## Recent CI-only changes (no AWS change)
 - **25-minute wait (8 Dec, #691):** every exact-head wait for AWS Infrastructure CI allows 25 minutes instead of 15.
+- **Flaky sign-in test (16 Dec, #779):** the challenge-tamper test now always changes the token; before, it left it
+  unchanged in about 1 run in 60.
 - **Manual-only audits (8 Dec, #693):** "AWS Independence Readiness" and "AWS Social Event Parity Audit" now run only when started by hand. The readiness audit expects the 14-day Aurora backups. The social parity check is now out of date (see the item above).

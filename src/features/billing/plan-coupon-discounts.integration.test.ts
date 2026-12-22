@@ -167,6 +167,48 @@ describe('plan coupon discounts in the database (migration 0115)', () => {
     expect(after.map((payment) => payment.id)).toEqual([stale])
   })
 
+  it('live Cashfree test (Dec): lists the raised, still-pending charges of a merchant mandate, and those of closed ones still ahead', async () => {
+    const closed = await checkoutFor(member, { amountMinor: 8000, payments: 3 }, 'cancelled')
+    const raised = await paymentFor(closed, { cycle: 2, status: 'pending', amountMinor: 8000, scheduledFor: '2026-12-03T08:00:00.000Z' })
+    const overdue = await paymentFor(closed, { cycle: 3, status: 'pending', amountMinor: 8000, scheduledFor: '2026-12-01T08:00:00.000Z' })
+    await paymentFor(closed, { cycle: 4, status: 'pending', amountMinor: 8000, rawStatus: 'RAISE_ERROR' })
+    await paymentFor(closed, { cycle: 5, status: 'pending', amountMinor: 8000, rawStatus: 'RAISING' })
+    await paymentFor(closed, { cycle: 1, status: 'success', amountMinor: 8000, rawStatus: 'SUCCESS' })
+    await paymentFor(closed, { cycle: '1r', status: 'cancelled', amountMinor: 8000, rawStatus: 'CANCELLED' })
+    const replaced = await checkoutFor(member, { amountMinor: 8000, payments: 3 }, 'replaced')
+    const onReplaced = await paymentFor(replaced, { cycle: 2, status: 'pending', amountMinor: 8000 })
+    const open = await checkoutFor(member, { amountMinor: 8000, payments: 3 })
+    const onOpen = await paymentFor(open, { cycle: 2, status: 'pending', amountMinor: 8000 })
+    const plain = await checkoutFor(member, null, 'cancelled')
+    const onPlain = await paymentFor(plain, { cycle: 2, status: 'pending', amountMinor: 10000 })
+
+    // Turning auto-renew off: this mandate's raised charges, whatever their date; never another mandate's.
+    await expect(repository().listRaisedPendingCharges(closed).then((rows) => rows.map((row) => row.id))).resolves.toEqual([overdue, raised])
+    await expect(repository().listRaisedPendingCharges(open).then((rows) => rows.map((row) => row.id))).resolves.toEqual([onOpen])
+    await expect(repository().listRaisedPendingCharges(plain)).resolves.toEqual([])
+    // Global merchant charge mode: the job raises an 'auto' mandate's renewals too, so they are listed as well.
+    await expect(repository().listRaisedPendingCharges(plain, { merchantOnly: false }).then((rows) => rows.map((row) => row.id))).resolves.toEqual([onPlain])
+    await expect(repository().listRaisedPendingCharges(closed, { merchantOnly: false }).then((rows) => rows.map((row) => row.id))).resolves.toEqual([overdue, raised])
+
+    // The billing job: closed merchant mandates only, debit date still ahead.
+    const ours = new Set([closed, replaced, open, plain])
+    const listed = (await repository().listRaisedChargesOnClosedMandates(NOW, 200)).filter((row) => ours.has(row.checkout.id))
+    expect(listed.map((row) => [row.checkout.id, row.checkout.status, row.payment.id]).sort()).toEqual([
+      [closed, 'cancelled', raised],
+      [replaced, 'replaced', onReplaced],
+    ].sort())
+    const listedRaised = listed.find((row) => row.payment.id === raised)!.payment
+    expect(listedRaised).toMatchObject({ checkoutId: closed, status: 'pending', rawStatus: 'PENDING', amountMinor: 8000 })
+    expect(Date.parse(listedRaised.scheduledFor!)).toBe(Date.parse('2026-12-03T08:00:00.000Z'))
+
+    const everyMandate = (await repository().listRaisedChargesOnClosedMandates(NOW, 200, { merchantOnly: false })).filter((row) => ours.has(row.checkout.id))
+    expect(everyMandate.map((row) => row.payment.id).sort()).toEqual([raised, onReplaced, onPlain].sort())
+
+    await inTx((tx) => createSqlBillingStore(tx as never).updatePayment(raised, { status: 'cancelled', rawStatus: 'CANCELLED', failureReason: 'auto_renew_off' }))
+    const after = (await repository().listRaisedChargesOnClosedMandates(NOW, 200)).filter((row) => ours.has(row.checkout.id))
+    expect(after.map((row) => row.payment.id)).toEqual([onReplaced])
+  })
+
   it('Owner (7 Dec): lists each approved mandate once for its "auto-pay is set up" email (migration 0119), with its first payment', async () => {
     const plain = await checkoutFor(member, null)
     const discounted = await checkoutFor(member, { amountMinor: 8000, payments: 3 })

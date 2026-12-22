@@ -1,5 +1,5 @@
 import { MainLandmark } from '@/components/layout/main-landmark'
-import Link from '@/components/navigation/intent-link'
+import Link, { AppViewAwareAnchor } from '@/features/app-view/app-view-link'
 import type { ReactNode } from 'react'
 import { JumpToChips, type JumpLink } from '@/components/marketing/jump-to-chips'
 
@@ -57,7 +57,7 @@ export function LegalList({ children }: { children: ReactNode }) {
 /** Inline text link in the ocean-700 link style. */
 export function TextLink({ href, children }: { href: string; children: ReactNode }) {
   if (/^(mailto:|tel:|https?:)/.test(href)) {
-    return <a href={href} className="font-semibold text-ocean-700 hover:underline">{children}</a>
+    return <AppViewAwareAnchor href={href} className="font-semibold text-ocean-700 hover:underline">{children}</AppViewAwareAnchor>
   }
   return <Link href={href} prefetch={false} className="font-semibold text-ocean-700 hover:underline">{children}</Link>
 }
