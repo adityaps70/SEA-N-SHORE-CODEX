@@ -298,6 +298,7 @@ function HiringJobFormFields(props: HiringJobFormProps & {
   }, [draftContext, initial?.status, savedJoiningFrom, today])
 
   const live = withRoles(current)
+  const descriptionLength = live.description.length
   const shown = rulesFor(attempt ?? 'save', live)
   const errors = attempt ? shown.errors : []
   // Before you publish: what a saved draft still needs (shown on a draft, never blocking the save).
@@ -656,7 +657,18 @@ function HiringJobFormFields(props: HiringJobFormProps & {
               Description
               <textarea className={`${inputClass} min-h-40`} name="description" defaultValue={values.description ?? ''} placeholder="Responsibilities, contract details and role context." required maxLength={12000} {...fieldProps('description', 'hiring-job-description-hint')} />
             </label>
-            <span id="hiring-job-description-hint" className="block text-xs font-normal text-muted">At least {JOB_DESCRIPTION_MIN_LENGTH} characters, and more than the job title.</span>
+            {/* The rule, with a live count next to it (trimmed, as the check counts), so it is hard to miss while typing. */}
+            <span id="hiring-job-description-hint" className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs font-normal text-muted">
+              <span>At least {JOB_DESCRIPTION_MIN_LENGTH} characters, and more than the job title.</span>{' '}
+              <span
+                data-testid="hiring-job-description-count"
+                className={descriptionLength >= JOB_DESCRIPTION_MIN_LENGTH ? 'font-semibold text-emerald-700' : 'font-semibold text-amber-800'}
+              >
+                {descriptionLength >= JOB_DESCRIPTION_MIN_LENGTH
+                  ? `${descriptionLength} characters`
+                  : `${descriptionLength} of ${JOB_DESCRIPTION_MIN_LENGTH} characters`}
+              </span>
+            </span>
             <FieldIssue id="hiring-job-description-issue" issue={fieldIssue('description')} />
           </div>
         </div>
@@ -806,7 +818,7 @@ function HiringJobFormFields(props: HiringJobFormProps & {
                 />
                 <span className="text-sm font-semibold text-muted">%</span>
               </span>
-              <span id="hiring-job-min-match-hint" className="block text-xs font-normal text-muted">0 turns it off. Candidates below this match can’t apply.</span>
+              <span id="hiring-job-min-match-hint" className="block text-xs font-normal text-muted">The default is {DEFAULT_MIN_MATCH_TO_APPLY}%. Candidates below this match can’t apply; 0 turns it off.</span>
             </label>
             <p className="mt-3 text-xs leading-5 text-muted">
               {props.mode === 'create'

@@ -818,6 +818,15 @@ async function cleanupAccount(query: Query, profileId: string, currentSub: strin
      where profile_id = $1`,
     [profileId],
   )
+  // App push notifications (migration 0124): the member's phones. Read first, so a deletion before 0124 runs still works.
+  const pushTable = await query(`select to_regclass('public.mobile_push_devices') is not null as present`)
+  if (pushTable[0]?.present === true) {
+    await query(
+      `delete from public.mobile_push_devices
+       where profile_id = $1`,
+      [profileId],
+    )
+  }
   await query(
     `update public.profiles
      set slug = null,

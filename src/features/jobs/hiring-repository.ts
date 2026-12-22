@@ -2,9 +2,8 @@ import type { QueryResultRow } from 'pg'
 import { candidateCredentialsSql } from './candidate-credentials-sql'
 import { query as databaseQuery, withTransaction as databaseTransaction, type DatabaseQueryClient } from '@/lib/db/client'
 import { planVisibleSql } from '@/features/billing/plan-visibility'
-import { scoreJobMatch } from './matching'
-import { CANDIDATE_V2_COLUMNS, mapCandidateV2 } from './repository'
-import { scoreJobV2 } from '@/features/ranking/job-scorer'
+import { CANDIDATE_V2_COLUMNS, mapCandidateProfileRow, mapCandidateV2, type JobCandidateRow } from './repository'
+import { memberJobMatches } from '@/features/ranking/job-match'
 import { PERSONAS, type Persona } from '@/features/profiles/persona'
 import { jobDepartmentDisplay, jobRankDisplay, roleDisplayLabel } from '@/features/roles/taxonomy'
 import { matchPersonaSql } from '@/features/roles/sql'
@@ -789,31 +788,36 @@ function mapCandidate(row: ApplicantRow): HiringApplicantCandidate {
   }
 }
 
-function candidateProfile(candidate: HiringApplicantCandidate): JobCandidateProfile {
-  return {
-    persona: candidate.persona ?? null,
-    profileType: candidate.profileType ?? null,
-    roleKey: candidate.roleKey ?? null,
-    roleOtherText: candidate.roleOtherText ?? null,
-    cadetStageKey: candidate.cadetStageKey ?? null,
-    targetRoleKey: candidate.targetRoleKey ?? null,
-    headline: candidate.headline,
-    occupationText: candidate.occupationText ?? null,
-    experienceTitles: candidate.experienceTitles ?? [],
-    rank: candidate.rank,
-    sailingExperienceYears: candidate.sailingExperienceYears,
-    vesselTypes: candidate.vesselTypes,
-    tradingAreas: candidate.tradingAreas,
-    availability: candidate.availability,
-    shoreCareerPreference: candidate.shoreCareerPreference,
-    skills: candidate.skills,
-    certificates: candidate.certificates,
-    visas: candidate.visas,
-    location: candidate.location,
-    availableFrom: candidate.availableFrom ?? null,
-    vesselTypeCodes: candidate.vesselTypeCodes ?? [],
-    experiences: candidate.experiences ?? [],
+/**
+ * Bug fix (Dec): the applicant's match inputs, read from the row by the same mapper the member's own job
+ * page uses (jobs/repository.ts getCandidateProfile), so the two sides of one application never score
+ * different inputs.
+ */
+function applicantMatchProfile(row: ApplicantRow): JobCandidateProfile {
+  const candidateRow: JobCandidateRow = {
+    persona: row.candidate_persona ?? null,
+    role_key: row.candidate_role_key ?? null,
+    role_other_text: row.candidate_role_other_text ?? null,
+    cadet_stage_key: row.candidate_cadet_stage_key ?? null,
+    target_role_key: row.candidate_target_role_key ?? null,
+    headline: row.headline ?? null,
+    occupation_text: row.candidate_occupation_text ?? null,
+    experience_titles: row.candidate_experience_titles ?? null,
+    rank: row.candidate_rank ?? null,
+    sailing_experience_years: row.sailing_experience_years,
+    vessel_types: row.candidate_vessel_types,
+    trading_areas: row.trading_areas,
+    availability: row.availability,
+    shore_career_preference: row.shore_career_preference,
+    skills: row.skills,
+    credentials: row.credentials,
+    visas: row.visas,
+    location: row.location ?? row.candidate_location ?? null,
+    available_from: row.available_from ?? null,
+    vessel_type_codes: row.vessel_type_codes ?? null,
+    experiences: row.experiences ?? null,
   }
+  return mapCandidateProfileRow(candidateRow)
 }
 
 function mapApplicantJob(row: ApplicantRow): JobListing {
@@ -864,6 +868,8 @@ function mapApplicantJob(row: ApplicantRow): JobListing {
 function mapHiringApplicant(row: ApplicantRow, matching: ApplicantMatching = 'v1'): HiringApplicant {
   const candidate = mapCandidate(row)
   const job = mapApplicantJob(row)
+  // Bug fix (Dec): the same match the applicant sees on the job page (memberJobMatches), not a separate one.
+  const { match } = memberJobMatches(job, applicantMatchProfile(row), matching === 'v2')
   return {
     applicationId: row.application_id,
     status: row.application_status,
@@ -872,12 +878,27 @@ function mapHiringApplicant(row: ApplicantRow, matching: ApplicantMatching = 'v1
     coverNote: row.cover_note?.trim() ? row.cover_note : null,
     candidate,
     cvAttachment: cvReference(row),
-    match: matching === 'v2' ? scoreJobV2(job, candidateProfile(candidate)) : scoreJobMatch(job, candidateProfile(candidate)),
+    match,
   }
 }
 
-/** Round G (G3): which matcher scores applicants ('v2' when the jobs switch is on for the recruiter). */
+/**
+ * Round G (G3): which matcher scores applicants. Bug fix (Dec): pass a lookup of the matcher each applicant
+ * sees themself (the jobs switch for the applicant, memberJobsMatching), so the recruiter and the applicant
+ * read the same match. A plain value scores every applicant with one matcher.
+ */
 export type ApplicantMatching = 'v1' | 'v2'
+export type ApplicantMatchingFor = ApplicantMatching | ((applicantIds: readonly string[]) => Promise<ReadonlyMap<string, ApplicantMatching>>)
+
+/** The matcher per applicant id, looked up once for all of them; an unknown id or a failed lookup means 'v1' (the switch's 'off'). */
+async function resolveApplicantMatching(rows: readonly Pick<ApplicantRow, 'candidate_id'>[], matching: ApplicantMatchingFor | undefined) {
+  if (typeof matching !== 'function') return () => matching ?? 'v1'
+  const ids = [...new Set(rows.map((row) => row.candidate_id))]
+  const resolved: ReadonlyMap<string, ApplicantMatching> = ids.length
+    ? await matching(ids).catch(() => new Map<string, ApplicantMatching>())
+    : new Map<string, ApplicantMatching>()
+  return (id: string): ApplicantMatching => resolved.get(id) ?? 'v1'
+}
 export type ApplicantSort = 'best' | 'newest'
 
 function cvReference(
@@ -1518,7 +1539,7 @@ export function createHiringRepository(input: { query?: HiringQuery; transaction
     userId: string,
     jobId: string,
     status?: JobApplicationStatus,
-    options: { matching?: ApplicantMatching; sort?: ApplicantSort } = {},
+    options: { matching?: ApplicantMatchingFor; sort?: ApplicantSort } = {},
   ): Promise<HiringApplicant[]> {
     const values: unknown[] = [userId, jobId, [...HIRING_ROLES]]
     const statusFilter = status ? 'and a.status = $4' : ''
@@ -1541,11 +1562,12 @@ export function createHiringRepository(input: { query?: HiringQuery; transaction
       values,
     ) as ApplicantRow[]
 
-    const applicants = rows.map((row) => mapHiringApplicant(row, options.matching))
+    const matchingOf = await resolveApplicantMatching(rows, options.matching)
+    const applicants = rows.map((row) => mapHiringApplicant(row, matchingOf(row.candidate_id)))
     return options.sort === 'newest' ? applicants : applicants.sort(compareApplicants)
   }
 
-  async function getApplicationReview(userId: string, applicationId: string, options: { matching?: ApplicantMatching } = {}): Promise<HiringApplicationReview | null> {
+  async function getApplicationReview(userId: string, applicationId: string, options: { matching?: ApplicantMatchingFor } = {}): Promise<HiringApplicationReview | null> {
     const rows = await queryRows(
       `${APPLICANT_SELECT},
        coalesce((
@@ -1592,7 +1614,8 @@ export function createHiringRepository(input: { query?: HiringQuery; transaction
     ) as ApplicantRow[]
     const row = rows[0]
     if (!row) return null
-    const applicant = mapHiringApplicant(row, options.matching)
+    const matchingOf = await resolveApplicantMatching([row], options.matching)
+    const applicant = mapHiringApplicant(row, matchingOf(row.candidate_id))
     return {
       ...applicant,
       job: mapApplicantJob(row),

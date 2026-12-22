@@ -179,6 +179,19 @@ describe('/admin/users', () => {
     expect(within(container.querySelector('tbody') as HTMLElement).getByText('AR')).toBeInTheDocument()
   })
 
+  it('gives photo-less members the site-wide initials: first and last word, brackets ignored (owner, 21 Dec)', async () => {
+    const tutorial: AdminUserSummary = { ...deletedRecord, id: 'u-tutorial', fullName: 'Demo Seafarer (Tutorial)', slug: 'demo-seafarer', email: 'demo@example.net', status: 'active', avatarPath: null }
+    const threeWords: AdminUserSummary = { ...deletedRecord, id: 'u-three', fullName: 'Placeholder middle member', slug: 'placeholder-m', email: 'pm@example.net', status: 'active', avatarPath: null }
+    mocks.searchUsers.mockResolvedValue([tutorial, threeWords])
+
+    const { container } = render(await AdminUsersPage({ searchParams: Promise.resolve({}) }))
+
+    const table = within(container.querySelector('tbody') as HTMLElement)
+    expect(table.getByText('DS')).toBeInTheDocument()
+    expect(table.getByText('PM')).toBeInTheDocument()
+    expect(table.queryByText('D(')).not.toBeInTheDocument()
+  })
+
   it('renders phones a card list (name first, role and status as label/value, actions in a "…" sheet) and keeps the table for desktop', async () => {
     const admin: AdminUserSummary = { ...deletedRecord, id: 'u-admin', fullName: 'Prakhar Pathak', slug: 'prakhar-pathak', headline: 'Seafarer', email: 'prakhar@example.net', status: 'active', isAdministrator: true }
     const member: AdminUserSummary = { ...deletedRecord, id: 'u-member', fullName: 'Rinki Mukharjee', slug: 'rinki', headline: 'Shore professional', email: 'rinki@example.net', status: 'suspended' }

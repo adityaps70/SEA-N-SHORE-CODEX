@@ -1,6 +1,6 @@
 import { createNotificationQueries } from '@/features/notifications/queries'
 import { createNotificationRepository, markAllNotificationsReadInAurora, markNotificationsReadInAurora } from '@/features/notifications/repository'
-import { getAwsPublicProfilesByIds } from '@/features/profiles/aws-queries'
+import { profileQueriesFor } from '@/features/profiles/aws-queries'
 import { isRankingEnabled } from '@/features/ranking/switches'
 import { siteOrigin } from '@/lib/site-url'
 import { query } from '@/lib/db/client'
@@ -24,11 +24,13 @@ const repository: typeof websiteRepository = {
 }
 
 export const mobileNotifications = createMobileNotifications({
-  // The website's queries, for the member behind the bearer token (not the website's cookie session).
+  // The website's queries, for the member behind the bearer token (not the website's cookie session). The actors'
+  // profiles too: the website's getAwsPublicProfilesByIds reads the cookie session, which an app request never has,
+  // so a list with any actor was refused as 401 auth_required (22 Dec hotfix).
   queriesFor: (user) => createNotificationQueries({
     requireUser: async () => user,
     repository,
-    getProfiles: getAwsPublicProfilesByIds,
+    getProfiles: (ids) => profileQueriesFor(user).getAwsPublicProfilesByIds(ids),
     groupingEnabled: (profileId) => isRankingEnabled('notifications', profileId),
   }),
   markRead: markNotificationsReadInAurora,
