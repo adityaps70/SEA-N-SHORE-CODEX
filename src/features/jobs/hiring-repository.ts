@@ -14,6 +14,7 @@ import { validateApplicationStatusChange } from './application-status'
 import type { JobLifecycleSnapshot } from './job-lifecycle'
 import { URGENT_LIMIT_PER_COMPANY, urgentActiveSql } from './urgent'
 import { readStoredJobText } from './job-draft-text'
+import { vesselTypeCodes } from '@/features/taxonomy/maritime-taxonomy'
 import type {
   JobApplicationEvent,
   JobApplicationStatus,
@@ -1323,6 +1324,7 @@ export function createHiringRepository(input: { query?: HiringQuery; transaction
       )
       const jobId = typeof rows[0]?.id === 'string' ? rows[0].id : null
       if (!jobId) throw new Error('job_create_failed')
+      await fillJobVesselCodes(txQuery, jobId, job.vesselTypes)
       // P6: ranks from other departments become shared tick boxes under this department for every poster.
       await refreshDepartmentExtraRanks(txQuery as never, job.departmentKey ?? null, extraRoleKeys(job.departmentKey, job.acceptedRoleKeys ?? []))
 
@@ -1344,6 +1346,23 @@ export function createHiringRepository(input: { query?: HiringQuery; transaction
       }
       return jobId
     })
+  }
+
+  /**
+   * The jobs_fill_codes trigger maps vessel types by exact name only, so a typed "Panamax Bulk Carrier" got no
+   * code and the Jobs vessel filter missed it. Add the codes read from the text the way Maritime Match reads them
+   * (taxonomy matchVesselTypes). The text is not changed, and the trigger keeps these codes because
+   * vessel_types is not touched here.
+   */
+  async function fillJobVesselCodes(query: HiringQuery, jobId: string, vesselTypes: readonly string[]) {
+    const codes = vesselTypeCodes(vesselTypes)
+    if (!codes.length) return
+    await query(
+      `update public.jobs
+       set vessel_type_codes = array(select distinct code from unnest(coalesce(vessel_type_codes, '{}'::text[]) || $2::text[]) code order by code)
+       where id = $1`,
+      [jobId, codes],
+    )
   }
 
   async function requireAuthorizedJob(query: HiringQuery, userId: string, jobId: string) {
@@ -1441,6 +1460,7 @@ export function createHiringRepository(input: { query?: HiringQuery; transaction
         ],
       )
       if (!updated[0]) throw new Error('job_state_changed')
+      await fillJobVesselCodes(txQuery, jobId, job.vesselTypes)
       if (job.departmentKey !== undefined || job.acceptedRoleKeys !== undefined) {
         // P6: recount the department's shared extras for what this edit added and what it removed.
         const previousDepartment = typeof current.department_key === 'string' ? current.department_key : null

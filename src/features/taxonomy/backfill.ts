@@ -1,4 +1,5 @@
 import { query as databaseQuery } from '@/lib/db/client'
+import { vesselTypeCodes } from './maritime-taxonomy'
 
 /**
  * Round G (G0.1): fills the new taxonomy code columns for rows written before migration 0083 (new
@@ -96,6 +97,8 @@ export async function runTaxonomyBackfill(input: { query?: Query; batch?: number
     result[step.name] = { scanned, mapped }
   }
 
+  result.job_vessel_text = await fillJobVesselCodesFromText(queryRows, batch, maxBatches)
+
   // Job certificate requirements have a composite key; one statement covers them (few rows).
   const certificates = await queryRows(
     `update public.job_certificate_requirements r
@@ -105,6 +108,43 @@ export async function runTaxonomyBackfill(input: { query?: Query; batch?: number
   )
   result.job_certificate = { scanned: certificates.length, mapped: certificates.filter((row) => row.mapped === true).length }
   return result
+}
+
+/**
+ * Bug fix (22 Dec): the database maps a job's vessel types by exact name only, so jobs whose employers typed
+ * "Panamax Bulk Carrier" or "PSV DP2" had no vessel-type code and the Jobs vessel filter showed none of them.
+ * This adds the codes read from the typed text the same way as Maritime Match (taxonomy matchVesselTypes).
+ * It only adds codes (the employer's text is never changed), touches only rows that are missing one, and
+ * running it again changes nothing.
+ */
+async function fillJobVesselCodesFromText(queryRows: Query, batch: number, maxBatches: number) {
+  let after = FIRST_ID
+  let scanned = 0
+  let mapped = 0
+  for (let round = 0; round < maxBatches; round += 1) {
+    const rows = await queryRows(
+      `select j.id, j.vessel_types, j.vessel_type_codes from public.jobs j
+       where j.deleted_at is null and cardinality(coalesce(j.vessel_types, '{}'::text[])) > 0 and j.id > $1::uuid
+       order by j.id limit $2`,
+      [after, batch],
+    )
+    if (!rows.length) break
+    scanned += rows.length
+    for (const row of rows) {
+      const stored = Array.isArray(row.vessel_type_codes) ? row.vessel_type_codes.map(String) : []
+      const typed = Array.isArray(row.vessel_types) ? row.vessel_types.map(String) : []
+      const missing = vesselTypeCodes(typed).filter((code) => !stored.includes(code))
+      if (!missing.length) continue
+      await queryRows(
+        `update public.jobs set vessel_type_codes = $2::text[] where id = $1::uuid`,
+        [row.id, [...stored, ...missing].sort()],
+      )
+      mapped += 1
+    }
+    after = String(rows.at(-1)?.id ?? after)
+    if (rows.length < batch) break
+  }
+  return { scanned, mapped }
 }
 
 export type UnmappedValue = { kind: 'rank' | 'vessel' | 'certificate'; value: string; count: number }

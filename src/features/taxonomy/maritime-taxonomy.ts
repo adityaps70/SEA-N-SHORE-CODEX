@@ -266,12 +266,65 @@ export function vesselGroupOf(code: string | null | undefined): VesselGroup | nu
   return vesselTypeByCode(code)?.group ?? null
 }
 
-/** Codes for a list of free-text vessel types (unknown values are left out). */
+/** The vessel lookup's terms as words, longest first, for reading vessel types out of typed text. */
+const vesselTermsLongestFirst = [...vesselLookup.entries()]
+  .map(([term, code]) => ({ words: term.split(' '), code }))
+  .sort((a, b) => b.words.length - a.words.length || b.words.join(' ').length - a.words.join(' ').length)
+
+/**
+ * The vessel types in one typed value. An exact name or synonym wins ("Oil/Chemical Tanker" is a chemical
+ * tanker); otherwise each known name or synonym found as whole words counts, longest first, and its words
+ * are used up so a shorter term inside it does not count again. "Panamax Bulk Carrier" is a bulk carrier,
+ * "PSV DP2" a PSV, "Product/Chemical Tanker" a chemical and a product tanker. Unknown text gives none.
+ */
+export function matchVesselTypes(text: string | null | undefined): string[] {
+  const exact = matchVesselType(text)
+  if (exact) return [exact]
+  const words = normaliseRoleText(text ?? '').split(' ').filter(Boolean)
+  if (!words.length) return []
+  const used = new Array<boolean>(words.length).fill(false)
+  const codes: string[] = []
+  for (const term of vesselTermsLongestFirst) {
+    for (let start = 0; start + term.words.length <= words.length; start += 1) {
+      const span = term.words.every((word, offset) => !used[start + offset] && words[start + offset] === word)
+      if (!span) continue
+      for (let offset = 0; offset < term.words.length; offset += 1) used[start + offset] = true
+      if (!codes.includes(term.code)) codes.push(term.code)
+    }
+  }
+  return codes.sort()
+}
+
+/** Codes for a list of free-text vessel types, read the same way as matchVesselTypes (unknown values are left out). */
 export function vesselTypeCodes(values: readonly string[]): string[] {
-  return [...new Set(values.flatMap((value) => {
-    const code = matchVesselType(value)
-    return code ? [code] : []
-  }))]
+  return [...new Set(values.flatMap((value) => matchVesselTypes(value)))]
+}
+
+/**
+ * The vessel-type codes each choice in the Jobs "Vessel type" filter covers (catalog VESSEL_TYPES).
+ * "Oil Tanker" covers crude and product tankers, "Passenger" ferries, "Offshore Support" DP vessels.
+ */
+export const VESSEL_FILTER_CODES: Readonly<Record<string, readonly string[]>> = {
+  'Oil Tanker': ['oil_tanker', 'crude_tanker', 'product_tanker'],
+  'Chemical Tanker': ['chemical_tanker'],
+  LNG: ['lng_carrier'],
+  LPG: ['lpg_carrier'],
+  'Bulk Carrier': ['bulk_carrier'],
+  Container: ['container'],
+  'General Cargo': ['general_cargo'],
+  'Ro-Ro': ['ro_ro'],
+  'Car Carrier': ['car_carrier'],
+  Passenger: ['passenger', 'ferry'],
+  Cruise: ['cruise'],
+  AHTS: ['ahts'],
+  PSV: ['psv'],
+  'Offshore Support': ['osv', 'dp_vessel'],
+  Dredger: ['dredger'],
+}
+
+/** The codes a vessel-type filter matches: each standard choice's codes, else the codes read from the text. */
+export function vesselFilterCodes(values: readonly string[]): string[] {
+  return [...new Set(values.flatMap((value) => VESSEL_FILTER_CODES[value] ?? matchVesselTypes(value)))]
 }
 
 /** Vessel groups for a list of vessel-type codes. */

@@ -22,6 +22,7 @@ import {
   type JobFormValidation,
 } from '../job-form-rules'
 import { todayIsoDate } from '../job-lifecycle'
+import { VESSEL_TYPES } from '../catalog'
 import { FORM_FIELD_SCROLL_MARGIN_CLASS, FormIssueSummary, focusFormField } from '@/components/ui/form-issue-summary'
 import { formDraftStorageKey, useFormAutosave, type StoredFormDraft } from '@/hooks/use-form-autosave'
 import { useUnsavedChangesWarning } from '@/hooks/use-unsaved-changes-warning'
@@ -88,6 +89,19 @@ function csv(formData: FormData, key: string) {
   return [...new Set(text(formData, key).split(',').map((item) => item.trim()).filter(Boolean))]
 }
 
+const STANDARD_VESSEL_TYPES: readonly string[] = VESSEL_TYPES
+
+/** The ticked standard vessel types, then any typed under "Other" (bug fix 22 Dec: the filter only knows the standard list). */
+function vesselTypesFrom(formData: FormData) {
+  const ticked = formData.getAll('vesselTypes').map(String).filter((value) => STANDARD_VESSEL_TYPES.includes(value))
+  return [...new Set([...ticked, ...csv(formData, 'vesselTypesOther')])]
+}
+
+/** A saved job's vessel types outside the standard list, for the "Other" box. */
+function otherVesselTypes(values: string[] | undefined) {
+  return (values ?? []).filter((value) => !STANDARD_VESSEL_TYPES.includes(value))
+}
+
 function buildInput(formData: FormData): HiringJobUpdateInput {
   const domainValue = text(formData, 'domain')
   const salaryPeriodValue = text(formData, 'salaryPeriod')
@@ -102,7 +116,7 @@ function buildInput(formData: FormData): HiringJobUpdateInput {
     domain: domainValue === 'shore' ? 'shore' : 'sea',
     department: nullableText(formData, 'department'),
     rank: nullableText(formData, 'rank'),
-    vesselTypes: csv(formData, 'vesselTypes'),
+    vesselTypes: vesselTypesFrom(formData),
     location: nullableText(formData, 'location'),
     regions: csv(formData, 'regions'),
     summary: text(formData, 'summary'),
@@ -681,13 +695,22 @@ function HiringJobFormFields(props: HiringJobFormProps & {
         </div>
 
         <div className="grid gap-4 sm:grid-cols-2">
-          <div className="space-y-1.5 sm:col-span-2">
+          <fieldset className="space-y-2 sm:col-span-2">
+            <legend className={labelClass}>Vessel types</legend>
+            <div className="grid grid-cols-1 gap-2 min-[420px]:grid-cols-2 sm:grid-cols-3">
+              {VESSEL_TYPES.map((vessel) => (
+                <label key={vessel} className="flex min-h-11 items-center gap-2 rounded-lg border border-mist-100 px-3 text-sm text-navy-900">
+                  <input type="checkbox" name="vesselTypes" value={vessel} defaultChecked={values.vesselTypes?.includes(vessel) ?? false} />
+                  {vessel}
+                </label>
+              ))}
+            </div>
             <label className={`block ${labelClass}`}>
-              Vessel types
-              <input className={inputClass} name="vesselTypes" defaultValue={join(values.vesselTypes)} placeholder="Oil Tanker, Chemical Tanker" aria-describedby="hiring-job-vesselTypes-hint" />
+              Other vessel types
+              <input className={inputClass} name="vesselTypesOther" defaultValue={join(otherVesselTypes(values.vesselTypes))} placeholder="Only if it is not in the list above" aria-describedby="hiring-job-vesselTypes-hint" />
             </label>
-            <span id="hiring-job-vesselTypes-hint" className="block text-xs font-normal text-muted">Separate multiple values with commas.</span>
-          </div>
+            <span id="hiring-job-vesselTypes-hint" className="block text-xs font-normal text-muted">Tick every vessel type that fits. Use Other only for a type not in the list; separate several with commas.</span>
+          </fieldset>
 
           <fieldset className="rounded-xl border border-mist-100 p-4 sm:col-span-2">
             <legend className="px-1 text-sm font-semibold text-navy-900">Experience</legend>

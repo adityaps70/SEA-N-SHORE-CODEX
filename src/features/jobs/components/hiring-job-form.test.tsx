@@ -247,12 +247,14 @@ const longDescription = 'Full command of a product tanker on a nine-month contra
 function fillEverything() {
   fireEvent.change(screen.getByRole('combobox', { name: 'Department' }), { target: { value: 'deck_officers' } })
   fireEvent.click(screen.getByRole('checkbox', { name: 'Master / Captain' }))
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Oil Tanker' }))
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Chemical Tanker' }))
   const typed: Array<[string, string, string]> = [
     ['textbox', 'Job title', 'Master'],
     ['textbox', 'Location', 'Singapore'],
     ['textbox', 'Summary', 'Command a product tanker.'],
     ['textbox', 'Description', 'Full command.'],
-    ['textbox', 'Vessel types', 'Oil Tanker, Chemical Tanker'],
+    ['textbox', 'Other vessel types', 'Shuttle Tanker'],
     ['spinbutton', 'Minimum years', '12'],
     ['spinbutton', 'Maximum years', '20'],
     ['textbox', 'Sailing regions', 'Worldwide'],
@@ -280,6 +282,8 @@ function expectEverythingKept(typed: Array<[string, string, string]>, overrides:
   }
   expect(screen.getByRole('combobox', { name: 'Department' })).toHaveValue('deck_officers')
   expect(screen.getByRole('checkbox', { name: 'Master / Captain' })).toBeChecked()
+  expect(screen.getByRole('checkbox', { name: 'Oil Tanker' })).toBeChecked()
+  expect(screen.getByRole('checkbox', { name: 'Chemical Tanker' })).toBeChecked()
   expect(document.querySelector('input[name="joiningFrom"]')).toHaveValue('2099-01-15')
   expect(document.querySelector('input[name="applyUntil"]')).toHaveValue('2099-01-01')
   expect(screen.getByRole('combobox', { name: 'Salary period' })).toHaveValue('day')
@@ -334,7 +338,7 @@ describe('HiringJobForm never loses what was typed (hotfix P2)', () => {
     expect(mocks.createHiringJob.mock.calls[0]![0]).toMatchObject({
       status: 'published', title: 'Master', location: 'Singapore', description: longDescription, salaryMin: 15000, salaryMax: 18000,
       salaryCurrency: 'EUR', salaryPeriod: 'day', urgent: true, easyApply: false, minMatchToApply: 55, acceptedRoleKeys: ['master'],
-      vesselTypes: ['Oil Tanker', 'Chemical Tanker'], certificates: ['STCW', 'Advanced Oil Tanker'], joiningFrom: '2099-01-15',
+      vesselTypes: ['Oil Tanker', 'Chemical Tanker', 'Shuttle Tanker'], certificates: ['STCW', 'Advanced Oil Tanker'], joiningFrom: '2099-01-15',
     })
   })
 
@@ -480,5 +484,15 @@ describe('HiringJobForm never loses what was typed (hotfix P2)', () => {
     const after = new Event('beforeunload', { cancelable: true })
     window.dispatchEvent(after)
     expect(after.defaultPrevented).toBe(true)
+  })
+})
+
+describe('HiringJobForm vessel types (bug fix 22 Dec: the Jobs filter knows only the standard list)', () => {
+  it('offers the standard list as tick boxes and keeps an older job\'s typed vessel types under Other', () => {
+    render(<HiringJobForm mode="edit" jobId="job-1" initial={draftJob({ vesselTypes: ['Bulk Carrier', 'Panamax Bulk Carrier', 'PSV DP2'] })} />)
+    expect(screen.getByRole('group', { name: 'Vessel types' })).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Bulk Carrier' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'PSV' })).not.toBeChecked()
+    expect(screen.getByRole('textbox', { name: 'Other vessel types' })).toHaveValue('Panamax Bulk Carrier, PSV DP2')
   })
 })
