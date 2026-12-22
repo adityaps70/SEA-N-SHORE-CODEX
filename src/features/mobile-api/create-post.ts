@@ -101,7 +101,7 @@ export function createMobileCreatePost(deps: MobileCreatePostDependencies) {
     return mobile ?? null
   }
 
-  return {
+  const api = {
     /** POST /api/mobile/v1/posts/uploads */
     async uploads(user: AwsVerifiedUser, request: Request) {
       const body = await readMobileJsonBody(request)
@@ -122,7 +122,12 @@ export function createMobileCreatePost(deps: MobileCreatePostDependencies) {
     async create(user: AwsVerifiedUser, request: Request) {
       const body = await readMobileJsonBody(request, MOBILE_POST_BODY_MAX_BYTES)
       if (!body.ok) return body.response
-      const shape = postBody.safeParse(body.body)
+      return api.createFromBody(user, body.body)
+    },
+
+    /** POST /api/mobile/v1/posts with the JSON body already read (the route also takes post edits: post-menu.ts). */
+    async createFromBody(user: AwsVerifiedUser, input: unknown) {
+      const shape = postBody.safeParse(input)
       if (!shape.success) return mobileError(400, 'invalid_request', 'Write something before posting.')
       const { poll, photos } = shape.data
       if (poll && photos) return mobileError(400, 'invalid_request', 'A poll can’t include photos.')
@@ -204,4 +209,5 @@ export function createMobileCreatePost(deps: MobileCreatePostDependencies) {
       return mobileJson({ post }, { status: 201 })
     },
   }
+  return api
 }
