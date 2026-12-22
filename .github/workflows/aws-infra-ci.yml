@@ -139,6 +139,8 @@ jobs:
         run: node --test scripts/aws/signup-protection-infra-runner.test.mjs
       - name: Verify SEO Google secrets infrastructure runner contract
         run: node --test scripts/aws/seo-google-secrets-infra-runner.test.mjs
+      - name: Verify Sign in with Apple infrastructure runner contract
+        run: node --test scripts/aws/apple-sign-in-infra-runner.test.mjs
       - name: Verify bootstrap host concurrency contract
         run: node --test scripts/aws/bootstrap-host-concurrency.test.mjs
       - name: Verify private migration relocate release contract

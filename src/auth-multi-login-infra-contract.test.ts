@@ -7,9 +7,19 @@ describe('multi-login Cognito infrastructure contract', () => {
   const preSignUpLink = fs.readFileSync('infra/aws/app/lambda/cognito-pre-sign-up-link.mjs', 'utf8')
   const variables = fs.readFileSync('infra/aws/app/aws-native-variables.tf', 'utf8')
 
-  it('Round 15: phone/SMS sign-in is retired, so custom auth and its three challenge triggers are gone', () => {
-    expect(auth).not.toMatch(/"ALLOW_CUSTOM_AUTH"/)
-    expect(auth).not.toMatch(/define_auth_challenge\s*=|create_auth_challenge\s*=|verify_auth_challenge_response\s*=/)
+  it('Round 15: phone/SMS sign-in is retired; custom auth is back (January 2027) only for Sign in with Apple, on the mobile client', () => {
+    const webClient = auth.slice(auth.indexOf('resource "aws_cognito_user_pool_client" "web"'), auth.indexOf('resource "aws_cognito_user_pool_client" "mobile"'))
+    const mobileClient = auth.slice(auth.indexOf('resource "aws_cognito_user_pool_client" "mobile"'))
+    expect(webClient).toMatch(/explicit_auth_flows/)
+    expect(webClient).not.toMatch(/"ALLOW_CUSTOM_AUTH"/)
+    expect(auth.match(/"ALLOW_CUSTOM_AUTH"/g)).toHaveLength(1)
+    expect(mobileClient.slice(0, mobileClient.indexOf('\n}\n'))).toMatch(/"ALLOW_CUSTOM_AUTH"/)
+    // The three triggers name only the Apple Lambda (apple-sign-in.tf), never the retired SMS ones.
+    expect(auth.match(/(define_auth_challenge|create_auth_challenge|verify_auth_challenge_response)\s*=\s*\S+/g)).toEqual([
+      'define_auth_challenge          = aws_lambda_function.cognito_apple_custom_auth.arn',
+      'create_auth_challenge          = aws_lambda_function.cognito_apple_custom_auth.arn',
+      'verify_auth_challenge_response = aws_lambda_function.cognito_apple_custom_auth.arn',
+    ])
     expect(auth).not.toMatch(/cognito_(define|create|verify)_auth_challenge|sns:Publish/)
     for (const lambda of ['define', 'create', 'verify']) {
       expect(fs.existsSync(`infra/aws/app/lambda/cognito-${lambda}-auth-challenge.mjs`)).toBe(false)
