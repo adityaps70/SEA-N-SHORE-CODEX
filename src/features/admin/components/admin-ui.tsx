@@ -2,6 +2,7 @@ import { avatarPx, avatarSizes } from '@/lib/images/media-image-source'
 import { MediaImage } from '@/components/ui/media-image'
 import Link from 'next/link'
 import type { ReactNode } from 'react'
+import { nameInitials } from '@/features/profiles/display-name'
 
 /**
  * Shared building blocks for the admin console. Every admin page uses the same
@@ -131,9 +132,9 @@ export function looksLikeTestAccount(input: { fullName?: string | null; email?: 
     || slug.startsWith('e2e-')
 }
 
+/** Admin lists use the site-wide avatar initials rule. */
 export function adminInitials(name: string) {
-  const parts = name.trim().split(/\s+/).filter(Boolean)
-  return ((parts[0]?.[0] ?? '') + (parts.length > 1 ? parts[parts.length - 1][0] : '')).toUpperCase() || '?'
+  return nameInitials(name)
 }
 
 /** Small round profile photo for admin lists, with initials when there is no photo. */

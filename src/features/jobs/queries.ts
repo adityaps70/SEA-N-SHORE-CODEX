@@ -1,10 +1,9 @@
 import { requireAwsUser, type AwsVerifiedUser } from '@/features/auth/aws-queries'
 import { rankingSwitches } from '@/features/ranking/switches'
 import { compareRankedJobs } from '@/features/ranking/job-scorer'
-import { scoreJobForMember } from '@/features/ranking/job-match'
+import { memberJobMatches, scoreJobForMember } from '@/features/ranking/job-match'
 import { JOB_WEIGHTS } from '@/features/ranking/job-weights'
 import { jobPoolOptions } from '@/features/ranking/job-pool'
-import { scoreJobMatch } from './matching'
 import { jobsRepository, type JobsRepository } from './repository'
 import { parseJobSearchParams } from './search'
 import type { JobCandidateProfile, JobListing, JobMatchResult } from './types'
@@ -45,9 +44,7 @@ export function createJobsQueries(input: { requireUser: RequireUser; repository:
   /** Matching v2 for display and ordering, with the round-12 match kept for the apply gate. */
   function matchesFor(job: JobListing, profile: JobCandidateProfile | null, v2: boolean) {
     if (!profile) return { match: null, gateMatch: null }
-    if (v2) return scoreJobForMember(job, profile)
-    const gateMatch = scoreJobMatch(job, profile)
-    return { match: gateMatch, gateMatch }
+    return memberJobMatches(job, profile, v2)
   }
   async function getPublishedJobs() {
     await input.requireUser()

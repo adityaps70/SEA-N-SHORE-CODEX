@@ -7,12 +7,14 @@ const mocks = vi.hoisted(() => ({
   getSignedOutJobDetailState: vi.fn(),
   getJobPageExtras: vi.fn(),
   getVerifiedUser: vi.fn(),
+  shareStanding: vi.fn(),
   notFound: vi.fn(() => { throw new Error('NEXT_NOT_FOUND') }),
 }))
 
 vi.mock('next/navigation', () => ({ notFound: mocks.notFound, useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }), usePathname: () => '/jobs/x' }))
 vi.mock('@/features/jobs/queries', () => ({ getJobDetailState: mocks.getJobDetailState, getSignedOutJobDetailState: mocks.getSignedOutJobDetailState, getJobPageExtras: mocks.getJobPageExtras }))
 vi.mock('@/features/auth/queries', () => ({ getVerifiedUser: mocks.getVerifiedUser }))
+vi.mock('@/features/jobs/share/share-runtime', () => ({ jobShareService: { shareStanding: mocks.shareStanding } }))
 vi.mock('@/features/jobs/actions', () => ({ applyToJob: vi.fn(), prepareJobApplicationCvUpload: vi.fn(), saveJob: vi.fn(), unsaveJob: vi.fn() }))
 vi.mock('@/features/moderation/components/report-content-button', () => ({ ReportContentButton: ({ label }: { label: string }) => <button type="button">{label}</button> }))
 vi.mock('@/components/navigation/rail-footer', () => ({ RailFooter: () => null }))
@@ -59,6 +61,7 @@ afterEach(() => cleanup())
 beforeEach(() => {
   // Round H (H7): the applicant range and similar jobs load for every visitor.
   mocks.getJobPageExtras.mockResolvedValue({ applicantCount: 0, similarJobs: [] })
+  mocks.shareStanding.mockResolvedValue(null)
 })
 
 describe('job detail page', () => {
@@ -100,6 +103,39 @@ describe('job detail page', () => {
     // Posted by and Report stay reachable on phones.
     expect(screen.getByRole('heading', { name: 'Posted by' }).closest('section')?.className).not.toContain('max-md:hidden')
     expect(screen.getByRole('button', { name: 'Report this job' })).toBeInTheDocument()
+  })
+})
+
+describe('job detail page share panel wording', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.getVerifiedUser.mockResolvedValue({ id: '33333333-3333-4333-8333-333333333333' })
+    mocks.getJobDetailState.mockResolvedValue({ job, alreadyApplied: false, isSaved: false, match: null, profileReady: true })
+  })
+
+  it('tells the poster or a manager of the posting organization "You manage this job"', async () => {
+    mocks.shareStanding.mockResolvedValue('manager')
+    render(await JobDetailPage({ params: Promise.resolve({ id: job.id }) }))
+
+    const panel = screen.getByTestId('job-poster-share')
+    expect(panel).toHaveTextContent('You manage this job.')
+    expect(panel).not.toHaveTextContent('Admin view')
+  })
+
+  it('labels the panel "Admin view" for a platform admin who neither posted nor manages the job', async () => {
+    mocks.shareStanding.mockResolvedValue('admin')
+    render(await JobDetailPage({ params: Promise.resolve({ id: job.id }) }))
+
+    const panel = screen.getByTestId('job-poster-share')
+    expect(panel).toHaveTextContent('Admin view.')
+    expect(panel).not.toHaveTextContent('You manage this job')
+  })
+
+  it('shows no panel to other members', async () => {
+    mocks.shareStanding.mockResolvedValue(null)
+    render(await JobDetailPage({ params: Promise.resolve({ id: job.id }) }))
+
+    expect(screen.queryByTestId('job-poster-share')).not.toBeInTheDocument()
   })
 })
 
