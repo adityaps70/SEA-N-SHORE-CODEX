@@ -30,7 +30,7 @@ describe('documents in the app (batch 6)', () => {
     const original = post({ id: '00000000-0000-4000-8000-0000000000b2' })
     const repost = post({ mediaItems: [], repostOf: { id: original.id, category: original.category, body: '', postType: 'standard', createdAt: original.createdAt, updatedAt: original.updatedAt, author, media: null, mediaItems: [document], poll: null } })
     const [first, second] = await toMobilePosts([repost, original], videos)
-    expect(second!.media).toEqual([{ kind: 'document', url: `https://media.example/${PDF}?X-Amz-Signature=d`, mimeType: 'application/pdf', altText: null, fileName: 'Stability booklet.pdf', posterUrl: null }])
+    expect(second!.media).toEqual([{ id: null, kind: 'document', url: `https://media.example/${PDF}?X-Amz-Signature=d`, mimeType: 'application/pdf', altText: null, fileName: 'Stability booklet.pdf', posterUrl: null }])
     expect(first!.repostOf!.media[0]!.url).toBe(`https://media.example/${PDF}?X-Amz-Signature=d`)
     expect(JSON.stringify([first, second])).not.toContain('/api/feed-media')
     expect(videos.documentUrls).toHaveBeenCalledTimes(1)

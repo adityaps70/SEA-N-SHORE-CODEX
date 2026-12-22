@@ -46,6 +46,8 @@ export type MobileAuthor = {
   currentOrganization: string | null
 }
 export type MobileMedia = {
+  /** Batch 6: the photo's id, which its `photoTags` name (`mediaId`); null on old posts. */
+  id: string | null
   kind: 'image' | 'video' | 'document'
   url: string
   mimeType: string
@@ -70,7 +72,13 @@ export type MobilePostCore = {
   mentions: MobileMention[]
   /** Organization pages tagged with "@" in the body ("@<name>"). */
   organizationMentions: MobileOrganizationMention[]
+  /**
+   * Batch 6: people tagged in the photos, as the website shows them ("with <name> and 2 others", and on each photo):
+   * `mediaId` is the photo's `id` in `media`. Removing one: DELETE /posts/:id/photo-tags/:mediaId (photo-tags.ts).
+   */
+  photoTags: MobilePhotoTag[]
 }
+export type MobilePhotoTag = { mediaId: string; profileId: string; slug: string; fullName: string; avatarUrl: string | null }
 export type MobileMention = { slug: string; fullName: string }
 export type MobileOrganizationMention = { slug: string; name: string }
 export type MobilePost = MobilePostCore & {
@@ -153,7 +161,7 @@ function media(items: FeedMedia[] | undefined, single: FeedMedia | null, context
       : kind === 'document' && context.documents ? context.documents.get(item.storagePath) ?? null : item.signedUrl
     if (!url) return []
     const posterUrl = kind === 'video' ? context.posters.get(item.storagePath) ?? null : null
-    return [{ kind, url, mimeType: item.mimeType, altText: item.altText, fileName: item.fileName ?? null, posterUrl }]
+    return [{ id: item.id ?? null, kind, url, mimeType: item.mimeType, altText: item.altText, fileName: item.fileName ?? null, posterUrl }]
   })
 }
 
@@ -208,6 +216,9 @@ function core(post: FeedPost | FeedRepostSource, context: MobileMediaContext): M
     } : null,
     mentions: toMobileMentions(post.mentions),
     organizationMentions: toMobileOrganizationMentions(post.organizationMentions),
+    photoTags: (post.photoTags ?? []).map((tag) => ({
+      mediaId: tag.mediaId, profileId: tag.profileId, slug: tag.slug, fullName: tag.fullName, avatarUrl: tag.avatarUrl ?? null,
+    })),
   }
 }
 

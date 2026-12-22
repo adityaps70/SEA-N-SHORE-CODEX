@@ -45,6 +45,8 @@ import { mentionFields, mentionIssueMessage } from './mention-ids'
  *      Batch 6: `media: { postId, items: [{ storagePath, mimeType, size, altText?, fileName?, pageCount? }] }` instead
  *      of `photos`, for a video or a PDF (or photos): every item goes through the website's check that the stored
  *      bytes really are the declared photo, video or PDF (and a PDF's page count), as the website does before posting.
+ *      Batch 6: `taggedProfileIds?` on a photo (in `photos` or `media` items): up to 20 people tagged in it, ids from
+ *      GET /posts/photo-tag-candidates; kept on photos only, and only people the member may tag (photo-tags.ts).
  *
  * Errors: 400 invalid_request (the website's words for what is wrong, or photos that did not upload), 403
  * content_blocked (the safety filter), 403 onboarding_required (a member who can't post yet), 429 rate_limited (the
@@ -73,6 +75,8 @@ export type MobileCreatePostDependencies = {
     media?: Array<{ storagePath: string; mimeType: string; altText: string | null; position: number; fileName: string; pageCount: number | null }>
     mentionProfileIds?: string[]
     organizationMentionIds?: string[]
+    /** Batch 6: the people tagged in each photo (the website's insertPhotoTags keeps only those who may be tagged). */
+    photoTags?: Array<{ storagePath: string; profileIds: string[] }>
   }) => Promise<string>
   createPollPost: (actorId: string, post: {
     category: PostCategory
@@ -125,6 +129,7 @@ const mediaItems = z.array(z.object({
   altText: z.string().max(300).optional(),
   fileName: z.string().trim().min(1).max(255).optional(),
   pageCount: z.number().int().positive().nullable().optional(),
+  taggedProfileIds: z.unknown().optional(),
 })).min(1).max(POST_IMAGE_MAX_COUNT)
 
 const postBody = z.object({
@@ -139,12 +144,28 @@ const postBody = z.object({
       mimeType: z.enum(PHOTO_TYPES),
       size: z.number().int().positive(),
       altText: z.string().max(300).optional(),
+      taggedProfileIds: z.unknown().optional(),
     })).min(1).max(POST_IMAGE_MAX_COUNT),
   }).optional(),
   media: z.object({ postId: z.string().uuid(), items: mediaItems }).optional(),
   mentionProfileIds: z.unknown().optional(),
   organizationMentionIds: z.unknown().optional(),
 })
+
+/** The website's words for too many people in a photo; anything else wrong with the tags asks for them again. */
+function photoTagIssueMessage(issues: z.ZodError['issues']): string | null {
+  const issue = issues.find((item) => item.path.includes('taggedProfileIds'))
+  if (!issue) return null
+  return issue.code === 'too_big' ? issue.message : 'Tag the people in your photos again.'
+}
+
+/** As the website's createPost: tags only on photos, and only photos someone is tagged in. */
+function photoTagFields(media: Array<{ storagePath: string; mimeType: string; taggedProfileIds: string[] }>) {
+  const photoTags = media.flatMap((item) => item.taggedProfileIds.length && item.mimeType.startsWith('image/')
+    ? [{ storagePath: item.storagePath, profileIds: item.taggedProfileIds }]
+    : [])
+  return photoTags.length ? { photoTags } : {}
+}
 
 function errorCode(error: unknown) {
   return error instanceof Error ? error.message : ''
@@ -259,6 +280,7 @@ export function createMobileCreatePost(deps: MobileCreatePostDependencies) {
           position,
           fileName: item.fileName ?? `${MEDIA_LABEL[item.mimeType]}-${position + 1}.${POST_MEDIA_MIME_EXTENSION[item.mimeType]}`,
           pageCount: item.pageCount ?? null,
+          taggedProfileIds: item.taggedProfileIds,
         })),
         mentionProfileIds: shape.data.mentionProfileIds,
         organizationMentionIds: shape.data.organizationMentionIds,
@@ -266,7 +288,9 @@ export function createMobileCreatePost(deps: MobileCreatePostDependencies) {
       if (!parsed.success) {
         const issue = parsed.error.issues[0]
         const field = issue?.path[0]
-        const message = field === 'category' ? 'Choose a topic for your post.' : mentionIssueMessage(parsed.error.issues) ?? issue?.message ?? 'Write something before posting.'
+        const message = field === 'category'
+          ? 'Choose a topic for your post.'
+          : mentionIssueMessage(parsed.error.issues) ?? photoTagIssueMessage(parsed.error.issues) ?? issue?.message ?? 'Write something before posting.'
         return mobileError(400, 'invalid_request', message)
       }
       const data = parsed.data
@@ -308,6 +332,7 @@ export function createMobileCreatePost(deps: MobileCreatePostDependencies) {
               pageCount: media.pageCount,
             })),
             ...mentions,
+            ...photoTagFields(data.media),
           })
         } else {
           postId = await deps.createStandardPost(user.id, { category: data.category, body: data.body, audience: data.audience, ...mentions })
