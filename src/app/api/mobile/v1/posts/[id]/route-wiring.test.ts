@@ -7,12 +7,15 @@ const mocks = vi.hoisted(() => ({
   commentOnPost: vi.fn(async () => Response.json({}, { status: 201 })),
   comment: vi.fn(async () => Response.json({}, { status: 201 })),
   hashtagPosts: vi.fn(async () => Response.json({ posts: [], next: null, caughtUp: true })),
+  create: vi.fn(async () => Response.json({}, { status: 201 })),
+  uploads: vi.fn(async () => Response.json({ postId: 'p', uploads: [] })),
 }))
 
 vi.mock('@/features/mobile-api/production-auth', () => ({ verifyMobileRequest: mocks.verifyMobileRequest }))
 vi.mock('@/features/mobile-api/production-post-interactions', () => ({
   mobilePostInteractions: { react: mocks.react, comments: mocks.comments, commentOnPost: mocks.commentOnPost, comment: mocks.comment },
 }))
+vi.mock('@/features/mobile-api/production-create-post', () => ({ mobileCreatePost: { create: mocks.create, uploads: mocks.uploads } }))
 vi.mock('@/features/mobile-api/production-feed', () => ({ mobileFeed: { hashtagPosts: mocks.hashtagPosts } }))
 vi.mock('@/features/auth/aws-queries', () => ({ AwsAuthenticationRequiredError: class extends Error {} }))
 
@@ -21,12 +24,14 @@ const POST_ID = '00000000-0000-4000-8000-0000000000a1'
 type Route = (request: Request, params: unknown) => Promise<Response>
 
 async function routes() {
-  const paths = { reaction: './reaction/route', comments: './comments/route', comment: '../../comments/route', hashtag: '../../hashtags/[tag]/posts/route' }
+  const paths = { reaction: './reaction/route', comments: './comments/route', comment: '../../comments/route', hashtag: '../../hashtags/[tag]/posts/route', create: '../route', uploads: '../uploads/route' }
   return {
     reaction: await import(paths.reaction) as Record<string, Route | undefined>,
     comments: await import(paths.comments) as Record<string, Route | undefined>,
     comment: await import(paths.comment) as Record<string, Route | undefined>,
     hashtag: await import(paths.hashtag) as Record<string, Route | undefined>,
+    create: await import(paths.create) as Record<string, Route | undefined>,
+    uploads: await import(paths.uploads) as Record<string, Route | undefined>,
   }
 }
 
@@ -45,6 +50,22 @@ describe('mobile post interaction routes', () => {
     expect(Object.keys(comments).filter((key) => /^[A-Z]+$/.test(key)).sort()).toEqual(['GET', 'POST'])
     expect(Object.keys(comment).filter((key) => /^[A-Z]+$/.test(key))).toEqual(['POST'])
     expect(Object.keys(hashtag).filter((key) => /^[A-Z]+$/.test(key))).toEqual(['GET'])
+  })
+
+  it('create a post and sign its photo uploads only for a signed-in member', async () => {
+    const { create, uploads } = await routes()
+    expect(Object.keys(create).filter((key) => /^[A-Z]+$/.test(key))).toEqual(['POST'])
+    expect(Object.keys(uploads).filter((key) => /^[A-Z]+$/.test(key))).toEqual(['POST'])
+    mocks.verifyMobileRequest.mockResolvedValue({ user: null, sessionRevoked: false, tokenPresent: false })
+    expect((await create.POST!(request('posts', 'POST'), undefined)).status).toBe(401)
+    expect((await uploads.POST!(request('posts/uploads', 'POST'), undefined)).status).toBe(401)
+    expect(mocks.create).not.toHaveBeenCalled()
+    expect(mocks.uploads).not.toHaveBeenCalled()
+
+    mocks.verifyMobileRequest.mockResolvedValue({ user: USER, sessionRevoked: false, tokenPresent: true })
+    expect((await create.POST!(request('posts', 'POST'), undefined)).status).toBe(201)
+    expect(mocks.create).toHaveBeenCalledWith(USER, expect.any(Request))
+    expect((await uploads.POST!(request('posts/uploads', 'POST'), undefined)).status).toBe(200)
   })
 
   it('refuse a request without a signed-in member (401) before touching any post', async () => {

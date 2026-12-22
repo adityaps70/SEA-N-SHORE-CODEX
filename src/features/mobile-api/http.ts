@@ -73,14 +73,17 @@ export const MOBILE_BODY_MAX_BYTES = 16 * 1024
 
 export type MobileBodyResult = { ok: true; body: unknown } | { ok: false; response: Response }
 
-/** The request's JSON body, or the mobile error to answer with (wrong type, too large, not JSON). */
-export async function readMobileJsonBody(request: Request): Promise<MobileBodyResult> {
+/**
+ * The request's JSON body, or the mobile error to answer with (wrong type, too large, not JSON). `maxBytes` is for the
+ * few routes that carry long text (a post may be 5,000 characters, up to 4 bytes each).
+ */
+export async function readMobileJsonBody(request: Request, maxBytes = MOBILE_BODY_MAX_BYTES): Promise<MobileBodyResult> {
   const type = request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()
   if (type !== 'application/json') {
     return { ok: false, response: mobileError(415, 'invalid_request', 'Send the request as JSON.') }
   }
   const declared = Number(request.headers.get('content-length') ?? '0')
-  if (Number.isFinite(declared) && declared > MOBILE_BODY_MAX_BYTES) {
+  if (Number.isFinite(declared) && declared > maxBytes) {
     return { ok: false, response: mobileError(413, 'invalid_request', 'The request is too large.') }
   }
   let text: string
@@ -89,7 +92,7 @@ export async function readMobileJsonBody(request: Request): Promise<MobileBodyRe
   } catch {
     return { ok: false, response: mobileError(400, 'invalid_request', 'The request could not be read.') }
   }
-  if (Buffer.byteLength(text, 'utf8') > MOBILE_BODY_MAX_BYTES) {
+  if (Buffer.byteLength(text, 'utf8') > maxBytes) {
     return { ok: false, response: mobileError(413, 'invalid_request', 'The request is too large.') }
   }
   try {

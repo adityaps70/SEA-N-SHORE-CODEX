@@ -4,7 +4,7 @@ import type { AutomatedModerationAssessment } from '@/features/moderation/automa
 import type { createFeedQueries } from '@/features/feed/queries'
 import { commentInputSchema, reactionSchema } from '@/features/feed/schemas'
 import type { FeedComment, FeedPost, PostReactionType } from '@/features/feed/types'
-import { toMobileAuthor, type MobileAuthor } from './feed'
+import { toMobileAuthor, toMobileMentions, toMobileOrganizationMentions, type MobileAuthor, type MobileMention, type MobileOrganizationMention } from './feed'
 import { mobileError, mobileJson, readMobileJsonBody } from './http'
 
 /**
@@ -41,6 +41,9 @@ export type MobileComment = {
   /** Top-level comments: their replies, oldest first. Always empty on a reply. */
   replies: MobileComment[]
   viewer: { owns: boolean }
+  /** Members and organization pages tagged with "@" in the body (empty on a deleted comment). */
+  mentions: MobileMention[]
+  organizationMentions: MobileOrganizationMention[]
 }
 
 export type MobileCommentsPage = { comments: MobileComment[]; nextCursor: string | null }
@@ -119,6 +122,8 @@ function toMobileComment(comment: FeedComment, replies: FeedComment[] = []): Mob
     parentId: comment.parentCommentId ?? null,
     replies: replies.map((reply) => toMobileComment(reply)),
     viewer: { owns: !deleted && Boolean(comment.viewerOwns) },
+    mentions: deleted ? [] : toMobileMentions(comment.mentions),
+    organizationMentions: deleted ? [] : toMobileOrganizationMentions(comment.organizationMentions),
   }
 }
 
