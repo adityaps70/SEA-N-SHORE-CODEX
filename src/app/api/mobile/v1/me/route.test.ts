@@ -30,6 +30,7 @@ describe('GET /api/mobile/v1/me', () => {
       id: 'profile-1', slug: 'asha.rao', fullName: 'Asha Rao', headline: 'Second Officer', persona: 'seafarer',
       rank: 'second_officer', location: 'Mumbai', avatarUrl: 'https://cdn.example/a.webp', coverUrl: null,
       avatarPath: 'profiles/profile-1/avatar.webp', contactVisibility: 'members', onboardingCompletedAt: '2026-01-01',
+      currentCompany: 'Placeholder Shipping', currentCompanyId: '00000000-0000-4000-8000-0000000000c1',
       summary: 'private-ish detail not needed by the header',
     })
 
@@ -42,6 +43,7 @@ describe('GET /api/mobile/v1/me', () => {
       profile: {
         id: 'profile-1', slug: 'asha.rao', fullName: 'Asha Rao', headline: 'Second Officer', persona: 'seafarer',
         rank: 'second_officer', location: 'Mumbai', avatarUrl: 'https://cdn.example/a.webp', coverUrl: null,
+        currentOrganization: 'Placeholder Shipping',
       },
     })
     expect(mocks.getAwsOwnProfileFor).toHaveBeenCalledWith(USER)

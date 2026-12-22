@@ -71,7 +71,7 @@ const COMMENT_UNAVAILABLE = 'The comment you’re replying to isn’t available.
 const THIS_COMMENT_UNAVAILABLE = 'This comment isn’t available.'
 const NOT_YOUR_COMMENT = 'You can only change your own comments.'
 const EDIT_EXPIRED = 'Comments can only be edited for 15 minutes after posting.'
-const DELETED_AUTHOR: MobileAuthor = { id: '', slug: '', fullName: 'Comment deleted', avatarUrl: null, headline: null, rank: null }
+const DELETED_AUTHOR: MobileAuthor = { id: '', slug: '', fullName: 'Comment deleted', avatarUrl: null, headline: null, rank: null, currentOrganization: null }
 
 type FeedQueries = Pick<ReturnType<typeof createFeedQueries>, 'getPostById' | 'getAllPostComments'>
 
