@@ -38,6 +38,7 @@ Last updated: 22 Dec 2026.
 | App-route batch (21 Dec, owner's urgent decision) | 19 new app routes before the freeze | Live 21 Dec, run 50792994993 | Done (`staging-deploy`) |
 | Deploy 1 (brought forward to 22 Dec; owner cancelled the freeze) | Held PRs, app push tables, Sign in with Apple infra | Live 22 Dec: 0124 (run 51059745789), 0125 (run 51082444696), 0127 (run 51088624809), Apple infra (run 51094206585; `APPLE_SIGN_IN_READY` off), deploy `af512f2c` (run 51109539706) | Done. The one-hop redirect (#761) follows with its own infra arm |
 | Test / tutorial account flag (migration 0125) | Admins hide test accounts from people search, suggestions, other members' feeds and admin totals | Live 22 Dec (0125 run 51082444696, deploy run 51109539706) | Done |
+| seaandshore.in in one hop (after deploy 1, owner 22 Dec) | Old domain lands on seanshore.net in one redirect, not two | Built, not applied (draft PR) | Yes: `seaandshore-domain` `one-hop-once` (see below) |
 
 ## Round DB
 
@@ -365,6 +366,17 @@ Last updated: 22 Dec 2026.
   sign-up (`MOBILE_APP_SIGN_UP_ENABLED`) is off.
 - **After it:** the app routes in the order of `docs/mobile-app-route-plan.md`, starting with onboarding and the
   firewall's `profile` and `support` paths.
+## seaandshore.in in one hop (built, not applied; after 1 Jan, after the mobile deploy is verified)
+- **What:** the redirect function of seaandshore.in (and www) sends visitors straight to `https://seanshore.net`
+  instead of `https://seanshore.in`, which redirected again. Same old-page map (`/FAQs` → `/help`, ...), query
+  string kept. Only the function's code changes; the redirect distribution, seanshore.in and the main
+  distribution are not touched. seanshore.in keeps redirecting to seanshore.net (permanent).
+- **Apply:** `scripts/aws/seaandshore-domain.sh`, guard `scripts/aws/seaandshore-domain-action.txt` set to
+  `one-hop-once <sha>` (owner-merged arm). The plan must be exactly that one function update; then it checks the
+  LIVE function code, the unchanged distribution, and seaandshore.in/www over http and https.
+- **Not in this step:** seanshore.ph/.nl/.si (console redirect, `domain-move.tf`) still go through seanshore.in.
+  Their function is a fixed file imported byte for byte, Terraform does not publish it (`publish` is ignored), and
+  Phase 2 plans to move those names to one Terraform redirect distribution.
 
 ## Recent CI-only changes (no AWS change)
 - **25-minute wait (8 Dec, #691):** every exact-head wait for AWS Infrastructure CI allows 25 minutes instead of 15.
