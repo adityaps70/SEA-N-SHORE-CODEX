@@ -17,12 +17,15 @@ describe('GET /api/mobile/v1/config', () => {
     expect(payload).toMatchObject({
       apiVersion: 1,
       minimumAppVersion: { ios: '1.0.0', android: '1.0.0' },
+      // The app view: the same pages with no site header or footer and no link to a page that sells. `refunds` is kept
+      // as the website page for older apps.
       links: {
-        terms: 'https://seanshore.net/terms',
-        privacy: 'https://seanshore.net/privacy',
+        terms: 'https://seanshore.net/app-view/terms',
+        privacy: 'https://seanshore.net/app-view/privacy',
         refunds: 'https://seanshore.net/refunds',
-        help: 'https://seanshore.net/help',
-        contact: 'https://seanshore.net/contact',
+        copyright: 'https://seanshore.net/app-view/copyright',
+        help: 'https://seanshore.net/app-view/help',
+        contact: 'https://seanshore.net/app-view/contact',
       },
       support: { email: 'info@beaufortmarine.in', phone: '+918591463321' },
       operator: 'Beaufort Marine Services LLP',

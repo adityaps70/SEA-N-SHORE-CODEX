@@ -51,7 +51,7 @@ describe('/help FAQ', () => {
 })
 
 describe('/help on phones', () => {
-  it('starts with a "Jump to" chip row for the topics, every FAQ group and contact', () => {
+  it('starts with a "Jump to" chip row for the topics, the how-to videos, every FAQ group and contact', () => {
     const { container } = render(<HelpPage />)
     const jump = screen.getByRole('navigation', { name: 'Jump to' })
     expect(jump).toHaveClass('md:hidden')
@@ -59,6 +59,8 @@ describe('/help on phones', () => {
     const links = within(jump).getAllByRole('link')
     expect(links.map((link) => link.getAttribute('href'))).toEqual([
       '#topics',
+      // The owner's seven how-to videos are filled in (16 Dec), so their section has a chip too.
+      '#how-to-videos',
       ...[...container.querySelectorAll('#faq > div > div[id^="faq-"]')].map((group) => `#${group.id}`),
       '#contact',
     ])

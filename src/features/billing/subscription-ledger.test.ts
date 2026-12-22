@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { CashfreeSubscriptionPayment } from './cashfree-subscriptions'
-import { applyCancellation, applyMandatePayment, applyMandateUpdate, expireAllLapsedAccess } from './subscription-ledger'
+import { applyCancellation, applyMandatePayment, applyMandateUpdate, expireAllLapsedAccess, paymentListTime } from './subscription-ledger'
 import { createMemoryBillingStore, testPrice } from './testing/memory-billing-store'
 import { chargePaymentIdFor, chargeRetryPaymentIdFor } from './billing-config'
 import { adminPaymentStatus } from './billing-view'
@@ -24,6 +24,7 @@ function charge(overrides: Partial<CashfreeSubscriptionPayment> = {}): CashfreeS
     currency: 'INR',
     scheduledFor: null,
     initiatedAt: days(2).toISOString(),
+    completedAt: null,
     failureReason: null,
     ...overrides,
   }
@@ -503,5 +504,49 @@ describe('auto-pay free trials (owner 10 Dec)', () => {
     const checkout = memory.seedCheckout({ price: monthly, subject })
     await applyMandateUpdate(memory.store, checkout.id, { providerStatus: 'ACTIVE', occurredAt: T0, nextScheduleDate: days(2) }, T0)
     expect(memory.trials.size).toBe(0)
+  })
+})
+
+describe('the date a charge was taken (owner 16 Dec)', () => {
+  const due = new Date('2026-10-10T00:30:00.000Z')
+
+  it('dates a success by Cashfree\'s completion time, else the event time, never the request date or before it', async () => {
+    const requested = charge({ initiatedAt: '2026-10-08T00:30:00.000Z', scheduledFor: due.toISOString() })
+    const completed = setup()
+    const byCompletion = await applyMandatePayment(completed.store, completed.checkout.id, { payment: { ...requested, completedAt: '2026-10-10T03:00:00.000Z' }, occurredAt: new Date('2026-10-10T03:05:00.000Z') }, due)
+    expect(byCompletion?.payment).toMatchObject({ paidAt: '2026-10-10T03:00:00.000Z', periodStart: due.toISOString() })
+    const evented = setup()
+    const byEvent = await applyMandatePayment(evented.store, evented.checkout.id, { payment: requested, occurredAt: new Date('2026-10-10T03:05:00.000Z') }, due)
+    expect(byEvent?.payment).toMatchObject({ paidAt: '2026-10-10T03:05:00.000Z', periodStart: due.toISOString(), periodEnd: '2026-11-10T00:30:00.000Z' })
+    // An event time before the request was made is not believed.
+    const muddled = setup()
+    const early = await applyMandatePayment(muddled.store, muddled.checkout.id, { payment: requested, occurredAt: new Date('2026-10-07T00:00:00.000Z') }, due)
+    expect(early?.payment.paidAt).toBe('2026-10-08T00:30:00.000Z')
+  })
+
+  it('reads a payments-list entry (no event time) as taken on its completion time, else its due date, the request date last', () => {
+    const fallback = new Date('2026-10-20T00:00:00.000Z')
+    expect(paymentListTime(charge({ completedAt: '2026-10-10T03:00:00.000Z', scheduledFor: due.toISOString() }), fallback)).toEqual(new Date('2026-10-10T03:00:00.000Z'))
+    expect(paymentListTime(charge({ scheduledFor: due.toISOString(), initiatedAt: '2026-10-08T00:30:00.000Z' }), fallback)).toEqual(due)
+    expect(paymentListTime(charge({ initiatedAt: '2026-10-08T00:30:00.000Z' }), fallback)).toEqual(new Date('2026-10-08T00:30:00.000Z'))
+    expect(paymentListTime(charge({ initiatedAt: null }), fallback)).toEqual(fallback)
+  })
+
+  it('starts the period at the due date when taken on it, at the charge when it came more than a day late, never before paid-through', async () => {
+    // Taken late in its due day: the first period starts at the due date.
+    const onTime = setup()
+    const first = await applyMandatePayment(onTime.store, onTime.checkout.id, { payment: charge({ initiatedAt: '2026-10-09T00:30:00.000Z', scheduledFor: due.toISOString() }), occurredAt: new Date('2026-10-10T17:00:00.000Z') }, due)
+    expect(first?.payment).toMatchObject({ paidAt: '2026-10-10T17:00:00.000Z', periodStart: due.toISOString() })
+    // A renewal taken hours after paid-through continues from it: no drift.
+    const renewal = await applyMandatePayment(onTime.store, onTime.checkout.id, {
+      payment: charge({ paymentId: 'r2', cfPaymentId: 'r2', initiatedAt: '2026-11-09T00:30:00.000Z', scheduledFor: '2026-11-10T00:30:00.000Z' }), occurredAt: new Date('2026-11-10T12:00:00.000Z'),
+    }, new Date('2026-11-10T12:00:00.000Z'))
+    expect(renewal?.payment).toMatchObject({ periodStart: '2026-11-10T00:30:00.000Z', periodEnd: '2026-12-10T00:30:00.000Z' })
+    expect(renewal?.checkout.paidThroughAt).toBe('2026-12-10T00:30:00.000Z')
+    // Taken three days after its due date (and after paid-through lapsed): starts when the money moved.
+    const late = await applyMandatePayment(onTime.store, onTime.checkout.id, {
+      payment: charge({ paymentId: 'r3', cfPaymentId: 'r3', initiatedAt: '2026-12-09T00:30:00.000Z', scheduledFor: '2026-12-10T00:30:00.000Z' }), occurredAt: new Date('2026-12-13T05:00:00.000Z'),
+    }, new Date('2026-12-13T05:00:00.000Z'))
+    expect(late?.payment).toMatchObject({ paidAt: '2026-12-13T05:00:00.000Z', periodStart: '2026-12-13T05:00:00.000Z' })
   })
 })

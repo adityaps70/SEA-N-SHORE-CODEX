@@ -26,15 +26,16 @@ export const COUNTRY_ADMIN_SECTION_INFO: Record<CountryAdminSection, SectionInfo
   members: { label: 'Members by country', href: '/admin/countries', view: 'Their countries’ member and organization numbers', act: null },
   learning: { label: 'Learning', href: '/admin/learning', view: 'Trainer applications, course reviews, ratings and replies', act: 'Decide trainer applications and course reviews; approve or reject ratings; hide or show replies' },
   events: { label: 'Events', href: '/admin/events', view: 'Their countries’ events and reports on them', act: 'Cancel or restore an event through a report' },
-  moderation: { label: 'Moderation', href: '/admin/moderation', view: 'Reports on their countries’ posts, comments, jobs, events, groups and ratings', act: 'Review, dismiss, resolve, remove and restore (never on member profiles)' },
+  moderation: { label: 'Moderation', href: '/admin/moderation', view: 'Reports on their countries’ posts, comments, jobs, events, groups and ratings, and All posts (every live post from their countries)', act: 'Review, dismiss, resolve, remove and restore (never on member profiles), and remove posts from All posts' },
   communities: { label: 'Communities', href: '/admin/communities', view: 'Their countries’ groups', act: 'Edit details, archive and unarchive' },
   verification: { label: 'Verification', href: '/admin/verifications', view: 'Recruiter and event-host applications', act: 'Approve or reject' },
   access: { label: 'Access requests', href: '/admin/access', view: 'Requests waiting on Sea N Shore, and their history', act: 'Approve (non-admin roles only) or reject' },
 }
 
 /**
- * The sections whose country-admin pages exist in this release. A platform administrator can only tick these; the
- * database allows every section, so a later release just adds to this list.
+ * The sections whose country-admin pages exist in this release. A platform administrator can only tick these. The
+ * database does not allow every section: country_admin_permissions_section_check (migration 0113) lists exactly the
+ * sections above, so a new section needs a migration that widens that constraint before it is added here.
  */
 export const LIVE_COUNTRY_ADMIN_SECTIONS: readonly CountryAdminSection[] = ['overview', 'organizations', 'members', 'learning', 'events', 'moderation', 'communities', 'verification', 'access']
 

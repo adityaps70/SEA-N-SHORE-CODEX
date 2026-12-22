@@ -134,7 +134,7 @@ export function PlanBillingPanel({ view, target, eyebrow, description, highlight
           <Detail label="Next payment" value={trialing ? 'Nothing during the trial' : view.state === 'past_due' ? (current.discount ? 'Overdue' : 'Retrying automatically') : current.autoRenew ? (view.state === 'active' && current.discount ? current.discount.nextPayment : current.renewsOn ?? 'Within a few days') : 'None — auto-renew is off'} />
           {view.state === 'active' && current.discount ? <Detail label="Coupon" value={current.discount.progress} /> : null}
           {view.state === 'active'
-            ? <Detail label="Paid until" value={current.paidThrough ?? 'First payment pending'} />
+            ? <Detail label="Paid until" value={current.paidUntil ?? 'First payment pending'} />
             : <Detail label={trialing ? 'Trial ends' : 'Active until'} value={current.accessUntil} />}
           <Detail label="Payment method" value={current.paymentMethod ?? (view.state === 'manual' || trialing ? 'None needed' : 'Auto-pay mandate')} />
         </dl>

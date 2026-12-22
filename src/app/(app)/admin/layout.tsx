@@ -15,6 +15,7 @@ import {
   LifeBuoy,
   Mail,
   MailPlus,
+  Newspaper,
   Settings,
   SlidersHorizontal,
   ShieldAlert,
@@ -26,6 +27,7 @@ import {
 } from 'lucide-react'
 import { ActiveNavLink } from '@/components/navigation/active-nav-link'
 import { requireAdminAccess, type AdminAccess } from '@/features/admin/admin-access'
+import { ALL_POSTS_COUNTRY_SECTION } from '@/features/admin/all-posts/access'
 import Link from 'next/link'
 import { AdminMobileBar } from '@/features/admin/components/admin-mobile-bar'
 import { BACKUP_CODES_HREF, BACKUP_CODES_REMINDER, needsBackupCodes } from '@/features/account-security/backup-code-reminder'
@@ -48,6 +50,8 @@ type Section = {
 const sections: Section[] = [
   { href: '/admin', label: 'Overview', icon: LayoutDashboard },
   { href: '/admin/moderation', label: 'Moderation', icon: ShieldAlert, count: (m) => m.openReports + m.reviewingReports },
+  // Admin › All posts: every live post, newest first, with filters and remove (country admins: see below).
+  { href: '/admin/posts', label: 'All posts', icon: Newspaper },
   // Round GP Part E: published events and the reports on them (cancel or restore through a report).
   { href: '/admin/events', label: 'Events', icon: CalendarDays },
   { href: '/admin/users', label: 'Users', icon: UsersRound },
@@ -89,14 +93,20 @@ const COUNTRY_SECTION_ICONS: Record<CountryAdminSection, typeof LayoutDashboard>
   access: KeyRound,
 }
 
+// Admin › All posts comes with the section that opens it (all-posts/access.ts: Moderation), right after it.
+const ALL_POSTS_LINK: Section = { href: '/admin/posts', label: 'All posts', icon: Newspaper }
+
 function countryAdminSections(permissions: CountryAdminPermissions): Section[] {
   return LIVE_COUNTRY_ADMIN_SECTIONS
     .filter((section) => allows(permissions, section))
-    .map((section) => ({
-      href: section === 'organizations' ? '/admin/organizations' : COUNTRY_ADMIN_SECTION_INFO[section].href,
-      label: COUNTRY_ADMIN_SECTION_INFO[section].label,
-      icon: COUNTRY_SECTION_ICONS[section],
-    }))
+    .flatMap((section) => {
+      const link: Section = {
+        href: section === 'organizations' ? '/admin/organizations' : COUNTRY_ADMIN_SECTION_INFO[section].href,
+        label: COUNTRY_ADMIN_SECTION_INFO[section].label,
+        icon: COUNTRY_SECTION_ICONS[section],
+      }
+      return section === ALL_POSTS_COUNTRY_SECTION ? [link, ALL_POSTS_LINK] : [link]
+    })
 }
 
 // Phones (round 8): the section nav is a scrolling chip row, selected = navy-950 filled.

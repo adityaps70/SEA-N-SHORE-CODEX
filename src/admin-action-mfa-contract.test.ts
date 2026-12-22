@@ -51,6 +51,8 @@ const ADMIN_ACTION_MODULES: Array<[path: string, exports: string[]]> = [
   ['src/features/admin/test-account-actions.ts', ['setTestAccountAction']],
   // Organization closure (owner, 3 Dec): Admin › Organizations › Close organization (and Reopen).
   ['src/features/admin/organization-closure-actions.ts', ['closeOrganizationAction', 'reopenOrganizationAction']],
+  // Admin › All posts: remove a post with a reason (the Moderation remove path).
+  ['src/features/admin/all-posts-actions.ts', ['removePostFromAllPosts']],
   ['src/features/legacy-invites/admin-actions.ts', ['prepareLegacyInviteBatch', 'startPreparedLegacyInvites', 'cancelPreparedLegacyInvites', 'stopUnsentLegacyInvites', 'prepareLegacyReminderBatch', 'startPreparedLegacyReminders', 'cancelPreparedLegacyReminders', 'stopUnsentLegacyReminders', 'sendLegacyReminderTest']],
   // P4: the final legacy reminder (Resume also needs the admin step-up).
   ['src/features/legacy-invites/final-reminder-admin-actions.ts', ['prepareLegacyFinalReminderBatch', 'startPreparedLegacyFinalReminders', 'cancelPreparedLegacyFinalReminders', 'stopUnsentLegacyFinalReminders', 'resumeLegacyFinalReminders', 'sendLegacyFinalReminderTest']],

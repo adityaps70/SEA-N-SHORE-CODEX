@@ -21,6 +21,8 @@ export type FaqItem = {
   answer: string
   /** An optional page to open after the answer (not part of the structured data). */
   link?: { href: string; label: string }
+  /** How-to videos that show this answer ("Watch: <title>", not part of the structured data); see src/features/help/how-to-videos.ts. */
+  videos?: Array<{ href: string; title: string }>
 }
 
 export type FaqGroup = {

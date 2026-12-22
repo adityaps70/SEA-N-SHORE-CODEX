@@ -4,7 +4,7 @@ import { buildPlanBillingView, formatBillingDate } from './billing-view'
 import { noPaymentTrialOfferLabel } from './trial-copy'
 import { TRIAL_MONTHS } from './plans'
 import type { SubjectBilling } from './subscription-repository'
-import type { AccessRecord, CheckoutRecord, PaymentRecord } from './subscription-types'
+import { SUBJECT_PAYMENTS_LIMIT, type AccessRecord, type CheckoutRecord, type PaymentRecord } from './subscription-types'
 import { testPrice } from './testing/memory-billing-store'
 
 const NOW = new Date('2026-10-10T06:00:00.000Z')
@@ -166,6 +166,28 @@ describe('billing page view', () => {
     expect(rows[0]).toEqual({ id: 'p1', date: formatBillingDate(payment.paidAt), description: `Creator Pro · monthly · ${formatBillingDate(payment.periodStart)} – ${formatBillingDate(payment.periodEnd)}`, amount: '₹100', status: 'Paid', tone: 'success' })
     expect(rows[1]).toMatchObject({ status: 'Failed — not charged', tone: 'failed' })
   })
+
+  it('shows a payment stored with its request date on its due date (owner 16 Dec), and keeps every other date', () => {
+    const payment: PaymentRecord = {
+      id: 'old', checkoutId: 'c1', subject: { kind: 'profile', profileId }, providerPaymentId: 'x', cfPaymentId: '1', paymentType: 'CHARGE',
+      amountMinor: 10000, currency: 'INR', status: 'success', rawStatus: 'SUCCESS', failureReason: null,
+      // Stored before the fix: paid_at (and the period) from the request (23:30 IST, 8 Oct); due at 00:00 IST, 10 Oct.
+      periodStart: '2026-10-08T18:00:00.000Z', periodEnd: '2026-11-08T18:00:00.000Z', scheduledFor: '2026-10-09T18:30:00.000Z', paidAt: '2026-10-08T18:00:00.000Z',
+      createdAt: '2026-10-08T18:00:00.000Z', updatedAt: '2026-10-08T18:00:00.000Z',
+    }
+    const rows = view({ access: access(), accessIsCurrent: true, checkout: checkout(), payments: [
+      payment,
+      // Dated by the debit (after the fix), hours after its due time.
+      { ...payment, id: 'new', scheduledFor: '2026-10-09T18:30:00.000Z', paidAt: '2026-10-10T05:00:00.000Z' },
+      // Not taken: its due date, as before.
+      { ...payment, id: 'failed', status: 'failed', paidAt: null, scheduledFor: '2026-10-11T00:30:00.000Z', periodStart: null, periodEnd: null },
+      // The mandate approval keeps its own date.
+      { ...payment, id: 'auth', paymentType: 'AUTH', amountMinor: 100, scheduledFor: '2026-10-12T00:30:00.000Z', periodStart: null, periodEnd: null },
+    ] }).history
+    expect(rows.map((row) => [row.id, row.date])).toEqual([['old', '10 Oct 2026'], ['new', '10 Oct 2026'], ['failed', '11 Oct 2026'], ['auth', '8 Oct 2026']])
+    // The stored period is what the old row granted; it is shown as stored.
+    expect(rows[0]!.description).toBe('Creator Pro · monthly · 8 Oct 2026 – 8 Nov 2026')
+  })
 })
 
 describe('billing page view, Plan coupons Part B (owner 1 Dec)', () => {
@@ -235,6 +257,82 @@ describe('billing page view, Plan coupons Part B (owner 1 Dec)', () => {
     expect(view({ access: access(), accessIsCurrent: true, checkout: discounted(), paidCycles: 1 }).current?.renewsOn).toBe(on)
     const auto = view({ access: access(), accessIsCurrent: true, checkout: checkout({ nextChargeAt: NOW.toISOString(), paidThroughAt: NOW.toISOString() }) })
     expect(auto.current?.renewsOn).toBe(formatBillingDate(NOW.toISOString()))
+  })
+
+  it('live Cashfree test (Dec): a daily plan past its paid-through date, before the next debit, still shows that date in "Paid until"', () => {
+    // An admin-only ₹10-a-day test price with 50% off: payment 1 paid through 10 Oct 05:00 (an hour ago); payment 2 raised
+    // at Cashfree for the next day.
+    const daily = discounted({
+      interval: 'day', amountMinor: 1000, couponAmountMinor: 500, couponPayments: 2, adminTest: true,
+      paidThroughAt: '2026-10-10T05:00:00.000Z', nextChargeAt: '2026-10-10T05:00:00.000Z',
+    })
+    const raised: PaymentRecord = {
+      ...paid(2, 500), id: 'raised-2', cfPaymentId: '88', status: 'pending', rawStatus: 'PENDING', paidAt: null, periodStart: null, periodEnd: null,
+      scheduledFor: '2026-10-11T07:00:00.000Z', createdAt: NOW.toISOString(),
+    }
+    const paidOn = formatBillingDate('2026-10-10T05:00:00.000Z')
+    const state = view({ access: access({ periodEndsAt: '2026-10-13T05:00:00.000Z' }), accessIsCurrent: true, checkout: daily, paidCycles: 1, payments: [paid(1, 500), raised] })
+    expect(state.state).toBe('active')
+    expect(state.current).toMatchObject({ paidUntil: paidOn, renewsOn: formatBillingDate('2026-10-11T07:00:00.000Z'), autoRenew: true })
+    // The status line and the "Paid until" box say the same date.
+    expect(state.statusHelp).toContain(`Paid until ${paidOn}.`)
+    // Unchanged: nothing paid is still ahead, so turning auto-renew off now ends the plan now (the cancel button says so).
+    expect(state.current?.paidThrough).toBeNull()
+
+    // Before the first payment: no date ("First payment pending").
+    const first = view({ access: access(), accessIsCurrent: true, checkout: discounted({ interval: 'day', amountMinor: 1000, couponAmountMinor: 500, couponPayments: 2, paidThroughAt: null }), paidCycles: 0 })
+    expect(first.current).toMatchObject({ paidUntil: null, paidThrough: null })
+    // A paid-through date still ahead: both, as before.
+    const ahead = view({ access: access(), accessIsCurrent: true, checkout: discounted(), paidCycles: 1 })
+    expect(ahead.current).toMatchObject({ paidUntil: on, paidThrough: on })
+    // Auto-renew off: the plan's last day is unchanged.
+    const cancelling = view({ access: access({ cancelAtPeriodEnd: true, periodEndsAt: '2026-11-01T06:00:00.000Z' }), accessIsCurrent: true, checkout: discounted({ status: 'cancelled' }), paidCycles: 1 })
+    expect(cancelling.current).toMatchObject({ accessUntil: on, paidThrough: on, paidUntil: on })
+  })
+
+  it('shows "Paid until" only once a payment was taken on this mandate, not for a free-time coupon, a later start or a trial’s end', () => {
+    // A free-month coupon (Part A): paid-through is the end of the free time, nothing has been charged yet.
+    const freeUntil = '2026-12-10T06:00:00.000Z'
+    const coupon = view({ access: access({ periodEndsAt: '2026-12-13T06:00:00.000Z' }), accessIsCurrent: true, checkout: checkout({ couponFreeUntil: freeUntil, startsAt: freeUntil, paidThroughAt: freeUntil, nextChargeAt: freeUntil }) })
+    expect(coupon.state).toBe('active')
+    expect(coupon.current).toMatchObject({ paidUntil: null, paidThrough: formatBillingDate(freeUntil) })
+    // A plan starting at the end of the current one: same.
+    const later = view({ access: access(), accessIsCurrent: true, checkout: checkout({ startsAt: '2026-11-01T06:00:00.000Z' }) })
+    expect(later.current?.paidUntil).toBeNull()
+    // Just after a trial ended, before its first payment is taken: paid-through has passed and nothing was charged.
+    const afterTrial = view({ access: access({ periodEndsAt: '2026-10-13T05:00:00.000Z' }), accessIsCurrent: true, checkout: checkout({ trialUntil: '2026-10-10T05:00:00.000Z', paidThroughAt: '2026-10-10T05:00:00.000Z', nextChargeAt: '2026-10-10T05:00:00.000Z' }) })
+    expect(afterTrial.current).toMatchObject({ paidUntil: null, paidThrough: null })
+
+    // Once a payment on this mandate succeeded (from the payments shown), the date; a payment on another mandate does not count.
+    const taken: PaymentRecord = {
+      id: 'p1', checkoutId: 'c1', subject: { kind: 'profile', profileId }, providerPaymentId: 'x', cfPaymentId: '1', paymentType: 'CHARGE',
+      amountMinor: 10000, currency: 'INR', status: 'success', rawStatus: 'SUCCESS', failureReason: null,
+      periodStart: '2026-10-01T06:00:00.000Z', periodEnd: '2026-11-01T06:00:00.000Z', scheduledFor: null, paidAt: '2026-10-01T06:00:00.000Z',
+      createdAt: '2026-10-01T06:00:00.000Z', updatedAt: '2026-10-01T06:00:00.000Z',
+    }
+    const paidPlan = view({ access: access(), accessIsCurrent: true, checkout: checkout(), payments: [taken] })
+    expect(paidPlan.current?.paidUntil).toBe(formatBillingDate('2026-11-01T06:00:00.000Z'))
+    const otherMandate = view({ access: access(), accessIsCurrent: true, checkout: checkout(), payments: [{ ...taken, checkoutId: 'c0' }, { ...taken, id: 'p2', status: 'failed' }] })
+    expect(otherMandate.current?.paidUntil).toBeNull()
+  })
+
+  it('a full payments list (the repository’s limit) without a success still shows the date: an older payment may be left out', () => {
+    // A long-standing monthly member: the newest SUBJECT_PAYMENTS_LIMIT rows are all failed retries or other mandates'.
+    const row = (n: number): PaymentRecord => ({
+      id: `p${n}`, checkoutId: n % 2 ? 'c1' : 'c0', subject: { kind: 'profile', profileId }, providerPaymentId: `x${n}`, cfPaymentId: `${n}`, paymentType: 'CHARGE',
+      amountMinor: 10000, currency: 'INR', status: n % 2 ? 'failed' : 'success', rawStatus: n % 2 ? 'FAILED' : 'SUCCESS', failureReason: null,
+      periodStart: null, periodEnd: null, scheduledFor: null, paidAt: null, createdAt: '2026-10-01T06:00:00.000Z', updatedAt: '2026-10-01T06:00:00.000Z',
+    })
+    const full = Array.from({ length: SUBJECT_PAYMENTS_LIMIT }, (_, n) => row(n))
+    expect(full.some((payment) => payment.checkoutId === 'c1' && payment.status === 'success')).toBe(false)
+    const longStanding = view({ access: access(), accessIsCurrent: true, checkout: checkout(), payments: full })
+    expect(longStanding.current?.paidUntil).toBe(formatBillingDate('2026-11-01T06:00:00.000Z'))
+    // One row short of the limit is the whole history: nothing taken on this mandate, so no date.
+    const whole = view({ access: access(), accessIsCurrent: true, checkout: checkout(), payments: full.slice(1) })
+    expect(whole.current?.paidUntil).toBeNull()
+    // The repository's exact count (a 'merchant' mandate) wins over the list.
+    const counted = view({ access: access(), accessIsCurrent: true, checkout: checkout({ chargeMode: 'merchant', couponAmountMinor: 8000, couponPayments: 3 }), paidCycles: 0, payments: full })
+    expect(counted.current?.paidUntil).toBeNull()
   })
 
   it('says the discounted amount on a failed payment, and while a discounted setup is pending', () => {

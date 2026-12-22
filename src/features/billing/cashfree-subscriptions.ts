@@ -59,7 +59,14 @@ export type CashfreeSubscriptionPayment = {
   amountMinor: number | null
   currency: string | null
   scheduledFor: string | null
+  /** When the payment request (and its pre-debit notice) was created: a day or two before the debit. */
   initiatedAt: string | null
+  /**
+   * When the debit completed, if Cashfree sends `payment_completion_time` (its name on payment-gateway payments,
+   * src/features/payments/cashfree.ts). The subscription payloads seen so far do not carry it; the ledger then uses the
+   * webhook's event_time (subscription-ledger.ts chargedAt).
+   */
+  completedAt: string | null
   failureReason: string | null
 }
 
@@ -143,6 +150,7 @@ export function mapCashfreeSubscriptionPayment(value: unknown): CashfreeSubscrip
     currency: text(payment.payment_currency),
     scheduledFor: text(payment.payment_schedule_date),
     initiatedAt: text(payment.payment_initiated_date) ?? text(payment.payment_time),
+    completedAt: text(payment.payment_completion_time),
     failureReason: text(failure.failure_reason) ?? text(payment.failure_reason) ?? text(payment.payment_message),
   }
 }
