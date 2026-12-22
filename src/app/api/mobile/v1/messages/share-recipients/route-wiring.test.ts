@@ -14,6 +14,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/features/mobile-api/production-auth', () => ({ verifyMobileRequest: mocks.verifyMobileRequest }))
 vi.mock('@/features/mobile-api/production-share', () => ({ mobileShare: { repost: mocks.repost, sendPost: mocks.sendPost, recipients: mocks.recipients } }))
 vi.mock('@/features/mobile-api/production-create-post', () => ({ mobileCreatePost: { create: mocks.create } }))
+// With the post menu merged, a post body without { action: 'repost' } reaches publishing through mobilePostMenu.posts.
+vi.mock('@/features/mobile-api/production-post-menu', () => ({ mobilePostMenu: { posts: mocks.create } }))
 vi.mock('@/features/mobile-api/production-messages', () => ({ mobileMessages: { send: mocks.send, inbox: mocks.inbox } }))
 vi.mock('@/features/auth/aws-queries', () => ({ AwsAuthenticationRequiredError: class extends Error {} }))
 
