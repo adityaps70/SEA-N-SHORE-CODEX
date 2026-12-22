@@ -137,8 +137,8 @@ test('Terraform: the mobile client is the web client\'s twin for the app (no sec
 
 test('Terraform: the WAF and CloudFront pieces the classifier expects', () => {
   assert.match(edge, /name     = "PerBearerRateLimit"\n    priority = 23\n/)
-  // Batch 2 of the Jan 2027 route plan: profile and support join the app's exact text paths.
-  assert.match(edge, /regex_string = "\^\/api\/mobile\/v1\/\(messages\|reports\|posts\|comments\|account\/delete\|profile\|support\)\$"/)
+  // Batches 2 and 8 of the Jan 2027 route plan: profile, support and learn/answers join the app's exact text paths.
+  assert.match(edge, /regex_string = "\^\/api\/mobile\/v1\/\(messages\|reports\|posts\|comments\|account\/delete\|profile\|support\|learn\/answers\)\$"/)
   assert.match(edge, /path_pattern             = "\/api\/mobile\/\*"\n    target_origin_id         = "sea-n-shore-staging-alb"\n    viewer_protocol_policy   = "https-only"/)
   assert.match(edge, /items = \["Authorization", "x-sns-viewer-host"\]/)
   // The mobile behavior is the last ordered behavior (the classifier requires an append, not an insert).
@@ -198,7 +198,7 @@ const bearerRule = () => ({
   }] }],
   visibility_config: visibility('sea-n-shore-staging-bearer-rate-limit'),
 })
-const TEXT_PATHS = '^/api/mobile/v1/(messages|reports|posts|comments|account/delete|profile|support)$'
+const TEXT_PATHS = '^/api/mobile/v1/(messages|reports|posts|comments|account/delete|profile|support|learn/answers)$'
 // The list the first apply (16 Dec) left live; the checker lets a later plan move from it to TEXT_PATHS only.
 const PREVIOUS_TEXT_PATHS = '^/api/mobile/v1/(messages|reports|posts|comments|account/delete)$'
 const xssExemption = (paths = TEXT_PATHS) => notStatement({ and_statement: [{ statement: [
@@ -383,10 +383,10 @@ const pathsPlan = (before = wafAfter(PREVIOUS_TEXT_PATHS), after = wafAfter(TEXT
 const xssPathOf = (waf) => ruleNamed(waf, 'BlockManagedBodyXssExceptProfileMedia').statement[0].and_statement[0].statement.at(-1)
   .not_statement[0].statement[0].and_statement[0].statement[1].regex_match_statement[0]
 
-test('after the first apply, the classifier accepts moving the text paths to add profile and support, and nothing else', async () => {
+test('after the first apply, the classifier accepts moving the text paths to add profile, support and learn/answers, and nothing else', async () => {
   const accepted = await classify(pathsPlan())
   assert.equal(accepted.ok, true, accepted.output)
-  assert.ok(accepted.output.includes('WAF_PLANNED=update|body-xss-mobile-paths+profile+support|other-rules-unchanged'))
+  assert.ok(accepted.output.includes('WAF_PLANNED=update|body-xss-mobile-paths+profile+support+learn-answers|other-rules-unchanged'))
   assert.ok(accepted.output.includes('MOBILE_EDGE_PLAN_CHANGES=1'))
 })
 
@@ -394,8 +394,8 @@ test('after the first apply, the classifier refuses any other path list or any o
   const withAfter = (fn) => { const after = wafAfter(TEXT_PATHS); fn(after); return pathsPlan(undefined, after) }
   const withBefore = (fn) => { const before = wafAfter(PREVIOUS_TEXT_PATHS); fn(before); return pathsPlan(before) }
   const cases = [
-    ['a wider path list', withAfter((w) => (xssPathOf(w).regex_string = '^/api/mobile/v1/(messages|reports|posts|comments|account/delete|profile|support|.*)$')), /must end with exactly the mobile statement/],
-    ['a prefix instead of exact paths', withAfter((w) => (xssPathOf(w).regex_string = '^/api/mobile/v1/(messages|reports|posts|comments|account/delete|profile|support)')), /must end with exactly the mobile statement/],
+    ['a wider path list', withAfter((w) => (xssPathOf(w).regex_string = '^/api/mobile/v1/(messages|reports|posts|comments|account/delete|profile|support|learn/answers|.*)$')), /must end with exactly the mobile statement/],
+    ['a prefix instead of exact paths', withAfter((w) => (xssPathOf(w).regex_string = '^/api/mobile/v1/(messages|reports|posts|comments|account/delete|profile|support|learn/answers)')), /must end with exactly the mobile statement/],
     ['a live list that is not the previous one', withBefore((w) => (xssPathOf(w).regex_string = '^/api/mobile/v1/(messages|reports)$')), /\(live\) must end with exactly the mobile statement/],
     ['GET exempted too', withAfter((w) => (ruleNamed(w, 'BlockManagedBodyXssExceptProfileMedia').statement[0].and_statement[0].statement.at(-1).not_statement[0].statement[0].and_statement[0].statement.splice(0, 1))), /must end with exactly the mobile statement/],
     ['the bearer limit changed', withAfter((w) => (ruleNamed(w, 'PerBearerRateLimit').statement[0].rate_based_statement[0].limit = 5000)), /rule PerBearerRateLimit must not change/],

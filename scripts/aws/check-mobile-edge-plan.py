@@ -12,7 +12,7 @@
     stays exactly as it is.
 After that first apply (PerBearerRateLimit already live), the one change it may make is batch 2 of the Jan 2027 route
 plan: the body-XSS exemption's exact paths move from PREVIOUS_MOBILE_TEXT_PATHS_REGEX to MOBILE_TEXT_PATHS_REGEX (adding
-profile and support); every rule, and the rest of that exemption, stays exactly as it is.
+profile and support, and batch 8's learn/answers; one change, owner 22 Dec); every rule, and the rest of that exemption, stays exactly as it is.
 Everything else in the plan must be a no-op. Prints addresses, actions and true/false only; never a value from state.
 """
 import json
@@ -59,8 +59,9 @@ def _exact(field, value):
 
 # PerIpRateLimit: one more statement in its scope-down and_statement.
 IP_BEARER_EXCLUSION = {'not_statement': [{'statement': [_bearer_match()]}]}
-# The app's exact text paths (POST, JSON, bearer token). Batch 2 of the Jan 2027 route plan adds profile and support.
-MOBILE_TEXT_PATHS_REGEX = '^/api/mobile/v1/(messages|reports|posts|comments|account/delete|profile|support)$'
+# The app's exact text paths (POST, JSON, bearer token). Batches 2 and 8 of the Jan 2027 route plan add profile,
+# support and learn/answers (one firewall change, owner 22 Dec).
+MOBILE_TEXT_PATHS_REGEX = '^/api/mobile/v1/(messages|reports|posts|comments|account/delete|profile|support|learn/answers)$'
 # What an earlier apply left live: the one list this runner may move on from (exactly to the list above).
 PREVIOUS_MOBILE_TEXT_PATHS_REGEX = '^/api/mobile/v1/(messages|reports|posts|comments|account/delete)$'
 
@@ -317,7 +318,7 @@ def check_waf_text_paths(old, new):
     top_new['statement'] = _without_last(statements_new, XSS_MOBILE_EXEMPTION, XSS_RULE)
     if xss_new != xss_old:
         refuse(XSS_RULE + ' may only change the mobile text-route paths')
-    print('WAF_PLANNED=update|body-xss-mobile-paths+profile+support|other-rules-unchanged')
+    print('WAF_PLANNED=update|body-xss-mobile-paths+profile+support+learn-answers|other-rules-unchanged')
 
 
 def main(path):

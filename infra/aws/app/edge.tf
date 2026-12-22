@@ -110,7 +110,8 @@ resource "aws_wafv2_web_acl" "edge" {
         # next routes. account/delete (owner 15 Dec, for in-app account deletion): its JSON body may carry the
         # member's password, which can look like script to the managed rule; GET on that path is not exempted.
         # profile and support (Jan 2027 route plan, batch 2): the member's profile text (finishing onboarding and
-        # profile edits) and support requests, POST only, every id in the JSON body.
+        # profile edits) and support requests; learn/answers (batch 8): written quiz and assignment answers. POST only,
+        # every id in the JSON body. One firewall change for batches 2 and 8 (owner, 22 Dec).
         statement {
           not_statement {
             statement {
@@ -134,7 +135,7 @@ resource "aws_wafv2_web_acl" "edge" {
                     field_to_match {
                       uri_path {}
                     }
-                    regex_string = "^/api/mobile/v1/(messages|reports|posts|comments|account/delete|profile|support)$"
+                    regex_string = "^/api/mobile/v1/(messages|reports|posts|comments|account/delete|profile|support|learn/answers)$"
                     text_transformation {
                       priority = 0
                       type     = "NONE"

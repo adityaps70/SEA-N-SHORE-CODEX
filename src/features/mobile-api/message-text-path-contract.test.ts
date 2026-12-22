@@ -41,7 +41,7 @@ describe('comment text path (edge firewall exemption)', () => {
     const source = readFileSync(join(ROOT, 'comments/route.ts'), 'utf8')
     expect(source).toMatch(/export const POST = withMobileAuth\(verifyMobileRequest, async \(\{ user, request \}\) => mobilePostInteractions\.comment\(user, request\)\)/)
     const edge = readFileSync(join(process.cwd(), 'infra/aws/app/edge.tf'), 'utf8')
-    expect(edge).toContain('regex_string = "^/api/mobile/v1/(messages|reports|posts|comments|account/delete|profile|support)$"')
+    expect(edge).toContain('regex_string = "^/api/mobile/v1/(messages|reports|posts|comments|account/delete|profile|support|learn/answers)$"')
   })
 
   it('sends comment text only from the two comment routes', () => {
@@ -50,7 +50,8 @@ describe('comment text path (edge firewall exemption)', () => {
   })
 })
 
-// Batch 2 (Jan 2027 route plan): `profile` and `support` join the exemption above (applied with the mobile edge runner).
+// Batches 2 and 8 (Jan 2027 route plan): `profile`, `support` and `learn/answers` join the exemption above in one firewall
+// change (owner, 22 Dec; applied with the mobile edge runner). The learn/answers route itself ships with batch 8.
 describe('profile text path (edge firewall exemption)', () => {
   it('takes every profile change at POST /api/mobile/v1/profile and nowhere else', () => {
     const source = readFileSync(join(ROOT, 'profile/route.ts'), 'utf8')

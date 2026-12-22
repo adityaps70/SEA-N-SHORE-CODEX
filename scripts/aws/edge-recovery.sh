@@ -424,14 +424,14 @@ if mobile_live:
     method = method['ByteMatchStatement']
     assert set(method['FieldToMatch']) == {'Method'} and method['PositionalConstraint'] == 'EXACTLY'
     assert decoded(method['SearchString']) == 'POST' and method['TextTransformations'] == [{'Priority': 0, 'Type': 'NONE'}]
-    # Batch 2 (Jan 2027 route plan): profile and support join the exact paths. Until the mobile edge runner's apply
+    # Batches 2 and 8 (Jan 2027 route plan): profile, support and learn/answers join the exact paths. Until the mobile edge runner's apply
     # lands, the live list is still the previous one; no other list is accepted.
     assert path['RegexMatchStatement'] in [{
         'RegexString': paths,
         'FieldToMatch': {'UriPath': {}},
         'TextTransformations': [{'Priority': 0, 'Type': 'NONE'}],
     } for paths in (
-        '^/api/mobile/v1/(messages|reports|posts|comments|account/delete|profile|support)$',
+        '^/api/mobile/v1/(messages|reports|posts|comments|account/delete|profile|support|learn/answers)$',
         '^/api/mobile/v1/(messages|reports|posts|comments|account/delete)$',
     )]
     bearer_header(bearer['ByteMatchStatement'])
