@@ -14,7 +14,7 @@ How to read it:
 
 Run numbers are GitHub Actions runs, taken from the rearm commits on feat.
 
-Last updated: 22 Dec 2026.
+Last updated: 23 Dec 2026.
 
 ## Summary
 
@@ -36,9 +36,9 @@ Last updated: 22 Dec 2026.
 | Mobile interactions deploy (17 Dec) | App likes, comments, video; privacy wording | Live 17 Dec, run 50046658995 | Done (`staging-deploy`) |
 | Admin › All posts media deploy (17 Dec) | Posts shown in full for moderators | Live 17 Dec, run 50101622127 | Done (`staging-deploy`) |
 | App-route batch (21 Dec, owner's urgent decision) | 19 new app routes before the freeze | Live 21 Dec, run 50792994993 | Done (`staging-deploy`) |
-| Deploy 1 (brought forward to 22 Dec; owner cancelled the freeze) | Held PRs, app push tables, Sign in with Apple infra | Live 22 Dec: 0124 (run 51059745789), 0125 (run 51082444696), 0127 (run 51088624809), Apple infra (run 51094206585; `APPLE_SIGN_IN_READY` off), deploy `af512f2c` (run 51109539706) | Done. The one-hop redirect (#761) follows with its own infra arm |
+| Deploy 1 (brought forward to 22 Dec; owner cancelled the freeze) | Held PRs, app push tables, Sign in with Apple infra | Live 22 Dec: 0124 (run 51059745789), 0125 (run 51082444696), 0127 (run 51088624809), Apple infra (run 51094206585; `APPLE_SIGN_IN_READY` off), deploy `af512f2c` (run 51109539706) | Done. The one-hop redirect (#761) followed on 23 Dec with its own infra arm |
 | Test / tutorial account flag (migration 0125) | Admins hide test accounts from people search, suggestions, other members' feeds and admin totals | Live 22 Dec (0125 run 51082444696, deploy run 51109539706) | Done |
-| seaandshore.in in one hop (after deploy 1, owner 22 Dec) | Old domain lands on seanshore.net in one redirect, not two | Built, not applied (draft PR) | Yes: `seaandshore-domain` `one-hop-once` (see below) |
+| seaandshore.in in one hop (after deploy 1, owner 22 Dec) | Old domain lands on seanshore.net in one redirect, not two | Live 23 Dec (arm #848, run 51284634838): one change, the redirect function; one hop checked live; guard back to `plan` | Done |
 
 ## Round DB
 
@@ -366,7 +366,7 @@ Last updated: 22 Dec 2026.
   sign-up (`MOBILE_APP_SIGN_UP_ENABLED`) is off.
 - **After it:** the app routes in the order of `docs/mobile-app-route-plan.md`, starting with onboarding and the
   firewall's `profile` and `support` paths.
-## seaandshore.in in one hop (built, not applied; after 1 Jan, after the mobile deploy is verified)
+## seaandshore.in in one hop (live 23 Dec, run 51284634838)
 - **What:** the redirect function of seaandshore.in (and www) sends visitors straight to `https://seanshore.net`
   instead of `https://seanshore.in`, which redirected again. Same old-page map (`/FAQs` → `/help`, ...), query
   string kept. Only the function's code changes; the redirect distribution, seanshore.in and the main
