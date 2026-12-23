@@ -22,7 +22,17 @@ describe('message text path (edge firewall exemption)', () => {
     const senders = routeFiles(ROOT).filter((file) => readFileSync(file, 'utf8').includes('mobileMessages.send('))
     expect(senders.map((file) => relative(ROOT, file))).toEqual(['messages/route.ts'])
     const source = readFileSync(join(ROOT, 'messages/route.ts'), 'utf8')
-    expect(source).toMatch(/export const POST = withMobileAuth\(verifyMobileRequest, async \(\{ user, request \}\) => \{\n  if \(await mobileBodyAction\(request\) === 'send_post'\) return mobileShare\.sendPost\(user, request\)\n  return mobileMessages\.send\(user, request\)\n\}\)/)
+    expect(source).toMatch(/export const POST = withMobileAuth\(verifyMobileRequest, async \(\{ user, request \}\) => \{\n  const action = await mobileBodyAction\(request\)\n  if \(action === 'send_post'\) return mobileShare\.sendPost\(user, request\)\n  if \(action === 'edit'\) return mobileMessages\.edit\(user, request\)\n  return mobileMessages\.send\(user, request\)\n\}\)/)
+  })
+
+  it('edits message text only from POST /api/mobile/v1/messages (batch 3)', () => {
+    const editors = routeFiles(ROOT).filter((file) => readFileSync(file, 'utf8').includes('mobileMessages.edit('))
+    expect(editors.map((file) => relative(ROOT, file))).toEqual(['messages/route.ts'])
+    // Reactions and deletes carry no text: their per-message routes take no message body.
+    for (const path of ['messages/items/[messageId]/route.ts', 'messages/items/[messageId]/reaction/route.ts']) {
+      const route = readFileSync(join(ROOT, path), 'utf8')
+      expect(route).not.toMatch(/mobileMessages\.(send|edit)\(/)
+    }
   })
 
   it('sends a post to a connection (its note is message text) only from POST /api/mobile/v1/messages', () => {

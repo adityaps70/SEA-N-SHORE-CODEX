@@ -3,7 +3,8 @@ import type { AwsVerifiedUser } from '@/features/auth/aws-queries'
 import type { MessageAttachmentAccessResult } from '@/features/messaging/attachment-access'
 import { messagingErrorMessage } from '@/features/messaging/errors'
 import type { MessagingInboxItem, MessagingMessageDto } from '@/features/messaging/queries'
-import type { MessagingCursor, MessagingMessageRow, SendMessageInput } from '@/features/messaging/types'
+import { editMessageInputSchema, setMessageReactionInputSchema } from '@/features/messaging/schemas'
+import type { EditMessageInput, MessagingCursor, MessagingMessageRow, SendMessageInput } from '@/features/messaging/types'
 import { mobileError, mobileJson, readMobileJsonBody } from './http'
 
 /**
@@ -19,6 +20,11 @@ import { mobileError, mobileJson, readMobileJsonBody } from './http'
  *                                          answer carries `newest`, the token to ask for what arrives next
  * POST   /messages/:id/read { messageId }   mark read up to that message
  * DELETE /messages/:id                      delete the conversation for this member only
+ * POST   /messages { action: 'edit', messageId, body }   edit a message the member sent (the website's 5-minute
+ *                                          window), on the exact text path → { message }
+ * POST   /messages/items/:messageId/reaction { emoji | null }   set or clear the member's one emoji reaction → { message }
+ * DELETE /messages/items/:messageId         delete a message the member sent, for everyone (the website's "Delete")
+ *                                          → { messageId, conversationId }
  * GET    /messages/attachments/:messageId   a short-lived link to an attachment
  *
  * Attachments go as on the website: ask for an upload link, PUT the file there, then send the message with the
@@ -134,7 +140,17 @@ export type MobileMessagesDependencies = {
     sendMessage: (actorId: string, input: SendMessageInput) => Promise<MessagingMessageRow>
     markConversationRead: (actorId: string, conversationId: string, messageId: string) => Promise<boolean>
     deleteConversationForParticipant: (actorId: string, conversationId: string) => Promise<boolean>
+    /** The website's edit (sender only, 5-minute window, safety filter): returns the stored row. */
+    editMessage: (actorId: string, input: EditMessageInput) => Promise<MessagingMessageRow>
+    /** The website's one-emoji reaction (any participant); null clears it. */
+    setMessageReaction: (actorId: string, messageId: string, emoji: string | null) => Promise<unknown>
+    /** The website's delete for everyone (sender only): the conversation and any attachment left to remove. */
+    deleteMessage: (actorId: string, messageId: string) => Promise<{ conversationId: string; attachmentStoragePath?: string | null }>
   }
+  /** A message the member may see (a participant of its conversation), or null: features/messaging/repository. */
+  findMessage: (profileId: string, messageId: string) => Promise<MessagingMessageRow | null>
+  /** Best effort, as the website: removes a deleted message's file from storage. */
+  removeAttachment: (storagePath: string) => Promise<void>
   hydrate: (row: MessagingMessageRow) => Promise<MessagingMessageDto>
   countUnread: (viewerId: string) => Promise<number>
   attachment: (user: AwsVerifiedUser, input: { messageId: string; download: boolean }) => Promise<MessageAttachmentAccessResult>
@@ -165,7 +181,10 @@ export function mobileMessagingFailure(error: unknown) {
     case 'messaging_invalid_thread_request':
     case 'messaging_invalid_catchup_request': return mobileError(404, 'not_found', 'This conversation isn’t available.')
     case 'messaging_self_conversation':
-    case 'messaging_invalid_message': return mobileError(400, 'invalid_request', message)
+    case 'messaging_invalid_message':
+    case 'messaging_invalid_reaction': return mobileError(400, 'invalid_request', message)
+    case 'messaging_action_not_allowed':
+    case 'messaging_edit_window_expired': return mobileError(403, 'not_permitted', message)
     case 'messaging_reply_unavailable':
     case 'messaging_idempotency_conflict': return mobileError(409, 'conflict', message)
     case 'messaging_content_blocked': return mobileError(400, 'content_blocked', message)
@@ -202,6 +221,9 @@ const uploadBody = z.object({
   size: z.number().int().positive(),
 }).strict()
 const readBody = z.object({ messageId: uuid }).strict()
+const editBody = z.object({ action: z.literal('edit'), messageId: z.unknown(), body: z.unknown() }).strict()
+const reactionBody = z.object({ emoji: z.unknown() }).strict()
+const MESSAGE_UNAVAILABLE = 'This message isn’t available.'
 
 export function createMobileMessages(deps: MobileMessagesDependencies) {
   return {
@@ -340,6 +362,48 @@ export function createMobileMessages(deps: MobileMessagesDependencies) {
       return guarded(async () => {
         await deps.service.deleteConversationForParticipant(user.id, conversationId)
         return mobileJson({ ok: true, unreadCount: await deps.countUnread(user.id).catch(() => null) })
+      })
+    },
+
+    /** POST /messages { action: 'edit', messageId, body }: the message text path, with the id in the body. */
+    async edit(user: AwsVerifiedUser, request: Request) {
+      const body = await readMobileJsonBody(request)
+      if (!body.ok) return body.response
+      const shape = editBody.safeParse(body.body)
+      if (!shape.success) return mobileError(400, 'invalid_request', 'Enter a message before saving.')
+      if (typeof shape.data.messageId !== 'string' || !uuid.safeParse(shape.data.messageId).success) return mobileError(404, 'not_found', MESSAGE_UNAVAILABLE)
+      // The website's check and words (features/messaging/actions.ts editMessageAction).
+      const parsed = editMessageInputSchema.safeParse({ messageId: shape.data.messageId, body: shape.data.body })
+      if (!parsed.success) return mobileError(400, 'invalid_request', 'Enter a message before saving.')
+      return guarded(async () => {
+        const row = await deps.service.editMessage(user.id, parsed.data)
+        return mobileJson({ message: toMobileMessage(await deps.hydrate(row), user.id) })
+      })
+    },
+
+    /** POST /messages/items/:messageId/reaction { emoji }: null clears the member's reaction. */
+    async react(user: AwsVerifiedUser, messageId: string, request: Request) {
+      if (!uuid.safeParse(messageId).success) return mobileError(404, 'not_found', MESSAGE_UNAVAILABLE)
+      const body = await readMobileJsonBody(request)
+      if (!body.ok) return body.response
+      const shape = reactionBody.safeParse(body.body)
+      const parsed = shape.success ? setMessageReactionInputSchema.safeParse({ messageId, emoji: shape.data.emoji }) : null
+      if (!parsed?.success) return mobileError(400, 'invalid_request', messagingErrorMessage('messaging_invalid_reaction'))
+      return guarded(async () => {
+        await deps.service.setMessageReaction(user.id, messageId, parsed.data.emoji)
+        const row = await deps.findMessage(user.id, messageId)
+        if (!row) return mobileError(404, 'not_found', MESSAGE_UNAVAILABLE)
+        return mobileJson({ message: toMobileMessage(await deps.hydrate(row), user.id) })
+      })
+    },
+
+    /** DELETE /messages/items/:messageId: the website's "Delete" for a message the member sent. */
+    async deleteMessage(user: AwsVerifiedUser, messageId: string) {
+      if (!uuid.safeParse(messageId).success) return mobileError(404, 'not_found', MESSAGE_UNAVAILABLE)
+      return guarded(async () => {
+        const removed = await deps.service.deleteMessage(user.id, messageId)
+        if (removed.attachmentStoragePath) await deps.removeAttachment(removed.attachmentStoragePath).catch(() => undefined)
+        return mobileJson({ messageId, conversationId: removed.conversationId })
       })
     },
 

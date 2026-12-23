@@ -19,7 +19,12 @@ export const mobileMessages = createMobileMessages({
     sendMessage: (actorId, input) => service.sendMessage(actorId, input),
     markConversationRead: (actorId, conversationId, messageId) => service.markConversationRead(actorId, conversationId, messageId),
     deleteConversationForParticipant: (actorId, conversationId) => service.deleteConversationForParticipant(actorId, conversationId),
+    editMessage: (actorId, input) => service.editMessage(actorId, input),
+    setMessageReaction: (actorId, messageId, emoji) => service.setMessageReaction(actorId, messageId, emoji),
+    deleteMessage: (actorId, messageId) => service.deleteMessage(actorId, messageId),
   },
+  findMessage: (profileId, messageId) => messagingRepository.findMessageAccessibleToParticipant(profileId, messageId),
+  removeAttachment: removeMessageAttachment,
   hydrate: hydratedMessagingMessageDto,
   countUnread: (viewerId) => messagingRepository.countUnreadMessages(viewerId),
   // The website's attachment check (participant, not deleted, stored under the sender's own path for this
