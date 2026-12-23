@@ -5,7 +5,7 @@ import {
   getAwsPublicProfileBySlug,
   getAwsPublicProfilesByIds,
 } from './aws-queries'
-import { requireAwsUser } from '@/features/auth/aws-queries'
+import { requireAwsUser, type AwsVerifiedUser } from '@/features/auth/aws-queries'
 import { organizationRepository } from '@/features/organizations/repository'
 import type { PickerOrganization } from './components/organization-picker'
 import { getOnboardingProfileFromAurora, type OnboardingProfile } from './onboarding-repository'
@@ -57,7 +57,11 @@ export type OnboardingSetup = OnboardingProfile & {
  * the DG profile upload works without an initial document.
  */
 export async function getOwnOnboardingSetup(): Promise<OnboardingSetup> {
-  const user = await requireAwsUser()
+  return getOnboardingSetupFor(await requireAwsUser())
+}
+
+/** The same setup for a member the caller has already identified (the app: its bearer token). */
+export async function getOnboardingSetupFor(user: Pick<AwsVerifiedUser, 'id' | 'email'>): Promise<OnboardingSetup> {
   const profile = await getOnboardingProfileFromAurora(user.id)
   if (!profile) throw new Error('Unable to load your profile.')
   if (profile.onboardingCompletedAt) {

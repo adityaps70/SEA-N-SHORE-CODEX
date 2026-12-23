@@ -55,9 +55,23 @@ describe('comment text path (edge firewall exemption)', () => {
 describe('profile text path (requested edge firewall exemption)', () => {
   it('takes every profile change at POST /api/mobile/v1/profile and nowhere else', () => {
     const source = readFileSync(join(ROOT, 'profile/route.ts'), 'utf8')
-    expect(source).toMatch(/export const POST = withMobileAuth\(verifyMobileRequest, async \(\{ user, request \}\) => mobileProfileEdit\.change\(user, request\)\)/)
+    // Batch 2: finishing onboarding ({ action: 'onboard', … }) and changing the username ({ action: 'username', … },
+    // owner 22 Dec) share the path; every other action is a profile change.
+    expect(source).toMatch(/export const POST = withMobileAuth\(verifyMobileRequest, async \(\{ user, request \}\) => \{\n(  \/\/ [^\n]*\n)+  const action = await mobileBodyAction\(request\)\n  if \(action === 'onboard'\) return mobileOnboarding\.complete\(user, request\)\n  if \(action === 'username'\) return mobileOnboarding\.changeUsername\(user, request\)\n  return mobileProfileEdit\.change\(user, request\)\n\}\)/)
     const changers = routeFiles(ROOT).filter((file) => readFileSync(file, 'utf8').includes('mobileProfileEdit.change('))
     expect(changers.map((file) => relative(ROOT, file))).toEqual(['profile/route.ts'])
+  })
+
+  it('finishes onboarding (the member’s name, headline and other profile text) only from POST /api/mobile/v1/profile', () => {
+    const senders = routeFiles(ROOT).filter((file) => readFileSync(file, 'utf8').includes('mobileOnboarding.complete('))
+    expect(senders.map((file) => relative(ROOT, file))).toEqual(['profile/route.ts'])
+    // The username change (a free-text username) also arrives only at POST /api/mobile/v1/profile.
+    const usernameChangers = routeFiles(ROOT).filter((file) => readFileSync(file, 'utf8').includes('mobileOnboarding.changeUsername('))
+    expect(usernameChangers.map((file) => relative(ROOT, file))).toEqual(['profile/route.ts'])
+    // The onboarding and username reads take no text body.
+    for (const path of ['onboarding/route.ts', 'profile/username/route.ts']) {
+      expect(readFileSync(join(ROOT, path), 'utf8'), path).not.toMatch(/export const (POST|PUT|PATCH)/)
+    }
   })
 })
 
