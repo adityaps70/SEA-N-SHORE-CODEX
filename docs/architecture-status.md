@@ -39,6 +39,7 @@ Last updated: 23 Dec 2026.
 | Deploy 1 (brought forward to 22 Dec; owner cancelled the freeze) | Held PRs, app push tables, Sign in with Apple infra | Live 22 Dec: 0124 (run 51059745789), 0125 (run 51082444696), 0127 (run 51088624809), Apple infra (run 51094206585; `APPLE_SIGN_IN_READY` off), deploy `af512f2c` (run 51109539706) | Done. The one-hop redirect (#761) followed on 23 Dec with its own infra arm |
 | Test / tutorial account flag (migration 0125) | Admins hide test accounts from people search, suggestions, other members' feeds and admin totals | Live 22 Dec (0125 run 51082444696, deploy run 51109539706) | Done |
 | seaandshore.in in one hop (after deploy 1, owner 22 Dec) | Old domain lands on seanshore.net in one redirect, not two | Live 23 Dec (arm #848, run 51284634838): one change, the redirect function; one hop checked live; guard back to `plan` | Done |
+| Batch 1 deploy (23 Dec) | App feed actions (#810–#816) and the Jobs vessel-type fix (#847) | Live 23 Dec: deploy `4736c8ce` (arm #849, run 51292657110); vessel filter returns jobs for 8 of 15 types (was 0); new app routes answer 401 without a token | Done (`staging-deploy`). Batches 2–3 and the firewall change (#825) follow |
 
 ## Round DB
 
