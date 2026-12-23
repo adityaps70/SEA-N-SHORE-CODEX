@@ -64,7 +64,7 @@ function setup(options: { home?: 'v1' | 'recent' | 'top'; profile?: PublicProfil
   const videos = videoUrls()
   const hashtagFromParam = vi.fn((raw: string) => /^#?[a-z0-9_]{1,64}$/i.test(raw) ? raw.replace(/^#/, '').toLowerCase() : null)
   const organizationIdForSlug = vi.fn(async (slug: string) => slug === 'placeholder-shipping' ? 'company-1' : null)
-  return { organizationIdForSlug, feed: createMobileFeed({ feedQueriesFor, profileQueriesFor, videos, hashtagFromParam, organizationIdForSlug }), profiles: createMobileProfiles({ profileQueriesFor }), queries, profileQueries: profiles, feedQueriesFor, cursor, videos }
+  return { organizationIdForSlug, feed: createMobileFeed({ feedQueriesFor, profileQueriesFor, videos, hashtagFromParam, organizationIdForSlug }), profiles: createMobileProfiles({ profileQueriesFor, relationshipFor: vi.fn(async () => ({ following: false, connection: { kind: 'none' as const, connectionId: null } })), networkSummary: vi.fn(async () => null) }), queries, profileQueries: profiles, feedQueriesFor, cursor, videos }
 }
 
 function profile(overrides: Partial<PublicProfile> = {}): PublicProfile {

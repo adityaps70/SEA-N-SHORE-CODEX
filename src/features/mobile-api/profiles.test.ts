@@ -54,7 +54,13 @@ function setup(options: { profile?: PublicProfile | null; portfolio?: ProfilePor
     credentials: [credential(), credential({ id: 'c2', name: 'GMDSS', issuer: '', verificationState: 'verified', noExpiry: true, expiresOn: '2030-01-01' })],
     learningCertificates: [learningCertificate(), learningCertificate({ certificateId: 'l2', courseTitle: 'Own course', selfIssued: true, expired: true, expiresAt: '2026-12-01T00:00:00.000Z' })],
   })
-  const profiles = createMobileProfiles({ profileQueriesFor: () => queries, portfolioFor })
+  const profiles = createMobileProfiles({
+    profileQueriesFor: () => queries,
+    portfolioFor,
+    // Batch 3's relationship and counts have their own tests (profile-state.test.ts).
+    relationshipFor: vi.fn(async () => ({ following: false, connection: { kind: 'none' as const, connectionId: null } })),
+    networkSummary: vi.fn(async () => null),
+  })
   return { profiles, queries, portfolioFor }
 }
 
