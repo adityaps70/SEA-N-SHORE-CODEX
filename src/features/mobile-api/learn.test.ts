@@ -4,6 +4,7 @@ import type { LearnerCourseEnrollment } from '@/features/learning/enrollment-rep
 import type { LearnerCourse, LearnerLesson } from '@/features/learning/learner-course-repository'
 import type { MarketplaceCourse } from '@/features/learning/marketplace-repository'
 import { createCourseRatingRepository } from '@/features/learning/course-rating-repository'
+import { createNetworkRepository } from '@/features/network/repository'
 import { articleBlocks, createMobileLearn, type MobileLearnDependencies } from './learn'
 
 const viewer: AwsVerifiedUser = { id: '0a1b2c3d-0000-4000-8000-000000000001', cognitoSub: 'sub', email: 'viewer@example.org' }
@@ -67,6 +68,7 @@ function setup(overrides: Partial<MobileLearnDependencies> = {}) {
     getLearnersAlsoTook: vi.fn(async () => null),
     getPublicReviews: vi.fn(async () => ({ averageRating: null, reviewCount: 0, reviews: [] })),
     getReviewEligibility: vi.fn(async () => ({ canReview: false, reason: 'not_enrolled' as const, progressPercent: 0, review: null })),
+    blockedAmong: vi.fn(async () => new Set<string>()),
     getResumeCourse: vi.fn(async () => null),
     listAnnouncements: vi.fn(async () => []),
     getDiscussion: vi.fn(async () => null),
@@ -352,6 +354,53 @@ describe('mobile learn: parity F2 reviews', () => {
     expect(deps.getPublicReviews).toHaveBeenCalledWith('id-ballast')
     expect(deps.getReviewEligibility).toHaveBeenCalledWith(viewer.id, 'id-ballast')
     for (const slug of ['paid', 'live', 'Bad Slug']) expect((await learn.reviews(viewer, slug)).status).toBe(404)
+  })
+
+  it('hides the written reviews of people a block stands between with the member; the average and count stay', async () => {
+    const own = { id: 'r9', rating: 3, body: 'Okay.', status: 'pending' as const, updatedAt: '2026-12-22T00:00:00.000Z' }
+    const { learn, deps } = setup({
+      getPublicReviews: vi.fn(async () => REVIEWS),
+      getReviewEligibility: vi.fn(async () => ({ canReview: true, reason: null, progressPercent: 40, review: own })),
+      blockedAmong: vi.fn(async () => new Set(['p1'])),
+    })
+    const body = await (await learn.reviews(viewer, 'ballast')).json()
+    expect(deps.blockedAmong).toHaveBeenCalledWith(viewer.id, ['p1', 'p2'])
+    expect(body).toEqual({
+      averageRating: 4.5, reviewCount: 2,
+      reviews: [{ id: 'r2', rating: 4, body: '', reviewedAt: '2026-12-19T00:00:00.000Z', reviewer: { slug: null, name: 'Ravi K' }, reply: null }],
+      eligibility: { canReview: true, reason: null, progressPercent: 40, review: own },
+    })
+    expect(JSON.stringify(body)).not.toMatch(/Asha|"p1"|"p2"/)
+  })
+
+  it('shows no written review when the block lookup fails, keeping the average, count and the member’s own state', async () => {
+    const { learn } = setup({
+      getPublicReviews: vi.fn(async () => REVIEWS),
+      getReviewEligibility: vi.fn(async () => ({ canReview: true, reason: null, progressPercent: 40, review: null })),
+      blockedAmong: vi.fn(async () => { throw new Error('down') }),
+    })
+    const response = await learn.reviews(viewer, 'ballast')
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      averageRating: 4.5, reviewCount: 2, reviews: [],
+      eligibility: { canReview: true, reason: null, progressPercent: 40, review: null },
+    })
+  })
+
+  it('skips the block lookup when there are no reviews', async () => {
+    const { learn, deps } = setup()
+    expect((await (await learn.reviews(viewer, 'ballast')).json()).reviews).toEqual([])
+    expect(deps.blockedAmong).not.toHaveBeenCalled()
+  })
+
+  it('checks blocks in both directions (the network repository’s read-only lookup)', async () => {
+    const texts: string[] = []
+    const repository = createNetworkRepository({ query: async (text) => { texts.push(text); return [] } })
+    await repository.loadMessageAccess(viewer.id, ['p1'])
+    expect(texts).toHaveLength(1)
+    expect(texts[0]).toMatch(/^\s*select/)
+    expect(texts[0]).toContain('(blocker_id = $1 and blocked_id = target.id)')
+    expect(texts[0]).toContain('(blocker_id = target.id and blocked_id = $1)')
   })
 
   it('leaves out reviews of suspended members and members deleting their account (the website’s query)', async () => {

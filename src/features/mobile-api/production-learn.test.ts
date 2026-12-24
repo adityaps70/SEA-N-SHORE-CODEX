@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => {
     getLearnersAlsoTook: vi.fn(async () => [ballast]),
     getPublicReviews: vi.fn(async () => ({ averageRating: 5, reviewCount: 1, reviews: [] })),
     getEligibility: vi.fn(async () => ({ canReview: true, reason: null, progressPercent: 50, review: null })),
+    loadMessageAccess: vi.fn(async () => new Map()),
     getResumeCourse: vi.fn(async () => ({ enrollmentId: 'e1', slug: 'ballast', title: 'Ballast', point: { kind: 'all_done', total: 1 } })),
     listForLearner: vi.fn(async () => []),
     getDiscussion: vi.fn(async () => ({ groupId: 'g1', name: 'Ballast learners', visibility: 'private' })),
@@ -52,6 +53,7 @@ vi.mock('@/features/learning/learner-progress-repository', () => ({ learnerProgr
 vi.mock('@/features/learning/lesson-media-source', () => ({ courseVideoSource: mocks.courseVideoSource }))
 vi.mock('@/features/ranking/course-suggestions', () => ({ getRecommendedCourses: mocks.getRecommendedCourses, getLearnersAlsoTook: mocks.getLearnersAlsoTook }))
 vi.mock('@/features/learning/course-rating-repository', () => ({ courseRatingRepository: { getPublicReviews: mocks.getPublicReviews, getEligibility: mocks.getEligibility } }))
+vi.mock('@/features/network/repository', () => ({ networkRepository: { loadMessageAccess: mocks.loadMessageAccess } }))
 vi.mock('@/features/learning/learner-home-repository', () => ({ learnerHomeRepository: { getResumeCourse: mocks.getResumeCourse } }))
 vi.mock('@/features/learning/course-announcement-repository', () => ({ courseAnnouncementRepository: { listForLearner: mocks.listForLearner } }))
 vi.mock('@/features/learning/course-community-repository', () => ({ courseCommunityRepository: { getDiscussion: mocks.getDiscussion, openDiscussion: mocks.openDiscussion } }))
@@ -102,6 +104,23 @@ describe('production Learn parity routes (bearer sign-in, no cookie session)', (
     const response = await route.GET!(call('learn/courses/ballast/reviews'), params)
     expect(response.status).toBe(200)
     expect(mocks.getEligibility).toHaveBeenCalledWith(USER.id, 'course-1')
+    expect(mocks.noCookie).not.toHaveBeenCalled()
+  })
+
+  it('GET …/reviews hides reviewers a block stands between with the member behind the token, and those it cannot check', async () => {
+    const review = (id: string, reviewerId: string) => ({ id, rating: 5, body: 'Good.', reviewedAt: '2026-12-20T00:00:00.000Z', reviewer: { id: reviewerId, name: `Name ${id}`, slug: null }, reply: null })
+    mocks.getPublicReviews.mockResolvedValueOnce({ averageRating: 4, reviewCount: 3, reviews: [review('r1', 'p1'), review('r2', 'p2'), review('r3', 'p3')] } as never)
+    mocks.loadMessageAccess.mockResolvedValueOnce(new Map([
+      ['p1', { permission: 'everyone', blocked: true }],
+      ['p2', { permission: 'everyone', blocked: false }],
+    ]) as never)
+    const route = await import(`${COURSE_ROUTES}/reviews/route`) as unknown as Record<string, Route>
+    const body = await (await route.GET!(call('learn/courses/ballast/reviews'), params)).json()
+    expect(mocks.loadMessageAccess).toHaveBeenCalledWith(USER.id, ['p1', 'p2', 'p3'])
+    expect(body.averageRating).toBe(4)
+    expect(body.reviewCount).toBe(3)
+    expect(body.reviews.map((item: { id: string }) => item.id)).toEqual(['r2'])
+    expect(JSON.stringify(body)).not.toMatch(/"p[123]"/)
     expect(mocks.noCookie).not.toHaveBeenCalled()
   })
 

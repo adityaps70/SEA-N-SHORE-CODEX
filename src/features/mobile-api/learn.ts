@@ -166,6 +166,11 @@ export type MobileLearnDependencies = {
   getLearnersAlsoTook: (courseId: string, viewerId: string) => Promise<MarketplaceCourse[] | null>
   getPublicReviews: (courseId: string) => Promise<PublicCourseReviews>
   getReviewEligibility: (learnerId: string, courseId: string) => Promise<CourseReviewEligibility>
+  /**
+   * The owner's 24 Dec rule: of these profile ids, the ones a block stands between with the viewer (either direction).
+   * An id the lookup could not check counts as blocked.
+   */
+  blockedAmong: (viewerId: string, profileIds: string[]) => Promise<Set<string>>
   getResumeCourse: (learnerId: string) => Promise<ResumeCourse | null>
   /** Null when the member may not see the course's announcements (not enrolled). */
   listAnnouncements: (learnerId: string, courseId: string) => Promise<CourseAnnouncement[] | null>
@@ -464,11 +469,19 @@ export function createMobileLearn(deps: MobileLearnDependencies) {
       const course = await appCourse(slug)
       if (!course) return mobileError(404, 'not_found', NOT_IN_APP)
       const [reviews, eligibility] = await Promise.all([deps.getPublicReviews(course.id), deps.getReviewEligibility(user.id, course.id)])
+      // The owner's 24 Dec rule: the app hides the written reviews of people a block stands between with the member
+      // (either direction); the average and count stay the website's. If the block lookup fails, no review is shown,
+      // so a blocked person never is.
+      const reviewerIds = [...new Set(reviews.reviews.map((review) => review.reviewer.id))]
+      const blocked = reviewerIds.length
+        ? await deps.blockedAmong(user.id, reviewerIds).catch(() => null)
+        : new Set<string>()
+      const shown = blocked ? reviews.reviews.filter((review) => !blocked.has(review.reviewer.id)) : []
       return mobileJson({
         averageRating: reviews.averageRating,
         reviewCount: reviews.reviewCount,
         // As the website's list: approved reviews, suspended and deleting members already left out by the repository.
-        reviews: reviews.reviews.map((review): MobileCourseReview => ({
+        reviews: shown.map((review): MobileCourseReview => ({
           id: review.id,
           rating: review.rating,
           body: review.body,
