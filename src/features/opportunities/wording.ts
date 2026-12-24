@@ -9,6 +9,7 @@
  */
 
 export const OPPORTUNITIES_NAME = 'Opportunities'
+export const OPPORTUNITIES_MENU_DESCRIPTION = 'Franchise and partnership listings'
 
 /** On every listing, and accepted by a member before a request is sent. */
 export const OPPORTUNITY_NOTICE =

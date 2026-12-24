@@ -23,6 +23,7 @@ export default function robots(): MetadataRoute.Robots {
         '/auth/',
         '/admin',
         '/onboarding',
+        '/opportunities',
         '/learn/my-learning',
         '/learn/studio',
         '/learn/teach',

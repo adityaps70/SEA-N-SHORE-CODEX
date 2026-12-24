@@ -5,6 +5,7 @@ import { MessageShell } from '@/features/messaging/components/message-shell'
 import { getConversationInbox, getConversationThread, getUnreadMessageCount } from '@/features/messaging/queries'
 import { getConversationPeer } from '@/features/messaging/recipient-queries'
 import { getRecruiterContact } from '@/features/messaging/recruiter-contact-queries'
+import { getOpportunityContact } from '@/features/opportunities/conversation-repository'
 import { createProductionMessagingService } from '@/features/messaging/service'
 
 export const metadata: Metadata = { title: 'Messages' }
@@ -44,7 +45,7 @@ export default async function MessageConversationPage({
   const [inbox, authoritativeUnreadCount, recruiterContact] = await Promise.all([
     getConversationInbox({ limit: 100 }),
     getUnreadMessageCount(),
-    getRecruiterContact(conversationId, viewer.id).catch(() => null),
+    getRecruiterContact(conversationId, viewer.id).catch(() => null).then((contact) => contact ?? getOpportunityContact(conversationId, viewer.id)),
   ])
   const peer = inbox.find((item) => item.conversationId === conversationId)
   // A conversation just started from New Message may sit beyond the first

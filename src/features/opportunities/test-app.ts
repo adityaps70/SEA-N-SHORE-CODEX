@@ -61,7 +61,7 @@ export const authModule = {
     if (!user) throw new SignInNeeded()
     return user
   },
-  getVerifiedAwsUser: currentUser,
+  getAwsVerifiedUser: currentUser,
   getVerifiedUser: currentUser,
   requireUser: async () => authModule.requireAwsUser(),
 }

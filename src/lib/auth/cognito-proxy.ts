@@ -31,6 +31,7 @@ const PROTECTED_PREFIXES = [
   '/network',
   '/notifications',
   '/onboarding',
+  '/opportunities',
   '/profile',
   '/saved',
   '/search',

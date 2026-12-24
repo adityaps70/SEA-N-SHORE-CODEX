@@ -77,8 +77,7 @@ export type OpportunityCard = {
   sector: string
   opportunityType: ListingContent['opportunityType']
   regions: string[]
-  companyName: string
-  companyLogoPath: string | null
+  company: { id: string; name: string; logoPath: string | null }
   featured: boolean
   joiningFeeFrom: number | null
   joiningFeeTo: number | null

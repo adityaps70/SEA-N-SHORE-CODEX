@@ -25,7 +25,7 @@ export function createBrowseRepository(input: RepositoryInput = {}) {
     async list(viewerId: string, filters: BrowseFilters, page: { limit: number; offset: number }): Promise<OpportunityCard[]> {
       const rows = await read(
         `select o.id, o.slug, o.featured, v.title, v.summary, v.sector, v.opportunity_type, v.regions,
-                v.joining_fee_from, v.joining_fee_to, v.setup_cost_from, v.setup_cost_to, c.name as company_name, c.logo_path
+                v.joining_fee_from, v.joining_fee_to, v.setup_cost_from, v.setup_cost_to, c.id as company_id, c.name as company_name, c.logo_path
          from ${LIVE_FROM}
          where ${visibleListingSql('$1::uuid')}
            and ($2::text is null or v.opportunity_type = $2)
@@ -42,7 +42,7 @@ export function createBrowseRepository(input: RepositoryInput = {}) {
       return rows.map((row) => ({
         id: String(row.id), slug: String(row.slug), title: String(row.title), summary: String(row.summary), sector: String(row.sector),
         opportunityType: row.opportunity_type as OpportunityType, regions: Array.isArray(row.regions) ? row.regions.map(String) : [],
-        companyName: String(row.company_name), companyLogoPath: typeof row.logo_path === 'string' ? row.logo_path : null, featured: row.featured === true,
+        company: { id: String(row.company_id), name: String(row.company_name), logoPath: typeof row.logo_path === 'string' ? row.logo_path : null }, featured: row.featured === true,
         joiningFeeFrom: money(row.joining_fee_from), joiningFeeTo: money(row.joining_fee_to), setupCostFrom: money(row.setup_cost_from), setupCostTo: money(row.setup_cost_to),
       }))
     },

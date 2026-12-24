@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { isValidGstin, normaliseGstin } from '@/features/tax/gst'
 import { plainFieldErrors, type PlainFieldErrors } from '@/lib/validation/plain-messages'
 import { LIMITS, OPPORTUNITY_SECTORS, OPPORTUNITY_TYPES, REPORT_REASONS } from './options'
-import { FIELD_LABELS } from './wording'
+import { FIELD_LABELS, OPPORTUNITY_NOTICE_VERSION } from './wording'
 
 const text = (max: number) => z.string().trim().max(max, { error: `Use at most ${max.toLocaleString('en-IN')} characters.` })
 
@@ -162,6 +162,8 @@ export const interestSchema = z.object({
   opportunityId: z.uuid(),
   note: z.string().trim().max(LIMITS.interestNote, { error: `Your note can have at most ${LIMITS.interestNote} characters.` }).transform((value) => value || null),
   noticeAccepted: z.literal(true),
+  /** The wording the member had on screen. An older one is refused, so what is saved is what they read. */
+  noticeVersion: z.literal(OPPORTUNITY_NOTICE_VERSION),
 })
 
 export const reportSchema = z.object({
