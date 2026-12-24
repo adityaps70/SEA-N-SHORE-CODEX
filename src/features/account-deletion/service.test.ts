@@ -167,17 +167,25 @@ describe('account deletion service', () => {
     const repository = {
       deleteAccountWithIdentity: vi.fn(async (_id: string, deleteIdentity: () => Promise<void>) => {
         await deleteIdentity()
-        return { mediaPaths: [], appleRefreshTokens: ['v1.sealed-1', 'v1.sealed-2'] }
+        return {
+          mediaPaths: [],
+          appleSignIns: [
+            { refreshTokenCiphertext: 'v1.sealed-1', clientId: 'net.seanshore.app' },
+            { refreshTokenCiphertext: 'v1.sealed-2', clientId: 'net.seanshore.app.preview' },
+          ],
+        }
       }),
       finalizeAccountDeletion: vi.fn(async () => ({ mediaPaths: [] as string[] })),
     }
     const log = vi.fn()
-    const revokeAppleSignIn = vi.fn(async (token: string) => { if (token === 'v1.sealed-2') throw new Error('apple down') })
+    const revokeAppleSignIn = vi.fn(async (signIn: { refreshTokenCiphertext: string }) => {
+      if (signIn.refreshTokenCiphertext === 'v1.sealed-2') throw new Error('apple down')
+    })
     const service = createAccountDeletionService({ api, repository, deleteMediaObject: vi.fn(), effects: { revokeAppleSignIn, log } })
 
     await expect(service.deleteAccount({ profileId, email: 'captain@example.com', password: 'CorrectPassword123' })).resolves.toEqual({ ok: true })
-    expect(revokeAppleSignIn).toHaveBeenCalledWith('v1.sealed-1')
-    expect(revokeAppleSignIn).toHaveBeenCalledWith('v1.sealed-2')
+    expect(revokeAppleSignIn).toHaveBeenCalledWith({ refreshTokenCiphertext: 'v1.sealed-1', clientId: 'net.seanshore.app' })
+    expect(revokeAppleSignIn).toHaveBeenCalledWith({ refreshTokenCiphertext: 'v1.sealed-2', clientId: 'net.seanshore.app.preview' })
     expect(log).toHaveBeenCalledWith('account_deletion_apple_revoke_incomplete', { attempted: 2, failures: 1 })
   })
 

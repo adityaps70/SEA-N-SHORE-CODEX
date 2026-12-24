@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Mobile app (owner 14 Dec; approved at about $1 a month for the new WAF rule): the minimum edge setup for the Android
 # test build.
-# - A Cognito "mobile" app client: no secret, password and SRP sign-in, refresh token rotation (60-second grace,
+# - A Cognito "mobile" app client: no secret, password, SRP and (Sign in with Apple, applied 22 Dec)
+#   custom-auth sign-in, refresh token rotation (60-second grace,
 #   3650 days), Google sign-in back to the app's scheme, or the staff
 #   preview APK's (net.seanshore.app.preview), only. The deploy passes its id as AWS_COGNITO_MOBILE_CLIENT_ID
 #   (a follow-up PR, with the id this runner prints).
@@ -158,7 +159,7 @@ aws cognito-idp describe-user-pool-client --region "$AWS_REGION" --user-pool-id 
 jq -e '
   .UserPoolClient
   | (has("ClientSecret") | not)
-    and (.ExplicitAuthFlows | sort) == ["ALLOW_USER_PASSWORD_AUTH", "ALLOW_USER_SRP_AUTH"]
+    and (.ExplicitAuthFlows | sort) == ["ALLOW_CUSTOM_AUTH", "ALLOW_USER_PASSWORD_AUTH", "ALLOW_USER_SRP_AUTH"]
     and .RefreshTokenRotation.Feature == "ENABLED"
     and .RefreshTokenRotation.RetryGracePeriodSeconds == 60
     and .RefreshTokenValidity == 3650

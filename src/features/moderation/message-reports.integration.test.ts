@@ -159,7 +159,8 @@ describe('before migration 0123 (a release ahead of the database)', () => {
   let recipient = ''
 
   beforeAll(async () => {
-    await h.open({ skipMigrations: ['0123_message_reports_terms_acceptance.sql'] })
+    // 0127 adds a column to 0123's apple_sign_ins, so it cannot run without 0123 either.
+    await h.open({ skipMigrations: ['0123_message_reports_terms_acceptance.sql', '0127_apple_sign_in_client_id.sql'] })
     sender = await h.profile('Placeholder Sender')
     recipient = await h.profile('Placeholder Recipient')
   }, 120_000)
