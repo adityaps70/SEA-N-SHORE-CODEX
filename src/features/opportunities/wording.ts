@@ -1,0 +1,230 @@
+/**
+ * Opportunities, phase 1: every word Sea N Shore says in this section, in one file for the lawyer's review.
+ *
+ * The four owner-approved lines come first. Apart from them, Sea N Shore's own wording here never uses "invest",
+ * "investor", "guaranteed" or "returns" (wording.contract.test.ts). What a business writes in its listing is its own.
+ *
+ * Changing OPPORTUNITY_NOTICE needs a new OPPORTUNITY_NOTICE_VERSION: each request stores the version and the text the
+ * member accepted.
+ */
+
+export const OPPORTUNITIES_NAME = 'Opportunities'
+
+/** On every listing, and accepted by a member before a request is sent. */
+export const OPPORTUNITY_NOTICE =
+  "This is not a public offer or an offer of shares. Figures are the business's own estimates. Any deal is made directly between you and the business. Sea N Shore is not a party to it and is not responsible for it."
+export const OPPORTUNITY_NOTICE_VERSION = '2026-12-24'
+
+export const CHECKED_BADGE = 'Checked by Sea N Shore'
+/** Under the badge. */
+export const CHECKED_BADGE_NOTE =
+  "We checked the company's registration and documents. We have not checked the business results or the returns."
+
+/** The tick box on the listing form. */
+export const NOT_AN_OFFER_CONFIRMATION = 'This is a business opportunity, not an offer of shares or an investment.'
+
+/** The listing fields, in the order the form and the listing page show them. */
+export const FIELD_LABELS = {
+  opportunityType: 'Type',
+  title: 'Title',
+  summary: 'Short summary',
+  sector: 'Sector',
+  regions: 'Cities or regions offered',
+  contactProfileId: 'Founder or contact person',
+  trackRecord: 'Track record',
+  partnerGets: 'What the partner gets',
+  joiningFeeFrom: 'Joining fee, from',
+  joiningFeeTo: 'Joining fee, to',
+  setupCostFrom: 'Set-up cost, from',
+  setupCostTo: 'Set-up cost, to',
+  yearlyCostFrom: 'Yearly running cost, from',
+  yearlyCostTo: 'Yearly running cost, to',
+  moneyNote: 'Note about the money',
+  earningsModel: 'Earnings model',
+  launchSteps: 'Steps from first call to launch',
+  cin: 'Company registration number (CIN)',
+  gstin: 'GST number',
+  documents: 'Documents',
+  notAnOfferConfirmed: 'Confirmation',
+} as const
+
+export const MONEY_LABELS = { joiningFee: 'Joining fee', setupCost: 'Set-up cost', yearlyCost: 'Yearly running cost' } as const
+
+export const FIELD_HINTS = {
+  summary: 'One or two sentences. Shown in the list.',
+  regions: 'One city or region per line, for example Kochi. Up to 20.',
+  contactProfileId: 'A member of your organization. Members see their name.',
+  trackRecord: 'How long you have been in business, how many locations or partners you have, and what you have done so far.',
+  partnerGets: 'For example the brand, training, equipment, supply or support.',
+  money: 'Whole rupees. Leave a box empty if it does not apply.',
+  earningsModel: 'How the partner earns money. Do not promise an amount.',
+  launchSteps: 'One step per line, from the first call to the opening day.',
+  registration: 'Fill in at least one. Only Sea N Shore’s reviewers and your organization’s owners and administrators see these.',
+  documents: 'Up to 3 PDF files, 10 MB each. They stay private unless you choose “Show to members”.',
+} as const
+
+export const BROWSE_COPY = {
+  eyebrow: 'Business',
+  intro: 'Franchise and partnership opportunities from verified organizations. Sea N Shore checks each listing before it goes live.',
+  emptyTitle: 'No opportunities yet.',
+  emptyText: 'New listings appear here once Sea N Shore has checked them.',
+  noMatchTitle: 'Nothing matches these filters.',
+  noMatchText: 'Try another sector, city or amount.',
+  loadFailed: 'Opportunities could not be loaded. Refresh the page in a minute.',
+  noFigures: 'No figures given',
+  moneyFilterHint: 'Counts the lowest joining fee plus the lowest set-up cost. Listings without figures are left out.',
+  featured: 'Featured',
+} as const
+
+/** What a member without a paid plan sees instead of the listings. It never names or counts a listing. */
+export const FREE_MEMBER_COPY = {
+  title: 'Opportunities are part of the paid plans',
+  text: 'Verified organizations list franchise, partnership and dealership opportunities here. With a paid plan you can read each listing and tell the business you’re interested. If it accepts, a conversation opens in Messages.',
+  points: [
+    'Sea N Shore checks the company’s registration and documents before a listing goes live.',
+    'You talk to the business directly. Any deal is made between you, outside Sea N Shore.',
+    'Members of an organization with Organization Pro can browse too.',
+  ],
+  link: 'See the plans',
+} as const
+
+export const INTEREST_COPY = {
+  button: 'I’m interested',
+  title: 'Tell the business you’re interested',
+  intro: 'The business sees your name, your profile and your note. If it accepts, a conversation opens in Messages.',
+  noteLabel: 'Note to the business',
+  notePlaceholder: 'For example: which city you have in mind and when you would like to start.',
+  acceptNotice: 'I have read this notice.',
+  send: 'Send request',
+  sent: 'Your request was sent. The business will answer here on Sea N Shore.',
+  waiting: 'Request sent. Waiting for the business.',
+  accepted: 'The business accepted your request.',
+  openConversation: 'Open the conversation',
+  ownOrganization: 'This is your organization’s listing.',
+} as const
+
+export const REQUESTS_COPY = {
+  title: 'My requests',
+  intro: 'The opportunities you asked about, and what the business answered.',
+  emptyTitle: 'You haven’t asked about an opportunity yet.',
+  emptyText: 'Open a listing and tap “I’m interested” to send your first request.',
+  /** A member whose paid plan ended still sees the state of their requests, without the listing. */
+  hiddenListing: 'Listing details are part of the paid plans.',
+  listingGone: 'This listing is no longer open.',
+  status: { waiting: 'Waiting', accepted: 'Accepted', declined: 'Not taken forward', withdrawn: 'Withdrawn' },
+  statusText: {
+    waiting: 'The business has not answered yet.',
+    accepted: 'You can write to each other in Messages.',
+    declined: 'Thank you for your interest. The business will not take this request forward.',
+    withdrawn: 'You withdrew this request.',
+  },
+} as const
+
+export const BUSINESS_COPY = {
+  title: 'Opportunities',
+  intro: 'List a franchise, partnership or dealership opportunity. Sea N Shore checks each listing before members see it.',
+  notVerified: 'Listings open once Sea N Shore has verified this organization.',
+  emptyTitle: 'No listings yet.',
+  emptyText: 'Save a draft first. Nothing is shown to members until Sea N Shore has checked it.',
+  saveFirst: 'Save the draft first, then add your documents here.',
+  editNote: 'Members keep seeing the approved version until Sea N Shore has checked your changes.',
+  hiddenContact: 'Members can’t see this listing now: its contact person is no longer an active member of your organization. Choose another one and send it for review.',
+  /** The place kept for a listing fee. Phase 1 takes no payment and shows no amount. */
+  feeTitle: 'Listing fee',
+  feeText: 'No payment is taken on this page. Sea N Shore will tell you before a listing fee ever applies.',
+  requestsTitle: 'Interested members',
+  requestsEmpty: 'Nobody has asked about this listing yet.',
+  sharesRefused: 'Listings that ask for money in exchange for shares or a stake are refused.',
+} as const
+
+export const LISTING_STATUS_LABELS = {
+  draft: 'Draft',
+  submitted: 'Waiting for review',
+  changes_requested: 'Changes requested',
+  rejected: 'Rejected',
+  approved: 'Live',
+  paused: 'Paused',
+  expired: 'Expired',
+  closed: 'Closed',
+  taken_down: 'Taken down by Sea N Shore',
+} as const
+
+export const REPORT_COPY = {
+  title: 'Report this opportunity',
+  intro: 'Sea N Shore’s administrators review each report. Reporting does not remove the listing by itself.',
+  sent: 'Report sent. Thank you for telling us.',
+  reasons: {
+    misleading: 'The information looks wrong or misleading',
+    asks_for_shares: 'It asks for money in exchange for shares or a stake',
+    scam: 'It looks like a scam',
+    not_the_business: 'It is not posted by the real business',
+    other: 'Something else',
+  },
+} as const
+
+export const REVIEW_COPY = {
+  title: 'Opportunities',
+  intro: 'Check each listing before members see it. All four checks must be ticked to approve.',
+  warningTitle: 'This listing may ask for money in exchange for shares. Read it carefully.',
+  warningText: 'Words found in the listing:',
+  safetyWarning: 'The safety filter marked this text for a closer look.',
+  checklist: {
+    registration: 'Company registration checked',
+    identity: 'Founder or contact person’s identity checked',
+    documents: 'Documents checked',
+    notPublicOffer: 'Not a public offer',
+  },
+} as const
+
+/** Notification texts. The member's ones never name the listing: listing details are for paid plans. */
+export const NOTIFICATION_COPY = {
+  interestReceived: (title: string | null) => `A member is interested in ${title ? `“${title}”` : 'your listing'}. Accept or decline the request.`,
+  interestAccepted: 'A business accepted your Opportunities request. You can now write to each other in Messages.',
+  interestDeclined: 'Thank you for your interest. The business will not take your Opportunities request forward.',
+  listingApproved: (title: string | null) => `Sea N Shore checked ${title ? `“${title}”` : 'your listing'}. Members can now see it.`,
+  changesRequested: (title: string | null) => `Sea N Shore needs changes to ${title ? `“${title}”` : 'your listing'}. See the reason and send it again.`,
+  listingRejected: (title: string | null) => `Sea N Shore could not accept ${title ? `“${title}”` : 'your listing'}. See the reason.`,
+  listingTakenDown: (title: string | null) => `Sea N Shore took down ${title ? `“${title}”` : 'your listing'}. See the reason.`,
+} as const
+
+/** Above the first message of a conversation opened by accepting a request. */
+export const CONVERSATION_LINE = {
+  member: 'Opened because the business accepted your Opportunities request',
+  business: 'Opened because you accepted their Opportunities request',
+} as const
+
+/** Everything an action may refuse with, in plain words. */
+export const ERROR_COPY = {
+  unavailable: 'This page isn’t available right now.',
+  signed_out: 'Please sign in again to continue.',
+  failed: 'Something went wrong and nothing was changed. Please try again.',
+  not_found: 'This listing is no longer available.',
+  not_allowed: 'Only the owners and administrators of a verified organization can do this.',
+  plan_needed: 'Browsing opportunities is part of the paid plans.',
+  not_editable: 'This listing can’t be edited while it is being reviewed. Take it back first.',
+  listing_closed: 'This listing is closed, so it can’t be changed.',
+  too_many_listings: 'Your organization has reached the number of listings it can have. Close or delete one first.',
+  incomplete: 'Some information is missing. Please correct the highlighted fields.',
+  contact_not_member: 'Choose a contact person who is an active member of your organization.',
+  content_blocked: 'This text can’t be published. Please remove threats, abuse or requests for passwords and codes.',
+  nothing_to_submit: 'There is nothing to send for review.',
+  document_limit: 'You can add up to 3 documents.',
+  document_invalid: 'Add a PDF file of 10 MB or less.',
+  document_not_pdf: 'This file is not a real PDF. Save it as a PDF and add it again.',
+  document_unavailable: 'The file could not be uploaded. Please try again.',
+  notice_needed: 'Please read and accept the notice first.',
+  own_organization: 'You can’t send a request to your own organization.',
+  already_open: 'You already have an open request for this listing.',
+  daily_limit: 'You can send up to 10 requests a day. Please try again tomorrow.',
+  request_answered: 'This request was already answered.',
+  request_withdrawn: 'The member withdrew this request.',
+  member_unavailable: 'This member is no longer available.',
+  member_blocked: 'You can’t open a conversation with this member, because one of you has blocked the other.',
+  member_messages_off: 'This member doesn’t accept messages right now (“Who can message me” is set to Nobody), so no conversation can open. The request stays open.',
+  reason_needed: 'Write a reason. The business will read it.',
+  checklist_needed: 'Tick all four checks to approve the listing.',
+  review_changed: 'This listing changed after you opened it. Reload the page and check it again.',
+  organization_not_ready: 'This organization is closed or no longer verified, so its listing can’t go live.',
+  already_reported: 'You already reported this listing. We are looking at it.',
+} as const
+export type OpportunityErrorCode = keyof typeof ERROR_COPY

@@ -20,7 +20,7 @@ vi.mock('./repository', async (importOriginal) => ({
   siteSettingsRepository: { set: mocks.set },
 }))
 
-import { createSiteImageUploadAction, saveAboutPageAction, saveGrievanceOfficerAction, saveSignupProtectionAction, saveSocialHandlesAction } from './admin-actions'
+import { createSiteImageUploadAction, saveAboutPageAction, saveGrievanceOfficerAction, saveOpportunitiesModeAction, saveSignupProtectionAction, saveSocialHandlesAction } from './admin-actions'
 
 const ADMIN = '44444444-4444-4444-8444-444444444444'
 
@@ -44,6 +44,7 @@ describe('Admin › Site settings actions (round H, H7)', () => {
     expect(await createSiteImageUploadAction({ contentType: 'image/png', size: 1000 })).toMatchObject({ ok: false })
     expect((await saveSocialHandlesAction({ status: 'idle' }, form({ instagram: 'placeholder' }))).status).toBe('error')
     expect((await saveSignupProtectionAction({ status: 'idle' }, form({ blockedEmailDomains: 'duck.com', reservedWords: 'qa', spikeThresholdPerHour: '50', linkedWindowHours: '6' }))).status).toBe('error')
+    expect((await saveOpportunitiesModeAction({ status: 'idle' }, form({ mode: 'on' }))).status).toBe('error')
     expect(mocks.set).not.toHaveBeenCalled()
     expect(mocks.createMediaUploadUrl).not.toHaveBeenCalled()
   })
@@ -57,6 +58,13 @@ describe('Admin › Site settings actions (round H, H7)', () => {
     expect(saved.status).toBe('success')
     expect(mocks.set).toHaveBeenCalledWith('grievance_officer', { name: 'Placeholder Officer', email: 'officer@example.com', responseTime: 'Within 15 days' }, ADMIN)
     expect(mocks.revalidatePath).toHaveBeenCalledWith('/contact')
+  })
+
+  it('saves the Opportunities switch, and refuses any other value', async () => {
+    for (const mode of ['', 'everyone']) expect((await saveOpportunitiesModeAction({ status: 'idle' }, form({ mode }))).status).toBe('error')
+    expect(mocks.set).not.toHaveBeenCalled()
+    expect(await saveOpportunitiesModeAction({ status: 'idle' }, form({ mode: 'admins' }))).toMatchObject({ status: 'success', values: { mode: 'admins' } })
+    expect(mocks.set).toHaveBeenCalledWith('opportunities', { mode: 'admins' }, ADMIN)
   })
 
   it('validates and saves the social handles for job share images (Round I, I1)', async () => {
