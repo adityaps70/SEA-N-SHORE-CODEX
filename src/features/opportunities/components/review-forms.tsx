@@ -68,7 +68,7 @@ export function ReviewDecisionForm({ opportunityId, versionId, submittedAt, term
                       else next.delete(check)
                       setChecked(next)
                     }}
-                    className="size-4 accent-ocean-700"
+                    className="size-4 shrink-0 accent-ocean-700"
                   />
                   {REVIEW_COPY.checklist[check]}
                 </label>
