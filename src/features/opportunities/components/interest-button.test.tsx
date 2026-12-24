@@ -24,6 +24,8 @@ describe('“I’m interested” form', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Placeholder refusal')
     expect(note).toHaveValue('Placeholder note')
     expect(send).toHaveBeenCalledWith({ opportunityId: 'placeholder-id', note: 'Placeholder note', noticeAccepted: true, noticeVersion: OPPORTUNITY_NOTICE_VERSION })
+    // The message can appear a moment before the button is active again.
+    await waitFor(() => expect(submit).toBeEnabled())
     fireEvent.click(submit)
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
