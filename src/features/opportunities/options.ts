@@ -54,6 +54,8 @@ export const LIMITS = {
   documentBytes: 10 * 1024 * 1024,
   interestNote: 500,
   interestsPerDay: 10,
+  /** Days a member waits after a decline before asking about the same listing again. */
+  askAgainDays: 30,
   /** Listings an organization can have that are not closed or taken down. */
   listingsPerOrganization: 20,
   reason: 1000,

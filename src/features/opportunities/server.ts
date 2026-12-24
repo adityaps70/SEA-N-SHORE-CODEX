@@ -3,7 +3,7 @@ import { getAccessContext } from '@/features/access/server'
 import { requireAwsUser, type AwsVerifiedUser } from '@/features/auth/aws-queries'
 import { canBrowseOpportunities } from './access'
 import { refuse } from './errors'
-import { getOpportunitiesSwitch, opportunitiesOpenFor } from './switch'
+import { opportunitiesOpenFor, opportunitiesOpenNow } from './switch'
 
 /** Pages: the signed-in member, or not found while the section is off for them. */
 export async function requireOpportunitiesPage(): Promise<AwsVerifiedUser> {
@@ -12,10 +12,10 @@ export async function requireOpportunitiesPage(): Promise<AwsVerifiedUser> {
   return user
 }
 
-/** Actions: the signed-in member, or a plain refusal while the section is off for them. */
+/** Actions: the signed-in member, or a plain refusal while the section is off for them (read fresh). */
 export async function requireOpportunitiesAction(): Promise<AwsVerifiedUser> {
   const user = await requireAwsUser()
-  if (!await opportunitiesOpenFor(user.id)) refuse('unavailable')
+  if (!await opportunitiesOpenNow(user.id)) refuse('unavailable')
   return user
 }
 
@@ -31,4 +31,4 @@ export async function requireBrowsingMember(): Promise<AwsVerifiedUser> {
   return user
 }
 
-export { getOpportunitiesSwitch, opportunitiesOpenFor }
+export { opportunitiesOpenFor, opportunitiesOpenNow }

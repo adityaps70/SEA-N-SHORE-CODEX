@@ -2,6 +2,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { revalidatePath } from 'next/cache'
+import { opportunitiesModeCache } from '@/features/opportunities/switch'
 import { shareSettingsCache } from './share-settings'
 import { z } from 'zod'
 import { requirePlatformAdministratorUser } from '@/features/admin/access'
@@ -116,6 +117,7 @@ export async function saveOpportunitiesModeAction(
   if (!parsed.success) return { status: 'error', message: 'Choose off, administrators only or on, then save again.' }
   try {
     const saved = await siteSettingsRepository.set('opportunities', parsed.data, adminId)
+    opportunitiesModeCache.clear()
     revalidatePath('/', 'layout')
     return { status: 'success', message: OPPORTUNITIES_SAVED[saved.mode], values: saved }
   } catch (error) {
