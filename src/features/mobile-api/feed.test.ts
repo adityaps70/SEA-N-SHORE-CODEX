@@ -64,7 +64,7 @@ function setup(options: { home?: 'v1' | 'recent' | 'top'; profile?: PublicProfil
   const videos = videoUrls()
   const hashtagFromParam = vi.fn((raw: string) => /^#?[a-z0-9_]{1,64}$/i.test(raw) ? raw.replace(/^#/, '').toLowerCase() : null)
   const organizationIdForSlug = vi.fn(async (slug: string) => slug === 'placeholder-shipping' ? 'company-1' : null)
-  return { organizationIdForSlug, feed: createMobileFeed({ feedQueriesFor, profileQueriesFor, videos, hashtagFromParam, organizationIdForSlug }), profiles: createMobileProfiles({ profileQueriesFor }), queries, profileQueries: profiles, feedQueriesFor, cursor, videos }
+  return { organizationIdForSlug, feed: createMobileFeed({ feedQueriesFor, profileQueriesFor, videos, hashtagFromParam, organizationIdForSlug }), profiles: createMobileProfiles({ profileQueriesFor, relationshipFor: vi.fn(async () => ({ following: false, connection: { kind: 'none' as const, connectionId: null } })), networkSummary: vi.fn(async () => null) }), queries, profileQueries: profiles, feedQueriesFor, cursor, videos }
 }
 
 function profile(overrides: Partial<PublicProfile> = {}): PublicProfile {
@@ -134,7 +134,7 @@ describe('the app’s post shape', () => {
 
   it('gives photos no poster', () => {
     expect(toMobilePost(post()).media).toEqual([
-      { kind: 'image', url: 'https://cdn.example/1.webp', mimeType: 'image/webp', altText: 'Bridge at dawn', fileName: null, posterUrl: null },
+      { id: null, kind: 'image', url: 'https://cdn.example/1.webp', mimeType: 'image/webp', altText: 'Bridge at dawn', fileName: null, posterUrl: null },
     ])
   })
 })
@@ -163,7 +163,7 @@ describe('videos', () => {
     const videos = videoUrls()
     const [mobile] = await toMobilePosts([post({ mediaItems: [video] })], videos)
     expect(mobile!.media).toEqual([{
-      kind: 'video', url: `/m/f/${VIDEO.length}/file.mp4?Signature=s`, mimeType: 'video/mp4', altText: 'Mooring', fileName: 'mooring.mp4',
+      id: null, kind: 'video', url: `/m/f/${VIDEO.length}/file.mp4?Signature=s`, mimeType: 'video/mp4', altText: 'Mooring', fileName: 'mooring.mp4',
       posterUrl: `https://media.example/${VIDEO.replace('.mp4', '.poster.jpg')}?X-Amz-Signature=p`,
     }])
     expect(JSON.stringify(mobile)).not.toContain('/api/feed-media')

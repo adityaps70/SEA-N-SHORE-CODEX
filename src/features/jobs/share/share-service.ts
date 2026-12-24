@@ -24,6 +24,8 @@ export const JOB_SHARE_POST_CATEGORY = 'career_advice' as const
 export type ShareAccess = {
   job: ShareJobRecord
   isPlatformAdmin: boolean
+  /** The viewer posted the job, or manages it for its organization (not only a platform administrator's access). */
+  manages: boolean
   /** Feed shares of an organization job are posted from the organization page. */
   asOrg: boolean
   /** Personal jobs are posted by their poster only (an administrator cannot post as another member). */
@@ -75,6 +77,7 @@ export function createJobShareService(input: {
     return {
       job,
       isPlatformAdmin,
+      manages: owns || job.createdByUserId === viewerId,
       asOrg: Boolean(job.companyId),
       canPostToFeed: job.companyId ? true : job.createdByUserId === viewerId && grants.ownPersonalJob,
     }
@@ -114,6 +117,17 @@ export function createJobShareService(input: {
     async canShare(viewerId: string, jobId: string) {
       const granted = await access(viewerId, jobId).catch(() => null)
       return Boolean(granted?.job.live)
+    },
+
+    /**
+     * Who sees the job page's share panel, and how it is labelled: 'manager' (the poster, or the posting
+     * organization's owners, administrators and recruiters: "You manage this job") or 'admin' (a platform
+     * administrator who neither posted nor manages it: "Admin view"). Null: no panel.
+     */
+    async shareStanding(viewerId: string, jobId: string): Promise<'manager' | 'admin' | null> {
+      const granted = await access(viewerId, jobId).catch(() => null)
+      if (!granted?.job.live) return null
+      return granted.manages ? 'manager' : 'admin'
     },
 
     /** The panel's PNG for a viewer who may share the job; the options come from the URL (unknown ones fall back). */

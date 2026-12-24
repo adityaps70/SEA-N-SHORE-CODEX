@@ -5,7 +5,7 @@ import { mobileError, mobileJson, readMobileJsonBody } from '../http'
 import { sealSignInChallenge } from '../sign-in-challenge'
 import { AppleAccountConflict, type AppleAccounts } from './accounts'
 import { AppleTokenError, type AppleClient } from './apple-client'
-import type { AppleSignInConfig } from './config'
+import { APPLE_CLIENT_IDS, appleConfigFor, type AppleSignInConfig } from './config'
 import { verifyAppleIdentityToken, type AppleKeySource } from './identity-token'
 import { createAppleProof } from './proof'
 import type { AppleSignInRepository } from './repository'
@@ -15,8 +15,8 @@ import { sealAppleToken } from './token-vault'
  * POST /api/mobile/v1/auth/apple `{ identityToken, authorizationCode, nonce, fullName? }` (mobile app, Dec 2026).
  *
  * 1. Apple's identity token from the app's native sheet is checked here (identity-token.ts): signature, issuer,
- *    audience = our bundle id, expiry and the nonce.
- * 2. The authorization code is exchanged at Apple for Apple's refresh token, kept encrypted for the revocation Apple
+ *    audience = one of our bundle ids (the store app or the staff test build), expiry and the nonce.
+ * 2. The authorization code is exchanged at Apple, for the bundle id the identity token was issued for, for Apple's refresh token, kept encrypted for the revocation Apple
  *    requires when the account is deleted. The exchange must name the same Apple user.
  * 3. The Apple user becomes a Cognito user: the one recorded before, else the account with that verified email (the
  *    Google rule), else a new account (accounts.ts).
@@ -117,7 +117,7 @@ export function createAppleSignIn(dependencies: AppleSignInDependencies) {
     let identity: Awaited<ReturnType<typeof verifyAppleIdentityToken>>
     try {
       identity = await verifyAppleIdentityToken(parsed.data.identityToken, {
-        audience: config.clientId,
+        audiences: APPLE_CLIENT_IDS,
         nonce: parsed.data.nonce,
         now: now(),
         keys: dependencies.keys,
@@ -127,10 +127,12 @@ export function createAppleSignIn(dependencies: AppleSignInDependencies) {
     }
     if (!identity) return failed()
 
-    // 2. Apple's refresh token, for the same Apple user.
+    // 2. Apple's refresh token, for the same Apple user and the same app (an authorization code is bound to the
+    //    bundle id it was issued for).
+    const signInConfig = appleConfigFor(config, identity.audience)
     let refreshToken: string
     try {
-      const exchanged = await dependencies.appleClient(config).exchangeCode(parsed.data.authorizationCode)
+      const exchanged = await dependencies.appleClient(signInConfig).exchangeCode(parsed.data.authorizationCode)
       if (subjectOf(exchanged.idToken) !== identity.subject) return failed()
       refreshToken = exchanged.refreshToken
     } catch (error) {
@@ -155,6 +157,7 @@ export function createAppleSignIn(dependencies: AppleSignInDependencies) {
       await dependencies.repository.save({
         subject: identity.subject,
         username,
+        clientId: signInConfig.clientId,
         refreshTokenCiphertext: sealAppleToken(vaultKey, refreshToken),
       })
     } catch (error) {

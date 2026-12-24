@@ -8,23 +8,24 @@ import { messageForErrorCode } from '@/lib/errors/user-messages'
 import { assessPlatformText, moderationBlockMessage } from '@/features/moderation/automated'
 import { flagAutomatedModeration } from './automated-moderation-flag'
 import {
-  createPendingPostMediaUpload,
   removeFeedImage,
   verifyPendingPostMedia,
 } from './media'
 import {
-  POST_DOCUMENT_MAX_PAGES,
-  POST_IMAGE_MAX_COUNT,
-  POST_VIDEO_POSTER_MAX_BYTES,
-  POST_VIDEO_POSTER_MIME,
-  isOwnedPostMediaStoragePath,
-  parsePostVideoStoragePath,
-  postVideoPosterStoragePath,
-  validatePostMediaMetadata,
-} from './media-policy'
+  POST_MEDIA_PREPARE_FAILED,
+  checkDiscardPendingPostMedia,
+  checkPostMediaUploadBatch,
+  checkPostVideoPosterUpload,
+} from './media-upload-rules'
+import {
+  createPostMediaUploadsFor,
+  createPostVideoPosterUploadFor,
+  discardPendingPostMediaFor,
+  type PendingPostMediaUpload,
+  type PostVideoPosterUploadResult,
+} from './media-uploads'
 import { canUsePlatformAdminAuthority } from '@/features/admin/mfa-gate'
 import { feedRepository } from './repository'
-import { createMediaUploadUrl } from '@/lib/aws/storage'
 import { getAllPostComments, getFeedPage, getMyActivityPosts, getMyCommentActivity, getPostById, getRecentFeedPage, getTopFeedPage } from './queries'
 import { feedPreferences } from './preferences'
 import { feedCandidateRepository } from '@/features/ranking/feed-candidates'
@@ -44,7 +45,6 @@ import {
 } from './schemas'
 import {
   addPostCommentWithAurora,
-  assertPendingMediaDiscardableWithAurora,
   createPollPostWithAurora,
   createStandardPostWithAurora,
   deleteCommentWithAurora,
@@ -74,11 +74,11 @@ export type UpdatePostActionResult =
 const ORGANIZATION_POST_FORBIDDEN_MESSAGE = 'You can no longer post for this organization. Choose "Yourself" under "Post as", or ask an organization admin for a content role.'
 
 export type PostMediaUploadActionResult =
-  | { ok: true; upload: Awaited<ReturnType<typeof createPendingPostMediaUpload>> }
+  | { ok: true; upload: PendingPostMediaUpload }
   | { ok: false; error: string }
 
 export type PostMediaUploadsActionResult =
-  | { ok: true; uploads: Awaited<ReturnType<typeof createPendingPostMediaUpload>>[] }
+  | { ok: true; uploads: PendingPostMediaUpload[] }
   | { ok: false; error: string }
 
 export type PostComposerState = {
@@ -207,57 +207,16 @@ async function hydrateComment(postId: string, commentId: string) {
   return post?.comments.find((comment) => comment.id === commentId) ?? null
 }
 
-const postMediaUploadBatchSchema = z.object({
-  postId: z.string().uuid().optional(),
-  files: z.array(z.object({
-    mimeType: z.string().min(1).max(100),
-    size: z.number().int().positive(),
-    fileName: z.string().trim().min(1).max(255),
-    pageCount: z.number().int().min(1).max(POST_DOCUMENT_MAX_PAGES).nullable().optional(),
-  })).min(1).max(POST_IMAGE_MAX_COUNT),
-})
-
 export async function createPostMediaUploads(input: {
   postId?: string
   files: Array<{ mimeType: string; size: number; fileName: string; pageCount?: number | null }>
 }): Promise<PostMediaUploadsActionResult> {
-  const parsed = postMediaUploadBatchSchema.safeParse(input)
-  if (!parsed.success) return { ok: false, error: `Choose up to ${POST_IMAGE_MAX_COUNT} supported media files.` }
-
-  const validated = parsed.data.files.map((file) => ({
-    file,
-    metadata: validatePostMediaMetadata({ mimeType: file.mimeType, size: file.size }),
-  }))
-  const invalid = validated.find((entry) => !entry.metadata.ok)
-  if (invalid && !invalid.metadata.ok) return { ok: false, error: invalid.metadata.error }
-
-  if (parsed.data.files.length > 1 && parsed.data.files.some((file) => !file.mimeType.startsWith('image/'))) {
-    return { ok: false, error: `Choose up to ${POST_IMAGE_MAX_COUNT} photos, or attach one video or one PDF document.` }
-  }
-
-  const pdf = parsed.data.files.find((file) => file.mimeType === 'application/pdf')
-  if (pdf && (pdf.pageCount == null || pdf.pageCount < 1 || pdf.pageCount > POST_DOCUMENT_MAX_PAGES)) {
-    return { ok: false, error: `PDF documents can have no more than ${POST_DOCUMENT_MAX_PAGES} pages.` }
-  }
+  const batch = checkPostMediaUploadBatch(input)
+  if (!batch.ok) return batch
 
   const user = await actionUser()
   if (!user) return { ok: false, error: SESSION_CHECK_FAILED }
-  const postId = parsed.data.postId ?? crypto.randomUUID()
-  try {
-    const uploads = await Promise.all(validated.map(({ file, metadata }) => {
-      if (!metadata.ok) throw new Error('feed_media_policy_invalid')
-      return createPendingPostMediaUpload({
-        profileId: user.id,
-        postId,
-        mimeType: metadata.mimeType,
-        size: file.size,
-      })
-    }))
-    return { ok: true, uploads }
-  } catch (error) {
-    console.error('[feed_media_presign_failed]', { errorCode: safeErrorCode(error) })
-    return { ok: false, error: 'We could not prepare your media upload. Please try again.' }
-  }
+  return createPostMediaUploadsFor(user.id, batch)
 }
 
 export async function createPostMediaUpload(input: {
@@ -276,38 +235,18 @@ export async function createPostMediaUpload(input: {
   })
   if (!result.ok) return result
   const upload = result.uploads[0]
-  return upload ? { ok: true, upload } : { ok: false, error: 'We could not prepare your media upload. Please try again.' }
+  return upload ? { ok: true, upload } : { ok: false, error: POST_MEDIA_PREPARE_FAILED }
 }
-
-const discardPendingPostMediaSchema = z.object({
-  postId: z.string().uuid(),
-  storagePath: z.string().min(1).max(500),
-  mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp', 'video/mp4', 'video/webm', 'application/pdf']),
-})
 
 export async function discardPendingPostMedia(input: { postId: string; storagePath: string; mimeType: string }): Promise<FeedActionResult> {
-  const parsed = discardPendingPostMediaSchema.safeParse(input)
-  if (!parsed.success) return { ok: false, error: 'Invalid media.' }
+  const media = checkDiscardPendingPostMedia(input)
+  if (!media.ok) return media
   const user = await actionUser()
   if (!user) return { ok: false, error: SESSION_CHECK_FAILED }
-  if (!isOwnedPostMediaStoragePath({ profileId: user.id, postId: parsed.data.postId, storagePath: parsed.data.storagePath, mimeType: parsed.data.mimeType })) {
-    return { ok: false, error: 'Invalid media.' }
-  }
-  try {
-    await assertPendingMediaDiscardableWithAurora(user.id, parsed.data.storagePath)
-    await removeFeedImage(parsed.data.storagePath)
-    return { ok: true }
-  } catch {
-    return { ok: false, error: 'We could not remove this media.' }
-  }
+  return discardPendingPostMediaFor(user.id, media)
 }
 
-const postVideoPosterUploadSchema = z.object({
-  videoStoragePath: z.string().min(1).max(500),
-  size: z.number().int().positive().max(POST_VIDEO_POSTER_MAX_BYTES),
-})
-
-export type PostVideoPosterUploadResult = { ok: true; uploadUrl: string; posterPath: string } | { ok: false; error: string }
+export type { PostVideoPosterUploadResult }
 
 /**
  * Round H (H1): a signed PUT for a video's poster frame (a JPEG the browser captured), stored next
@@ -315,24 +254,14 @@ export type PostVideoPosterUploadResult = { ok: true; uploadUrl: string; posterP
  * may add one to a posted video that has none (the backfill). Nothing is written to the database.
  */
 export async function createPostVideoPosterUpload(input: { videoStoragePath: string; size: number }): Promise<PostVideoPosterUploadResult> {
-  const parsed = postVideoPosterUploadSchema.safeParse(input)
-  if (!parsed.success) return { ok: false, error: 'Invalid poster.' }
-  const video = parsePostVideoStoragePath(parsed.data.videoStoragePath)
-  const posterPath = postVideoPosterStoragePath(parsed.data.videoStoragePath)
-  if (!video || !posterPath) return { ok: false, error: 'Invalid poster.' }
+  const poster = checkPostVideoPosterUpload(input)
+  if (!poster.ok) return poster
 
   const user = await actionUser()
   if (!user) return { ok: false, error: SESSION_CHECK_FAILED }
-  try {
-    const allowed = video.profileId === user.id
-      || (await canUsePlatformAdminAuthority(user.id) && await feedRepository.isPostMediaAttached(parsed.data.videoStoragePath))
-    if (!allowed) return { ok: false, error: 'Invalid poster.' }
-    const uploadUrl = await createMediaUploadUrl({ key: posterPath, contentType: POST_VIDEO_POSTER_MIME, contentLength: parsed.data.size })
-    return { ok: true, uploadUrl, posterPath }
-  } catch (error) {
-    console.error('[feed_video_poster_presign_failed]', { errorCode: safeErrorCode(error) })
-    return { ok: false, error: 'We could not prepare the poster upload.' }
-  }
+  return createPostVideoPosterUploadFor(user.id, poster, {
+    adminMayAdd: async (profileId, videoStoragePath) => await canUsePlatformAdminAuthority(profileId) && await feedRepository.isPostMediaAttached(videoStoragePath),
+  })
 }
 
 export async function createPost(_previousState: PostComposerState, formData: FormData): Promise<PostComposerState> {
