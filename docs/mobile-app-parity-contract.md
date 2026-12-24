@@ -9,6 +9,8 @@ Revised 24 Dec 2026 against the built parts A–H (all merged for trial) and the
 
 ## Changes since the first draft
 
+- **Events** Paid events by format (owner, #855): online and hybrid paid events carry no website link; new
+  `actions.ticketsUnavailable`. See Conventions.
 - **A1** `department` is one value (the website reads the first); `region` and `certificate` repeat (20 at most);
   `joining` takes 1–365; out-of-range numbers are dropped; the list adds `profileReady`.
 - **A1** `GET /jobs/:id` carries `closedReason` only with `?includeClosed=1`; cursor error rules spelled out.
@@ -66,6 +68,20 @@ Revised 24 Dec 2026 against the built parts A–H (all merged for trial) and the
   reloads from the first page.
 - Types already in use: `MobilePost` (feed.ts), `MobileAuthor`, `MobileJobSummary` (jobs.ts), `MobileEvent`
   (events.ts), `MobileCourseSummary` (learn.ts), `MobileNetworkPerson` (network.ts), `MobileSearchResult` (search.ts).
+- **Paid events (owner; #855, ships with this plan).** Every `MobileEvent` and `MobileEventDetail` (events list,
+  `/events/my`, D1 hosting, E3 organization events) follows one rule by `format`:
+  - **In person, paid:** unchanged. `webUrl` is the website event page, `actions.buyOnWebsite` is true while tickets
+    are on sale, and attending answers 409 `payment_required` "This is a paid event. Buy your ticket on the Sea N Shore
+    website." with `webUrl`.
+  - **Online or hybrid, paid:** `webUrl` is `''`, `actions.buyOnWebsite` is false, new `actions.ticketsUnavailable` is
+    true while tickets are on sale, and attending answers 409 `conflict` "Tickets for this event aren't available in
+    the app." with no link. Never show a website link or mention the website for these events.
+  - **Telling a paid event when `buyOnWebsite` is false:** `pricing === 'paid'` (and `priceLabel`, e.g. the price or
+    "Paid") is set on every paid event, whatever its format. When `actions.ticketsUnavailable` is true, show "Tickets
+    for this event aren't available in the app." in place of a ticket button.
+  - **Members who already hold a ticket** keep `viewer: { attending: true, paid: true }` and the joining link
+    (`meetingUrl`) on the detail, so they join from the app. `ticketsUnavailable` is false for them.
+  - Old builds: fields only added; `webUrl` stays a string. Old builds see `buyOnWebsite: false` and no button.
 
 ---
 
