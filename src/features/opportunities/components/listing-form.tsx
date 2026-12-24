@@ -1,0 +1,192 @@
+'use client'
+
+import { useActionState, useEffect, useRef, type ReactNode } from 'react'
+import { FormErrorSummary, focusFirstFormError } from '@/components/ui/form-error-summary'
+import { buttonClass } from '@/components/ui/interactive-styles'
+import { submitWithoutReset } from '@/lib/forms/submit-without-reset'
+import type { ListingFormState } from '../listing-actions'
+import { LIMITS, OPPORTUNITY_SECTORS, OPPORTUNITY_TYPE_LABELS, OPPORTUNITY_TYPES } from '../options'
+import type { ListingContent } from '../schemas'
+import { BUSINESS_COPY, FIELD_HINTS, FIELD_LABELS, MONEY_LABELS, NOT_AN_OFFER_CONFIRMATION } from '../wording'
+import { cardClass, fieldClass, textareaClass } from './styles'
+
+type FieldName = Exclude<keyof typeof FIELD_LABELS, 'documents'>
+type Errors = Record<string, string[] | undefined>
+
+function describedBy(name: string, error: string | undefined, hint: string | undefined) {
+  return error ? `${name}-error` : hint ? `${name}-hint` : undefined
+}
+
+function Labelled({ name, label, error, hint, children }: { name: string; label: string; error?: string; hint?: string; children: ReactNode }) {
+  return (
+    <div className="grid content-start gap-1.5">
+      <label htmlFor={name} className="text-sm font-semibold text-navy-950">{label}</label>
+      {hint ? <p id={`${name}-hint`} className="text-sm leading-5 text-muted">{hint}</p> : null}
+      {children}
+      {error ? <p id={`${name}-error`} className="text-sm text-red-700">{error}</p> : null}
+    </div>
+  )
+}
+
+const MONEY_ROWS = [
+  [MONEY_LABELS.joiningFee, 'joiningFeeFrom', 'joiningFeeTo'],
+  [MONEY_LABELS.setupCost, 'setupCostFrom', 'setupCostTo'],
+  [MONEY_LABELS.yearlyCost, 'yearlyCostFrom', 'yearlyCostTo'],
+] as const
+
+/**
+ * The one listing form. A draft may be incomplete; "Send for review" saves it first, then checks that everything is
+ * filled in. What was typed stays on screen after an error (submitWithoutReset).
+ */
+export function ListingForm({ action, content, contacts, documents, isDraft }: {
+  action: (previous: ListingFormState, formData: FormData) => Promise<ListingFormState>
+  content: ListingContent
+  contacts: Array<{ id: string; name: string }>
+  /** The documents block: available once the draft is saved. */
+  documents: ReactNode
+  /** False for a new listing: it is saved as a draft first. */
+  isDraft: boolean
+}) {
+  const [state, formAction, pending] = useActionState<ListingFormState, FormData>(action, { status: 'idle' })
+  const formRef = useRef<HTMLFormElement | null>(null)
+  const failure = state.status === 'done' && !state.result.ok ? state.result : null
+  const saved = state.status === 'done' && state.result.ok ? state.result.message : ''
+  const errors: Errors = failure?.fieldErrors ?? {}
+  const error = (name: FieldName) => errors[name]?.[0]
+
+  useEffect(() => {
+    if (failure) focusFirstFormError(formRef.current)
+  }, [failure])
+
+  const field = (name: FieldName, hint?: string) => ({
+    id: name, name, 'aria-invalid': Boolean(error(name)), 'aria-describedby': describedBy(name, error(name), hint),
+  })
+  const longText = (name: 'trackRecord' | 'partnerGets' | 'earningsModel' | 'launchSteps') => (
+    <Labelled name={name} label={FIELD_LABELS[name]} hint={FIELD_HINTS[name]} error={error(name)}>
+      <textarea {...field(name, FIELD_HINTS[name])} rows={4} maxLength={LIMITS.longText} defaultValue={content[name]} className={textareaClass} />
+    </Labelled>
+  )
+
+  return (
+    <form ref={formRef} action={formAction} onSubmit={(event) => submitWithoutReset(event, formAction)} noValidate className="space-y-4">
+      {failure ? (
+        <FormErrorSummary error={failure.fieldErrors ? null : failure.error} fieldErrors={failure.fieldErrors} fieldLabels={FIELD_LABELS} />
+      ) : null}
+
+      <section className={`${cardClass} grid gap-4`}>
+        <h2 className="text-base font-bold text-navy-950">The opportunity</h2>
+        <Labelled name="opportunityType" label={FIELD_LABELS.opportunityType} error={error('opportunityType')}>
+          <select {...field('opportunityType')} defaultValue={content.opportunityType} className={fieldClass}>
+            {OPPORTUNITY_TYPES.map((type) => <option key={type} value={type}>{OPPORTUNITY_TYPE_LABELS[type]}</option>)}
+          </select>
+        </Labelled>
+        <Labelled name="title" label={FIELD_LABELS.title} error={error('title')}>
+          <input {...field('title')} type="text" maxLength={LIMITS.title} defaultValue={content.title} autoComplete="off" className={fieldClass} />
+        </Labelled>
+        <Labelled name="summary" label={FIELD_LABELS.summary} hint={FIELD_HINTS.summary} error={error('summary')}>
+          <textarea {...field('summary', FIELD_HINTS.summary)} rows={2} maxLength={LIMITS.summary} defaultValue={content.summary} className={textareaClass} />
+        </Labelled>
+        <Labelled name="sector" label={FIELD_LABELS.sector} error={error('sector')}>
+          <select {...field('sector')} defaultValue={content.sector} className={fieldClass}>
+            <option value="">Choose a sector</option>
+            {OPPORTUNITY_SECTORS.map((sector) => <option key={sector} value={sector}>{sector}</option>)}
+          </select>
+        </Labelled>
+        <Labelled name="regions" label={FIELD_LABELS.regions} hint={FIELD_HINTS.regions} error={error('regions')}>
+          <textarea {...field('regions', FIELD_HINTS.regions)} rows={3} defaultValue={content.regions.join('\n')} className={textareaClass} />
+        </Labelled>
+      </section>
+
+      <section className={`${cardClass} grid gap-4`}>
+        <h2 className="text-base font-bold text-navy-950">Your business</h2>
+        <Labelled name="contactProfileId" label={FIELD_LABELS.contactProfileId} hint={FIELD_HINTS.contactProfileId} error={error('contactProfileId')}>
+          <select {...field('contactProfileId', FIELD_HINTS.contactProfileId)} defaultValue={contacts.some((entry) => entry.id === content.contactProfileId) ? content.contactProfileId ?? '' : ''} className={fieldClass}>
+            <option value="">Choose a member</option>
+            {contacts.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+          </select>
+        </Labelled>
+        {longText('trackRecord')}
+        {longText('partnerGets')}
+      </section>
+
+      <section className={`${cardClass} grid gap-4`}>
+        <div>
+          <h2 className="text-base font-bold text-navy-950">Money asked</h2>
+          <p className="mt-0.5 text-sm text-muted">{FIELD_HINTS.money}</p>
+        </div>
+        {MONEY_ROWS.map(([label, from, to]) => (
+          <fieldset key={from}>
+            <legend className="text-sm font-semibold text-navy-950">{label}</legend>
+            <div className="mt-1.5 grid grid-cols-2 gap-3">
+              {([['From', from], ['To', to]] as const).map(([side, name]) => (
+                <div key={name}>
+                  <label htmlFor={name} className="text-sm text-muted">{side}<span className="sr-only">, {label}</span></label>
+                  <div className="relative mt-1">
+                    <span aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-base text-muted">₹</span>
+                    <input {...field(name)} type="text" inputMode="numeric" autoComplete="off" maxLength={20} defaultValue={content[name] === null ? '' : new Intl.NumberFormat('en-IN').format(content[name])} className={`${fieldClass} pl-8`} />
+                  </div>
+                  {error(name) ? <p id={`${name}-error`} className="mt-1 text-sm text-red-700">{error(name)}</p> : null}
+                </div>
+              ))}
+            </div>
+          </fieldset>
+        ))}
+        <Labelled name="moneyNote" label={FIELD_LABELS.moneyNote} error={error('moneyNote')}>
+          <textarea {...field('moneyNote')} rows={2} maxLength={LIMITS.moneyNote} defaultValue={content.moneyNote} className={textareaClass} />
+        </Labelled>
+        {longText('earningsModel')}
+        {longText('launchSteps')}
+      </section>
+
+      <section className={`${cardClass} grid gap-4`}>
+        <div>
+          <h2 className="text-base font-bold text-navy-950">Registration</h2>
+          <p className="mt-0.5 text-sm text-muted">{FIELD_HINTS.registration}</p>
+        </div>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Labelled name="cin" label={FIELD_LABELS.cin} error={error('cin')}>
+            <input {...field('cin')} type="text" autoComplete="off" autoCapitalize="characters" spellCheck={false} maxLength={30} defaultValue={content.cin ?? ''} className={fieldClass} />
+          </Labelled>
+          <Labelled name="gstin" label={FIELD_LABELS.gstin} error={error('gstin')}>
+            <input {...field('gstin')} type="text" autoComplete="off" autoCapitalize="characters" spellCheck={false} maxLength={24} defaultValue={content.gstin ?? ''} className={fieldClass} />
+          </Labelled>
+        </div>
+      </section>
+
+      <section className={`${cardClass} grid gap-3`}>
+        <div>
+          <h2 className="text-base font-bold text-navy-950">{FIELD_LABELS.documents}</h2>
+          <p className="mt-0.5 text-sm text-muted">{FIELD_HINTS.documents}</p>
+        </div>
+        {documents}
+      </section>
+
+      <section className={`${cardClass} grid gap-4`}>
+        <div>
+          <label className="flex cursor-pointer items-start gap-3 text-[15px] leading-6 text-navy-950">
+            <input type="checkbox" {...field('notAnOfferConfirmed')} defaultChecked={content.notAnOfferConfirmed} className="mt-1 size-4 shrink-0 accent-ocean-700" />
+            <span>{NOT_AN_OFFER_CONFIRMATION}</span>
+          </label>
+          {error('notAnOfferConfirmed') ? <p id="notAnOfferConfirmed-error" className="mt-1 text-sm text-red-700">{error('notAnOfferConfirmed')}</p> : null}
+          <p className="mt-1 pl-7 text-sm text-muted">{BUSINESS_COPY.sharesRefused}</p>
+        </div>
+        {/* The place kept for a listing fee: phase 1 takes no payment and shows no amount. */}
+        <div className="rounded-xl bg-mist-50 px-4 py-3">
+          <h2 className="text-sm font-bold text-navy-950">{BUSINESS_COPY.feeTitle}</h2>
+          <p className="mt-0.5 text-sm text-muted">{BUSINESS_COPY.feeText}</p>
+        </div>
+        <p role="status" aria-live="polite" className={saved ? 'text-sm font-semibold text-emerald-800' : 'sr-only'}>{saved}</p>
+        <div className="flex flex-col gap-2 sm:flex-row">
+          {isDraft ? (
+            <>
+              <button type="submit" name="intent" value="submit" disabled={pending} className={buttonClass({ size: 'md' })}>{pending ? 'Saving…' : 'Send for review'}</button>
+              <button type="submit" name="intent" value="save" disabled={pending} className={buttonClass({ variant: 'secondary', size: 'md' })}>Save draft</button>
+            </>
+          ) : (
+            <button type="submit" name="intent" value="save" disabled={pending} className={buttonClass({ size: 'md' })}>{pending ? 'Saving…' : 'Save draft and continue'}</button>
+          )}
+        </div>
+      </section>
+    </form>
+  )
+}

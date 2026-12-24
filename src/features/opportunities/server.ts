@@ -1,7 +1,8 @@
 import { notFound } from 'next/navigation'
+import type { AccessContext } from '@/features/access/policy'
 import { getAccessContext } from '@/features/access/server'
 import { requireAwsUser, type AwsVerifiedUser } from '@/features/auth/aws-queries'
-import { canBrowseOpportunities } from './access'
+import { canBrowseOpportunities, managesOrganization } from './access'
 import { refuse } from './errors'
 import { getOpportunitiesSwitch, opportunitiesOpenFor } from './switch'
 
@@ -29,6 +30,11 @@ export async function requireBrowsingMember(): Promise<AwsVerifiedUser> {
   const user = await requireOpportunitiesAction()
   if (!await memberCanBrowse(user.id)) refuse('plan_needed')
   return user
+}
+
+/** "Opportunities" in an organization's manage area: its owner and administrators, while the section is open for them. */
+export async function showsOrganizationOpportunities(access: AccessContext, profileId: string, companyId: string): Promise<boolean> {
+  return managesOrganization(access, companyId) && await opportunitiesOpenFor(profileId)
 }
 
 export { getOpportunitiesSwitch, opportunitiesOpenFor }
