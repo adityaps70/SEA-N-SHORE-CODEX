@@ -2,29 +2,59 @@ import { z } from 'zod'
 import type { AwsVerifiedUser } from '@/features/auth/aws-queries'
 import type { createFeedQueries } from '@/features/feed/queries'
 import type { AutomatedModerationAssessment } from '@/features/moderation/automated'
-import { POST_IMAGE_MAX_BYTES, POST_IMAGE_MAX_COUNT } from '@/features/feed/media-policy'
+import { POST_IMAGE_MAX_BYTES, POST_IMAGE_MAX_COUNT, POST_MEDIA_MIME_EXTENSION, type PostMediaMime } from '@/features/feed/media-policy'
+import {
+  POST_MEDIA_INVALID,
+  checkDiscardPendingPostMedia,
+  checkPostMediaUploadBatch,
+  checkPostVideoPosterUpload,
+  type CheckedDiscardPendingPostMedia,
+  type CheckedPostMediaUploadBatch,
+  type CheckedPostVideoPosterUpload,
+} from '@/features/feed/media-upload-rules'
 import { createPostInputSchema } from '@/features/feed/schemas'
 import type { FeedPost, PostAudience, PostCategory } from '@/features/feed/types'
 import { toMobilePosts, type MobilePost, type MobileVideoUrls } from './feed'
 import { mobileError, mobileJson, readMobileJsonBody } from './http'
+import { mentionFields, mentionIssueMessage } from './mention-ids'
 
 /**
  * Mobile app (API v1): writing a post from the app, with the website's own feed code (features/feed): the website's
  * input rules (createPostInputSchema: 1–5,000 characters, a category, 2–6 distinct poll options of up to 120
  * characters, up to 10 photos), its safety filter on the text, poll options and photo descriptions, its media checks
  * (the photo must be the member's own pending upload, really stored, of the declared type and size), its per-member
- * posting quota and its post service. The app posts as the member (not as an organization, not into a group).
+ * posting quota and its post service. The app posts as the member (not as an organization). Batch 4: with `groupId`
+ * the post goes into that community, with the website's rule that only its active members post there; a community post
+ * is always for the community's members, whatever `audience` says (features/feed/service.ts audienceFor).
  *
  * POST /posts/uploads { photos: [{ mimeType, size }] }   1–10 JPEG, PNG or WebP photos of up to 5 MB
  *      → 200 { postId, uploads: [{ storagePath, uploadUrl, mimeType, size }] }
  *        The app PUTs each photo to its `uploadUrl` with that Content-Type, then sends the post with the `postId`.
+ * POST /posts/uploads { files: [{ mimeType, size, pageCount? }], postId? }   batch 6: the website's composer rules
+ *      (features/feed/media-upload-rules.ts): 1–10 photos (JPEG, PNG, WebP, 5 MiB each), or one video (MP4 or WebM,
+ *      100 MB; the app keeps it to 3 minutes, as the website's composer does), or one PDF (25 MB, 1–50 pages, the
+ *      `pageCount` the app read from the file). `postId` adds to an upload the app already started.
+ *      → 200 { postId, uploads: [...] } as above
+ * POST /posts/uploads/poster { videoStoragePath, size }   a video's poster frame: a JPEG of up to 512 KB, for the
+ *      member's own video → 200 { uploadUrl, posterPath }; the app PUTs it with Content-Type image/jpeg.
+ * POST /posts/uploads/discard { postId, storagePath, mimeType }   removes an upload the member took out before
+ *      posting (never one already in a post) → 200 { discarded: true }
  * POST /posts { category, body, audience?, poll?: { options }, photos?: { postId, items: [{ storagePath, mimeType,
- *      size, altText? }] } }   a poll has no photos; `audience` is 'members' (default) or 'anyone'
+ *      size, altText? }] }, groupId? }   a poll has no photos; `audience` is 'members' (default) or 'anyone'
  *      → 201 { post }  (the new post as the feed shows it)
+ *      Batch 6: `mentionProfileIds?`, `organizationMentionIds?`: the members and organization pages tagged with "@"
+ *      (ids from GET /mentions; the text carries "@Name"), checked and notified as on the website (mention-ids.ts).
+ *      Batch 6: `media: { postId, items: [{ storagePath, mimeType, size, altText?, fileName?, pageCount? }] }` instead
+ *      of `photos`, for a video or a PDF (or photos): every item goes through the website's check that the stored
+ *      bytes really are the declared photo, video or PDF (and a PDF's page count), as the website does before posting.
+ *      Batch 6: `taggedProfileIds?` on a photo (in `photos` or `media` items): up to 20 people tagged in it, ids from
+ *      GET /posts/photo-tag-candidates; kept on photos only, and only people the member may tag (photo-tags.ts).
  *
  * Errors: 400 invalid_request (the website's words for what is wrong, or photos that did not upload), 403
  * content_blocked (the safety filter), 403 onboarding_required (a member who can't post yet), 429 rate_limited (the
- * website's posting quota). Never 401 for these: the app signs out on 401.
+ * website's posting quota), 404 not_found (the community is gone or archived), 403 not_permitted (not an active member
+ * of the community, or a poster for someone else's video), 503 temporarily_unavailable (an upload could not be
+ * signed or removed). Never 401 for these: the app signs out on 401.
  */
 export type MobileCreatePostDependencies = {
   feedQueriesFor: (user: AwsVerifiedUser) => Pick<ReturnType<typeof createFeedQueries>, 'getPostById'>
@@ -32,16 +62,35 @@ export type MobileCreatePostDependencies = {
   /** The website's signed upload (features/feed/media.ts createPendingPostMediaUpload). */
   createUpload: (input: { profileId: string; postId: string; mimeType: string; size: number }) => Promise<{ postId: string; storagePath: string; mimeType: string; size: number; uploadUrl: string }>
   /** The website's check that a pending upload is the member's own and really stored (verifyPendingPostMedia). */
-  verifyUpload: (input: { profileId: string; postId: string; storagePath: string; mimeType: string; size: number; pageCount: null }) => Promise<void>
+  verifyUpload: (input: { profileId: string; postId: string; storagePath: string; mimeType: string; size: number; pageCount: number | null }) => Promise<void>
+  /** Batch 6: the website's upload steps for a member known by id (features/feed/media-uploads.ts). */
+  createUploads: (profileId: string, batch: CheckedPostMediaUploadBatch) => Promise<
+    { ok: true; uploads: Array<{ postId: string; storagePath: string; mimeType: string; size: number; uploadUrl: string }> } | { ok: false; error: string }
+  >
+  createPosterUpload: (profileId: string, poster: CheckedPostVideoPosterUpload) => Promise<{ ok: true; uploadUrl: string; posterPath: string } | { ok: false; error: string }>
+  discardUpload: (profileId: string, media: CheckedDiscardPendingPostMedia) => Promise<{ ok: true } | { ok: false; error: string }>
   /** The website's post service (features/feed/service.ts): each returns the new post's id. */
   createStandardPost: (actorId: string, post: {
     id?: string
     category: PostCategory
     body: string
     audience: PostAudience
-    media?: Array<{ storagePath: string; mimeType: string; altText: string | null; position: number; fileName: string; pageCount: null }>
+    groupId?: string
+    media?: Array<{ storagePath: string; mimeType: string; altText: string | null; position: number; fileName: string; pageCount: number | null }>
+    mentionProfileIds?: string[]
+    organizationMentionIds?: string[]
+    /** Batch 6: the people tagged in each photo (the website's insertPhotoTags keeps only those who may be tagged). */
+    photoTags?: Array<{ storagePath: string; profileIds: string[] }>
   }) => Promise<string>
-  createPollPost: (actorId: string, post: { category: PostCategory; body: string; audience: PostAudience; pollOptions: string[] }) => Promise<string>
+  createPollPost: (actorId: string, post: {
+    category: PostCategory
+    body: string
+    audience: PostAudience
+    groupId?: string
+    pollOptions: string[]
+    mentionProfileIds?: string[]
+    organizationMentionIds?: string[]
+  }) => Promise<string>
   assessText: (texts: string[]) => AutomatedModerationAssessment
   moderationBlockMessage: () => string
   flagForReview: (targetType: 'post', targetId: string, assessment: AutomatedModerationAssessment) => Promise<void>
@@ -53,8 +102,12 @@ export type MobileCreatePostDependencies = {
 export const MOBILE_POST_BODY_MAX_BYTES = 32 * 1024
 
 const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const
-const EXTENSION: Record<(typeof PHOTO_TYPES)[number], string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }
 const PHOTOS_DID_NOT_UPLOAD = 'Your photos didn’t finish uploading. Add them again and post.'
+const MEDIA_DID_NOT_UPLOAD = 'Your video or document didn’t finish uploading. Add it again and post.'
+const MEDIA_TYPES = Object.keys(POST_MEDIA_MIME_EXTENSION) as [PostMediaMime, ...PostMediaMime[]]
+const MEDIA_LABEL: Record<PostMediaMime, string> = {
+  'image/jpeg': 'photo', 'image/png': 'photo', 'image/webp': 'photo', 'video/mp4': 'video', 'video/webm': 'video', 'application/pdf': 'document',
+}
 const QUOTA_CODES = new Set(['feed_post_rate_limited'])
 
 const uploadsBody = z.object({
@@ -64,10 +117,31 @@ const uploadsBody = z.object({
   })).min(1).max(POST_IMAGE_MAX_COUNT),
 })
 
+/** Batch 6: the website's batch rules decide the rest (checkPostMediaUploadBatch). */
+const filesBody = z.object({
+  postId: z.string().uuid().optional(),
+  files: z.array(z.object({
+    mimeType: z.string().max(100),
+    size: z.number(),
+    pageCount: z.number().nullable().optional(),
+  }).strict()).max(20),
+}).strict()
+
+const mediaItems = z.array(z.object({
+  storagePath: z.string().min(1).max(500),
+  mimeType: z.enum(MEDIA_TYPES),
+  size: z.number().int().positive(),
+  altText: z.string().max(300).optional(),
+  fileName: z.string().trim().min(1).max(255).optional(),
+  pageCount: z.number().int().positive().nullable().optional(),
+  taggedProfileIds: z.unknown().optional(),
+})).min(1).max(POST_IMAGE_MAX_COUNT)
+
 const postBody = z.object({
   category: z.unknown(),
   body: z.unknown(),
   audience: z.unknown().optional(),
+  groupId: z.unknown().optional(),
   poll: z.object({ options: z.array(z.unknown()).max(20) }).optional(),
   photos: z.object({
     postId: z.string().uuid(),
@@ -76,9 +150,28 @@ const postBody = z.object({
       mimeType: z.enum(PHOTO_TYPES),
       size: z.number().int().positive(),
       altText: z.string().max(300).optional(),
+      taggedProfileIds: z.unknown().optional(),
     })).min(1).max(POST_IMAGE_MAX_COUNT),
   }).optional(),
+  media: z.object({ postId: z.string().uuid(), items: mediaItems }).optional(),
+  mentionProfileIds: z.unknown().optional(),
+  organizationMentionIds: z.unknown().optional(),
 })
+
+/** The website's words for too many people in a photo; anything else wrong with the tags asks for them again. */
+function photoTagIssueMessage(issues: z.ZodError['issues']): string | null {
+  const issue = issues.find((item) => item.path.includes('taggedProfileIds'))
+  if (!issue) return null
+  return issue.code === 'too_big' ? issue.message : 'Tag the people in your photos again.'
+}
+
+/** As the website's createPost: tags only on photos, and only photos someone is tagged in. */
+function photoTagFields(media: Array<{ storagePath: string; mimeType: string; taggedProfileIds: string[] }>) {
+  const photoTags = media.flatMap((item) => item.taggedProfileIds.length && item.mimeType.startsWith('image/')
+    ? [{ storagePath: item.storagePath, profileIds: item.taggedProfileIds }]
+    : [])
+  return photoTags.length ? { photoTags } : {}
+}
 
 function errorCode(error: unknown) {
   return error instanceof Error ? error.message : ''
@@ -91,6 +184,8 @@ export function createMobileCreatePost(deps: MobileCreatePostDependencies) {
     if (code === 'feed_interaction_unavailable') {
       return mobileError(403, 'onboarding_required', 'Finish setting up your profile before you post.')
     }
+    if (code === 'feed_group_unavailable') return mobileError(404, 'not_found', 'This community isn’t available.')
+    if (code === 'feed_group_post_forbidden') return mobileError(403, 'not_permitted', 'Join this community to post in it.')
     return null
   }
 
@@ -106,6 +201,7 @@ export function createMobileCreatePost(deps: MobileCreatePostDependencies) {
     async uploads(user: AwsVerifiedUser, request: Request) {
       const body = await readMobileJsonBody(request)
       if (!body.ok) return body.response
+      if (body.body && typeof body.body === 'object' && 'files' in body.body) return api.fileUploads(user, body.body)
       const parsed = uploadsBody.safeParse(body.body)
       if (!parsed.success) {
         return mobileError(400, 'invalid_request', `Choose up to ${POST_IMAGE_MAX_COUNT} photos (JPEG, PNG or WebP), each up to 5 MB.`)
@@ -116,6 +212,49 @@ export function createMobileCreatePost(deps: MobileCreatePostDependencies) {
         postId,
         uploads: uploads.map((upload) => ({ storagePath: upload.storagePath, uploadUrl: upload.uploadUrl, mimeType: upload.mimeType, size: upload.size })),
       })
+    },
+
+    /** POST /api/mobile/v1/posts/uploads with `files` (batch 6): photos, one video or one PDF, by the website's rules. */
+    async fileUploads(user: AwsVerifiedUser, input: unknown) {
+      const shape = filesBody.safeParse(input)
+      if (!shape.success) return mobileError(400, 'invalid_request', `Choose up to ${POST_IMAGE_MAX_COUNT} supported media files.`)
+      // The website's composer sends a file name the signing step never uses; the app's stays on the device.
+      const batch = checkPostMediaUploadBatch({
+        ...(shape.data.postId ? { postId: shape.data.postId } : {}),
+        files: shape.data.files.map((file) => ({ mimeType: file.mimeType, size: file.size, fileName: 'media', pageCount: file.pageCount ?? null })),
+      })
+      if (!batch.ok) return mobileError(400, 'invalid_request', batch.error)
+      const result = await deps.createUploads(user.id, batch)
+      if (!result.ok) return mobileError(503, 'temporarily_unavailable', result.error)
+      return mobileJson({
+        postId: result.uploads[0]!.postId,
+        uploads: result.uploads.map((upload) => ({ storagePath: upload.storagePath, uploadUrl: upload.uploadUrl, mimeType: upload.mimeType, size: upload.size })),
+      })
+    },
+
+    /** POST /api/mobile/v1/posts/uploads/poster */
+    async posterUpload(user: AwsVerifiedUser, request: Request) {
+      const body = await readMobileJsonBody(request)
+      if (!body.ok) return body.response
+      const poster = checkPostVideoPosterUpload(body.body)
+      if (!poster.ok) return mobileError(400, 'invalid_request', 'Choose a JPEG poster of up to 512 KB for your video.')
+      if (poster.videoProfileId !== user.id) return mobileError(403, 'not_permitted', 'You can only add a poster to your own video.')
+      const result = await deps.createPosterUpload(user.id, poster)
+      if (!result.ok) return mobileError(503, 'temporarily_unavailable', result.error)
+      return mobileJson({ uploadUrl: result.uploadUrl, posterPath: result.posterPath })
+    },
+
+    /** POST /api/mobile/v1/posts/uploads/discard */
+    async discardUpload(user: AwsVerifiedUser, request: Request) {
+      const body = await readMobileJsonBody(request)
+      if (!body.ok) return body.response
+      const media = checkDiscardPendingPostMedia(body.body)
+      if (!media.ok) return mobileError(400, 'invalid_request', media.error)
+      const result = await deps.discardUpload(user.id, media)
+      if (!result.ok) {
+        return result.error === POST_MEDIA_INVALID ? mobileError(400, 'invalid_request', result.error) : mobileError(503, 'temporarily_unavailable', result.error)
+      }
+      return mobileJson({ discarded: true })
     },
 
     /** POST /api/mobile/v1/posts */
@@ -130,34 +269,42 @@ export function createMobileCreatePost(deps: MobileCreatePostDependencies) {
       const shape = postBody.safeParse(input)
       if (!shape.success) return mobileError(400, 'invalid_request', 'Write something before posting.')
       const { poll, photos } = shape.data
-      if (poll && photos) return mobileError(400, 'invalid_request', 'A poll can’t include photos.')
+      if (photos && shape.data.media) return mobileError(400, 'invalid_request', 'Send the photos once, as media.')
+      if (poll && (photos || shape.data.media)) return mobileError(400, 'invalid_request', 'A poll can’t include photos.')
+      const attached = shape.data.media ?? (photos ? { postId: photos.postId, items: photos.items.map((item) => ({ ...item, fileName: undefined, pageCount: null })) } : undefined)
 
       const parsed = createPostInputSchema.safeParse({
         mode: poll ? 'poll' : 'standard',
         category: shape.data.category,
         body: shape.data.body,
         audience: shape.data.audience,
+        groupId: shape.data.groupId,
         pollOptions: poll?.options ?? [],
-        media: photos?.items.map((item, position) => ({
-          postId: photos.postId,
+        media: attached?.items.map((item, position) => ({
+          postId: attached.postId,
           storagePath: item.storagePath,
           mimeType: item.mimeType,
           size: item.size,
           altText: item.altText ?? '',
           position,
-          fileName: `photo-${position + 1}.${EXTENSION[item.mimeType]}`,
-          pageCount: null,
+          fileName: item.fileName ?? `${MEDIA_LABEL[item.mimeType]}-${position + 1}.${POST_MEDIA_MIME_EXTENSION[item.mimeType]}`,
+          pageCount: item.pageCount ?? null,
+          taggedProfileIds: item.taggedProfileIds,
         })),
-        mentionProfileIds: [],
-        organizationMentionIds: [],
+        mentionProfileIds: shape.data.mentionProfileIds,
+        organizationMentionIds: shape.data.organizationMentionIds,
       })
       if (!parsed.success) {
         const issue = parsed.error.issues[0]
         const field = issue?.path[0]
-        const message = field === 'category' ? 'Choose a topic for your post.' : issue?.message ?? 'Write something before posting.'
+        const message = field === 'category'
+          ? 'Choose a topic for your post.'
+          : mentionIssueMessage(parsed.error.issues) ?? photoTagIssueMessage(parsed.error.issues) ?? issue?.message ?? 'Write something before posting.'
         return mobileError(400, 'invalid_request', message)
       }
       const data = parsed.data
+      const group = data.groupId ? { groupId: data.groupId } : {}
+      const mentions = mentionFields(data)
 
       // The website checks the text before anything else, and stores nothing it refuses.
       const moderation = deps.assessText([
@@ -170,32 +317,36 @@ export function createMobileCreatePost(deps: MobileCreatePostDependencies) {
       let postId: string
       try {
         if (data.mode === 'poll') {
-          postId = await deps.createPollPost(user.id, { category: data.category, body: data.body, audience: data.audience, pollOptions: data.pollOptions })
+          postId = await deps.createPollPost(user.id, { category: data.category, body: data.body, audience: data.audience, ...group, pollOptions: data.pollOptions, ...mentions })
         } else if (data.media?.length) {
           const id = data.media[0]!.postId
           try {
             for (const media of data.media) {
-              await deps.verifyUpload({ profileId: user.id, postId: id, storagePath: media.storagePath, mimeType: media.mimeType, size: media.size, pageCount: null })
+              await deps.verifyUpload({ profileId: user.id, postId: id, storagePath: media.storagePath, mimeType: media.mimeType, size: media.size, pageCount: media.pageCount })
             }
           } catch {
-            return mobileError(400, 'invalid_request', PHOTOS_DID_NOT_UPLOAD)
+            const photosOnly = data.media.every((media) => media.mimeType.startsWith('image/'))
+            return mobileError(400, 'invalid_request', photosOnly ? PHOTOS_DID_NOT_UPLOAD : MEDIA_DID_NOT_UPLOAD)
           }
           postId = await deps.createStandardPost(user.id, {
             id,
             category: data.category,
             body: data.body,
             audience: data.audience,
+            ...group,
             media: data.media.map((media) => ({
               storagePath: media.storagePath,
               mimeType: media.mimeType,
               altText: media.altText || null,
               position: media.position,
               fileName: media.fileName,
-              pageCount: null,
+              pageCount: media.pageCount,
             })),
+            ...mentions,
+            ...photoTagFields(data.media),
           })
         } else {
-          postId = await deps.createStandardPost(user.id, { category: data.category, body: data.body, audience: data.audience })
+          postId = await deps.createStandardPost(user.id, { category: data.category, body: data.body, audience: data.audience, ...group, ...mentions })
         }
       } catch (error) {
         const failure = serviceFailure(error)

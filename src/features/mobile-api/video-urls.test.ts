@@ -8,7 +8,7 @@ const cdn = vi.hoisted(() => ({ cdnFileUrl: vi.fn<(key: string, type: string) =>
 vi.mock('@/lib/aws/storage', () => storage)
 vi.mock('@/lib/media-cdn/media-cdn', () => cdn)
 
-const { mobileVideoUrls, videoPosterUrl } = await import('./video-urls')
+const { mobileVideoUrls, postDocumentUrl, videoPosterUrl } = await import('./video-urls')
 
 const VIDEO = '00000000-0000-4000-8000-000000000002/00000000-0000-4000-8000-0000000000a1/00000000-0000-4000-8000-0000000000c3.mp4'
 const POSTER = VIDEO.replace('.mp4', '.poster.jpg')
@@ -43,5 +43,22 @@ describe('mobile video URLs', () => {
     const other = VIDEO.replace('c3.mp4', 'c4.mp4')
     const posters = await mobileVideoUrls.posterUrls([VIDEO, other])
     expect([...posters.keys()]).toEqual([VIDEO])
+  })
+})
+
+describe('mobile document URLs (batch 6)', () => {
+  beforeEach(() => vi.clearAllMocks())
+  const PDF = VIDEO.replace('.mp4', '.pdf')
+
+  it('signs a post’s PDF inline, hour-stable like the posters', async () => {
+    expect(await postDocumentUrl(PDF)).toBe(`https://bucket.example/${PDF}?X-Amz-Signature=p`)
+    expect(storage.createMediaDownloadUrl).toHaveBeenCalledWith({ key: PDF, contentType: 'application/pdf', contentDisposition: 'inline', cacheWindow: true })
+    expect(await mobileVideoUrls.documentUrls!([PDF])).toEqual(new Map([[PDF, `https://bucket.example/${PDF}?X-Amz-Signature=p`]]))
+  })
+
+  it('signs nothing but PDFs, and leaves out one it cannot sign', async () => {
+    expect(await postDocumentUrl(VIDEO)).toBeNull()
+    storage.createMediaDownloadUrl.mockRejectedValueOnce(new Error('no bucket'))
+    expect(await mobileVideoUrls.documentUrls!([PDF])).toEqual(new Map())
   })
 })
