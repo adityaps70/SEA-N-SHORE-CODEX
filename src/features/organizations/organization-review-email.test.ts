@@ -37,6 +37,17 @@ describe('organization review email', () => {
     expect(renderOrganizationReviewEmail({ details: details('approved'), siteUrl: site }).text).not.toContain('reviewer wrote')
   })
 
+  it('tells an approved organization which tools need Organization Pro, and only when approved', () => {
+    const approved = renderOrganizationReviewEmail({ details: details('approved'), siteUrl: site })
+    expect(approved.text).toContain('Jobs, events, courses and Team & roles need Organization Pro')
+    expect(approved.html).toContain('Jobs, events, courses and Team &amp; roles need Organization Pro')
+    expect(approved.text).not.toMatch(/can post jobs/)
+    expect(approved.text).not.toMatch(/trial/i)
+    for (const decision of ['rejected', 'changes_requested'] as const) {
+      expect(renderOrganizationReviewEmail({ details: details(decision, 'Placeholder reason.'), siteUrl: site }).text).not.toContain('Organization Pro')
+    }
+  })
+
   it('keeps a line break in the organization name out of the subject', () => {
     expect(renderOrganizationReviewEmail({ details: { ...details('approved'), companyName: 'Placeholder\r\nBcc: x' }, siteUrl: site }).subject).not.toMatch(/[\r\n]/)
   })

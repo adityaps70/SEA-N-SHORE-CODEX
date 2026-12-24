@@ -13,6 +13,7 @@ import {
   yourCommunitiesSummary,
 } from '@/features/community/components/community-discover'
 import { GroupCard } from '@/features/community/components/group-card'
+import { pickCommunitySuggestions } from '@/features/community/discover-suggestions'
 import { communityCategoryRepository } from '@/features/community/category-repository'
 import { communityRepository } from '@/features/community/repository'
 import { communityService } from '@/features/community/service'
@@ -134,23 +135,6 @@ function FilterChip({ href, active, children }: { href: string; active: boolean;
   )
 }
 
-/** Suggestions first (rank, vessel types, persona), then the most active communities the member has not joined. */
-function pickSuggestions(suggested: CommunityGroup[], popular: CommunityGroup[], popularShown: CommunityGroup[]) {
-  const seen = new Set<string>()
-  const result: CommunityGroup[] = []
-  const shownIds = new Set(popularShown.map((group) => group.id))
-  const add = (group: CommunityGroup) => {
-    if (seen.has(group.id) || result.length >= SUGGESTED_COUNT) return
-    const status = group.viewerMembership?.status
-    if (status === 'active' || status === 'pending') return
-    seen.add(group.id)
-    result.push(group)
-  }
-  suggested.forEach(add)
-  popular.filter((group) => !shownIds.has(group.id)).forEach(add)
-  if (result.length < 3) popular.forEach(add)
-  return result
-}
 
 type DiscoverData = {
   /** Round G (G5): personalised suggestions (null while the suggestions switch is off). */
@@ -175,7 +159,7 @@ async function loadDiscover(viewerId: string): Promise<DiscoverData> {
 
 function DiscoverView({ personal, mine, suggestedBySignals, active, categoryChips }: DiscoverData) {
   const popular = active.slice(0, POPULAR_COUNT)
-  const suggested: Array<CommunityGroup & { reason?: string | null }> = personal ?? pickSuggestions(suggestedBySignals, active, popular)
+  const suggested: Array<CommunityGroup & { reason?: string | null }> = personal ?? pickCommunitySuggestions(suggestedBySignals, active, popular, SUGGESTED_COUNT)
   const nothingYet = !mine.length && !suggested.length && !popular.length
 
   return (

@@ -5,5 +5,5 @@ import { withMobileAuth } from '@/features/mobile-api/route-handler'
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
-/** Mobile app (API v1): the member's latest notifications (features/mobile-api/notifications.ts). */
-export const GET = withMobileAuth(verifyMobileRequest, async ({ user }) => mobileNotifications.list(user))
+/** Mobile app (API v1): the member's latest notifications, optionally one filter chip (features/mobile-api/notifications.ts). */
+export const GET = withMobileAuth(verifyMobileRequest, async ({ user, request }) => mobileNotifications.list(user, request))

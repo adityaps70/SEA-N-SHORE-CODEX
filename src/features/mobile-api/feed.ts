@@ -24,7 +24,9 @@ import { mobileError, mobileJson } from './http'
  *   cookie-checked /api/feed-media route; `posterUrl` is the poster frame the website's player shows (stored next to
  *   the video as `<video>.poster.jpg`), as a signed storage URL, or null when the video has none. A video the CDN
  *   cannot sign (not configured) is left out, as any media without a URL is;
- * - documents: the website's URL (unchanged).
+ * - documents (PDFs, batch 6): a signed storage URL for the file, hour-stable like the posters, never the website's
+ *   cookie-checked /api/feed-media route (the app has no cookie, so that route refuses members-only posts). A document
+ *   that cannot be signed is left out.
  * URLs are only made for posts the website's feed code already returned for this viewer.
  *
  * `editedAt` is always null: posts carry no edit time (updated_at also moves on counter and moderation updates), and
@@ -44,6 +46,8 @@ export type MobileAuthor = {
   currentOrganization: string | null
 }
 export type MobileMedia = {
+  /** Batch 6: the photo's id, which its `photoTags` name (`mediaId`); null on old posts. */
+  id: string | null
   kind: 'image' | 'video' | 'document'
   url: string
   mimeType: string
@@ -68,7 +72,13 @@ export type MobilePostCore = {
   mentions: MobileMention[]
   /** Organization pages tagged with "@" in the body ("@<name>"). */
   organizationMentions: MobileOrganizationMention[]
+  /**
+   * Batch 6: people tagged in the photos, as the website shows them ("with <name> and 2 others", and on each photo):
+   * `mediaId` is the photo's `id` in `media`. Removing one: DELETE /posts/:id/photo-tags/:mediaId (photo-tags.ts).
+   */
+  photoTags: MobilePhotoTag[]
 }
+export type MobilePhotoTag = { mediaId: string; profileId: string; slug: string; fullName: string; avatarUrl: string | null }
 export type MobileMention = { slug: string; fullName: string }
 export type MobileOrganizationMention = { slug: string; name: string }
 export type MobilePost = MobilePostCore & {
@@ -105,10 +115,15 @@ type ProfileQueries = Pick<ReturnType<typeof createAwsProfileQueries>, 'getAwsPu
 export type MobileVideoUrls = {
   videoUrl: (storagePath: string, mimeType: string) => string | null
   posterUrls: (videoStoragePaths: string[]) => Promise<Map<string, string>>
+  /** Batch 6: signed URLs for these PDF storage paths, leaving out any that cannot be signed. */
+  documentUrls?: (documentStoragePaths: string[]) => Promise<Map<string, string>>
 }
 
-/** What toMobilePost needs to show videos: their URLs, and the posters already looked up. */
-export type MobileMediaContext = { videoUrl: MobileVideoUrls['videoUrl']; posters: ReadonlyMap<string, string> }
+/**
+ * What toMobilePost needs to show videos and documents: video URLs, and the posters and document URLs already looked
+ * up. Without `documents` a document keeps the website's URL (used only where no document is signed).
+ */
+export type MobileMediaContext = { videoUrl: MobileVideoUrls['videoUrl']; posters: ReadonlyMap<string, string>; documents?: ReadonlyMap<string, string> }
 
 const NO_VIDEOS: MobileMediaContext = { videoUrl: () => null, posters: new Map() }
 
@@ -141,10 +156,12 @@ function mediaList(items: FeedMedia[] | undefined, single: FeedMedia | null): Fe
 function media(items: FeedMedia[] | undefined, single: FeedMedia | null, context: MobileMediaContext): MobileMedia[] {
   return mediaList(items, single).flatMap((item): MobileMedia[] => {
     const kind = mediaKind(item.mimeType)
-    const url = kind === 'video' ? context.videoUrl(item.storagePath, item.mimeType) : item.signedUrl
+    const url = kind === 'video'
+      ? context.videoUrl(item.storagePath, item.mimeType)
+      : kind === 'document' && context.documents ? context.documents.get(item.storagePath) ?? null : item.signedUrl
     if (!url) return []
     const posterUrl = kind === 'video' ? context.posters.get(item.storagePath) ?? null : null
-    return [{ kind, url, mimeType: item.mimeType, altText: item.altText, fileName: item.fileName ?? null, posterUrl }]
+    return [{ id: item.id ?? null, kind, url, mimeType: item.mimeType, altText: item.altText, fileName: item.fileName ?? null, posterUrl }]
   })
 }
 
@@ -160,11 +177,24 @@ export function videoStoragePaths(posts: FeedPost[], videoUrl: MobileVideoUrls['
   return [...new Set(paths)]
 }
 
-/** The posts in the app's shape, with video URLs and posters (one poster lookup per page). */
+/** Storage paths of the documents in these posts (reposted originals included), to sign for the app. */
+export function documentStoragePaths(posts: FeedPost[]): string[] {
+  const paths = posts.flatMap((post) => [
+    ...mediaList(post.mediaItems, post.media),
+    ...(post.repostOf ? mediaList(post.repostOf.mediaItems, post.repostOf.media) : []),
+  ].filter((item) => mediaKind(item.mimeType) === 'document').map((item) => item.storagePath))
+  return [...new Set(paths)]
+}
+
+/** The posts in the app's shape, with video URLs, posters and document URLs (one lookup of each per page). */
 export async function toMobilePosts(posts: FeedPost[], videos: MobileVideoUrls): Promise<MobilePost[]> {
   const paths = videoStoragePaths(posts, videos.videoUrl)
-  const posters = paths.length ? await videos.posterUrls(paths) : new Map<string, string>()
-  const context: MobileMediaContext = { videoUrl: videos.videoUrl, posters }
+  const documentPaths = videos.documentUrls ? documentStoragePaths(posts) : []
+  const [posters, documents] = await Promise.all([
+    paths.length ? videos.posterUrls(paths) : new Map<string, string>(),
+    videos.documentUrls ? (documentPaths.length ? videos.documentUrls(documentPaths) : new Map<string, string>()) : undefined,
+  ])
+  const context: MobileMediaContext = { videoUrl: videos.videoUrl, posters, ...(documents ? { documents } : {}) }
   return posts.map((post) => toMobilePost(post, context))
 }
 
@@ -186,6 +216,9 @@ function core(post: FeedPost | FeedRepostSource, context: MobileMediaContext): M
     } : null,
     mentions: toMobileMentions(post.mentions),
     organizationMentions: toMobileOrganizationMentions(post.organizationMentions),
+    photoTags: (post.photoTags ?? []).map((tag) => ({
+      mediaId: tag.mediaId, profileId: tag.profileId, slug: tag.slug, fullName: tag.fullName, avatarUrl: tag.avatarUrl ?? null,
+    })),
   }
 }
 
