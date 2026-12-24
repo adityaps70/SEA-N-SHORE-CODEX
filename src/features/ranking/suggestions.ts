@@ -62,7 +62,11 @@ const DEPARTMENT_COMMUNITY_SLUGS: Record<string, readonly string[]> = {
 
 /** Round G (G5): communities for this member, or null when the suggestions switch is off for them. */
 export async function getSuggestedCommunities(limit = 6) {
-  const user = await requireAwsUser()
+  return getSuggestedCommunitiesFor(await requireAwsUser(), limit)
+}
+
+/** getSuggestedCommunities for a member already known (the app's bearer member): the same rule and switch. */
+export async function getSuggestedCommunitiesFor(user: Pick<AwsVerifiedUser, 'id'>, limit = 6) {
   if (!await isRankingEnabled('suggestions', user.id)) return null
   const [profile, signals] = await Promise.all([
     jobsRepository.getCandidateProfile(user.id).catch(() => null),
