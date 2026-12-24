@@ -10,7 +10,7 @@ import type { ListingContent } from '../schemas'
 import { BUSINESS_COPY, FIELD_HINTS, FIELD_LABELS, MONEY_LABELS, NOT_AN_OFFER_CONFIRMATION } from '../wording'
 import { cardClass, fieldClass, textareaClass } from './styles'
 
-type FieldName = Exclude<keyof typeof FIELD_LABELS, 'documents'>
+type FieldName = Exclude<keyof typeof FIELD_LABELS, 'documents' | 'certificate'>
 type Errors = Record<string, string[] | undefined>
 
 function describedBy(name: string, error: string | undefined, hint: string | undefined) {
@@ -38,11 +38,13 @@ const MONEY_ROWS = [
  * The one listing form. A draft may be incomplete; "Send for review" saves it first, then checks that everything is
  * filled in. What was typed stays on screen after an error (submitWithoutReset).
  */
-export function ListingForm({ action, content, contacts, documents, isDraft }: {
+export function ListingForm({ action, content, contacts, certificate, hasCertificate, documents, isDraft }: {
   action: (previous: ListingFormState, formData: FormData) => Promise<ListingFormState>
   content: ListingContent
   contacts: Array<{ id: string; name: string }>
-  /** The documents block: available once the draft is saved. */
+  /** The certificate and documents blocks: available once the draft is saved. */
+  certificate: ReactNode
+  hasCertificate: boolean
   documents: ReactNode
   /** False for a new listing: it is saved as a draft first. */
   isDraft: boolean
@@ -151,12 +153,20 @@ export function ListingForm({ action, content, contacts, documents, isDraft }: {
             <input {...field('gstin')} type="text" autoComplete="off" autoCapitalize="characters" spellCheck={false} maxLength={24} defaultValue={content.gstin ?? ''} className={fieldClass} />
           </Labelled>
         </div>
+        <div className="grid grid-cols-1 gap-3">
+          <div>
+            <h3 className="text-sm font-semibold text-navy-950">{FIELD_LABELS.certificate}</h3>
+            <p className="mt-0.5 text-sm leading-5 text-muted">{FIELD_HINTS.certificate} {FIELD_HINTS.noIdentityPapers}</p>
+          </div>
+          {certificate}
+          {errors.certificate && !hasCertificate ? <p className="text-sm text-red-700">{errors.certificate[0]}</p> : null}
+        </div>
       </section>
 
       <section className={`${cardClass} grid gap-3`}>
         <div>
           <h2 className="text-base font-bold text-navy-950">{FIELD_LABELS.documents}</h2>
-          <p className="mt-0.5 text-sm text-muted">{FIELD_HINTS.documents}</p>
+          <p className="mt-0.5 text-sm text-muted">{FIELD_HINTS.documents} {FIELD_HINTS.noIdentityPapers}</p>
         </div>
         {documents}
       </section>

@@ -5,7 +5,7 @@ import { createOpportunityConversationRepository } from './conversation-reposito
 import { REVIEW_CHECKS } from './options'
 import { readOpportunitiesSwitch } from './switch'
 import { FAKE_CIN, FAKE_GSTIN, listingContent, opportunitiesWorld } from './test-fixtures'
-import { OPPORTUNITY_NOTICE, OPPORTUNITY_NOTICE_VERSION } from './wording'
+import { CERTIFICATE_MISSING, OPPORTUNITY_NOTICE, OPPORTUNITY_NOTICE_VERSION } from './wording'
 
 /** Opportunities against the real schema (PGlite, every migration including 0128 and 0129). Made-up data only. */
 let db: TestDatabase
@@ -87,7 +87,7 @@ describe('draft to live', () => {
     const org = await world.organization()
     const id = await world.listings.createDraft(org.owner, org.id, listingContent({ title: '', cin: null, notAnOfferConfirmed: false }))
     await expect(world.listings.submit(org.owner, id)).rejects.toMatchObject({
-      code: 'incomplete', fieldErrors: { title: expect.any(Array), contactProfileId: expect.any(Array), cin: expect.any(Array), notAnOfferConfirmed: expect.any(Array) },
+      code: 'incomplete', fieldErrors: { title: expect.any(Array), contactProfileId: expect.any(Array), cin: expect.any(Array), certificate: [CERTIFICATE_MISSING], notAnOfferConfirmed: expect.any(Array) },
     })
   })
 
@@ -154,6 +154,7 @@ describe('draft to live', () => {
     const id = await world.submittedListing(org, { earningsModel: 'You get 10% equity and guaranteed monthly returns.' })
     expect((await world.reviews.get(reviewer, id))!.listing.working!.warnings.join(' ')).toMatch(/equity/)
     const blocked = await world.listings.createDraft(org.owner, org.id, listingContent({ contactProfileId: org.owner, trackRecord: 'Send me your OTP to start.' }))
+    await world.addCertificate(org.owner, org.id, blocked)
     await expect(world.listings.submit(org.owner, blocked)).rejects.toEqual(code('content_blocked'))
   })
 
@@ -264,6 +265,7 @@ describe('documents', () => {
     const [shown, hidden, third] = draft.documents
     await world.listings.setDocumentVisibility(org.owner, id, shown!.id, true)
     expect(await world.listings.removeDocument(org.owner, id, third!.id)).toHaveLength(1)
+    await world.addCertificate(org.owner, org.id, id)
     await world.listings.submit(org.owner, id)
     const reader = { canBrowse: true, administrator: false }
     expect(await world.browse.documentForViewer(member, shown!.id, reader)).toBeNull()
@@ -284,6 +286,49 @@ describe('documents', () => {
     expect(edit.documents.map((entry) => entry.fileName)).toEqual(['shown.pdf', 'hidden.pdf'])
     expect(await world.listings.removeDocument(org.owner, id, edit.documents[0]!.id)).toEqual([])
     expect(await world.browse.documentForViewer(member, shown!.id, reader)).not.toBeNull()
+  })
+})
+
+describe('the registration certificate', () => {
+  it('is needed for the review, comes on top of the three documents, and is opened by reviewers only', async () => {
+    const org = await world.organization()
+    const member = await world.profile('Certificate Reader')
+    const id = await world.listings.createDraft(org.owner, org.id, listingContent({ contactProfileId: org.owner }))
+    for (const name of ['one.pdf', 'two.pdf', 'three.pdf']) await world.addDocument(org.owner, org.id, id, name)
+    await expect(world.listings.submit(org.owner, id)).rejects.toMatchObject({ code: 'incomplete', fieldErrors: { certificate: [CERTIFICATE_MISSING] } })
+    await world.addCertificate(org.owner, org.id, id, 'secret-certificate.pdf')
+    await expect(world.addCertificate(org.owner, org.id, id)).rejects.toEqual(code('certificate_exists'))
+    const { documents, certificate } = (await world.listings.getForManager(org.owner, org.id, id))!.working!
+    expect(documents).toHaveLength(3)
+    expect(certificate).toMatchObject({ fileName: 'secret-certificate.pdf' })
+
+    // Neither the business nor the database lets it be shown to members.
+    await expect(world.listings.setDocumentVisibility(org.owner, id, certificate!.id, true)).rejects.toEqual(code('not_found'))
+    await expect(world.query(`update public.opportunity_documents set show_to_members = true where id = $1`, [certificate!.id])).rejects.toThrow(/certificate_check/)
+
+    await world.listings.submit(org.owner, id)
+    await world.approve(reviewer, id)
+    const slug = (await world.query(`select slug from public.opportunities where id = $1`, [id]))[0]!.slug as string
+    expect(JSON.stringify(await world.browse.getBySlug(member, slug))).not.toContain('certificate')
+    for (const viewer of [member, org.owner]) {
+      expect(await world.browse.documentForViewer(viewer, certificate!.id, { canBrowse: true, administrator: false })).toBeNull()
+    }
+    expect(await world.browse.documentForViewer(reviewer, certificate!.id, { canBrowse: false, administrator: true })).toMatchObject({ fileName: 'secret-certificate.pdf' })
+
+    // An edit keeps it, so the business does not have to add it again.
+    await world.listings.startEdit(org.owner, id)
+    expect((await world.listings.getForManager(org.owner, org.id, id))!.working!.certificate).toMatchObject({ fileName: 'secret-certificate.pdf' })
+  })
+
+  it('tells the reviewer who the contact person is, and their role while they are an active member', async () => {
+    const org = await world.organization()
+    const contact = await world.profile('Review Contact')
+    await world.join(org.id, contact)
+    await world.query(`update public.profiles set slug = 'placeholder-review-contact' where id = $1`, [contact])
+    const id = await world.submittedListing(org, { contactProfileId: contact })
+    expect((await world.reviews.get(reviewer, id))!.contact).toMatchObject({ name: expect.stringContaining('Review Contact'), slug: 'placeholder-review-contact', role: 'member' })
+    await world.query(`delete from public.company_members where company_id = $1 and user_id = $2`, [org.id, contact])
+    expect((await world.reviews.get(reviewer, id))!.contact).toMatchObject({ role: null })
   })
 })
 

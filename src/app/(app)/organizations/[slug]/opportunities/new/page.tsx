@@ -34,6 +34,8 @@ export default async function NewOpportunityListingPage({ params }: { params: Pr
         action={createListingAction.bind(null, { companyId: workspace.id, slug: workspace.slug })}
         content={{ ...EMPTY, contactProfileId: contacts.some((entry) => entry.id === user.id) ? user.id : null }}
         contacts={contacts}
+        certificate={<p className="text-sm text-muted">{BUSINESS_COPY.saveFirstCertificate}</p>}
+        hasCertificate={false}
         documents={<p className="text-sm text-muted">{BUSINESS_COPY.saveFirst}</p>}
         isDraft={false}
       />

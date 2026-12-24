@@ -44,6 +44,7 @@ export const FIELD_LABELS = {
   launchSteps: 'Steps from first call to launch',
   cin: 'Company registration number (CIN)',
   gstin: 'GST number',
+  certificate: 'Company’s registration certificate',
   documents: 'Documents',
   notAnOfferConfirmed: 'Confirmation',
 } as const
@@ -60,7 +61,10 @@ export const FIELD_HINTS = {
   earningsModel: 'How the partner earns money. Do not promise an amount.',
   launchSteps: 'One step per line, from the first call to the opening day.',
   registration: 'Fill in at least one. Only Sea N Shore’s reviewers and your organization’s owners and administrators see these.',
+  certificate: 'One PDF, up to 10 MB: the certificate of incorporation, or the GST registration certificate if the business has no CIN. Only Sea N Shore’s reviewers can open it.',
   documents: 'Up to 3 PDF files, 10 MB each. They stay private unless you choose “Show to members”.',
+  /** By the certificate and the documents: Sea N Shore never asks for a person's identity papers here. */
+  noIdentityPapers: 'Please don’t upload Aadhaar, PAN or passport copies. We don’t need them.',
 } as const
 
 export const BROWSE_COPY = {
@@ -126,6 +130,7 @@ export const BUSINESS_COPY = {
   notVerified: 'Listings open once Sea N Shore has verified this organization.',
   emptyTitle: 'No listings yet.',
   emptyText: 'Save a draft first. Nothing is shown to members until Sea N Shore has checked it.',
+  saveFirstCertificate: 'Save the draft first, then add the certificate here.',
   saveFirst: 'Save the draft first, then add your documents here.',
   editNote: 'Members keep seeing the approved version until Sea N Shore has checked your changes.',
   hiddenContact: 'Members can’t see this listing now: its contact person is no longer an active member of your organization. Choose another one and send it for review.',
@@ -149,6 +154,12 @@ export const LISTING_STATUS_LABELS = {
   taken_down: 'Taken down by Sea N Shore',
 } as const
 
+/** The link to the site's own support form (Contact us), on My requests and by the interested members. */
+export const HELP_COPY = {
+  link: 'Get help from Sea N Shore',
+  text: 'We help with matters inside Sea N Shore, such as requests, messages and reports, not with the deal itself.',
+} as const
+
 export const REPORT_COPY = {
   title: 'Report this opportunity',
   intro: 'Sea N Shore’s administrators review each report. Reporting does not remove the listing by itself.',
@@ -169,11 +180,15 @@ export const REVIEW_COPY = {
   warningText: 'Words found in the listing:',
   safetyWarning: 'The safety filter marked this text for a closer look.',
   checklist: {
-    registration: 'Company registration checked',
-    identity: 'Founder or contact person’s identity checked',
+    registration: 'Company registration checked against its certificate',
+    identity: 'Founder or contact person checked: Sea N Shore profile and role in the organization',
     documents: 'Documents checked',
     notPublicOffer: 'Not a public offer',
   },
+  contactTitle: 'Founder or contact person',
+  contactGone: 'This person is no longer an active member of the organization.',
+  openProfile: 'Open their profile',
+  needMore: 'Need more proof? Choose “Ask for changes” and say what is missing. Never ask for Aadhaar, PAN or passport copies.',
 } as const
 
 /** Notification texts. The member's ones never name the listing: listing details are for paid plans. */
@@ -209,6 +224,7 @@ export const ERROR_COPY = {
   content_blocked: 'This text can’t be published. Please remove threats, abuse or requests for passwords and codes.',
   nothing_to_submit: 'There is nothing to send for review.',
   document_limit: 'You can add up to 3 documents.',
+  certificate_exists: 'The registration certificate is already here. Remove it first to add another one.',
   document_invalid: 'Add a PDF file of 10 MB or less.',
   document_not_pdf: 'This file is not a real PDF. Save it as a PDF and add it again.',
   document_unavailable: 'The file could not be uploaded. Please try again.',
@@ -228,3 +244,6 @@ export const ERROR_COPY = {
   already_reported: 'You already reported this listing. We are looking at it.',
 } as const
 export type OpportunityErrorCode = keyof typeof ERROR_COPY
+
+/** By the certificate when a listing is sent for review without it. */
+export const CERTIFICATE_MISSING = 'Add the company’s registration certificate.'
