@@ -5,4 +5,6 @@ export const ADMIN_OPPORTUNITIES_PATH = '/admin/opportunities'
 export const opportunityHref = (slug: string) => `/opportunities/${slug}`
 export const organizationOpportunitiesHref = (organizationSlug: string) => `/organizations/${organizationSlug}/opportunities`
 export const managedListingHref = (organizationSlug: string, opportunityId: string) => `/organizations/${organizationSlug}/opportunities/${opportunityId}`
+/** The site's own support form, with the listing's name at the start of the message when there is one to name. */
+export const supportFormHref = (listing?: string | null) => `/contact?${new URLSearchParams({ topic: 'other', ...(listing ? { listing } : {}) })}#contact-form`
 export const opportunityDocumentHref = (documentId: string) => `/api/opportunities/documents/${documentId}`

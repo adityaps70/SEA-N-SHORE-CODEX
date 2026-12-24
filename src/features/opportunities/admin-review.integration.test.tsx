@@ -64,6 +64,23 @@ describe('Admin › Opportunities', () => {
     expect(html).toContain('Not a public offer')
   })
 
+  it('opens the certificate, and shows the contact person’s profile and role in the organization', async () => {
+    const contact = await world.profile('Review Founder')
+    await world.query(`update public.profiles set slug = 'placeholder-review-founder', headline = 'Made-up founder' where id = $1`, [contact])
+    await world.join(org.id, contact, 'administrator')
+    const id = await world.submittedListing(org, { contactProfileId: contact })
+    const html = await reviewPage(id)
+    const certificate = (await world.reviews.get(admin, id))!.listing.working!.certificate!
+    expect(html).toContain(`/api/opportunities/documents/${certificate.id}`)
+    expect(html).toContain('placeholder-certificate.pdf')
+    expect(html).toContain('/people/placeholder-review-founder')
+    expect(html).toContain('Made-up founder')
+    expect(html).toContain('Administrator')
+    expect(html).toContain(REVIEW_COPY.needMore)
+    await world.query(`delete from public.company_members where company_id = $1 and user_id = $2`, [org.id, contact])
+    expect(await reviewPage(id)).toContain(REVIEW_COPY.contactGone)
+  })
+
   it('is closed to everyone who is not a platform administrator, and to administrators while the section is off', async () => {
     const data = await approval()
     const refusals = async () => {

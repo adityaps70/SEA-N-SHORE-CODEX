@@ -9,7 +9,7 @@ import { backLinkClass } from '@/components/ui/interactive-styles'
 import { signedAvatarUrls } from '@/features/opportunities/avatars'
 import { InterestedMembers } from '@/features/opportunities/components/interested-members'
 import { ListingControls, type ListingControl } from '@/features/opportunities/components/listing-controls'
-import { ListingDocuments } from '@/features/opportunities/components/listing-documents'
+import { ListingCertificateUpload, ListingDocuments } from '@/features/opportunities/components/listing-documents'
 import { ListingFields } from '@/features/opportunities/components/listing-fields'
 import { ListingForm } from '@/features/opportunities/components/listing-form'
 import { ListingStatusChip } from '@/features/opportunities/components/listing-status-chip'
@@ -65,7 +65,7 @@ export default async function ManagedOpportunityPage({ params }: { params: Promi
           <p className="text-sm font-semibold text-muted">{workspace.name}</p>
           <h1 className="break-words text-2xl font-bold tracking-tight text-navy-950">{listing.title}</h1>
         </header>
-        <InterestedMembers members={members} avatarUrls={await signedAvatarUrls(members.map((member) => ({ key: member.id, avatarPath: member.avatarPath })))} />
+        <InterestedMembers listing={listing.title} members={members} avatarUrls={await signedAvatarUrls(members.map((member) => ({ key: member.id, avatarPath: member.avatarPath })))} />
       </div>
     )
   }
@@ -103,7 +103,7 @@ export default async function ManagedOpportunityPage({ params }: { params: Promi
       {refusal?.reviewReason && open ? <Notice tone={refusal.state === 'rejected' ? 'danger' : 'warning'} title={LISTING_STATUS_LABELS[refusal.state === 'rejected' ? 'rejected' : 'changes_requested']}>{refusal.reviewReason}</Notice> : null}
       {listing.live && listing.working && open ? <Notice tone="info">{BUSINESS_COPY.editNote}</Notice> : null}
 
-      {listing.publishedAt ? <InterestedMembers members={members} avatarUrls={await signedAvatarUrls(members.map((member) => ({ key: member.id, avatarPath: member.avatarPath })))} /> : null}
+      {listing.publishedAt ? <InterestedMembers listing={title} members={members} avatarUrls={await signedAvatarUrls(members.map((member) => ({ key: member.id, avatarPath: member.avatarPath })))} /> : null}
 
       {editing ? (
         <ListingForm
@@ -111,6 +111,8 @@ export default async function ManagedOpportunityPage({ params }: { params: Promi
           action={saveListingAction.bind(null, listing.id)}
           content={editing.content}
           contacts={await listingRepository.listContactOptions(user.id, workspace.id)}
+          certificate={<ListingCertificateUpload opportunityId={listing.id} certificate={editing.certificate} />}
+          hasCertificate={editing.certificate !== null}
           documents={<ListingDocuments opportunityId={listing.id} documents={editing.documents} />}
           isDraft
         />
@@ -121,7 +123,7 @@ export default async function ManagedOpportunityPage({ params }: { params: Promi
           <ListingFields
             content={shown.content}
             contact={<p>{shown.contactName ?? 'No longer a member'}</p>}
-            registration={{ cin: shown.content.cin, gstin: shown.content.gstin }}
+            registration={{ cin: shown.content.cin, gstin: shown.content.gstin, certificate: shown.certificate }}
             documents={shown.documents}
           />
         </section>

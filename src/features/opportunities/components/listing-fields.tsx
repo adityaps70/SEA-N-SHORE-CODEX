@@ -1,7 +1,9 @@
 import type { ReactNode } from 'react'
 import { FileText } from 'lucide-react'
+import { textLinkClass } from '@/components/ui/interactive-styles'
 import { OPPORTUNITY_TYPE_LABELS, rupeeRange } from '../options'
 import { opportunityDocumentHref } from '../paths'
+import type { ListingCertificate } from '../types'
 import type { PublicListingContent } from '../sql'
 import { FIELD_LABELS, MONEY_LABELS } from '../wording'
 import { fileSize } from './styles'
@@ -26,12 +28,13 @@ function steps(value: string) {
 
 /**
  * Every field of a listing, in the order of the form. Members, the organization and the reviewers read the same
- * layout. `registration` (CIN and GST number) is passed only where the viewer may see it.
+ * layout. `registration` (CIN, GST number, certificate) is passed only where the viewer may see it, and
+ * `openCertificate` only for a reviewer: the organization reads the certificate's name.
  */
 export function ListingFields({ content, contact, registration, documents }: {
   content: PublicListingContent
   contact: ReactNode
-  registration?: { cin: string | null; gstin: string | null }
+  registration?: { cin: string | null; gstin: string | null; certificate: ListingCertificate | null; openCertificate?: boolean }
   documents: Array<{ id: string; fileName: string; sizeBytes: number; showToMembers?: boolean }>
 }) {
   const money = [
@@ -78,6 +81,14 @@ export function ListingFields({ content, contact, registration, documents }: {
           <dl className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <div><dt className="text-sm text-muted">{FIELD_LABELS.cin}</dt><dd className="break-all font-semibold text-navy-950">{registration.cin ?? 'Not given'}</dd></div>
             <div><dt className="text-sm text-muted">{FIELD_LABELS.gstin}</dt><dd className="break-all font-semibold text-navy-950">{registration.gstin ?? 'Not given'}</dd></div>
+            <div className="min-w-0 sm:col-span-2">
+              <dt className="text-sm text-muted">{FIELD_LABELS.certificate}</dt>
+              <dd className="break-words font-semibold text-navy-950">
+                {!registration.certificate ? 'Not added'
+                  : registration.openCertificate ? <a href={opportunityDocumentHref(registration.certificate.id)} target="_blank" rel="noopener" className={textLinkClass}>{registration.certificate.fileName}</a>
+                    : registration.certificate.fileName}
+              </dd>
+            </div>
           </dl>
         </Section>
       ) : null}

@@ -7,8 +7,8 @@ import { listingStatus, readManagedListing } from './listing-reader'
 import { publicOfferWarnings } from './public-offer-warnings'
 import { listingTexts, missingForReview, type ListingContent } from './schemas'
 import { activeMemberSql, answersForListingSql, assertListingManager, CONTENT_COLUMN_NAMES, contentFromRow, contentValues } from './sql'
-import type { ListingSummary, ManagedListing } from './types'
-import { REVIEW_COPY } from './wording'
+import type { DocumentKind, ListingSummary, ManagedListing } from './types'
+import { CERTIFICATE_MISSING, REVIEW_COPY } from './wording'
 
 /** The organization's side of a listing. Every write checks again, in its own transaction, who is asking. */
 
@@ -177,8 +177,8 @@ export function createListingRepository(input: RepositoryInput = {}) {
         const [live] = await query(`select ${CONTENT_COLUMN_NAMES.join(', ')} from public.opportunity_versions where id = $1`, [listing.liveVersionId])
         const versionId = await insertVersion(query, { opportunityId, actorId, content: { ...contentFromRow(live!), notAnOfferConfirmed: false } })
         await query(
-          `insert into public.opportunity_documents (version_id, position, storage_path, file_name, size_bytes, show_to_members, uploaded_by)
-           select $1, position, storage_path, file_name, size_bytes, show_to_members, uploaded_by
+          `insert into public.opportunity_documents (version_id, kind, position, storage_path, file_name, size_bytes, show_to_members, uploaded_by)
+           select $1, kind, position, storage_path, file_name, size_bytes, show_to_members, uploaded_by
            from public.opportunity_documents where version_id = $2`,
           [versionId, listing.liveVersionId],
         )
@@ -215,7 +215,8 @@ export function createListingRepository(input: RepositoryInput = {}) {
         )
         if (!row) refuse('nothing_to_submit')
         const content = contentFromRow(row)
-        const missing = missingForReview(content)
+        const [certificate] = await query(`select 1 from public.opportunity_documents where version_id = $1 and kind = 'certificate'`, [row.id])
+        const missing = { ...missingForReview(content), ...(certificate ? {} : { certificate: [CERTIFICATE_MISSING] }) }
         if (Object.keys(missing).length) refuse('incomplete', missing)
         await assertContact(query, listing.companyId, content.contactProfileId)
         const texts = listingTexts(content)
@@ -277,24 +278,24 @@ export function createListingRepository(input: RepositoryInput = {}) {
       })
     },
 
-    /** Refuses before a file is uploaded: not a manager, not editable, or already three documents. */
-    async assertCanAddDocument(actorId: string, opportunityId: string): Promise<{ companyId: string }> {
+    /** Refuses before a file is uploaded: not a manager, not editable, or already three documents (or a certificate). */
+    async assertCanAddDocument(actorId: string, opportunityId: string, kind: DocumentKind = 'document'): Promise<{ companyId: string }> {
       return transaction(async (query) => {
         const listing = await lockForManager(query, actorId, opportunityId)
         const versionId = await editableVersion(query, opportunityId)
-        await freePosition(query, versionId)
+        await freePosition(query, versionId, kind)
         return { companyId: listing.companyId }
       })
     },
 
-    async addDocument(actorId: string, opportunityId: string, document: { storagePath: string; fileName: string; sizeBytes: number }): Promise<void> {
+    async addDocument(actorId: string, opportunityId: string, document: { storagePath: string; fileName: string; sizeBytes: number }, kind: DocumentKind = 'document'): Promise<void> {
       await transaction(async (query) => {
         await lockForManager(query, actorId, opportunityId)
         const versionId = await editableVersion(query, opportunityId)
-        const position = await freePosition(query, versionId)
+        const position = await freePosition(query, versionId, kind)
         await query(
-          `insert into public.opportunity_documents (version_id, position, storage_path, file_name, size_bytes, uploaded_by) values ($1, $2, $3, $4, $5, $6)`,
-          [versionId, position, document.storagePath, document.fileName, document.sizeBytes, actorId],
+          `insert into public.opportunity_documents (version_id, kind, position, storage_path, file_name, size_bytes, uploaded_by) values ($1, $2, $3, $4, $5, $6, $7)`,
+          [versionId, kind, position, document.storagePath, document.fileName, document.sizeBytes, actorId],
         )
       })
     },
@@ -303,7 +304,7 @@ export function createListingRepository(input: RepositoryInput = {}) {
       await transaction(async (query) => {
         await lockForManager(query, actorId, opportunityId)
         const versionId = await editableVersion(query, opportunityId)
-        const rows = await query(`update public.opportunity_documents set show_to_members = $3 where id = $1 and version_id = $2 returning id`, [documentId, versionId, showToMembers])
+        const rows = await query(`update public.opportunity_documents set show_to_members = $3 where id = $1 and version_id = $2 and kind = 'document' returning id`, [documentId, versionId, showToMembers])
         if (!rows.length) refuse('not_found')
       })
     },
@@ -327,8 +328,10 @@ async function assertContact(query: Query, companyId: string, contactProfileId: 
   if (rows[0]?.member !== true) refuse('contact_not_member')
 }
 
-async function freePosition(query: Query, versionId: string) {
+/** Documents take positions 1 to 3; the registration certificate has its own, 0. */
+async function freePosition(query: Query, versionId: string, kind: DocumentKind) {
   const taken = new Set((await query(`select position from public.opportunity_documents where version_id = $1`, [versionId])).map((row) => Number(row.position)))
+  if (kind === 'certificate') return taken.has(0) ? refuse('certificate_exists') : 0
   const position = [1, 2, 3].find((candidate) => !taken.has(candidate))
   if (!position) refuse('document_limit')
   return position

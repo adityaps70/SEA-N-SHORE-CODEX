@@ -109,8 +109,8 @@ export function createBrowseRepository(input: RepositoryInput = {}) {
     },
 
     /**
-     * Where a document's file is, for someone who may read it: a platform administrator, an owner or administrator of
-     * its organization, or (canBrowse) a member who can see the listing, for a "show to members" document of its
+     * Where a document's file is, for someone who may read it: a platform administrator (the only one who opens a
+     * registration certificate), an owner or administrator of its organization, or (canBrowse) a member who can see the listing, for a "show to members" document of its
      * approved version. Null for anyone else, whatever the reason.
      */
     async documentForViewer(viewerId: string, documentId: string, viewer: { canBrowse: boolean; administrator: boolean }): Promise<{ storagePath: string; fileName: string } | null> {
@@ -121,8 +121,8 @@ export function createBrowseRepository(input: RepositoryInput = {}) {
          join public.companies c on c.id = o.company_id
          where d.id = $2 and (
            $4::boolean
-           or (c.closed_at is null and ${activeMemberSql('$1::uuid', 'c.id', true)})
-           or ($3::boolean and d.show_to_members and o.live_version_id = v.id and ${visibleListingSql('$1::uuid')})
+           or (d.kind = 'document' and c.closed_at is null and ${activeMemberSql('$1::uuid', 'c.id', true)})
+           or ($3::boolean and d.kind = 'document' and d.show_to_members and o.live_version_id = v.id and ${visibleListingSql('$1::uuid')})
          )`,
         [viewerId, documentId, viewer.canBrowse, viewer.administrator],
       )

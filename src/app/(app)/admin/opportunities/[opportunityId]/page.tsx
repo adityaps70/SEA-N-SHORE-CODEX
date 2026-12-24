@@ -7,6 +7,7 @@ import { z } from 'zod'
 import { backLinkClass, textLinkClass } from '@/components/ui/interactive-styles'
 import { AdminChip, AdminPageHeader, AdminPanel, formatAdminDate } from '@/features/admin/components/admin-ui'
 import { requireAdminAccess } from '@/features/admin/admin-access'
+import { accessRoleLabel } from '@/features/organizations/access-request-labels'
 import { ListingFields } from '@/features/opportunities/components/listing-fields'
 import { ListingStatusChip } from '@/features/opportunities/components/listing-status-chip'
 import { ReviewDecisionForm, ReviewQuickButton, TakeDownForm } from '@/features/opportunities/components/review-forms'
@@ -33,7 +34,7 @@ export default async function AdminOpportunityPage({ params }: { params: Promise
   if (!z.uuid().safeParse(opportunityId).success) notFound()
   const review = await reviewRepository.get(user.id, opportunityId)
   if (!review) notFound()
-  const { listing, company, reports } = review
+  const { listing, company, contact, reports } = review
   const waiting = listing.working?.state === 'submitted' ? listing.working : null
   // A draft the business is still writing is its own; the reviewer reads what was sent.
   const shown = waiting ?? listing.live ?? listing.rejected ?? (listing.working?.state === 'changes_requested' ? listing.working : null)
@@ -64,7 +65,7 @@ export default async function AdminOpportunityPage({ params }: { params: Promise
             <ListingFields
               content={content}
               contact={<p>{shown.contactName ?? 'No longer a member'}</p>}
-              registration={{ cin: content.cin, gstin: content.gstin }}
+              registration={{ cin: content.cin, gstin: content.gstin, certificate: shown.certificate, openCertificate: true }}
               documents={shown.documents}
             />
             <p className="mt-4 border-t border-mist-100 pt-4 text-sm text-ink">
@@ -80,7 +81,7 @@ export default async function AdminOpportunityPage({ params }: { params: Promise
                 <ListingFields
                   content={listing.live.content}
                   contact={<p>{listing.live.contactName ?? 'No longer a member'}</p>}
-                  registration={{ cin: listing.live.content.cin, gstin: listing.live.content.gstin }}
+                  registration={{ cin: listing.live.content.cin, gstin: listing.live.content.gstin, certificate: listing.live.certificate, openCertificate: true }}
                   documents={listing.live.documents}
                 />
               </div>
@@ -98,6 +99,19 @@ export default async function AdminOpportunityPage({ params }: { params: Promise
               Sent {formatAdminDate(shown.submittedAt, true)}{review.submittedByName ? ` by ${review.submittedByName}` : ''}
               {listing.live && !closed ? <><br />Runs until {formatAdminDate(listing.expiresAt)}</> : null}
             </p>
+          </Panel>
+          <Panel title={REVIEW_COPY.contactTitle}>
+            {contact ? (
+              <>
+                <p className="flex flex-wrap items-center gap-2">
+                  <strong className="text-navy-950">{contact.name}</strong>
+                  {contact.role ? <AdminChip tone={contact.role === 'owner' || contact.role === 'administrator' ? 'success' : 'neutral'}>{accessRoleLabel(contact.role)}</AdminChip> : null}
+                </p>
+                {contact.headline ? <p className="mt-1 text-sm text-ink">{contact.headline}</p> : null}
+                {contact.slug ? <p className="mt-2 text-sm"><Link href={`/people/${contact.slug}`} className={textLinkClass}>{REVIEW_COPY.openProfile}</Link></p> : null}
+              </>
+            ) : null}
+            {contact?.role ? null : <p className="mt-2 text-sm font-semibold text-red-700">{REVIEW_COPY.contactGone}</p>}
           </Panel>
           {reports.length ? (
             <Panel title={`Reports (${reports.length})`}>
