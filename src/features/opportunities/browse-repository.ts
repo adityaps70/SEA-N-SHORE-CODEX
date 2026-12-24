@@ -1,7 +1,6 @@
-import { runtimeQuery, runtimeTransaction, type RepositoryInput } from './db'
-import { money } from './db'
+import { iso, money, runtimeQuery, runtimeTransaction, type RepositoryInput } from './db'
 import { refuse } from './errors'
-import type { InterestStatus, OpportunityReportReason, OpportunityType } from './options'
+import { LIMITS, type InterestStatus, type OpportunityReportReason, type OpportunityType } from './options'
 import { activeMemberSql, PUBLIC_CONTENT_COLUMNS, publicContentFromRow, visibleListingSql } from './sql'
 import type { OpportunityCard, OpportunityDetail } from './types'
 
@@ -66,6 +65,9 @@ export function createBrowseRepository(input: RepositoryInput = {}) {
                 c.id as company_id, c.slug as company_slug, c.name as company_name, c.logo_path,
                 p.full_name as contact_name, p.slug as contact_slug, p.headline as contact_headline, p.avatar_path as contact_avatar,
                 ${activeMemberSql('$1::uuid', 'c.id')} as own_organization,
+                (select max(i.decided_at) + make_interval(days => $3::int) from public.opportunity_interests i
+                 where i.opportunity_id = o.id and i.member_profile_id = $1 and i.status = 'declined'
+                   and i.decided_at > now() - make_interval(days => $3::int)) as ask_again_after,
                 mine.id as interest_id, mine.status as interest_status, mine.conversation_id,
                 exists (select 1 from public.opportunity_reports r where r.opportunity_id = o.id and r.reporter_profile_id = $1 and r.status = 'open') as reported
          from ${LIVE_FROM}
@@ -75,7 +77,7 @@ export function createBrowseRepository(input: RepositoryInput = {}) {
            where i.opportunity_id = o.id and i.member_profile_id = $1 and i.status in ('waiting', 'accepted') limit 1
          ) mine on true
          where o.slug = $2 and ${visibleListingSql('$1::uuid')}`,
-        [viewerId, slug],
+        [viewerId, slug, LIMITS.askAgainDays],
       )
       if (!row) return null
       const documents = await read(
@@ -93,6 +95,7 @@ export function createBrowseRepository(input: RepositoryInput = {}) {
         documents: documents.map((entry) => ({ id: String(entry.id), fileName: String(entry.file_name), sizeBytes: Number(entry.size_bytes) })),
         ownOrganization: row.own_organization === true,
         interest: row.interest_id ? { id: String(row.interest_id), status: row.interest_status as InterestStatus, conversationId: row.conversation_id ? String(row.conversation_id) : null } : null,
+        askAgainAfter: iso(row.ask_again_after),
         reported: row.reported === true,
       }
     },

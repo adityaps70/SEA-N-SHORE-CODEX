@@ -101,6 +101,8 @@ export type OpportunityDetail = PublicListingContent & {
   documents: Array<{ id: string; fileName: string; sizeBytes: number }>
   ownOrganization: boolean
   interest: { id: string; status: InterestStatus; conversationId: string | null } | null
+  /** Set while the member waits after a decline: they can ask again after this moment. */
+  askAgainAfter: string | null
   reported: boolean
 }
 
