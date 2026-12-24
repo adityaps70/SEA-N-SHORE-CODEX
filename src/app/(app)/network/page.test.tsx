@@ -25,6 +25,8 @@ const profile = {
   relationshipSince: '2026-09-09T10:00:00.000Z',
 }
 
+vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: vi.fn(), push: vi.fn(), refresh: vi.fn() }), usePathname: () => '/network' }))
+
 vi.mock('@/features/network/queries', () => ({
   getNetworkHub: vi.fn(async (tab: string, ...args: string[]) => ({
     tab,

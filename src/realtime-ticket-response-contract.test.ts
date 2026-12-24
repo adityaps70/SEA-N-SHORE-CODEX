@@ -8,12 +8,19 @@ function readRepositoryFile(path: string) {
 
 describe('realtime ticket response contract', () => {
   it('uses one canonical webSocketUrl field from the API through browser consumers', () => {
-    const route = readRepositoryFile('src/app/api/realtime/ticket/route.ts')
+    const route = readRepositoryFile('src/features/realtime/issue-ticket.ts')
+    const websiteRoute = readRepositoryFile('src/app/api/realtime/ticket/route.ts')
+    const appRoute = readRepositoryFile('src/app/api/mobile/v1/realtime/ticket/route.ts')
     const provider = readRepositoryFile('src/features/realtime/provider.tsx')
     const stagingE2e = readRepositoryFile('scripts/aws/realtime-staging-e2e.mjs')
 
     expect(route).toContain('webSocketUrl: getRealtimeWebsocketUrl()')
     expect(route).not.toContain('websocketUrl:')
+    // The website and the app answer with the one shared shape.
+    for (const caller of [websiteRoute, appRoute]) {
+      expect(caller).toContain('issueRealtimeTicket(user.id)')
+      expect(caller).not.toContain('websocketUrl')
+    }
 
     expect(provider).toContain("'webSocketUrl' in payload")
     expect(provider).toContain('payload.webSocketUrl')
