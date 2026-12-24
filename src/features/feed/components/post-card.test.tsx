@@ -268,6 +268,34 @@ describe('PostCard', () => {
     expect(within(original).getByRole('link', { name: /View original post/i })).toHaveAttribute('href', `/posts/${sourceId}`)
   })
 
+  it('describes the photos in a reposted organization post with the organization, never the person who posted for it', () => {
+    render(<PostCard post={{
+      ...post,
+      id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+      body: '',
+      postType: 'repost',
+      author: { ...post.author, id: '22222222-2222-4222-8222-222222222222', slug: 'member-b', fullName: 'Member B' },
+      repostOf: {
+        id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+        category: 'safety_lessons',
+        body: 'Drill photos from the yard.',
+        postType: 'standard',
+        createdAt: '2026-09-01T08:00:00.000Z',
+        updatedAt: '2026-09-01T08:00:00.000Z',
+        author: post.author,
+        organization: { id: 'org-1', slug: 'placeholder-shipping', name: 'Placeholder Shipping', logoUrl: null },
+        media: { storagePath: 'org/posts/drill.jpg', mimeType: 'image/jpeg', altText: null, signedUrl: 'https://media.example/drill.jpg' },
+        poll: null,
+        mentions: [],
+      },
+      likeCount: 0,
+      commentCount: 0,
+    }} />)
+
+    expect(screen.getByRole('img', { name: "Image attached to Placeholder Shipping's post" })).toHaveAttribute('src', 'https://media.example/drill.jpg')
+    expect(screen.queryByRole('img', { name: /Member A/ })).not.toBeInTheDocument()
+  })
+
   it('reconciles local reaction and save state when canonical post props refresh', () => {
     const { rerender } = render(<PostCard post={post} />)
 

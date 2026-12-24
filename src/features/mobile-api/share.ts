@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { AwsVerifiedUser } from '@/features/auth/aws-queries'
 import type { createFeedQueries } from '@/features/feed/queries'
 import { repostInputSchema, sendPostInputSchema, shareRecipientSearchSchema } from '@/features/feed/schemas'
-import { composeSharedPostMessage } from '@/features/feed/share-message'
+import { composeSharedPostMessage, sharedPostAuthorName } from '@/features/feed/share-message'
 import { SHARE_RECIPIENT_LIMIT, toShareRecipient } from '@/features/feed/share-recipients'
 import type { AutomatedModerationAssessment } from '@/features/moderation/automated'
 import type { SendMessageInput } from '@/features/messaging/types'
@@ -144,7 +144,7 @@ export function createMobileShare(deps: MobileShareDependencies) {
         await deps.messaging.sendMessage(user.id, {
           conversationId,
           clientMessageId: deps.newId(),
-          body: composeSharedPostMessage({ note: parsed.data.note, authorName: post.author.fullName, url: await deps.postShareUrl(post.id) }),
+          body: composeSharedPostMessage({ note: parsed.data.note, authorName: sharedPostAuthorName(post), url: await deps.postShareUrl(post.id) }),
         })
         return mobileJson({ conversationId }, { status: 201 })
       } catch (error) {

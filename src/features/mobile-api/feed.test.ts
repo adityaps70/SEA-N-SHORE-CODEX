@@ -83,6 +83,46 @@ const request = (query = '') => new Request(`https://seanshore.net/api/mobile/v1
 async function body<T>(response: Response) { return response.json() as Promise<T> }
 
 describe('the app’s post shape', () => {
+  describe('C4: who posted for an organization', () => {
+    const organization = { id: '00000000-0000-4000-8000-0000000000d1', slug: 'placeholder-shipping', name: 'Placeholder Shipping', logoUrl: 'https://cdn.example/logo.webp' }
+    const asOrganization = { id: 'placeholder-shipping', slug: 'placeholder-shipping', fullName: 'Placeholder Shipping', avatarUrl: 'https://cdn.example/logo.webp', headline: null, rank: null, currentOrganization: null }
+
+    it('gives an ordinary member the organization in `author`, never the person, and never null', () => {
+      // The scorer's own lines never name the person on an organization post (feed-scorer.test.ts).
+      const mobile = toMobilePost(post({ organization, rank: { reasons: ['From Placeholder Shipping, which you follow'], repostedBy: null } }))
+      expect(mobile.author).toEqual(asOrganization)
+      expect(mobile.organization).toEqual({ slug: 'placeholder-shipping', name: 'Placeholder Shipping', logoUrl: 'https://cdn.example/logo.webp' })
+      const sent = JSON.stringify(mobile)
+      expect(sent).not.toContain('Placeholder Member')
+      expect(sent).not.toContain('placeholder.member')
+      expect(sent).not.toContain(author.id)
+      expect(sent).not.toContain(organization.id)
+    })
+
+    it('keeps the real person for those the website names them to: the poster and anyone who may edit or delete', () => {
+      for (const rights of [{ viewerOwns: true }, { viewerCanEdit: true }, { viewerCanDelete: true }]) {
+        expect(toMobilePost(post({ organization, ...rights })).author).toMatchObject({ id: author.id, slug: 'placeholder.member', fullName: 'Placeholder Member' })
+      }
+    })
+
+    it('fills the original inside a repost with the organization for everyone, even the repost’s own author', () => {
+      const original = { id: '00000000-0000-4000-8000-0000000000b2', category: 'general' as FeedPost['category'], body: 'Original', postType: 'standard' as const, createdAt: '2026-12-10T08:00:00.000Z', updatedAt: '2026-12-10T08:00:00.000Z', author, media: null, poll: null, organization }
+      const mobile = toMobilePost(post({ viewerOwns: true, viewerCanEdit: true, viewerCanDelete: true, repostOf: original }))
+      expect(mobile.repostOf?.author).toEqual(asOrganization)
+      expect(mobile.author).toMatchObject({ slug: 'placeholder.member' })
+    })
+
+    it('leaves a person’s own post alone', () => {
+      expect(toMobilePost(post()).author).toMatchObject({ id: author.id, slug: 'placeholder.member' })
+    })
+  })
+
+  it('says who can see the post, members only when the post does not say', () => {
+    expect(toMobilePost(post({ audience: 'anyone' })).audience).toBe('anyone')
+    expect(toMobilePost(post({ audience: 'members' })).audience).toBe('members')
+    expect(toMobilePost(post()).audience).toBe('members')
+  })
+
   it('keeps only listed fields, signed media only, and the viewer’s own state', () => {
     const original = post({ id: '00000000-0000-4000-8000-0000000000b2', body: 'Original' })
     const mobile = toMobilePost(post({
