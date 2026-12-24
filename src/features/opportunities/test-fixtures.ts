@@ -7,6 +7,7 @@ import type { Query, Transaction } from './db'
 import { REVIEW_CHECKS } from './options'
 import { createReviewRepository } from './review-repository'
 import type { ListingContent } from './schemas'
+import { opportunitiesModeCache } from './switch'
 
 /** Test-only: made-up organizations, people and listings for the opportunities tests. */
 
@@ -62,10 +63,14 @@ export function opportunitiesWorld(db: TestDatabase) {
   }
 
   const block = (blocker: string, blocked: string) => query(`insert into public.user_blocks (blocker_id, blocked_id) values ($1, $2)`, [blocker, blocked])
-  const setMode = (mode: 'off' | 'admins' | 'on') => query(
-    `insert into public.site_settings (key, value) values ('opportunities', $1::jsonb) on conflict (key) do update set value = excluded.value`,
-    [JSON.stringify({ mode })],
-  )
+  /** Like saving it in Admin › Site settings: the shared copy is dropped too. */
+  const setMode = async (mode: 'off' | 'admins' | 'on') => {
+    await query(
+      `insert into public.site_settings (key, value) values ('opportunities', $1::jsonb) on conflict (key) do update set value = excluded.value`,
+      [JSON.stringify({ mode })],
+    )
+    opportunitiesModeCache.clear()
+  }
   const addDocument = (actorId: string, companyId: string, opportunityId: string, fileName = 'placeholder.pdf') => listings.addDocument(actorId, opportunityId, {
     storagePath: `opportunity-documents/${companyId}/${opportunityId}/${crypto.randomUUID()}.pdf`, fileName, sizeBytes: 1000,
   })

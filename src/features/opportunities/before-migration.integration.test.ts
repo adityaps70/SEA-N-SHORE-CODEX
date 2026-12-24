@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createTestDatabase, type TestDatabase } from '@/lib/db/test-database'
 import { createOpportunityConversationRepository } from './conversation-repository'
-import { readOpportunitiesSwitch } from './switch'
+import { opportunitiesOpenNow } from './switch'
 import { opportunitiesWorld } from './test-fixtures'
 
 /** The code is deployed before migrations 0128 and 0129 run: nothing opens and nothing breaks. */
@@ -17,7 +17,7 @@ describe('before the migrations', () => {
     const administrator = await world.administrator()
     for (const mode of ['off', 'admins', 'on'] as const) {
       await world.setMode(mode)
-      expect((await readOpportunitiesSwitch(world.query, administrator)).open).toBe(false)
+      expect(await opportunitiesOpenNow(administrator, world.query)).toBe(false)
     }
   })
 

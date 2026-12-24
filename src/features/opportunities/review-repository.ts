@@ -23,11 +23,12 @@ async function assertReviewer(query: Query, actorId: string) {
   if (!rows.length) refuse('not_allowed')
 }
 
-type Locked = { opportunityId: string; companyId: string; slug: string; state: string; liveVersionId: string | null; ready: boolean; country: string | null }
+type Locked = { opportunityId: string; companyId: string; slug: string; state: string; liveVersionId: string | null; ready: boolean; running: boolean; country: string | null }
 
 async function lockListing(query: Query, opportunityId: string): Promise<Locked> {
   const [row] = await query(
-    `select o.id, o.company_id, o.slug, o.state, o.live_version_id, ${organizationReadySql('c')} as ready, to_jsonb(c) ->> 'country' as country
+    `select o.id, o.company_id, o.slug, o.state, o.live_version_id, ${organizationReadySql('c')} as ready, to_jsonb(c) ->> 'country' as country,
+            (o.live_version_id is not null and o.expires_at > now()) as running
      from public.opportunities o join public.companies c on c.id = o.company_id
      where o.id = $1 for update of o`,
     [opportunityId],
@@ -35,7 +36,7 @@ async function lockListing(query: Query, opportunityId: string): Promise<Locked>
   if (!row) refuse('not_found')
   return {
     opportunityId: String(row.id), companyId: String(row.company_id), slug: String(row.slug), state: String(row.state),
-    liveVersionId: row.live_version_id ? String(row.live_version_id) : null, ready: row.ready === true, country: typeof row.country === 'string' ? row.country : null,
+    liveVersionId: row.live_version_id ? String(row.live_version_id) : null, ready: row.ready === true, running: row.running === true, country: typeof row.country === 'string' ? row.country : null,
   }
 }
 
@@ -178,8 +179,12 @@ export function createReviewRepository(input: RepositoryInput = {}) {
       }
     },
 
-    /** Puts the reviewed version live for 3 or 6 months from now; the version it replaces is kept but not shown. */
-    async approve(actorId: string, opportunityId: string, reviewed: ReviewedVersion, decision: { termMonths: ListingTerm; featured: boolean; checks: readonly ReviewCheck[] }): Promise<void> {
+    /**
+     * Puts the reviewed version live; the version it replaces is kept but not shown. A first approval, or one of a
+     * listing that has expired, starts a period of 3 or 6 months. An edit of a listing that is still running keeps its
+     * end date, whatever `termMonths` says. Null: the reviewer's page showed that the end date is kept.
+     */
+    async approve(actorId: string, opportunityId: string, reviewed: ReviewedVersion, decision: { termMonths: ListingTerm | null; featured: boolean; checks: readonly ReviewCheck[] }): Promise<void> {
       if (!REVIEW_CHECKS.every((check) => decision.checks.includes(check))) refuse('checklist_needed')
       await transaction(async (query) => {
         await assertReviewer(query, actorId)
@@ -197,16 +202,18 @@ export function createReviewRepository(input: RepositoryInput = {}) {
            where id = $1`,
           [version.id, actorId],
         )
-        // An edit keeps the listing's place in "newest"; a listing that had expired counts as new again.
+        // It expired while the reviewer had it open: they have not chosen how long it runs, so they look again.
+        const newTerm = listing.running ? null : decision.termMonths ?? refuse('review_changed')
+        // An edit keeps the listing's place in "newest" too; a listing that had expired counts as new again.
         await query(
           `update public.opportunities
-           set live_version_id = $2, term_months = $3::int, featured = $4,
-               published_at = case when published_at is null or expires_at <= now() then now() else published_at end,
-               expires_at = now() + make_interval(months => $3::int), updated_at = now()
+           set live_version_id = $2, featured = $4, updated_at = now(), term_months = coalesce($3::int, term_months),
+               published_at = case when $3::int is null then published_at else now() end,
+               expires_at = case when $3::int is null then expires_at else now() + make_interval(months => $3::int) end
            where id = $1`,
-          [opportunityId, version.id, decision.termMonths, decision.featured],
+          [opportunityId, version.id, newTerm, decision.featured],
         )
-        await audit(query, actorId, listing, 'opportunity.approved', { version: version.number, termMonths: decision.termMonths, featured: decision.featured, checks: [...REVIEW_CHECKS] })
+        await audit(query, actorId, listing, 'opportunity.approved', { version: version.number, ...(newTerm ? { termMonths: newTerm } : { endDateKept: true }), featured: decision.featured, checks: [...REVIEW_CHECKS] })
         await notifyManagers(query, listing, 'opportunity_listing_approved', version.title, `${version.id}:${reviewed.submittedAt}`)
       })
     },

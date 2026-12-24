@@ -33,6 +33,8 @@ export type ManagedListing = {
   termMonths: ListingTerm | null
   publishedAt: string | null
   expiresAt: string | null
+  /** Approved and not past its end date (paused or not): approving an edit keeps that date. */
+  running: boolean
   takenDownReason: string | null
   /** The approved version's contact person is no longer an active member, so members can't see it. */
   hiddenContact: boolean

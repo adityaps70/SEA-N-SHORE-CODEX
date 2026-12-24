@@ -33,6 +33,12 @@ export function createInterestRepository(input: RepositoryInput = {}) {
         const [recent] = await query(`select count(*)::int as count from public.opportunity_interests where member_profile_id = $1 and created_at > now() - interval '24 hours'`, [memberId])
         const open = await query(`select 1 from public.opportunity_interests where opportunity_id = $1 and member_profile_id = $2 and status in ('waiting', 'accepted')`, [request.opportunityId, memberId])
         if (open.length) refuse('already_open')
+        const declined = await query(
+          `select 1 from public.opportunity_interests
+           where opportunity_id = $1 and member_profile_id = $2 and status = 'declined' and decided_at > now() - make_interval(days => $3::int) limit 1`,
+          [request.opportunityId, memberId, LIMITS.askAgainDays],
+        )
+        if (declined.length) refuse('declined_recently')
         if (Number(recent?.count) >= LIMITS.interestsPerDay) refuse('daily_limit')
         const [row] = await query(
           `insert into public.opportunity_interests (opportunity_id, version_id, member_profile_id, note, notice_version, notice_text, notice_accepted_at)
