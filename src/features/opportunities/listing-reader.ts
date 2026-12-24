@@ -1,7 +1,7 @@
 import type { ListingStatus, ListingTerm } from './options'
 import { iso, type Query } from './db'
 import { activeMemberSql, CONTENT_COLUMN_NAMES, contentFromRow } from './sql'
-import type { ListingDocument, ListingVersion, ManagedListing, VersionState } from './types'
+import type { ListingCertificate, ListingDocument, ListingVersion, ManagedListing, VersionState } from './types'
 
 type Row = Record<string, unknown>
 
@@ -16,7 +16,7 @@ export function listingStatus(input: { state: string; live: boolean; expired: bo
   return state === 'submitted' || state === 'changes_requested' || state === 'rejected' ? state : 'draft'
 }
 
-function versionFrom(row: Row, documents: ListingDocument[]): ListingVersion {
+function versionFrom(row: Row, documents: ListingDocument[], certificate: ListingCertificate | null): ListingVersion {
   return {
     id: String(row.id),
     number: Number(row.version_number),
@@ -24,6 +24,7 @@ function versionFrom(row: Row, documents: ListingDocument[]): ListingVersion {
     content: contentFromRow(row),
     contactName: typeof row.contact_name === 'string' ? row.contact_name : null,
     documents,
+    certificate,
     submittedAt: iso(row.submitted_at),
     reviewedAt: iso(row.reviewed_at),
     reviewReason: typeof row.review_reason === 'string' ? row.review_reason : null,
@@ -57,16 +58,22 @@ export async function readManagedListing(query: Query, opportunityId: string): P
   )
   const documentRows = versions.length
     ? await query(
-      `select id, version_id, file_name, size_bytes, show_to_members from public.opportunity_documents
+      `select id, version_id, kind, file_name, size_bytes, show_to_members from public.opportunity_documents
        where version_id = any($1::uuid[]) order by version_id, position`,
       [versions.map((row) => row.id)],
     )
     : []
-  const toVersion = (row: Row | undefined) => row
-    ? versionFrom(row, documentRows.filter((entry) => entry.version_id === row.id).map((entry) => ({
-      id: String(entry.id), fileName: String(entry.file_name), sizeBytes: Number(entry.size_bytes), showToMembers: entry.show_to_members === true,
-    })))
-    : null
+  const file = (entry: Row) => ({ id: String(entry.id), fileName: String(entry.file_name), sizeBytes: Number(entry.size_bytes) })
+  const toVersion = (row: Row | undefined) => {
+    if (!row) return null
+    const files = documentRows.filter((entry) => entry.version_id === row.id)
+    const certificate = files.find((entry) => entry.kind === 'certificate')
+    return versionFrom(
+      row,
+      files.filter((entry) => entry.kind === 'document').map((entry) => ({ ...file(entry), showToMembers: entry.show_to_members === true })),
+      certificate ? file(certificate) : null,
+    )
+  }
   const latest = versions[0]
   const live = listing.live_version_id ? versions.find((row) => row.id === listing.live_version_id) : undefined
   return {

@@ -75,6 +75,7 @@ export function ReviewDecisionForm({ opportunityId, versionId, submittedAt, term
               ))}
             </div>
           </fieldset>
+          <p className="text-sm leading-5 text-muted">{REVIEW_COPY.needMore}</p>
           <fieldset>
             <legend className="text-sm font-semibold text-navy-950">Runs for</legend>
             <div className="mt-1.5 flex gap-5">

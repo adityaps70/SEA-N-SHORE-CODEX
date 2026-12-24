@@ -5,6 +5,9 @@ import type { PublicListingContent } from './sql'
 export type VersionState = 'draft' | 'submitted' | 'changes_requested' | 'approved' | 'rejected' | 'superseded'
 
 export type ListingDocument = { id: string; fileName: string; sizeBytes: number; showToMembers: boolean }
+/** The company's registration certificate: only reviewers open it. The organization's managers see its name. */
+export type ListingCertificate = { id: string; fileName: string; sizeBytes: number }
+export type DocumentKind = 'document' | 'certificate'
 
 /** A version as its organization's managers and the reviewers see it. */
 export type ListingVersion = {
@@ -14,6 +17,7 @@ export type ListingVersion = {
   content: ListingContent
   contactName: string | null
   documents: ListingDocument[]
+  certificate: ListingCertificate | null
   submittedAt: string | null
   reviewedAt: string | null
   reviewReason: string | null
@@ -130,5 +134,7 @@ export type ReviewListing = {
   listing: ManagedListing
   company: { id: string; slug: string; name: string; verified: boolean; closed: boolean }
   submittedByName: string | null
+  /** The contact person of the version under review: the reviewer checks their profile and role. Null: account gone. */
+  contact: { name: string; slug: string | null; headline: string | null; role: string | null } | null
   reports: OpportunityReport[]
 }
