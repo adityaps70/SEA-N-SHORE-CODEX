@@ -1,21 +1,6 @@
 import { requireAwsUser } from '@/features/auth/aws-queries'
-import { buildLearningCertificatePdf, type CertificateImage } from '@/features/learning/certificate-pdf'
-import { certificateRepository } from '@/features/learning/certificate-repository'
-import { certificateDisplayNumber } from '@/features/learning/certificate-settings'
-import { getMediaObject } from '@/lib/aws/storage'
-import { siteUrlFor } from '@/lib/site-url'
+import { learnerCertificatePdf } from '@/features/learning/certificate-download'
 import { backgroundFetchRefused, isBackgroundFetch } from '@/lib/http/background-fetch'
-
-/** The logo or signature copied onto the certificate; a missing picture never stops the download. */
-async function readImage(path: string | null | undefined): Promise<CertificateImage | null> {
-  if (!path) return null
-  try {
-    const object = await getMediaObject({ key: path, maxBytes: 2 * 1024 * 1024 })
-    return { bytes: object.body, contentType: object.contentType }
-  } catch {
-    return null
-  }
-}
 
 export async function GET(
   request: Request,
@@ -27,18 +12,14 @@ export async function GET(
   const { enrollmentId } = await params
 
   try {
-    const certificate = await certificateRepository.ensureCertificateForEnrollment(user.id, enrollmentId)
-    if (!certificate) return new Response('Certificate not available', { status: 404 })
+    const pdf = await learnerCertificatePdf(user.id, enrollmentId)
+    if (!pdf) return new Response('Certificate not available', { status: 404 })
 
-    const verificationUrl = siteUrlFor(`/certificates/${certificate.verificationCode}`).toString()
-    const [logo, signature] = await Promise.all([readImage(certificate.logoPath), readImage(certificate.signaturePath)])
-    const bytes = await buildLearningCertificatePdf({ certificate, verificationUrl, images: { logo, signature } })
-
-    return new Response(Buffer.from(bytes), {
+    return new Response(Buffer.from(pdf.bytes), {
       status: 200,
       headers: {
         'content-type': 'application/pdf',
-        'content-disposition': `attachment; filename="${certificateDisplayNumber(certificate)}.pdf"`,
+        'content-disposition': `attachment; filename="${pdf.fileName}"`,
         'cache-control': 'private, no-store',
       },
     })
