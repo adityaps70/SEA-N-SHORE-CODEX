@@ -1,4 +1,5 @@
 import { jobsRepository } from '@/features/jobs/repository'
+import { organizationRepository } from '@/features/organizations/repository'
 import { organizationWorkspaceRepository } from '@/features/organizations/workspace-repository'
 import { searchService } from '@/features/search/search-service'
 import { createMediaImageSrc } from '@/lib/images/media-image-src'
@@ -12,6 +13,10 @@ export const mobileOrganizations = createMobileOrganizations({
   getBySlug: organizationWorkspaceRepository.getBySlug,
   countFollowers: organizationWorkspaceRepository.countFollowers,
   listJobs: jobsRepository.listPublishedJobsForCompany,
+  // The member's own organisations, requests and application, by the bearer member's id (as the website's page reads them).
+  listUserOrganizations: (userId) => organizationRepository.listUserOrganizations(userId),
+  listUserAccessRequests: (userId) => organizationRepository.listUserAccessRequests(userId),
+  getUserOrganizationState: (userId) => organizationRepository.getUserOrganizationState(userId),
   sign: createMediaImageSrc,
   siteOrigin,
 })

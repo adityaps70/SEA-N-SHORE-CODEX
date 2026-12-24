@@ -3,7 +3,7 @@
 import Link from 'next/link'
 import { useState, useTransition } from 'react'
 import { escalateOrganizationAccessRequest, withdrawOrganizationAccessRequest } from '../access-request-actions'
-import { accessRoleLabel, relativeDays } from '../access-request-labels'
+import { accessRoleLabel, relativeDays, requesterStatusLabel } from '../access-request-labels'
 import { escalationEligibility } from '../access-request-policy'
 import type { CompanyAccessRequestSummary } from '../types'
 
@@ -31,32 +31,32 @@ export function requesterStatus(request: CompanyAccessRequestSummary, nowIso: st
   if (request.status === 'approved') {
     return {
       tone: 'success',
-      label: `Approved as ${accessRoleLabel(request.grantedRole ?? request.requestedRole)}`,
+      label: requesterStatusLabel(request),
       detail: request.decidedVia === 'platform' ? `Approved by Sea N Shore ${relativeDays(request.reviewedAt, nowIso)}.` : `Approved by ${org} ${relativeDays(request.reviewedAt, nowIso)}.`,
     }
   }
   if (request.status === 'rejected') {
     return {
       tone: 'danger',
-      label: 'Not approved',
+      label: requesterStatusLabel(request),
       detail: request.decidedVia === 'platform'
         ? `Sea N Shore reviewed this request ${relativeDays(request.reviewedAt, nowIso)} and did not approve it.`
         : `${org} did not approve this request ${relativeDays(request.reviewedAt, nowIso)}.`,
     }
   }
   if (request.status === 'cancelled') {
-    return { tone: 'neutral', label: 'Withdrawn', detail: 'You withdrew this request.' }
+    return { tone: 'neutral', label: requesterStatusLabel(request), detail: 'You withdrew this request.' }
   }
   if (request.escalatedAt) {
     return {
       tone: 'info',
-      label: 'With Sea N Shore',
+      label: requesterStatusLabel(request),
       detail: `You asked Sea N Shore to review this ${relativeDays(request.escalatedAt, nowIso)}. We will update the status here.`,
     }
   }
   return {
     tone: 'warning',
-    label: 'Waiting for the organization',
+    label: requesterStatusLabel(request),
     detail: `Sent ${relativeDays(request.requestedAt, nowIso)} to the owner and administrators of ${org}.`,
   }
 }
