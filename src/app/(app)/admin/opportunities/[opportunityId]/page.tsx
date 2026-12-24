@@ -136,6 +136,7 @@ export default async function AdminOpportunityPage({ params }: { params: Promise
                 submittedAt={waiting.submittedAt!}
                 termMonths={listing.termMonths ?? 3}
                 featured={listing.featured}
+                keptEndDate={listing.running ? formatAdminDate(listing.expiresAt) : null}
               />
             </Panel>
           ) : null}

@@ -23,12 +23,14 @@ const DECISIONS: Array<{ value: Decision; label: string }> = [
 ]
 
 /** The reviewer's decision about the version on screen. */
-export function ReviewDecisionForm({ opportunityId, versionId, submittedAt, termMonths, featured }: {
+export function ReviewDecisionForm({ opportunityId, versionId, submittedAt, termMonths, featured, keptEndDate }: {
   opportunityId: string
   versionId: string
   submittedAt: string
   termMonths: number
   featured: boolean
+  /** Set while the listing is still running: approving an edit keeps this date, so there is no length to choose. */
+  keptEndDate: string | null
 }) {
   const [state, action, pending] = useActionState(decideListingAction.bind(null, opportunityId), IDLE)
   const [decision, setDecision] = useState<Decision>('approve')
@@ -76,17 +78,25 @@ export function ReviewDecisionForm({ opportunityId, versionId, submittedAt, term
             </div>
           </fieldset>
           <p className="text-sm leading-5 text-muted">{REVIEW_COPY.needMore}</p>
-          <fieldset>
-            <legend className="text-sm font-semibold text-navy-950">Runs for</legend>
-            <div className="mt-1.5 flex gap-5">
-              {LISTING_TERMS.map((term) => (
-                <label key={term} className="flex min-h-10 cursor-pointer items-center gap-2 text-sm text-navy-950">
-                  <input type="radio" name="termMonths" value={term} defaultChecked={term === termMonths} className="size-4 accent-ocean-700" />
-                  {term} months
-                </label>
-              ))}
+          {keptEndDate ? (
+            <div>
+              <p className="text-sm font-semibold text-navy-950">Runs until {keptEndDate}</p>
+              <p className="mt-1 text-sm leading-5 text-muted">{REVIEW_COPY.endDateKept}</p>
             </div>
-          </fieldset>
+          ) : (
+            <fieldset>
+              <legend className="text-sm font-semibold text-navy-950">Runs for</legend>
+              <div className="mt-1.5 flex gap-5">
+                {LISTING_TERMS.map((term) => (
+                  <label key={term} className="flex min-h-10 cursor-pointer items-center gap-2 text-sm text-navy-950">
+                    <input type="radio" name="termMonths" value={term} defaultChecked={term === termMonths} className="size-4 accent-ocean-700" />
+                    {term} months
+                  </label>
+                ))}
+              </div>
+              <p className="text-sm leading-5 text-muted">{REVIEW_COPY.newPeriod}</p>
+            </fieldset>
+          )}
           <label className="flex min-h-10 cursor-pointer items-center gap-2 text-sm text-navy-950">
             <input type="checkbox" name="featured" defaultChecked={featured} className="size-4 accent-ocean-700" />
             Featured: show it before the other listings

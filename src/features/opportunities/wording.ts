@@ -186,7 +186,7 @@ export const REVIEW_COPY = {
     documents: 'Documents checked',
     notPublicOffer: 'Not a public offer',
   },
-  endDateKept: (date: string | null) => `Approving these changes keeps the current end date${date ? `, ${date}` : ''}. A new period of 3 or 6 months starts only with a first approval, or after the listing has expired.`,
+  endDateKept: 'Approving these changes keeps this end date. A new period of 3 or 6 months starts only with a first approval, or after the listing has expired.',
   newPeriod: 'The period starts when you approve. Later edits keep the same end date until the listing expires.',
   contactTitle: 'Founder or contact person',
   contactGone: 'This person is no longer an active member of the organization.',
