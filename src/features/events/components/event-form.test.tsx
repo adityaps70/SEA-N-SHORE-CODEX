@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   createEventAction: vi.fn(),
   updateEventAction: vi.fn(),
   cancelEventAction: vi.fn(),
+  deleteDraftEventAction: vi.fn(),
   push: vi.fn(),
   refresh: vi.fn(),
 }))
@@ -18,6 +19,7 @@ vi.mock('../calendar-actions', () => ({
   cancelEventAction: mocks.cancelEventAction,
   createEventBannerUploadAction: vi.fn(),
 }))
+vi.mock('../draft-delete-actions', () => ({ deleteDraftEventAction: mocks.deleteDraftEventAction }))
 vi.mock('./upload-event-banner', () => ({ uploadEventBannerFile: vi.fn() }))
 
 import { EventForm } from './event-form'
@@ -46,6 +48,7 @@ beforeEach(() => {
   mocks.createEventAction.mockResolvedValue({ ok: true, eventId: 'e1' })
   mocks.updateEventAction.mockResolvedValue({ ok: true })
   mocks.cancelEventAction.mockResolvedValue({ ok: true })
+  mocks.deleteDraftEventAction.mockResolvedValue({ ok: true })
 })
 
 afterEach(() => cleanup())
@@ -186,6 +189,60 @@ describe('event form: cancelling', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Yes, cancel event' }))
     await waitFor(() => expect(mocks.cancelEventAction).toHaveBeenCalledWith('e1'))
     expect(confirmSpy).not.toHaveBeenCalled()
+  })
+})
+
+describe('event form: deleting a draft', () => {
+  it('offers Delete draft only on a draft nobody registered for; published events keep Cancel event only', () => {
+    const { unmount } = render(<EventForm mode="edit" eventId="e1" initial={existing({ status: 'draft' })} paymentsConfigured />)
+    expect(screen.getByRole('button', { name: 'Delete draft' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Cancel event' })).toBeInTheDocument()
+    unmount()
+
+    const published = render(<EventForm mode="edit" eventId="e1" initial={existing({ status: 'published' })} paymentsConfigured />)
+    expect(screen.queryByRole('button', { name: 'Delete draft' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Cancel event' })).toBeInTheDocument()
+    published.unmount()
+
+    const registered = render(<EventForm mode="edit" eventId="e1" initial={existing({ status: 'draft', attendeeCount: 2 })} paymentsConfigured />)
+    expect(screen.queryByRole('button', { name: 'Delete draft' })).not.toBeInTheDocument()
+    registered.unmount()
+
+    render(<EventForm mode="create" publisherOptions={[publisher]} paymentsConfigured />)
+    expect(screen.queryByRole('button', { name: 'Delete draft' })).not.toBeInTheDocument()
+  })
+
+  it('asks first, deletes only after Yes, then opens Hosting with a confirmation', async () => {
+    render(<EventForm mode="edit" eventId="e1" initial={existing({ status: 'draft' })} paymentsConfigured />)
+    fireEvent.click(screen.getByRole('button', { name: 'Delete draft' }))
+    const dialog = screen.getByRole('alertdialog', { name: 'Delete this draft event?' })
+    expect(dialog).toHaveTextContent("This can't be undone.")
+    expect(within(dialog).getByRole('button', { name: 'Keep draft' })).toHaveFocus()
+    expect(mocks.deleteDraftEventAction).not.toHaveBeenCalled()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Keep draft' }))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(mocks.deleteDraftEventAction).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete draft' }))
+    fireEvent.keyDown(screen.getByRole('alertdialog'), { key: 'Escape' })
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(mocks.deleteDraftEventAction).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete draft' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, delete draft' }))
+    await waitFor(() => expect(mocks.deleteDraftEventAction).toHaveBeenCalledWith('e1'))
+    await waitFor(() => expect(mocks.push).toHaveBeenCalledWith('/events/hosting?notice=draft-deleted'))
+  })
+
+  it('shows the server’s reason and stays on the page when the draft cannot be deleted', async () => {
+    mocks.deleteDraftEventAction.mockResolvedValue({ ok: false, error: 'People have registered for this event, so it can’t be deleted. You can cancel it instead.' })
+    render(<EventForm mode="edit" eventId="e1" initial={existing({ status: 'draft' })} paymentsConfigured />)
+    fireEvent.click(screen.getByRole('button', { name: 'Delete draft' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, delete draft' }))
+    expect(await screen.findByText(/People have registered for this event/)).toBeInTheDocument()
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(mocks.push).not.toHaveBeenCalled()
   })
 })
 

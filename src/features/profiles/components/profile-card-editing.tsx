@@ -191,8 +191,9 @@ export function ProfileCardFieldError({ fieldErrors, name }: { fieldErrors?: Rec
 
 /**
  * The in-place edit form of a profile card: fields, an inline error, then Cancel and Save at the
- * bottom (kept reachable above the phone tab bar). Esc cancels; while saving both buttons are
- * disabled and Save reads "Saving…".
+ * bottom (kept reachable above the phone tab bar). Esc cancels when nothing was changed, and asks
+ * "Discard your changes?" first when something was; while saving both buttons are disabled and
+ * Save reads "Saving…".
  */
 export function ProfileCardForm({
   cardId,
@@ -228,6 +229,10 @@ export function ProfileCardForm({
   onSubmit?: (event: FormEvent<HTMLFormElement>) => void
 }) {
   const formRef = useRef<HTMLFormElement | null>(null)
+  // Whether anything was typed or changed in this form since it opened.
+  const dirtyRef = useRef(false)
+  const [confirmingDiscard, setConfirmingDiscard] = useState(false)
+  const discardTitleId = useId()
 
   useEffect(() => {
     const form = formRef.current
@@ -236,13 +241,25 @@ export function ProfileCardForm({
     form.focus({ preventScroll: true })
   }, [])
 
+  function markDirty() {
+    dirtyRef.current = true
+    onDirty?.()
+  }
+
+  function keepEditing() {
+    setConfirmingDiscard(false)
+    formRef.current?.focus({ preventScroll: true })
+  }
+
   function onKeyDown(event: KeyboardEvent<HTMLFormElement>) {
     if (event.key !== 'Escape' || event.defaultPrevented || pending) return
     const target = event.target as HTMLElement | null
     // An open organization search or list handles its own Escape first.
     if (target?.closest?.('[aria-expanded="true"], [data-phone-fullscreen="true"]')) return
     event.preventDefault()
-    onCancel()
+    // Esc never throws away what was typed without asking: with changes, it asks first.
+    if (dirtyRef.current) setConfirmingDiscard(true)
+    else onCancel()
   }
 
   return (
@@ -257,13 +274,47 @@ export function ProfileCardForm({
       tabIndex={-1}
       aria-label={label}
       data-profile-card-form={cardId}
-      onChange={onDirty}
-      onInput={onDirty}
+      onChange={markDirty}
+      onInput={markDirty}
       onKeyDown={onKeyDown}
       className={cn('mt-4 outline-none', className)}
     >
       {children}
       {error ? <p role="alert" className="mt-3 rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p> : null}
+      {confirmingDiscard ? (
+        <div
+          role="alertdialog"
+          aria-labelledby={discardTitleId}
+          data-testid="profile-card-discard-prompt"
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.preventDefault()
+              keepEditing()
+            }
+          }}
+          className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3"
+        >
+          <p id={discardTitleId} className="text-sm font-semibold text-navy-950">Discard your changes?</p>
+          <p className="mt-1 text-sm text-muted">What you typed here has not been saved.</p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button
+              type="button"
+              autoFocus
+              onClick={keepEditing}
+              className="min-h-10 rounded-xl border border-mist-200 bg-white px-4 text-sm font-semibold text-navy-950 transition-colors hover:border-ocean-300 hover:bg-mist-50"
+            >
+              Keep editing
+            </button>
+            <button
+              type="button"
+              onClick={() => { setConfirmingDiscard(false); onCancel() }}
+              className="min-h-10 rounded-xl bg-red-700 px-4 text-sm font-semibold text-white transition-colors hover:bg-red-800"
+            >
+              Discard
+            </button>
+          </div>
+        </div>
+      ) : null}
       <div className="mt-4 flex flex-wrap items-center gap-2 max-md:sticky max-md:bottom-0 max-md:z-10 max-md:-mb-1 max-md:bg-white/95 max-md:py-3 max-md:backdrop-blur group-has-[[data-phone-tabbar=on]]/shell:max-md:bottom-[calc(4.5rem+env(safe-area-inset-bottom))]">
         {footerStart}
         <div className="ml-auto flex gap-2">

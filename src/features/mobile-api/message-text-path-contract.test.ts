@@ -22,7 +22,17 @@ describe('message text path (edge firewall exemption)', () => {
     const senders = routeFiles(ROOT).filter((file) => readFileSync(file, 'utf8').includes('mobileMessages.send('))
     expect(senders.map((file) => relative(ROOT, file))).toEqual(['messages/route.ts'])
     const source = readFileSync(join(ROOT, 'messages/route.ts'), 'utf8')
-    expect(source).toMatch(/export const POST = withMobileAuth\(verifyMobileRequest, async \(\{ user, request \}\) => \{\n  if \(await mobileBodyAction\(request\) === 'send_post'\) return mobileShare\.sendPost\(user, request\)\n  return mobileMessages\.send\(user, request\)\n\}\)/)
+    expect(source).toMatch(/export const POST = withMobileAuth\(verifyMobileRequest, async \(\{ user, request \}\) => \{\n  const action = await mobileBodyAction\(request\)\n  if \(action === 'send_post'\) return mobileShare\.sendPost\(user, request\)\n  if \(action === 'edit'\) return mobileMessages\.edit\(user, request\)\n  return mobileMessages\.send\(user, request\)\n\}\)/)
+  })
+
+  it('edits message text only from POST /api/mobile/v1/messages (batch 3)', () => {
+    const editors = routeFiles(ROOT).filter((file) => readFileSync(file, 'utf8').includes('mobileMessages.edit('))
+    expect(editors.map((file) => relative(ROOT, file))).toEqual(['messages/route.ts'])
+    // Reactions and deletes carry no text: their per-message routes take no message body.
+    for (const path of ['messages/items/[messageId]/route.ts', 'messages/items/[messageId]/reaction/route.ts']) {
+      const route = readFileSync(join(ROOT, path), 'utf8')
+      expect(route).not.toMatch(/mobileMessages\.(send|edit)\(/)
+    }
   })
 
   it('sends a post to a connection (its note is message text) only from POST /api/mobile/v1/messages', () => {
@@ -41,7 +51,7 @@ describe('comment text path (edge firewall exemption)', () => {
     const source = readFileSync(join(ROOT, 'comments/route.ts'), 'utf8')
     expect(source).toMatch(/export const POST = withMobileAuth\(verifyMobileRequest, async \(\{ user, request \}\) => mobilePostInteractions\.comment\(user, request\)\)/)
     const edge = readFileSync(join(process.cwd(), 'infra/aws/app/edge.tf'), 'utf8')
-    expect(edge).toContain('regex_string = "^/api/mobile/v1/(messages|reports|posts|comments|account/delete)$"')
+    expect(edge).toContain('regex_string = "^/api/mobile/v1/(messages|reports|posts|comments|account/delete|profile|support|learn/answers)$"')
   })
 
   it('sends comment text only from the two comment routes', () => {
@@ -50,14 +60,28 @@ describe('comment text path (edge firewall exemption)', () => {
   })
 })
 
-// Proposed to Architecture (Dec 2026): add `profile` to the exemption above. Until then ordinary profile text passes
-// the managed rule as it is; only text that looks like script is refused at the edge.
-describe('profile text path (requested edge firewall exemption)', () => {
+// Batches 2 and 8 (Jan 2027 route plan): `profile`, `support` and `learn/answers` join the exemption above in one firewall
+// change (owner, 22 Dec; applied with the mobile edge runner). The learn/answers route itself ships with batch 8.
+describe('profile text path (edge firewall exemption)', () => {
   it('takes every profile change at POST /api/mobile/v1/profile and nowhere else', () => {
     const source = readFileSync(join(ROOT, 'profile/route.ts'), 'utf8')
-    expect(source).toMatch(/export const POST = withMobileAuth\(verifyMobileRequest, async \(\{ user, request \}\) => mobileProfileEdit\.change\(user, request\)\)/)
+    // Batch 2: finishing onboarding ({ action: 'onboard', … }) and changing the username ({ action: 'username', … },
+    // owner 22 Dec) share the path; every other action is a profile change.
+    expect(source).toMatch(/export const POST = withMobileAuth\(verifyMobileRequest, async \(\{ user, request \}\) => \{\n(  \/\/ [^\n]*\n)+  const action = await mobileBodyAction\(request\)\n  if \(action === 'onboard'\) return mobileOnboarding\.complete\(user, request\)\n  if \(action === 'username'\) return mobileOnboarding\.changeUsername\(user, request\)\n  return mobileProfileEdit\.change\(user, request\)\n\}\)/)
     const changers = routeFiles(ROOT).filter((file) => readFileSync(file, 'utf8').includes('mobileProfileEdit.change('))
     expect(changers.map((file) => relative(ROOT, file))).toEqual(['profile/route.ts'])
+  })
+
+  it('finishes onboarding (the member’s name, headline and other profile text) only from POST /api/mobile/v1/profile', () => {
+    const senders = routeFiles(ROOT).filter((file) => readFileSync(file, 'utf8').includes('mobileOnboarding.complete('))
+    expect(senders.map((file) => relative(ROOT, file))).toEqual(['profile/route.ts'])
+    // The username change (a free-text username) also arrives only at POST /api/mobile/v1/profile.
+    const usernameChangers = routeFiles(ROOT).filter((file) => readFileSync(file, 'utf8').includes('mobileOnboarding.changeUsername('))
+    expect(usernameChangers.map((file) => relative(ROOT, file))).toEqual(['profile/route.ts'])
+    // The onboarding and username reads take no text body.
+    for (const path of ['onboarding/route.ts', 'profile/username/route.ts']) {
+      expect(readFileSync(join(ROOT, path), 'utf8'), path).not.toMatch(/export const (POST|PUT|PATCH)/)
+    }
   })
 })
 

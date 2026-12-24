@@ -2,6 +2,13 @@
 # Guarded release path for the legacy domain seaandshore.in (Route 53 zone copy, redirect-only
 # CloudFront distribution, certificate). Modeled on seanshore-domain-bootstrap.sh: plan is the
 # default; apply-once applies exactly the saved plan the guard just checked.
+#
+#   one-hop-once <sha>  (stage B only) applies one change and nothing else: the redirect function's code moves from
+#                       https://seanshore.in to https://seanshore.net (one hop instead of two; same old-page map, query
+#                       kept). The plan must be exactly that update of aws_cloudfront_function.legacy_domain_redirect,
+#                       from the template rendered with seanshore.in to the template rendered with seanshore.net. Then
+#                       checks the LIVE function code, the unchanged distribution, and seaandshore.in/www over http and
+#                       https end to end (seanshore.in itself keeps redirecting to seanshore.net, unchanged).
 set -euo pipefail
 umask 077
 export PATH="$HOME/bin:$PATH"
@@ -17,6 +24,10 @@ STATE_KEY="sea-n-shore/staging/terraform.tfstate"
 APP_DIR="$PWD/infra/aws/app"
 ACTION_FILE="scripts/aws/seaandshore-domain-action.txt"
 FUNCTION_NAME="sea-n-shore-staging-legacy-domain-redirect"
+# The redirect target (seaandshore_domain.tf: local.seaandshore_redirect_host = local.canonical_site_host), and the one
+# it replaces in the one-hop step.
+REDIRECT_HOST="seanshore.net"
+PREVIOUS_REDIRECT_HOST="seanshore.in"
 
 [[ "${SEAANDSHORE_DOMAIN_EXPECTED_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || {
   echo "SEAANDSHORE_DOMAIN_EXPECTED_SHA must be an exact commit SHA." >&2
@@ -36,7 +47,7 @@ git diff --quiet HEAD -- \
 source scripts/aws/bootstrap-terraform-lock.sh
 
 ACTION="$(cut -d' ' -f1 < "$ACTION_FILE" | tr -d '[:space:]')"
-case "$ACTION" in plan|apply-once) ;; *) echo "Unsupported seaandshore domain action." >&2; exit 1 ;; esac
+case "$ACTION" in plan|apply-once|one-hop-once) ;; *) echo "Unsupported seaandshore domain action." >&2; exit 1 ;; esac
 
 WORK_DIR="$(mktemp -d "$PWD/.seaandshore-domain.XXXXXXXX")"
 trap 'rm -rf -- "$WORK_DIR"' EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
@@ -64,6 +75,10 @@ print(match.group(1))
 PY
 )"
 echo "SEAANDSHORE_REDIRECT_LIVE=$REDIRECT_LIVE"
+if [[ "$ACTION" == one-hop-once && ( "$REDIRECT_LIVE" != true || "$ZONE_STATE_COUNT" != 1 ) ]]; then
+  echo "SEAANDSHORE_ONE_HOP=FAIL one-hop-once needs stage B in state (zone tracked, seaandshore_redirect_live = true)." >&2
+  exit 1
+fi
 
 # Snapshot of the previous DNS host, taken 2026-09-29 by querying ns1.bhin-pp-wb5.webhostbox.net directly.
 echo "LEGACY_DNS_SNAPSHOT_BEGIN"
@@ -125,9 +140,9 @@ terraform -chdir="$APP_DIR" plan -input=false -no-color -lock-timeout=60s \
   -out="$WORK_DIR/seaandshore.tfplan" > "$WORK_DIR/plan.log"
 terraform -chdir="$APP_DIR" show -json "$WORK_DIR/seaandshore.tfplan" > "$WORK_DIR/plan.json"
 
-python3 - "$WORK_DIR/plan.json" "$REDIRECT_LIVE" "$APP_DIR/cloudfront/legacy-domain-redirect.js.tftpl" <<'PY'
+python3 - "$WORK_DIR/plan.json" "$REDIRECT_LIVE" "$APP_DIR/cloudfront/legacy-domain-redirect.js.tftpl" "$ACTION" "$REDIRECT_HOST" "$PREVIOUS_REDIRECT_HOST" <<'PY'
 import json, sys
-plan_path, redirect_live, template_path = sys.argv[1:]
+plan_path, redirect_live, template_path, action, redirect_host, previous_host = sys.argv[1:]
 live = redirect_live == 'true'
 with open(plan_path) as f: plan=json.load(f)
 LEGACY_IP='216.10.253.21'; TTL=21600; CF_ZONE='Z2FDTNDATAQYW2'
@@ -141,7 +156,24 @@ expected_records={
   'aws_route53_record.seaandshore_ns2_a': ('ns2.seaandshore.in','A',[LEGACY_IP],TTL),
   'aws_route53_record.seaandshore_acme_challenge_txt': ('_acme-challenge.seaandshore.in','TXT',['coLRxfhIhhYaWhwZE_BBLN8nw1jEVxQpbXTphW4vU1A'],TTL),
 }
-template=open(template_path).read().replace('${canonical_host}','seanshore.in')
+raw_template=open(template_path).read()
+template=raw_template.replace('${canonical_host}',redirect_host)
+previous_template=raw_template.replace('${canonical_host}',previous_host)
+FUNCTION_ADDRESS='aws_cloudfront_function.legacy_domain_redirect'
+# One hop: only the code may change (the computed etags/status follow it); comment, publish, runtime, name stay.
+FUNCTION_UPDATABLE={'code','etag','live_stage_etag','status'}
+def changed_attributes(change):
+    before=change.get('before') or {}; after=change.get('after') or {}; unknown=change.get('after_unknown') or {}
+    names={k for k in set(before)|set(after) if before.get(k)!=after.get(k)}
+    return names | {k for k,v in unknown.items() if v}
+def is_one_hop(r):
+    change=r.get('change') or {}; before=change.get('before') or {}; after=change.get('after') or {}
+    attributes=changed_attributes(change)
+    return (r.get('address')==FUNCTION_ADDRESS and change.get('actions')==['update']
+            and previous_template!=template and before.get('code')==previous_template and after.get('code')==template
+            and 'code' in attributes and attributes<=FUNCTION_UPDATABLE
+            and after.get('name')=='sea-n-shore-staging-legacy-domain-redirect' and after.get('runtime')=='cloudfront-js-2.0'
+            and after.get('publish') is True and before.get('publish') is True)
 def alias_ok(after):
     aliases=after.get('alias') or []
     return len(aliases)==1 and aliases[0].get('zone_id')==CF_ZONE and aliases[0].get('evaluate_target_health') is False and not after.get('records')
@@ -153,6 +185,10 @@ def check(condition, address, after, detail):
         print(f'SEAANDSHORE_DOMAIN_GUARD_REFUSED={address}|{detail}', file=sys.stderr)
         print(json.dumps(after, sort_keys=True)[:4000], file=sys.stderr)
         raise Refused(1)
+if action=='one-hop-once':
+    check(live, 'one-hop-once', {}, 'one-hop-once needs stage B (seaandshore_redirect_live = true)')
+    check(len(changes)==1 and is_one_hop(changes[0]), 'one-hop-once', {'changes': [(r.get('address'), r.get('change',{}).get('actions'), sorted(changed_attributes(r.get('change') or {}))) for r in changes]},
+          f'one-hop-once must plan exactly the {FUNCTION_ADDRESS} code update {previous_host} -> {redirect_host}, got {len(changes)} change(s)')
 for r in changes:
     address=r['address']; actions=r['change']['actions']; after=r['change'].get('after') or {}; before=r['change'].get('before') or {}
     if address=='aws_route53_zone.seaandshore':
@@ -184,6 +220,10 @@ for r in changes:
         check(actions==['create'], address, after, address)
     elif address=='aws_cloudfront_function.legacy_domain_redirect':
         check(actions in (['create'],['update']) and after.get('name')=='sea-n-shore-staging-legacy-domain-redirect' and after.get('runtime')=='cloudfront-js-2.0' and after.get('publish') is True and after.get('code')==template, address, after, address)
+        if is_one_hop(r):
+            # The move to one hop goes live only through its own arm (exactly this change, then its own live checks).
+            check(action in ('plan','one-hop-once'), address, after, f'the one-hop update is applied only by one-hop-once, not {action}')
+            print(f'SEAANDSHORE_ONE_HOP_PLANNED={previous_host}->{redirect_host}')
     elif address=='aws_cloudfront_distribution.seaandshore_redirect':
         check(actions in (['create'],['update']), address, after, f'{address} {actions}')
         check(after.get('enabled') is True and after.get('web_acl_id') in (None,''), address, after, address)
@@ -222,6 +262,78 @@ echo "STATE_BACKUP_VERSION=$STATE_BACKUP_VERSION"
 
 terraform -chdir="$APP_DIR" apply -input=false -no-color "$WORK_DIR/seaandshore.tfplan" > "$WORK_DIR/apply.log"
 terraform -chdir="$APP_DIR" state pull > "$WORK_DIR/state-after.json"
+
+# one-hop-once: the function update is the only change, so only it and the unchanged distribution are checked, then the
+# redirect end to end. The function reaches every edge location within minutes; the first live check retries for
+# about 10. Prints true/false and redirect targets only.
+if [[ "$ACTION" == one-hop-once ]]; then
+  python3 - "$APP_DIR/cloudfront/legacy-domain-redirect.js.tftpl" "$REDIRECT_HOST" > "$WORK_DIR/function-expected.js" <<'PY'
+import sys
+sys.stdout.write(open(sys.argv[1]).read().replace('${canonical_host}', sys.argv[2]))
+PY
+  aws cloudfront describe-function --name "$FUNCTION_NAME" --stage LIVE --output json > "$WORK_DIR/function-live.json"
+  jq -e --arg name "$FUNCTION_NAME" '.FunctionSummary.Name == $name and .FunctionSummary.FunctionConfig.Runtime == "cloudfront-js-2.0" and .FunctionSummary.FunctionMetadata.Stage == "LIVE"' "$WORK_DIR/function-live.json" >/dev/null
+  aws cloudfront get-function --name "$FUNCTION_NAME" --stage LIVE "$WORK_DIR/function-live.js" > /dev/null
+  FUNCTION_LIVE_CODE=false
+  cmp -s "$WORK_DIR/function-expected.js" "$WORK_DIR/function-live.js" && FUNCTION_LIVE_CODE=true
+  echo "SEAANDSHORE_ONE_HOP_FUNCTION_LIVE_CODE=$FUNCTION_LIVE_CODE"
+  [[ "$FUNCTION_LIVE_CODE" == true ]]
+  FUNCTION_ARN="$(jq -r '[.resources[] | select(.mode=="managed" and .type=="aws_cloudfront_function" and .name=="legacy_domain_redirect") | .instances[0].attributes.arn][0] // empty' "$WORK_DIR/state-after.json")"
+  [[ "$FUNCTION_ARN" == "arn:aws:cloudfront::$EXPECTED_ACCOUNT:function/$FUNCTION_NAME" ]]
+  CF_ID="$(jq -r '[.resources[] | select(.mode=="managed" and .type=="aws_cloudfront_distribution" and .name=="seaandshore_redirect") | .instances[0].attributes.id][0] // empty' "$WORK_DIR/state-after.json")"
+  [[ -n "$CF_ID" ]]
+  aws cloudfront get-distribution --id "$CF_ID" --output json > "$WORK_DIR/redirect-live.json"
+  jq -e --arg arn "$FUNCTION_ARN" '.Distribution.DistributionConfig
+    | .Enabled == true and ((.Aliases.Items // []) | sort) == ["seaandshore.in","www.seaandshore.in"]
+    and .Origins.Quantity == 1 and .Origins.Items[0].DomainName == "seanshore.in"
+    and .DefaultCacheBehavior.FunctionAssociations.Quantity == 1
+    and .DefaultCacheBehavior.FunctionAssociations.Items[0].EventType == "viewer-request"
+    and .DefaultCacheBehavior.FunctionAssociations.Items[0].FunctionARN == $arn' "$WORK_DIR/redirect-live.json" >/dev/null
+  REDIRECT_DOMAIN="$(jq -r '.Distribution.DomainName' "$WORK_DIR/redirect-live.json")"
+  echo "SEAANDSHORE_REDIRECT_DISTRIBUTION=$CF_ID|$REDIRECT_DOMAIN|$(jq -r '.Distribution.Status' "$WORK_DIR/redirect-live.json")"
+
+  status_and_location() {
+    curl --silent --show-error --max-time 30 -o /dev/null -w '%{http_code} %{redirect_url}' "$1" || true
+  }
+  STAMP="$(date +%s)"
+  # seaandshore.in/faqs -> seanshore.net/help in one hop, query kept (retried while the function propagates).
+  ONE_HOP=false
+  for attempt in $(seq 1 20); do
+    [[ "$(status_and_location "https://$DOMAIN/faqs?one_hop=$STAMP")" == "301 https://$REDIRECT_HOST/help?one_hop=$STAMP" ]] && { ONE_HOP=true; break; }
+    sleep 30
+  done
+  echo "SEAANDSHORE_ONE_HOP_CHECK faqs_to_net=$ONE_HOP attempts=$attempt"
+  ONE_HOP_FAILED=false
+  [[ "$ONE_HOP" == true ]] || ONE_HOP_FAILED=true
+  # Apex and www, http and https; the old-page map; the home page; the distribution's own hostname.
+  for host in "$DOMAIN" "www.$DOMAIN"; do
+    for scheme in http https; do
+      RESULT="$(status_and_location "$scheme://$host/FAQs/index.html?one_hop=$STAMP")"
+      echo "LEGACY_HOST_REDIRECT=$scheme://$host|$RESULT"
+      [[ "$RESULT" == "301 https://$REDIRECT_HOST/help?one_hop=$STAMP" ]] || ONE_HOP_FAILED=true
+    done
+  done
+  for probe in "https://$DOMAIN/|https://$REDIRECT_HOST/" "https://$DOMAIN/about.php?x=1|https://$REDIRECT_HOST/about?x=1" \
+    "https://$DOMAIN/pages/Jobs/JobListing.php?one_hop=$STAMP|https://$REDIRECT_HOST/jobs?one_hop=$STAMP" \
+    "https://$REDIRECT_DOMAIN/FAQs/index.html|https://$REDIRECT_HOST/help"; do
+    URL="${probe%%|*}"; EXPECTED="${probe#*|}"
+    RESULT="$(status_and_location "$URL")"
+    echo "REDIRECT_PROBE=$URL|$RESULT"
+    [[ "$RESULT" == "301 $EXPECTED" ]] || ONE_HOP_FAILED=true
+  done
+  # seanshore.in keeps redirecting (owner: permanent), and the target answers.
+  IN_REDIRECT=false
+  [[ "$(status_and_location "https://seanshore.in/help?one_hop=$STAMP")" == "301 https://$REDIRECT_HOST/help?one_hop=$STAMP" ]] && IN_REDIRECT=true
+  NET_HEALTH=false
+  [[ "$(status_and_location "https://$REDIRECT_HOST/api/health/live?one_hop=$STAMP")" == "200 " ]] && NET_HEALTH=true
+  echo "SEAANDSHORE_ONE_HOP_CHECK seanshore_in_still_redirects=$IN_REDIRECT net_health=$NET_HEALTH"
+  [[ "$IN_REDIRECT" == true && "$NET_HEALTH" == true ]] || ONE_HOP_FAILED=true
+  [[ "$ONE_HOP_FAILED" == false ]] || { echo "SEAANDSHORE_ONE_HOP=FAIL a live redirect check failed (see above)." >&2; exit 1; }
+  echo "SEAANDSHORE_ONE_HOP_VERIFIED=true"
+  echo "STATE_SERIAL_AFTER=$(jq -r '.serial' "$WORK_DIR/state-after.json")"
+  echo "SEAANDSHORE_DOMAIN_APPLY_VERIFIED=true"
+  exit 0
+fi
 
 ZONE_ID="$(jq -r '[.resources[] | select(.mode=="managed" and .type=="aws_route53_zone" and .name=="seaandshore") | .instances[0].attributes.zone_id][0] // empty' "$WORK_DIR/state-after.json")"
 [[ "$ZONE_ID" == Z* ]]
@@ -265,7 +377,7 @@ done
 jq -e '.Distribution.Status == "Deployed"' "$WORK_DIR/redirect-live.json" >/dev/null
 
 # The redirect logic is verified on the distribution's own hostname in both stages.
-for probe in "/|https://seanshore.in/" "/FAQs/index.html|https://seanshore.in/help" "/about.php?x=1|https://seanshore.in/about?x=1"; do
+for probe in "/|https://$REDIRECT_HOST/" "/FAQs/index.html|https://$REDIRECT_HOST/help" "/about.php?x=1|https://$REDIRECT_HOST/about?x=1"; do
   PATH_PART="${probe%%|*}"; EXPECTED="${probe#*|}"
   RESULT="$(curl --silent --show-error --max-time 45 -o /dev/null -w '%{http_code} %{redirect_url}' "https://$REDIRECT_DOMAIN$PATH_PART")"
   echo "REDIRECT_PROBE=$PATH_PART|$RESULT"
@@ -288,7 +400,7 @@ if [[ "$REDIRECT_LIVE" == "true" ]]; then
       PORT=443; [[ "$scheme" == http ]] && PORT=80
       RESULT="$(curl --silent --show-error --max-time 45 --resolve "$host:$PORT:$EDGE_IP" -o /dev/null -w '%{http_code} %{redirect_url}' "$scheme://$host/FAQs/index.html?q=1")"
       echo "LEGACY_HOST_REDIRECT=$scheme://$host|$RESULT"
-      [[ "$RESULT" == "301 https://seanshore.in/help?q=1" ]]
+      [[ "$RESULT" == "301 https://$REDIRECT_HOST/help?q=1" ]]
     done
   done
   echo "SEAANDSHORE_REDIRECT_LIVE_VERIFIED=true"

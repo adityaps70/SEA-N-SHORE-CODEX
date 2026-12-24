@@ -2,33 +2,34 @@
 
 import { privacyPreferences } from './privacy-preferences'
 import { actionScope } from '@/lib/server/action-scope'
-import { isTestRunAccount, reservedNameFieldErrors, reservedWords } from '@/features/auth/name-rules-server'
-import { reservedWordIn } from '@/features/auth/signup-rules'
+import { reservedNameFieldErrors } from '@/features/auth/name-rules-server'
 import { redirect } from 'next/navigation'
 import { requireAwsUser } from '@/features/auth/aws-queries'
 import { homeOrReturnPath } from '@/features/auth/return-path-cookie'
-import { assessPlatformText, automatedModerationDetails, moderationBlockMessage, type AutomatedModerationAssessment } from '@/features/moderation/automated'
-import { moderationRepository } from '@/features/moderation/repository'
+import { moderationBlockMessage } from '@/features/moderation/automated'
 import { getAwsOwnProfile } from './aws-queries'
-import { completeActivationWithAurora, completeOnboardingWithAurora } from './onboarding-service'
+import { completeOnboardingWithAurora } from './onboarding-service'
 import { updateProfileWithAurora } from './profile-edit-service'
-import { editableRankSchema, onboardingActivationSchema, onboardingSchema } from './schemas'
-import { organizationLinkRepository } from './organization-link-repository'
-import { resolveCurrentOrganizationLink } from './organization-link-service'
-import { PERSONAS, PERSONA_LABELS, type Persona } from './persona'
+import { editableRankSchema, onboardingSchema } from './schemas'
+import { PERSONAS, type Persona } from './persona'
 import { personaForProfile } from './profile-persona-rules'
-import { applyProfileRoleFields, type ProfileRoleSelection } from '@/features/roles/profile-role-input'
-import { cadetStageLabel, roleDisplayLabel } from '@/features/roles/taxonomy'
+import { applyProfileRoleFields } from '@/features/roles/profile-role-input'
 import { profilePreferencesSchema } from './profile-preferences'
 import { updateProfilePreferencesWithAurora } from './profile-preferences-service'
 import { PROFILE_TYPES, type ProfileType } from './types'
-import { removeDgProfileDocumentForProfile } from './profile-document-service'
-import { normalizeUsername, usernameSchema } from './username'
-import { checkUsernameAvailabilityFromAurora, suggestAvailableUsernameFromAurora } from './username-availability'
 import type { ZodError } from 'zod'
 import { plainFieldErrors } from '@/lib/validation/plain-messages'
-import { TERMS_ACCEPTANCE_REQUIRED_MESSAGE, termsAcceptanceRepository } from '@/features/legal/terms-acceptance'
 import { refreshPeopleSuggestionsQuietly } from '@/features/ranking/people-refresh'
+import {
+  activateProfileFor,
+  flagProfileModeration,
+  isServiceError,
+  isUniqueViolation,
+  linkCurrentOrganization,
+  ORGANIZATION_LOOKUP_FAILED,
+  profileModerationAssessment,
+  withRole,
+} from './onboarding-activation'
 
 export type OnboardingFormValues = {
   profileType?: ProfileType
@@ -158,52 +159,6 @@ function failureState(
   }
 }
 
-function isUniqueViolation(error: unknown) {
-  return Boolean(error && typeof error === 'object' && 'code' in error && error.code === '23505')
-}
-
-function isServiceError(error: unknown, code: string) {
-  return error instanceof Error && error.message === code
-}
-
-function profileModerationAssessment(value: object): AutomatedModerationAssessment {
-  const parts = Object.values(value).flatMap((entry) => {
-    if (typeof entry === 'string') return [entry]
-    if (Array.isArray(entry)) return entry.filter((item): item is string => typeof item === 'string')
-    return []
-  })
-  return assessPlatformText(parts)
-}
-
-async function flagProfileModeration(profileId: string, assessment: AutomatedModerationAssessment) {
-  if (assessment.decision !== 'review' || !assessment.reason) return
-  const details = automatedModerationDetails(assessment)
-  if (!details) return
-  try {
-    await moderationRepository.flagContentAutomatically({
-      targetType: 'profile',
-      targetId: profileId,
-      reason: assessment.reason,
-      details,
-    })
-  } catch (error) {
-    console.error('profile_automated_moderation_flag_failed', {
-      profileId,
-      message: error instanceof Error ? error.message : null,
-    })
-  }
-}
-
-const ORGANIZATION_LOOKUP_FAILED = 'We could not check the organization you chose. Your entries are still here; please try again.'
-
-/** Confirms a picked organization is listed on Sea N Shore; null when the lookup itself failed. */
-async function linkCurrentOrganization<T extends { currentCompany?: string; currentCompanyId?: string }>(data: T, userId: string) {
-  try {
-    return await resolveCurrentOrganizationLink(data, organizationLinkRepository, { userId })
-  } catch {
-    return null
-  }
-}
 
 function validationFailure(previousState: ProfileActionState, formData: FormData, error: ZodError) {
   return failureState(previousState, formData, {
@@ -261,65 +216,6 @@ export async function completeOnboarding(
   redirect(await homeOrReturnPath())
 }
 
-type OnboardingUsernameChoice = { slug: string; autoGenerated: boolean }
-
-/**
- * A first-time member never has to fix a username to finish onboarding: a
- * valid, available handle they typed or kept is used as-is, and anything else
- * (empty, invalid, reserved, taken) is replaced with a generated handle they
- * can change later from their profile.
- */
-async function resolveOnboardingUsername(
-  profileId: string,
-  input: { submitted: unknown; suggested: unknown; fullName: unknown; email: string | null },
-  options: { forceGenerated?: boolean } = {},
-): Promise<OnboardingUsernameChoice> {
-  const suggested = typeof input.suggested === 'string' ? normalizeUsername(input.suggested) : ''
-  const submitted = usernameSchema.safeParse(input.submitted)
-  if (!options.forceGenerated && submitted.success) {
-    const availability = await checkUsernameAvailabilityFromAurora(profileId, submitted.data)
-    if (availability.available) {
-      return { slug: submitted.data, autoGenerated: submitted.data === suggested }
-    }
-  }
-
-  // Sign-up protection (owner 1 Dec): never suggest a username containing a reserved word.
-  const words = await isTestRunAccount(input.email) ? [] : await reservedWords()
-  const slug = await suggestAvailableUsernameFromAurora(profileId, {
-    fullName: typeof input.fullName === 'string' ? input.fullName : null,
-    email: input.email,
-  }, (candidate) => reservedWordIn(candidate, words) !== null)
-  return { slug, autoGenerated: true }
-}
-
-/** Adds the structured role to a service call only when the form carried one. */
-function withRole(role: ProfileRoleSelection | null) {
-  return role ? { role } : {}
-}
-
-/**
- * Without a typed headline, a profile is introduced by its picked role (or occupation, or cadet stage)
- * rather than the bare profile type label.
- */
-function withRoleHeadline<T extends { persona: Persona; headline: string }>(data: T, role: ProfileRoleSelection | null): T {
-  if (!role || data.headline !== PERSONA_LABELS[data.persona]) return data
-  const label = roleDisplayLabel({ roleKey: role.roleKey, otherText: role.roleOtherText })
-    ?? role.occupationText
-    ?? cadetStageLabel(role.cadetStageKey)
-  return label ? { ...data, headline: label.slice(0, 160) } : data
-}
-
-async function discardDgProfileForNonSeafarer(profileId: string, persona: Persona) {
-  if (persona === 'seafarer') return
-  try {
-    await removeDgProfileDocumentForProfile(profileId)
-  } catch (error) {
-    console.error('onboarding_dg_profile_cleanup_failed', {
-      profileId,
-      message: error instanceof Error ? error.message : null,
-    })
-  }
-}
 
 export async function completeActivation(
   previousState: ProfileActionState,
@@ -334,75 +230,12 @@ export async function completeActivation(
     })
   }
 
-  // Round 12: Department → Rank / Role, cadet stage and target role, or occupation, per persona.
-  const activationPersona = PERSONAS.find((entry) => entry === formData.get('persona'))
-  const appliedRole = activationPersona ? applyProfileRoleFields(formData, activationPersona) : null
-  if (appliedRole && !appliedRole.ok) return failureState(previousState, formData, { fieldErrors: appliedRole.fieldErrors })
-  const role = appliedRole?.ok ? appliedRole.role : null
-
-  const rawValues = Object.fromEntries(appliedRole?.ok ? appliedRole.formData : formData)
-  const usernameInput = {
-    submitted: rawValues.slug,
-    suggested: rawValues.usernameSuggestion,
-    fullName: rawValues.fullName,
-    email: user.email,
-  }
-
-  let username: OnboardingUsernameChoice
-  try {
-    username = await resolveOnboardingUsername(user.id, usernameInput)
-  } catch {
-    return failureState(previousState, formData, {
-      error: 'We could not save your profile. Your entries are still here; please try again.',
-    })
-  }
-
-  const parsed = onboardingActivationSchema.safeParse({ ...rawValues, slug: username.slug })
-  // App Store 1.2 / Play UGC (Dec 2026): every new member confirms they are 18+ and accepts the Terms and Privacy
-  // Policy before their profile is created, whichever way they signed up (email, Google, Apple, the app).
-  const termsError = formData.get('acceptTerms') === 'on' ? null : TERMS_ACCEPTANCE_REQUIRED_MESSAGE
-  if (!parsed.success) {
-    const failure = validationFailure(previousState, formData, parsed.error)
-    return termsError ? { ...failure, fieldErrors: { ...failure.fieldErrors, acceptTerms: [termsError] } } : failure
-  }
-  if (termsError) return failureState(previousState, formData, { fieldErrors: { acceptTerms: [termsError] } })
-  // Sign-up protection (owner 1 Dec): reserved words in the name or username (Google sign-ups included).
-  const reserved = await reservedNameFieldErrors({ fullName: parsed.data.fullName, slug: parsed.data.slug, email: user.email })
-  if (reserved) return failureState(previousState, formData, { fieldErrors: reserved })
-
-  const linked = await linkCurrentOrganization(withRoleHeadline(parsed.data, role), user.id)
-  if (!linked) return failureState(previousState, formData, { error: ORGANIZATION_LOOKUP_FAILED })
-  if (!linked.ok) return failureState(previousState, formData, { fieldErrors: linked.fieldErrors })
-  const activation = linked.data
-
-  const moderation = profileModerationAssessment(activation)
-  if (moderation.decision === 'block') {
-    return failureState(previousState, formData, { error: moderationBlockMessage() })
-  }
-
-  try {
-    try {
-      await completeActivationWithAurora(user.id, activation, { usernameAutoGenerated: username.autoGenerated, ...withRole(role) })
-    } catch (error) {
-      if (!isUniqueViolation(error)) throw error
-      // Someone claimed the handle between the check and the save: pick another one and finish anyway.
-      username = await resolveOnboardingUsername(user.id, usernameInput, { forceGenerated: true })
-      await completeActivationWithAurora(user.id, { ...activation, slug: username.slug }, { usernameAutoGenerated: true, ...withRole(role) })
-    }
-    await flagProfileModeration(user.id, moderation)
-  } catch {
-    return failureState(previousState, formData, {
-      error: 'We could not save your profile. Your entries are still here; please try again.',
-    })
-  }
-
-  await discardDgProfileForNonSeafarer(user.id, activation.persona)
-  // Best effort: the profile is saved; before migration 0123 there is nowhere to record it yet.
-  await termsAcceptanceRepository.record(user.id, 'web_onboarding').catch((error: unknown) => {
-    console.error('[terms_acceptance_record_failed]', { code: (error as { code?: string } | null)?.code ?? null })
-  })
+  // The shared activation steps (features/profiles/onboarding-activation.ts), also used by the app.
+  const outcome = await activateProfileFor(user, formData, 'web_onboarding')
+  if (!outcome.ok) return failureState(previousState, formData, { error: outcome.error, fieldErrors: outcome.fieldErrors })
   redirect(await homeOrReturnPath())
 }
+
 
 export async function updateProfilePreferences(
   previousState: ProfileActionState,
