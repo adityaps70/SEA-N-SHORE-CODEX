@@ -1,6 +1,7 @@
 'use server'
 
 import { revalidatePath } from 'next/cache'
+import { plainFieldErrors } from '@/lib/validation/plain-messages'
 import { z } from 'zod'
 import { browseRepository } from './browse-repository'
 import { failureFrom, refuse, type OpportunityFailure } from './errors'
@@ -17,7 +18,7 @@ export async function sendInterestAction(input: unknown): Promise<MemberActionRe
     const user = await requireBrowsingMember()
     const request = interestSchema.safeParse(input)
     if (!request.success) {
-      const fields = z.flattenError(request.error).fieldErrors
+      const fields = plainFieldErrors(request.error)
       if (fields.opportunityId) refuse('not_found')
       if (fields.noticeAccepted || fields.noticeVersion) refuse('notice_needed')
       refuse('incomplete', { note: fields.note ?? [] })
