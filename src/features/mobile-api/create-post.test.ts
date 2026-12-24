@@ -215,6 +215,60 @@ describe('mobile create post in a community (batch 4)', () => {
   })
 })
 
+describe('mobile create post as an organization (C1)', () => {
+  const COMPANY = '00000000-0000-4000-8000-0000000000e1'
+  const GROUP = '00000000-0000-4000-8000-0000000000d1'
+  const failing = (code: string) => async () => { throw new Error(code) }
+
+  it('passes the organization to the website’s post service for text, poll and media posts', async () => {
+    const { api, deps } = setup()
+    expect((await api.create(member, json('posts', { category: 'career_advice', body: 'Hiring', audience: 'anyone', companyId: COMPANY }))).status).toBe(201)
+    expect(deps.createStandardPost).toHaveBeenLastCalledWith(member.id, { category: 'career_advice', body: 'Hiring', audience: 'anyone', companyId: COMPANY })
+    expect((await api.create(member, json('posts', { category: 'career_advice', body: 'Which?', companyId: COMPANY, poll: { options: ['A', 'B'] } }))).status).toBe(201)
+    expect(deps.createPollPost).toHaveBeenCalledWith(member.id, { category: 'career_advice', body: 'Which?', audience: 'members', companyId: COMPANY, pollOptions: ['A', 'B'] })
+    const media = { postId: UPLOAD_POST, items: [{ storagePath: `posts/${member.id}/${UPLOAD_POST}/x.jpg`, mimeType: 'image/jpeg', size: 1000 }] }
+    expect((await api.create(member, json('posts', { category: 'career_advice', body: 'Deck view', companyId: COMPANY, media }))).status).toBe(201)
+    expect(deps.createStandardPost).toHaveBeenLastCalledWith(member.id, expect.objectContaining({ id: UPLOAD_POST, companyId: COMPANY }))
+  })
+
+  it('allows an organization post inside a community, as the website does', async () => {
+    const { api, deps } = setup()
+    expect((await api.create(member, json('posts', { category: 'career_advice', body: 'Hello crew', groupId: GROUP, companyId: COMPANY }))).status).toBe(201)
+    expect(deps.createStandardPost).toHaveBeenCalledWith(member.id, { category: 'career_advice', body: 'Hello crew', audience: 'members', groupId: GROUP, companyId: COMPANY })
+  })
+
+  it('posts as the member when companyId is missing, null or empty: the answer old builds get is unchanged', async () => {
+    const { api, deps } = setup()
+    for (const companyId of [undefined, null, '']) {
+      expect((await api.create(member, json('posts', { category: 'career_advice', body: 'Fair winds', companyId }))).status).toBe(201)
+    }
+    for (const [, post] of deps.createStandardPost.mock.calls) {
+      expect(post).toEqual({ category: 'career_advice', body: 'Fair winds', audience: 'members' })
+    }
+  })
+
+  it('refuses an id that is not one with the website’s words, and publishes nothing', async () => {
+    const { api, deps } = setup()
+    for (const companyId of ['not-an-organization', 42, { id: COMPANY }]) {
+      const { status, body } = await read(await api.create(member, json('posts', { category: 'career_advice', body: 'Hi', companyId })))
+      expect(status).toBe(400)
+      expect(body.error).toEqual({ code: 'invalid_request', message: 'Choose who this post is from again.' })
+    }
+    expect(deps.createStandardPost).not.toHaveBeenCalled()
+  })
+
+  it('answers 403 with the website’s words when the member may no longer post for the organization, never 401', async () => {
+    const refused = setup({ create: failing('feed_organization_post_forbidden') })
+    const answer = await read(await refused.api.create(member, json('posts', { category: 'career_advice', body: 'Hi', companyId: COMPANY })))
+    expect(answer.status).toBe(403)
+    expect(answer.body.error).toEqual({
+      code: 'not_permitted',
+      message: 'You can no longer post for this organization. Choose "Yourself" under "Post as", or ask an organization admin for a content role.',
+    })
+    expect(refused.deps.flagForReview).not.toHaveBeenCalled()
+  })
+})
+
 const VIDEO_OBJECT = '00000000-0000-4000-8000-0000000000d1'
 const VIDEO_PATH = `${member.id}/${UPLOAD_POST}/${VIDEO_OBJECT}.mp4`
 const MB = 1024 * 1024
