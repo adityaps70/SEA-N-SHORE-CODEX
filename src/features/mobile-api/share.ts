@@ -9,6 +9,7 @@ import type { SendMessageInput } from '@/features/messaging/types'
 import type { NetworkHubData } from '@/features/network/types'
 import { toMobilePosts, type MobileVideoUrls } from './feed'
 import { mobileError, mobileJson, readMobileJsonBody } from './http'
+import { mentionIssueMessage } from './mention-ids'
 import { mobileMessagingFailure } from './messages'
 
 /**
@@ -19,8 +20,9 @@ import { mobileMessagingFailure } from './messages'
  * member can see; messaging decides who may be messaged, an accepted and unblocked connection).
  *
  * Both carry text, so both use the exact paths the edge firewall exempts for text, with every id in the JSON body:
- * POST /posts { action: 'repost', postId, body? }   body: the member's thoughts, up to 3,000 characters (none: a
- *      plain repost). postId is the original post, never a repost (the website reposts the original).
+ * POST /posts { action: 'repost', postId, body?, mentionProfileIds?, organizationMentionIds? }   body: the member's
+ *      thoughts, up to 3,000 characters (none: a plain repost); batch 6: the "@" tags in them, ids from GET /mentions
+ *      (mention-ids.ts). postId is the original post, never a repost (the website reposts the original).
  *      → 201 { post }  the new repost as the feed shows it
  * POST /messages { action: 'send_post', postId, recipientId, note? }   note: up to 1,000 characters
  *      → 201 { conversationId }  the conversation with the connection, where the post's link was sent
@@ -59,7 +61,13 @@ const REPOST_UNAVAILABLE = 'This post is no longer available to repost.'
 const SHARE_UNAVAILABLE = 'This post is no longer available to share.'
 const QUOTA_CODES = new Set(['feed_post_rate_limited'])
 
-const repostBody = z.object({ action: z.literal('repost'), postId: z.unknown(), body: z.unknown().optional() }).strict()
+const repostBody = z.object({
+  action: z.literal('repost'),
+  postId: z.unknown(),
+  body: z.unknown().optional(),
+  mentionProfileIds: z.unknown().optional(),
+  organizationMentionIds: z.unknown().optional(),
+}).strict()
 const sendBody = z.object({ action: z.literal('send_post'), postId: z.unknown(), recipientId: z.unknown(), note: z.unknown().optional() }).strict()
 
 function errorCode(error: unknown) {
@@ -77,9 +85,14 @@ export function createMobileShare(deps: MobileShareDependencies) {
       if (typeof shape.data.postId !== 'string' || !z.string().uuid().safeParse(shape.data.postId).success) {
         return mobileError(404, 'not_found', REPOST_UNAVAILABLE)
       }
-      const parsed = repostInputSchema.safeParse({ postId: shape.data.postId, body: shape.data.body, mentionProfileIds: [], organizationMentionIds: [] })
+      const parsed = repostInputSchema.safeParse({
+        postId: shape.data.postId,
+        body: shape.data.body,
+        mentionProfileIds: shape.data.mentionProfileIds,
+        organizationMentionIds: shape.data.organizationMentionIds,
+      })
       if (!parsed.success) {
-        const message = parsed.error.issues.find((issue) => issue.path[0] === 'body')?.message
+        const message = parsed.error.issues.find((issue) => issue.path[0] === 'body')?.message ?? mentionIssueMessage(parsed.error.issues)
         return mobileError(400, 'invalid_request', message ?? 'Choose a post to repost.')
       }
       const commentary = parsed.data.body
