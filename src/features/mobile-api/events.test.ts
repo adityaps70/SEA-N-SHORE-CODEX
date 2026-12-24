@@ -134,15 +134,37 @@ describe('mobile event detail', () => {
     expect((await read(await ended.api.detail(member, EVENT_ID))).body.event?.meetingUrl).toBeNull()
   })
 
-  it('points a paid event at the website and never offers a free seat for it', async () => {
-    const { api } = setup({ found: event({ pricing: 'paid', priceMinor: 49900, currency: 'INR' }) })
+  it('points a paid in-person event at the website and never offers a free seat for it', async () => {
+    const { api } = setup({ found: event({ format: 'in_person', pricing: 'paid', priceMinor: 49900, currency: 'INR' }) })
     const detail = (await read(await api.detail(member, EVENT_ID))).body.event
-    expect(detail).toMatchObject({ pricing: 'paid', actions: { canAttend: false, canWithdraw: false, buyOnWebsite: true }, webUrl: `https://seanshore.example/events/${EVENT_ID}` })
+    expect(detail).toMatchObject({ pricing: 'paid', actions: { canAttend: false, canWithdraw: false, buyOnWebsite: true, ticketsUnavailable: false }, webUrl: `https://seanshore.example/events/${EVENT_ID}` })
     expect(detail?.priceLabel).not.toBe('Free')
   })
 
+  it('never points a paid online or hybrid event at the website, but still says it is paid', async () => {
+    for (const format of ['online', 'hybrid'] as const) {
+      const { api } = setup({ found: event({ format, pricing: 'paid', priceMinor: 49900, currency: 'INR' }) })
+      const detail = (await read(await api.detail(member, EVENT_ID))).body.event
+      expect(detail).toMatchObject({ pricing: 'paid', webUrl: '', actions: { canAttend: false, canWithdraw: false, buyOnWebsite: false, ticketsUnavailable: true } })
+      expect(detail?.priceLabel).not.toBe('Free')
+      expect(JSON.stringify(detail)).not.toContain('seanshore.example/events')
+    }
+    const list = setup()
+    list.deps.repository.listDiscoverEvents.mockResolvedValueOnce([event({ format: 'hybrid', pricing: 'paid' }), event({ format: 'in_person', pricing: 'paid' }), event({ format: 'online' })])
+    const events = (await read(await list.api.list(member, get('events')))).body.events ?? []
+    expect(events.map((item) => item.webUrl)).toEqual(['', `https://seanshore.example/events/${EVENT_ID}`, `https://seanshore.example/events/${EVENT_ID}`])
+  })
+
+  it('gives a member who already holds a paid online ticket the joining link', async () => {
+    const { api } = setup({ found: event({ format: 'online', pricing: 'paid', viewerIsAttending: true, viewerHasPaid: true, meetingUrl: 'https://meet.example/paid' }) })
+    expect((await read(await api.detail(member, EVENT_ID))).body.event).toMatchObject({
+      meetingUrl: 'https://meet.example/paid', viewer: { attending: true, paid: true }, webUrl: '',
+      actions: { canAttend: false, canWithdraw: false, buyOnWebsite: false, ticketsUnavailable: false },
+    })
+  })
+
   it('keeps a paid seat on the website', async () => {
-    const { api } = setup({ found: event({ pricing: 'paid', viewerIsAttending: true, viewerHasPaid: true }) })
+    const { api } = setup({ found: event({ format: 'in_person', pricing: 'paid', viewerIsAttending: true, viewerHasPaid: true }) })
     expect((await read(await api.detail(member, EVENT_ID))).body.event).toMatchObject({ actions: { canAttend: false, canWithdraw: false, buyOnWebsite: false } })
   })
 
@@ -177,11 +199,20 @@ describe('mobile event attend and withdraw', () => {
     expect(deps.repository.attendEvent).not.toHaveBeenCalled()
   })
 
-  it('sends a paid event to the website with 409 payment_required and takes no payment', async () => {
-    const { api } = setup({ attend: failing('event_requires_payment') })
+  it('sends a paid in-person event to the website with 409 payment_required and takes no payment', async () => {
+    const { api } = setup({ found: event({ format: 'in_person', pricing: 'paid' }), attend: failing('event_requires_payment') })
     const { status, body } = await read(await api.attend(member, EVENT_ID))
     expect(status).toBe(409)
     expect(body.error).toEqual({ code: 'payment_required', message: 'This is a paid event. Buy your ticket on the Sea N Shore website.', webUrl: `https://seanshore.example/events/${EVENT_ID}` })
+  })
+
+  it('answers a paid online or hybrid event with 409 conflict and no link, and an unreadable event the same way', async () => {
+    for (const found of [event({ format: 'online', pricing: 'paid' }), event({ format: 'hybrid', pricing: 'paid' }), null]) {
+      const { api } = setup({ found, attend: failing('event_requires_payment') })
+      const { status, body } = await read(await api.attend(member, EVENT_ID))
+      expect(status).toBe(409)
+      expect(body.error).toEqual({ code: 'conflict', message: 'Tickets for this event aren\'t available in the app.' })
+    }
   })
 
   it('answers closed, full and host with the website’s words (409), and a missing event with 404', async () => {
