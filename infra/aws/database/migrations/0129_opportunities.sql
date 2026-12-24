@@ -9,7 +9,8 @@
 --    in whole rupees. The registration numbers (cin, gstin) are for reviewers and the organization's owners and
 --    administrators only.
 -- 3. opportunity_documents: up to three private PDFs of a version (the file itself is in private storage). Members
---    see only the ones with show_to_members.
+--    see only the ones with show_to_members. The company's registration certificate is kept here too, at position 0:
+--    one per version, for the reviewers only, so it can never be marked show_to_members.
 -- 4. opportunity_interests: a member's request about a listing, with the notice they accepted, when, and its wording.
 --    One open request per member and listing.
 -- 5. opportunity_conversations: conversations opened by accepting a request, like recruiter_conversations (0091):
@@ -151,6 +152,7 @@ create index if not exists opportunities_live_version_idx
 create table if not exists public.opportunity_documents (
   id uuid primary key default gen_random_uuid(),
   version_id uuid not null references public.opportunity_versions(id) on delete cascade,
+  kind text not null default 'document',
   position smallint not null,
   storage_path text not null,
   file_name text not null,
@@ -159,7 +161,9 @@ create table if not exists public.opportunity_documents (
   uploaded_by uuid null references public.profiles(id) on delete set null,
   created_at timestamptz not null default now(),
   constraint opportunity_documents_position_unique unique (version_id, position),
-  constraint opportunity_documents_position_check check (position between 1 and 3),
+  constraint opportunity_documents_kind_check check (kind in ('document', 'certificate')),
+  constraint opportunity_documents_position_check check (position between 0 and 3 and (position = 0) = (kind = 'certificate')),
+  constraint opportunity_documents_certificate_check check (kind <> 'certificate' or not show_to_members),
   constraint opportunity_documents_path_check check (storage_path ~ '^opportunity-documents/[0-9a-f-]{36}/[0-9a-f-]{36}/[0-9a-f-]{36}\.pdf$'),
   constraint opportunity_documents_name_check check (char_length(btrim(file_name)) between 1 and 255),
   constraint opportunity_documents_size_check check (size_bytes between 1 and 10485760)

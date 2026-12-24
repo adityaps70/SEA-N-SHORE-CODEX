@@ -70,8 +70,13 @@ export function opportunitiesWorld(db: TestDatabase) {
     storagePath: `opportunity-documents/${companyId}/${opportunityId}/${crypto.randomUUID()}.pdf`, fileName, sizeBytes: 1000,
   })
 
+  const addCertificate = (actorId: string, companyId: string, opportunityId: string, fileName = 'placeholder-certificate.pdf') => listings.addDocument(actorId, opportunityId, {
+    storagePath: `opportunity-documents/${companyId}/${opportunityId}/${crypto.randomUUID()}.pdf`, fileName, sizeBytes: 1000,
+  }, 'certificate')
+
   async function submittedListing(org: { id: string; owner: string }, content: Partial<ListingContent> = {}) {
     const id = await listings.createDraft(org.owner, org.id, listingContent({ contactProfileId: org.owner, ...content }))
+    await addCertificate(org.owner, org.id, id)
     await listings.submit(org.owner, id)
     return id
   }
@@ -89,5 +94,5 @@ export function opportunitiesWorld(db: TestDatabase) {
     return { id, slug: String(row!.slug) }
   }
 
-  return { query, transaction, listings, reviews, browse, interests, profile, administrator, join, organization, block, setMode, addDocument, submittedListing, approve, liveListing }
+  return { query, transaction, listings, reviews, browse, interests, profile, administrator, join, organization, block, setMode, addDocument, addCertificate, submittedListing, approve, liveListing }
 }
