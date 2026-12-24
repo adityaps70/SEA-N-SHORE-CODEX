@@ -1,6 +1,9 @@
 import { assessPlatformText, automatedModerationDetails } from '@/features/moderation/automated'
 import { moderationRepository } from '@/features/moderation/repository'
 import { getAwsOwnProfileFor } from '@/features/profiles/aws-queries'
+import { organizationLinkRepository } from '@/features/profiles/organization-link-repository'
+import { createOrganizationSearchService } from '@/features/profiles/organization-search-service'
+import { buildProfileCvPdf } from '@/features/profiles/profile-cv-pdf'
 import { updateProfileHeadlineWithAurora, updateProfileSummaryWithAurora } from '@/features/profiles/profile-inline-edit-service'
 import { buildProfileMediaKey } from '@/features/profiles/profile-media'
 import { profileMediaRepository } from '@/features/profiles/profile-media-repository'
@@ -13,10 +16,21 @@ import {
   updateProfileCredentialRecord,
   updateProfileExperienceRecord,
 } from '@/features/profiles/profile-portfolio-repository'
+import {
+  updateProfileAboutSectionFor,
+  updateProfileGoalsSectionFor,
+  updateProfileIdentitySectionFor,
+  updateProfileProfessionalSectionFor,
+} from '@/features/profiles/profile-section-updates'
 import { refreshPeopleSuggestionsQuietly } from '@/features/ranking/people-refresh'
+import { taxonomyOptions } from '@/features/taxonomy/components/taxonomy-datalist'
 import { createMediaUploadUrl, deleteMediaObject, headMediaObject, readMediaObjectPrefix } from '@/lib/aws/storage'
 import { prepareMediaForCdn } from '@/lib/media-cdn/prepare-media'
+import { siteOrigin } from '@/lib/site-url'
 import { createMobileProfileEdit } from './profile-edit'
+
+/** The website's organization picker search (app/api/profile/organization-search), with its own 60-a-minute window. */
+const organizationSearch = createOrganizationSearchService({ repository: organizationLinkRepository })
 
 export const mobileProfileEdit = createMobileProfileEdit({
   ownProfile: getAwsOwnProfileFor,
@@ -58,4 +72,21 @@ export const mobileProfileEdit = createMobileProfileEdit({
     replace: (profileId, key) => profileMediaRepository.replaceMediaPath(profileId, 'avatar', key),
     remove: deleteMediaObject,
   },
+  // Part B1: the cover, with the website's key and column (profile-media-service.ts).
+  cover: {
+    newKey: (profileId, contentType) => buildProfileMediaKey(profileId, 'cover', contentType),
+    replace: (profileId, key) => profileMediaRepository.replaceMediaPath(profileId, 'cover', key),
+  },
+  // Parts B2 and B3: the website's profile cards' rules and writes, for the bearer member (no cookie session).
+  sections: {
+    identity: (user, profile, form) => updateProfileIdentitySectionFor(user, profile, form),
+    about: (user, profile, form) => updateProfileAboutSectionFor(user, profile, form),
+    professional: (user, profile, form) => updateProfileProfessionalSectionFor(user, profile, form),
+    goals: (user, profile, form) => updateProfileGoalsSectionFor(user, profile, form),
+  },
+  organizationSearch: (profileId, query) => organizationSearch.search(profileId, query),
+  taxonomyOptions,
+  // Part B5: the website's CV (app/api/profile/cv/route.ts reads the same profile and portfolio from the cookie session).
+  cvPdf: (input) => buildProfileCvPdf(input),
+  siteOrigin,
 })

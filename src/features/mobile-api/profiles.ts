@@ -1,6 +1,9 @@
 import type { AwsVerifiedUser } from '@/features/auth/aws-queries'
 import type { ProfileLearningCertificate } from '@/features/learning/certificate-repository'
-import type { RelationshipState } from '@/features/network/types'
+import type { NetworkProfile, RelationshipState } from '@/features/network/types'
+import { accessRoleLabel } from '@/features/organizations/access-request-labels'
+import { PUBLIC_COMPANY_LOGO_PREFIX } from '@/features/organizations/company-logo-path'
+import type { ProfileOrganization } from '@/features/profiles/organization-link-repository'
 import { profileNetworkPrivacyNote, type ProfileNetworkSummary } from '@/features/profiles/profile-network-links'
 import { DEFAULT_CONNECTIONS_VISIBILITY, type ConnectionsVisibility } from '@/features/profiles/privacy-choices'
 import type { createAwsProfileQueries } from '@/features/profiles/aws-queries'
@@ -14,6 +17,7 @@ import {
 } from '@/features/profiles/profile-portfolio-types'
 import type { PublicProfile } from '@/features/profiles/types'
 import { mobileError, mobileJson } from './http'
+import { toMobileNetworkPerson, type MobileNetworkPerson } from './network'
 
 /**
  * Mobile app (API v1): GET /api/mobile/v1/profiles/:slug, a member's profile read with the website's own code
@@ -34,7 +38,22 @@ import { mobileError, mobileJson } from './http'
  *   network (batch 3): the counts under the website's profile header (connections, followers, following) and whether
  *     the viewer may open the lists (the member's "Who can see my connections" choice); null if they can't be read,
  *     as the website then shows none.
+ *   organizations (part B5): the page's Organizations section ("Owns or manages" / "Works at"): approved memberships of
+ *     organizations Sea N Shore lists; [] when they cannot be read, as the website then shows none.
+ *   similarPeople (part B5): "People similar to {name}", on someone else's profile only, 5 at most; [] while people
+ *     suggestions (ranking) are off for the viewer, or when they cannot be read.
  */
+export type MobileProfileOrganization = {
+  slug: string
+  name: string
+  /** Absolute; a verified organization's public logo only (the others need the website's cookie), else null. */
+  logoUrl: string | null
+  verified: boolean
+  /** The website's label for the member's role there, e.g. "Owner" or "Member / employee". */
+  roleLabel: string
+  relation: 'manages' | 'works_at'
+}
+
 export type MobileProfileRelationship = {
   following: boolean
   connection:
@@ -69,6 +88,9 @@ export type MobileProfile = {
   vesselTypes: string[]
   tradingAreas: string[]
   skills: string[]
+  /** Part B5: the website's "Available from" date (YYYY-MM-DD) and "Open to shore career" (Maritime experience card). */
+  availableFrom: string | null
+  openToShoreCareer: boolean
   /** Experience, current roles first, then newest first (the website's order). */
   experience: MobileProfileExperience[]
   /** Licences & Credentials: Sea N Shore certificates first (newest first), then the member's own credentials. */
@@ -177,6 +199,9 @@ export function toMobileCredential(credential: ProfileCredentialRecord): MobileP
   }
 }
 
+/** The website's "People similar to" shows five. */
+const SIMILAR_PEOPLE_LIMIT = 5
+
 const NO_PORTFOLIO: ProfilePortfolio = { experiences: [], credentials: [], learningCertificates: [] }
 
 export function toMobileProfile(profile: PublicProfile, viewerId: string, portfolio: ProfilePortfolio = NO_PORTFOLIO): MobileProfile {
@@ -198,6 +223,8 @@ export function toMobileProfile(profile: PublicProfile, viewerId: string, portfo
     vesselTypes: [...profile.vesselTypes],
     tradingAreas: [...profile.tradingAreas],
     skills: [...profile.skills],
+    availableFrom: profile.availableFrom ?? null,
+    openToShoreCareer: profile.shoreCareerPreference === true,
     experience: portfolio.experiences.map(toMobileExperience),
     certificates: [
       ...(portfolio.learningCertificates ?? []).filter((certificate) => !certificate.hidden).map(toMobileLearningCertificate),
@@ -223,6 +250,18 @@ export function toMobileProfileNetwork(summary: ProfileNetworkSummary, fullName:
   }
 }
 
+export function toMobileProfileOrganization(organization: ProfileOrganization, origin: string): MobileProfileOrganization {
+  const publicLogo = organization.verified && organization.logoUrl?.startsWith(PUBLIC_COMPANY_LOGO_PREFIX)
+  return {
+    slug: organization.slug,
+    name: organization.name,
+    logoUrl: publicLogo && organization.logoUrl ? new URL(organization.logoUrl, origin).toString() : null,
+    verified: organization.verified,
+    roleLabel: accessRoleLabel(organization.role),
+    relation: organization.relation,
+  }
+}
+
 export function createMobileProfiles(dependencies: {
   profileQueriesFor: (user: AwsVerifiedUser) => Pick<ReturnType<typeof createAwsProfileQueries>, 'getAwsPublicProfileBySlug'>
   /**
@@ -234,6 +273,12 @@ export function createMobileProfiles(dependencies: {
   relationshipFor: (user: AwsVerifiedUser, targetId: string) => Promise<RelationshipState>
   /** The website's getProfileNetworkSummary(viewerId, profileId). */
   networkSummary: (viewerId: string, profileId: string) => Promise<ProfileNetworkSummary | null>
+  /** Part B5: the website's getProfileOrganizations (listed organizations the member belongs to). */
+  organizationsFor?: (profileId: string) => Promise<ProfileOrganization[]>
+  /** Part B5: the website's "People similar to" for the member behind the token (getPeopleSimilarToFor). */
+  similarPeopleFor?: (user: AwsVerifiedUser, profileId: string) => Promise<NetworkProfile[]>
+  /** The public website origin (absolute logo links). */
+  siteOrigin?: () => string
 }) {
   return {
     async bySlug(user: AwsVerifiedUser, slug: string) {
@@ -244,15 +289,21 @@ export function createMobileProfiles(dependencies: {
       // Read only for a profile this viewer may see, as the website page reads it after the profile.
       const viewingSomeoneElse = profile.id !== user.id
       // As the website's /people/[slug] page: no relationship on one's own profile; counts are null if they fail.
-      const [portfolio, relationship, summary] = await Promise.all([
+      const [portfolio, relationship, summary, organizations, similar] = await Promise.all([
         dependencies.portfolioFor ? dependencies.portfolioFor(profile.id) : NO_PORTFOLIO,
         viewingSomeoneElse ? dependencies.relationshipFor(user, profile.id) : null,
         dependencies.networkSummary(user.id, profile.id).catch(() => null),
+        // Part B5, as the website's page: organizations for every profile, similar people on someone else's only.
+        dependencies.organizationsFor ? dependencies.organizationsFor(profile.id).catch(() => []) : [],
+        viewingSomeoneElse && dependencies.similarPeopleFor ? dependencies.similarPeopleFor(user, profile.id).catch(() => []) : [],
       ])
+      const origin = dependencies.siteOrigin?.() ?? null
       return mobileJson({
         profile: toMobileProfile(profile, user.id, portfolio),
         relationship: relationship ? toMobileProfileRelationship(relationship) : null,
         network: summary ? toMobileProfileNetwork(summary, profile.fullName) : null,
+        organizations: origin ? organizations.map((organization) => toMobileProfileOrganization(organization, origin)) : [],
+        similarPeople: similar.slice(0, SIMILAR_PEOPLE_LIMIT).map(toMobileNetworkPerson) satisfies MobileNetworkPerson[],
       })
     },
   }
