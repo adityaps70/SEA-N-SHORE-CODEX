@@ -12,10 +12,14 @@ resource "aws_cognito_user_pool" "app" {
     enabled = true
   }
 
-  # Round 15: phone/SMS sign-in is retired, so the custom-auth (define/create/verify auth
-  # challenge) triggers are gone; sign-in is email + password (SRP) or Google only.
+  # Round 15: phone/SMS sign-in is retired. January 2027: the custom-auth triggers are back for Sign in with Apple
+  # only (apple-sign-in.tf): one Lambda answers all three, and only the mobile client allows CUSTOM_AUTH. The web
+  # client signs in with email + password (SRP) or Google, as before.
   lambda_config {
-    pre_sign_up = aws_lambda_function.cognito_pre_sign_up_link.arn
+    pre_sign_up                    = aws_lambda_function.cognito_pre_sign_up_link.arn
+    define_auth_challenge          = aws_lambda_function.cognito_apple_custom_auth.arn
+    create_auth_challenge          = aws_lambda_function.cognito_apple_custom_auth.arn
+    verify_auth_challenge_response = aws_lambda_function.cognito_apple_custom_auth.arn
     # Account emails go through Resend (cognito-email-sender.tf); the key encrypts the codes.
     kms_key_id = var.enable_cognito_resend_email ? aws_kms_key.cognito_email_sender.arn : null
 
@@ -131,7 +135,8 @@ resource "aws_cognito_user_pool_client" "web" {
 # sign-in run by the server, refresh token rotation on (60-second grace), 3650 days, with the app's 180-day idle
 # limit enforced by the server (APP_SESSION_IDLE_DAYS). Google sign-in returns to the app's own scheme
 # (MOBILE_AUTH_REDIRECT_URI) or, for the staff test APK (owner 14 Dec), the preview build's scheme, so the store
-# app id net.seanshore.app stays free. Sign in with Apple (ALLOW_CUSTOM_AUTH and its Lambdas) is January. The staging deploy
+# app id net.seanshore.app stays free. Sign in with Apple (January 2027): ALLOW_CUSTOM_AUTH, answered by the Lambda in
+# apple-sign-in.tf with the server's one-time proof (the server checks Apple first). The staging deploy
 # passes this client's id to the web task as AWS_COGNITO_MOBILE_CLIENT_ID (.github/workflows/aws-staging-deploy.yml).
 resource "aws_cognito_user_pool_client" "mobile" {
   name         = "${local.name_prefix}-mobile"
@@ -142,6 +147,7 @@ resource "aws_cognito_user_pool_client" "mobile" {
   enable_token_revocation       = true
 
   explicit_auth_flows = [
+    "ALLOW_CUSTOM_AUTH",
     "ALLOW_USER_PASSWORD_AUTH",
     "ALLOW_USER_SRP_AUTH",
   ]

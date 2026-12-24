@@ -24,7 +24,7 @@ import { personaForProfile } from '@/features/profiles/profile-persona-rules'
 import { getOwnProfilePortfolio } from '@/features/profiles/profile-portfolio-queries'
 import { getOwnDgProfileDocument } from '@/features/profiles/profile-document-service'
 import { getProfileNetworkSummary } from '@/features/profiles/profile-network-stats'
-import { getOwnProfile, getOwnRegisteredOrganization, getProfileOrganizations } from '@/features/profiles/queries'
+import { getOwnProfile, getOwnRegisteredOrganization, getPendingProfileOrganizations, getProfileOrganizations } from '@/features/profiles/queries'
 import { RankSelectionPrompt } from '@/features/roles/components/rank-selection-prompt'
 
 export const metadata: Metadata = { title: 'My profile' }
@@ -40,7 +40,7 @@ export default async function OwnProfilePage({
   searchParams?: Promise<{ registered?: string | string[]; edit?: string | string[]; job?: string | string[] }>
 } = {}) {
   const user = await requireAwsUser()
-  const [profile, portfolio, recommendations, access, organizations, networkSummary, dgProfile] = await Promise.all([
+  const [profile, portfolio, recommendations, access, organizations, networkSummary, dgProfile, pendingOrganizations] = await Promise.all([
     getOwnProfile(),
     getOwnProfilePortfolio({ withCertificates: true }),
     getPeopleYouMayKnow(),
@@ -48,6 +48,7 @@ export default async function OwnProfilePage({
     getProfileOrganizations(user.id),
     getProfileNetworkSummary(user.id, user.id).catch(() => null),
     getOwnDgProfileDocument(user.id).catch(() => null),
+    getPendingProfileOrganizations(user.id),
   ])
   if (!profile) redirect('/onboarding')
   const isSeafarer = profile.persona ? profile.persona === 'seafarer' : profile.profileType === 'seafarer'
@@ -92,6 +93,7 @@ export default async function OwnProfilePage({
           editable
           current={{ name: profile.currentCompany, organization: profile.currentOrganization ?? null }}
           organisationAccount={profile.identityRoot === 'organisation'}
+          pending={pendingOrganizations}
         />
         <ProfileCareerTimeline experiences={portfolio.experiences} editable persona={persona} />
         <ProfileCredentialWallet credentials={portfolio.credentials} learningCertificates={portfolio.learningCertificates} editable persona={persona} />

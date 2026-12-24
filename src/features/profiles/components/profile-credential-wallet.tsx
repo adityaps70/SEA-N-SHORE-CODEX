@@ -17,7 +17,7 @@ import {
   type ProfilePortfolioActionState,
 } from '../profile-portfolio-actions'
 import { personaUsesCredentials } from '../profile-persona-rules'
-import type { CredentialVerificationState, ProfileCredentialRecord } from '../profile-portfolio-types'
+import { credentialVerificationLabel, type CredentialVerificationState, type ProfileCredentialRecord } from '../profile-portfolio-types'
 import { ProfileCardFieldError, ProfileCardForm, profileCardLabelClass, useProfileCardEditor } from './profile-card-editing'
 import { PHONE_ICON_ADD_BUTTON_CLASS, ProfileSection } from './profile-section'
 import { PhoneShowAll } from './profile-show-all'
@@ -37,19 +37,6 @@ function dateLabel(value: string | null) {
     year: 'numeric',
     timeZone: 'UTC',
   }).format(new Date(Date.UTC(year, month - 1, day)))
-}
-
-function verificationLabel(state: CredentialVerificationState) {
-  switch (state) {
-    case 'verified':
-      return 'Verified'
-    case 'pending':
-      return 'Verification pending'
-    case 'rejected':
-      return 'Needs review'
-    default:
-      return 'Self-reported'
-  }
 }
 
 function verificationClass(state: CredentialVerificationState) {
@@ -223,7 +210,7 @@ function CredentialEntry({
           <div className="flex flex-wrap items-center gap-2">
             <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold ${verificationClass(credential.verificationState)}`}>
               {credential.verificationState === 'verified' ? <BadgeCheck aria-hidden="true" className="size-3.5" /> : <ShieldCheck aria-hidden="true" className="size-3.5" />}
-              {verificationLabel(credential.verificationState)}
+              {credentialVerificationLabel(credential.verificationState)}
             </span>
           </div>
           <h3 className="mt-3 text-base font-semibold leading-6 text-navy-950">{credential.name}</h3>

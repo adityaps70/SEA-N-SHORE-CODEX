@@ -7,16 +7,18 @@ import type { AutomatedModerationAssessment } from '@/features/moderation/automa
 import { MOBILE_POST_BODY_MAX_BYTES } from './create-post'
 import { toMobilePosts, type MobilePost, type MobileVideoUrls } from './feed'
 import { mobileError, mobileJson, readMobileJsonBody } from './http'
+import { mentionIssueMessage, mentionLimitMessage, mergedMentions } from './mention-ids'
 
 /**
  * Mobile app (API v1): the post menu (⋯) and the saved posts list, with the website's own feed code (features/feed
  * service and queries, features/signals for mute) for the member behind the bearer token. Each route does what the
  * website's post card does (features/feed/components/post-card.tsx), with the same checks and words.
  *
- * POST   /posts { action: 'edit', postId, body, audience? }   edit a post's text (the author, or an admin of the
- *        organization it was published as). The edge firewall's exact text path; a body without `action` publishes a
- *        new post (create-post.ts). Members and organization pages already tagged with "@" stay tagged while
- *        "@<name>" is still in the text, as the website's editor keeps them.
+ * POST   /posts { action: 'edit', postId, body, audience?, mentionProfileIds?, organizationMentionIds? }   edit a
+ *        post's text (the author, or an admin of the organization it was published as). The edge firewall's exact
+ *        text path; a body without `action` publishes a new post (create-post.ts). Members and organization pages
+ *        already tagged with "@" stay tagged while "@<name>" is still in the text, as the website's editor keeps them;
+ *        batch 6: the ids the app sends are tags it added in this edit (from GET /mentions, mention-ids.ts).
  *        → 200 { post }   the post as the feed now shows it
  * DELETE /posts/:id                    → 200 { deleted: true }   (author or organization admin)
  * POST   /posts/:id/restore            → 200 { restored: true }  (the website's "Undo" after deleting)
@@ -63,7 +65,14 @@ const uuid = z.string().uuid()
 const savedBody = z.object({ saved: z.boolean() }).strict()
 const hiddenBody = z.object({ hidden: z.boolean() }).strict()
 const mutedBody = z.object({ muted: z.boolean() }).strict()
-const editShape = z.object({ action: z.literal('edit'), postId: z.unknown(), body: z.unknown(), audience: z.unknown().optional() }).strict()
+const editShape = z.object({
+  action: z.literal('edit'),
+  postId: z.unknown(),
+  body: z.unknown(),
+  audience: z.unknown().optional(),
+  mentionProfileIds: z.unknown().optional(),
+  organizationMentionIds: z.unknown().optional(),
+}).strict()
 
 function errorCode(error: unknown) {
   return error instanceof Error ? error.message : ''
@@ -90,10 +99,16 @@ export function createMobilePostMenu(deps: MobilePostMenuDependencies) {
     if (!shape.success) return mobileError(400, 'invalid_request', 'Write something before saving.')
     const { postId } = shape.data
     if (typeof postId !== 'string' || !uuid.safeParse(postId).success) return mobileError(404, 'not_found', POST_UNAVAILABLE)
-    const parsed = updatePostInputSchema.safeParse({ postId, body: shape.data.body, audience: shape.data.audience })
+    const parsed = updatePostInputSchema.safeParse({
+      postId,
+      body: shape.data.body,
+      audience: shape.data.audience,
+      mentionProfileIds: shape.data.mentionProfileIds,
+      organizationMentionIds: shape.data.organizationMentionIds,
+    })
     if (!parsed.success) {
       const issue = parsed.error.issues[0]
-      return mobileError(400, 'invalid_request', issue?.path[0] === 'body' ? issue.message : 'Choose who can see the post again.')
+      return mobileError(400, 'invalid_request', issue?.path[0] === 'body' ? issue.message : mentionIssueMessage(parsed.error.issues) ?? 'Choose who can see the post again.')
     }
     // The website checks the text before anything else, and stores nothing it refuses.
     const moderation = parsed.data.body ? deps.assessText([parsed.data.body]) : null
@@ -102,10 +117,14 @@ export function createMobilePostMenu(deps: MobilePostMenuDependencies) {
     const queries = deps.feedQueriesFor(user)
     const post = await queries.getPostById(postId)
     if (!post) return mobileError(404, 'not_found', POST_UNAVAILABLE)
+    // Batch 6: the tags still in the text, and the ones the app added, by the website's limits.
+    const mentions = mergedMentions(keptMentions(post, parsed.data.body), parsed.data)
+    const tooMany = mentionLimitMessage(mentions)
+    if (tooMany) return mobileError(400, 'invalid_request', tooMany)
     try {
       await deps.service.updatePost(user.id, postId, {
         body: parsed.data.body,
-        ...keptMentions(post, parsed.data.body),
+        ...mentions,
         ...(parsed.data.audience ? { audience: parsed.data.audience } : {}),
       })
     } catch (error) {

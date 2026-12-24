@@ -28,3 +28,17 @@ export function scoreJobForMember(job: JobListing, profile: JobCandidateProfile,
   }
   return { match, gateMatch }
 }
+
+/**
+ * Bug fix (Dec): the one match for a member and a job, on every screen that shows it: the member's job
+ * page and lists, and the recruiter's applicant list and review. Matching v2 (with the apply-gate
+ * eligibility above) when the jobs switch is on for the member, else the round-12 match. The recruiter's
+ * screens pass the applicant's switch, not their own, so both sides of one application read the same
+ * match. `match` is what is shown; `gateMatch` is the round-12 match the Apply button's minimum is
+ * enforced with.
+ */
+export function memberJobMatches(job: JobListing, profile: JobCandidateProfile, v2: boolean, today = new Date()): { match: JobMatchResult; gateMatch: JobMatchResult } {
+  if (v2) return scoreJobForMember(job, profile, today)
+  const gateMatch = scoreJobMatch(job, profile, today)
+  return { match: gateMatch, gateMatch }
+}
