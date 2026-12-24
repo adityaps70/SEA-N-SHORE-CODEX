@@ -105,6 +105,7 @@ export const INTEREST_COPY = {
   waiting: 'Request sent. Waiting for the business.',
   accepted: 'The business accepted your request.',
   openConversation: 'Open the conversation',
+  askAgain: (date: string | null) => `The business did not take your last request forward. You can ask again after ${date ?? '30 days'}.`,
   ownOrganization: 'This is your organization’s listing.',
 } as const
 
@@ -133,7 +134,7 @@ export const BUSINESS_COPY = {
   emptyText: 'Save a draft first. Nothing is shown to members until Sea N Shore has checked it.',
   saveFirstCertificate: 'Save the draft first, then add the certificate here.',
   saveFirst: 'Save the draft first, then add your documents here.',
-  editNote: 'Members keep seeing the approved version until Sea N Shore has checked your changes.',
+  editNote: 'Members keep seeing the approved version until Sea N Shore has checked your changes. The end date stays the same.',
   hiddenContact: 'Members can’t see this listing now: its contact person is no longer an active member of your organization. Choose another one and send it for review.',
   /** The place kept for a listing fee. Phase 1 takes no payment and shows no amount. */
   feeTitle: 'Listing fee',
@@ -186,6 +187,8 @@ export const REVIEW_COPY = {
     documents: 'Documents checked',
     notPublicOffer: 'Not a public offer',
   },
+  endDateKept: 'Approving these changes keeps this end date. A new period of 3 or 6 months starts only with a first approval, or after the listing has expired.',
+  newPeriod: 'The period starts when you approve. Later edits keep the same end date until the listing expires.',
   contactTitle: 'Founder or contact person',
   contactGone: 'This person is no longer an active member of the organization.',
   openProfile: 'Open their profile',
@@ -232,6 +235,7 @@ export const ERROR_COPY = {
   notice_needed: 'Please read and accept the notice first.',
   own_organization: 'You can’t send a request to your own organization.',
   already_open: 'You already have an open request for this listing.',
+  declined_recently: 'The business did not take your last request forward. You can ask about this listing again 30 days after its answer.',
   daily_limit: 'You can send up to 10 requests a day. Please try again tomorrow.',
   request_answered: 'This request was already answered.',
   request_withdrawn: 'The member withdrew this request.',

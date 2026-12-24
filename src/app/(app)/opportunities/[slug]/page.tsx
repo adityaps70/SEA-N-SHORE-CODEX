@@ -13,7 +13,7 @@ import { InterestButton } from '@/features/opportunities/components/interest-but
 import { ListingFields } from '@/features/opportunities/components/listing-fields'
 import { PersonAvatar } from '@/features/opportunities/components/person-avatar'
 import { ReportOpportunityButton } from '@/features/opportunities/components/report-opportunity-button'
-import { cardClass } from '@/features/opportunities/components/styles'
+import { cardClass, shortDate } from '@/features/opportunities/components/styles'
 import { WithdrawButton } from '@/features/opportunities/components/withdraw-button'
 import { OPPORTUNITIES_PATH } from '@/features/opportunities/paths'
 import { memberCanBrowse, requireOpportunitiesPage } from '@/features/opportunities/server'
@@ -94,6 +94,7 @@ export default async function OpportunityPage({ params }: { params: Promise<{ sl
 function Interest({ listing }: { listing: OpportunityDetail }) {
   if (listing.ownOrganization) return <p className="text-sm font-semibold text-muted">{INTEREST_COPY.ownOrganization}</p>
   const { interest } = listing
+  if (!interest && listing.askAgainAfter) return <p role="status" className="text-sm font-semibold text-navy-950">{INTEREST_COPY.askAgain(shortDate(listing.askAgainAfter))}</p>
   if (!interest) return <InterestButton opportunityId={listing.id} />
   if (interest.status === 'accepted') {
     return (

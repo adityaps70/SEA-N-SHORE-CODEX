@@ -1,5 +1,5 @@
 import type { Query } from './db'
-import { readOpportunitiesSwitch } from './switch'
+import { readOpportunitiesMode } from './switch'
 
 /**
  * In-app notifications of the section (types from migration 0128). Written inside the decision's own transaction
@@ -33,7 +33,7 @@ export async function queueOpportunityNotice(query: Query, input: {
     return
   }
   try {
-    const { mode } = await readOpportunitiesSwitch(query, input.recipientIds[0]!)
+    const mode = await readOpportunitiesMode(query)
     await query(
       `insert into public.notifications (recipient_id, actor_id, notification_type, company_id, details, dedupe_key)
        select p.id, $2::uuid, $3::public.network_notification_type, $4::uuid, $5::jsonb, $6

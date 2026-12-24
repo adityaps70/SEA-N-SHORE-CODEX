@@ -25,7 +25,7 @@ import { reportOpportunityAction, sendInterestAction, withdrawInterestAction } f
 import { testApp } from './test-app'
 import { FAKE_CIN, FAKE_GSTIN, opportunitiesWorld } from './test-fixtures'
 import { pageHtml } from './test-render'
-import { CONVERSATION_LINE, FREE_MEMBER_COPY, HELP_COPY, INTEREST_COPY, NOTIFICATION_COPY, OPPORTUNITY_NOTICE, OPPORTUNITY_NOTICE_VERSION } from './wording'
+import { CONVERSATION_LINE, ERROR_COPY, FREE_MEMBER_COPY, HELP_COPY, INTEREST_COPY, NOTIFICATION_COPY, OPPORTUNITY_NOTICE, OPPORTUNITY_NOTICE_VERSION } from './wording'
 
 let db: TestDatabase
 let world: ReturnType<typeof opportunitiesWorld>
@@ -222,6 +222,20 @@ describe('“I’m interested”', () => {
     testApp.signIn(colleague)
     expect(await page()).toContain(INTEREST_COPY.ownOrganization)
     expect(await sendInterestAction(interest())).toMatchObject({ ok: false, code: 'own_organization' })
+  })
+
+  it('tells a declined member when they can ask again, instead of the button', async () => {
+    testApp.signIn(paid)
+    await sendInterestAction(interest())
+    const [row] = await world.query(`select id from public.opportunity_interests`)
+    await world.interests.decide(org.owner, String(row!.id), 'declined')
+    const html = await page()
+    expect(html).toContain('You can ask again after')
+    expect(html).not.toContain(`>${INTEREST_COPY.button}</button>`)
+    expect(await sendInterestAction(interest())).toMatchObject({ ok: false, code: 'declined_recently', error: ERROR_COPY.declined_recently })
+    await world.query(`update public.opportunity_interests set decided_at = now() - interval '31 days'`)
+    expect(await page()).toContain(`>${INTEREST_COPY.button}</button>`)
+    expect(await sendInterestAction(interest())).toMatchObject({ ok: true })
   })
 
   it('lists the member’s own requests and lets only them withdraw a waiting one', async () => {

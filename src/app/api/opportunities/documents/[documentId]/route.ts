@@ -3,7 +3,7 @@ import { canUsePlatformAdminAuthority } from '@/features/admin/mfa-gate'
 import { getVerifiedUser } from '@/features/auth/queries'
 import { browseRepository } from '@/features/opportunities/browse-repository'
 import { createDocumentLink } from '@/features/opportunities/documents'
-import { memberCanBrowse, opportunitiesOpenFor } from '@/features/opportunities/server'
+import { memberCanBrowse, opportunitiesOpenNow } from '@/features/opportunities/server'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -21,7 +21,7 @@ export async function GET(_request: Request, context: { params: Promise<{ docume
   if (!viewer) return answer(401, 'Sign in to Sea N Shore to open this document.')
   const parsed = z.uuid().safeParse((await context.params).documentId)
   const unavailable = () => answer(404, 'This document is not available.')
-  if (!parsed.success || !await opportunitiesOpenFor(viewer.id)) return unavailable()
+  if (!parsed.success || !await opportunitiesOpenNow(viewer.id)) return unavailable()
   try {
     const [canBrowse, administrator] = await Promise.all([memberCanBrowse(viewer.id), canUsePlatformAdminAuthority(viewer.id)])
     const document = await browseRepository.documentForViewer(viewer.id, parsed.data, { canBrowse, administrator })

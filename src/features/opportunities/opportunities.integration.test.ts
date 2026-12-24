@@ -3,9 +3,16 @@ import { createTestDatabase, type TestDatabase } from '@/lib/db/test-database'
 import { createMessagingRepository } from '@/features/messaging/repository'
 import { createOpportunityConversationRepository } from './conversation-repository'
 import { REVIEW_CHECKS } from './options'
-import { readOpportunitiesSwitch } from './switch'
+import { opportunitiesModeCache, opportunitiesOpenFor, opportunitiesOpenNow, readOpportunitiesMode } from './switch'
 import { FAKE_CIN, FAKE_GSTIN, listingContent, opportunitiesWorld } from './test-fixtures'
 import { CERTIFICATE_MISSING, OPPORTUNITY_NOTICE, OPPORTUNITY_NOTICE_VERSION } from './wording'
+
+/** What pages read through (switch.ts): counted, and made to fail, by the switch tests. */
+const pageReads = vi.hoisted(() => ({ query: null as null | ((text: string, values?: readonly unknown[]) => Promise<Record<string, unknown>[]>) }))
+vi.mock('@/lib/db/client', async (original) => ({
+  ...await original<typeof import('@/lib/db/client')>(),
+  query: (text: string, values?: readonly unknown[]) => pageReads.query!(text, values),
+}))
 
 /** Opportunities against the real schema (PGlite, every migration including 0128 and 0129). Made-up data only. */
 let db: TestDatabase
@@ -27,19 +34,52 @@ describe('the switch', () => {
   it('is off by default, for administrators only while testing, and on for everyone after that', async () => {
     const member = await world.profile('Switch Member')
     await world.query(`delete from public.site_settings where key = 'opportunities'`)
-    expect(await readOpportunitiesSwitch(world.query, reviewer)).toMatchObject({ mode: 'off', open: false })
+    expect(await readOpportunitiesMode(world.query)).toBe('off')
+    expect(await opportunitiesOpenNow(reviewer, world.query)).toBe(false)
     await world.setMode('admins')
-    expect((await readOpportunitiesSwitch(world.query, reviewer)).open).toBe(true)
-    expect((await readOpportunitiesSwitch(world.query, member)).open).toBe(false)
+    expect(await opportunitiesOpenNow(reviewer, world.query)).toBe(true)
+    expect(await opportunitiesOpenNow(member, world.query)).toBe(false)
     await world.setMode('on')
-    expect((await readOpportunitiesSwitch(world.query, member)).open).toBe(true)
+    expect(await opportunitiesOpenNow(member, world.query)).toBe(true)
+  })
+
+  it('is shared for pages for 30 seconds, asks for the role only while testing, and is read fresh by actions', async () => {
+    const member = await world.profile('Cached Member')
+    const statements: string[] = []
+    pageReads.query = async (text, values) => { statements.push(text); return world.query(text, values) }
+    // Only the setting is changed here, as another web task would see it: the shared copy stays.
+    const saveElsewhere = (mode: string) => world.query(`update public.site_settings set value = $1::jsonb where key = 'opportunities'`, [JSON.stringify({ mode })])
+    await world.setMode('off')
+    for (let page = 0; page < 5; page += 1) expect(await opportunitiesOpenFor(member)).toBe(false)
+    expect(statements).toHaveLength(1)
+    expect(statements[0]).not.toContain('user_roles')
+
+    await saveElsewhere('on')
+    expect(await opportunitiesOpenFor(member)).toBe(false)
+    expect(await opportunitiesOpenNow(member, world.query)).toBe(true)
+    opportunitiesModeCache.clear()
+    expect(await opportunitiesOpenFor(member)).toBe(true)
+
+    await world.setMode('admins')
+    statements.length = 0
+    expect([await opportunitiesOpenFor(member), await opportunitiesOpenFor(reviewer), await opportunitiesOpenFor(member)]).toEqual([false, true, false])
+    expect(statements.map((sql) => sql.includes('user_roles'))).toEqual([false, true, true, true])
+  })
+
+  it('does not keep a failed read', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    opportunitiesModeCache.clear()
+    pageReads.query = async () => { throw new Error('down') }
+    expect(await opportunitiesOpenFor(reviewer)).toBe(false)
+    pageReads.query = world.query
+    expect(await opportunitiesOpenFor(reviewer)).toBe(true)
   })
 
   it('reads as off when the setting is damaged or the database fails', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
     await world.query(`update public.site_settings set value = '{"mode":"everyone"}' where key = 'opportunities'`)
-    expect((await readOpportunitiesSwitch(world.query, reviewer)).open).toBe(false)
-    expect((await readOpportunitiesSwitch(async () => { throw new Error('down') }, reviewer)).open).toBe(false)
+    expect(await opportunitiesOpenNow(reviewer, world.query)).toBe(false)
+    expect(await opportunitiesOpenNow(reviewer, async () => { throw new Error('down') })).toBe(false)
   })
 })
 
@@ -171,6 +211,38 @@ describe('draft to live', () => {
     await world.approve(reviewer, live.id)
     expect((await world.browse.getBySlug(member, live.slug))!.title).toBe('Placeholder new title')
     expect((await world.query(`select state from public.opportunity_versions where opportunity_id = $1 order by version_number`, [live.id])).map((row) => row.state)).toEqual(['superseded', 'approved'])
+  })
+
+  it('keeps the end date when an edit of a running listing is approved, and starts a new period only after it expired', async () => {
+    const org = await world.organization()
+    const live = await world.liveListing(reviewer, org)
+    const row = async () => (await world.query(`select expires_at, published_at, term_months, extract(day from expires_at - now())::int as days from public.opportunities where id = $1`, [live.id]))[0]!
+    const sendEdit = async () => { await world.listings.startEdit(org.owner, live.id); await world.listings.saveDraft(org.owner, live.id, listingContent({ contactProfileId: org.owner })); await world.listings.submit(org.owner, live.id) }
+    const decide = async (termMonths: 3 | 6 | null) => {
+      const { working } = (await world.reviews.get(reviewer, live.id))!.listing
+      await world.reviews.approve(reviewer, live.id, { versionId: working!.id, submittedAt: working!.submittedAt! }, { termMonths, featured: false, checks: REVIEW_CHECKS })
+    }
+    await world.query(`update public.opportunities set expires_at = now() + interval '10 days', published_at = now() - interval '80 days' where id = $1`, [live.id])
+    const before = await row()
+
+    // Whatever is asked for, and while paused too.
+    await sendEdit()
+    expect((await world.reviews.get(reviewer, live.id))!.listing.running).toBe(true)
+    await decide(6)
+    expect(await row()).toEqual({ ...before, days: expect.any(Number) })
+    await world.listings.setState(org.owner, live.id, 'paused')
+    await sendEdit()
+    await decide(null)
+    expect(await row()).toEqual({ ...before, days: expect.any(Number) })
+
+    // It expires while the reviewer has the page open: no length was chosen, so nothing is decided.
+    await sendEdit()
+    await world.query(`update public.opportunities set expires_at = now() - interval '1 minute' where id = $1`, [live.id])
+    await expect(decide(null)).rejects.toEqual(code('review_changed'))
+    expect((await world.reviews.get(reviewer, live.id))!.listing.running).toBe(false)
+    await decide(6)
+    expect(await row()).toMatchObject({ term_months: 6 })
+    expect((await row()).days).toBeGreaterThan(178)
   })
 
   it('leaves the list when paused, expired, closed or taken down', async () => {
@@ -420,6 +492,22 @@ describe('“I’m interested”', () => {
     expect(JSON.stringify(notice)).not.toContain('Placeholder Harbour')
     const [hidden] = await world.interests.listForMember(member, false)
     expect(hidden).toMatchObject({ status: 'declined', listing: null })
+  })
+
+  it('lets a declined member ask about the same listing again after 30 days, and about others at once', async () => {
+    const org = await world.organization()
+    const member = await world.profile('Asks Again')
+    const live = await world.liveListing(reviewer, org)
+    const other = await world.liveListing(reviewer, org)
+    const send = (opportunityId = live.id) => world.interests.send(member, { opportunityId, note: null })
+    const { interestId } = await send()
+    await world.interests.decide(org.owner, interestId, 'declined')
+    await expect(send()).rejects.toEqual(code('declined_recently'))
+    await send(other.id)
+    await world.query(`update public.opportunity_interests set decided_at = now() - interval '29 days' where id = $1`, [interestId])
+    await expect(send()).rejects.toEqual(code('declined_recently'))
+    await world.query(`update public.opportunity_interests set decided_at = now() - interval '30 days 1 minute' where id = $1`, [interestId])
+    await send()
   })
 
   it('notifies only administrators while the section is being tested', async () => {

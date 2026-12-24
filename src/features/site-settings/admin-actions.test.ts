@@ -20,6 +20,7 @@ vi.mock('./repository', async (importOriginal) => ({
   siteSettingsRepository: { set: mocks.set },
 }))
 
+import { opportunitiesModeCache } from '@/features/opportunities/switch'
 import { createSiteImageUploadAction, saveAboutPageAction, saveGrievanceOfficerAction, saveOpportunitiesModeAction, saveSignupProtectionAction, saveSocialHandlesAction } from './admin-actions'
 
 const ADMIN = '44444444-4444-4444-8444-444444444444'
@@ -63,7 +64,9 @@ describe('Admin › Site settings actions (round H, H7)', () => {
   it('saves the Opportunities switch, and refuses any other value', async () => {
     for (const mode of ['', 'everyone']) expect((await saveOpportunitiesModeAction({ status: 'idle' }, form({ mode }))).status).toBe('error')
     expect(mocks.set).not.toHaveBeenCalled()
+    await opportunitiesModeCache.get('all', async () => 'off')
     expect(await saveOpportunitiesModeAction({ status: 'idle' }, form({ mode: 'admins' }))).toMatchObject({ status: 'success', values: { mode: 'admins' } })
+    expect(opportunitiesModeCache.size()).toBe(0)
     expect(mocks.set).toHaveBeenCalledWith('opportunities', { mode: 'admins' }, ADMIN)
   })
 

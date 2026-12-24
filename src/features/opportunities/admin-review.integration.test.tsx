@@ -15,7 +15,7 @@ import ReviewPage from '@/app/(app)/admin/opportunities/[opportunityId]/page'
 import { decideListingAction, resolveListingReportsAction, setListingFeaturedAction, takeDownListingAction } from './admin-actions'
 import { REVIEW_CHECKS } from './options'
 import { testApp } from './test-app'
-import { FAKE_CIN, opportunitiesWorld } from './test-fixtures'
+import { FAKE_CIN, listingContent, opportunitiesWorld } from './test-fixtures'
 import { pageHtml } from './test-render'
 import { ERROR_COPY, REVIEW_COPY } from './wording'
 
@@ -115,6 +115,31 @@ describe('Admin › Opportunities', () => {
     expect((await takeDownListingAction(waiting, idle, reason('  '))).message).toBe(ERROR_COPY.reason_needed)
     expect((await takeDownListingAction(waiting, idle, reason('Placeholder reason'))).status).toBe('success')
     expect(await reviewPage()).toContain('Placeholder reason')
+  })
+
+  it('says that approving an edit keeps the end date, and offers no length until the listing has expired', async () => {
+    expect(await reviewPage()).toContain('name="termMonths"')
+    expect(await reviewPage()).toContain(REVIEW_COPY.newPeriod)
+    const live = await world.liveListing(admin, org)
+    await world.query(`update public.opportunities set expires_at = now() + interval '20 days' where id = $1`, [live.id])
+    const endDate = async () => (await world.query(`select expires_at from public.opportunities where id = $1`, [live.id]))[0]!.expires_at
+    const before = await endDate()
+    await world.listings.startEdit(org.owner, live.id)
+    await world.listings.saveDraft(org.owner, live.id, listingContent({ contactProfileId: org.owner }))
+    await world.listings.submit(org.owner, live.id)
+    waiting = live.id
+    const html = await reviewPage()
+    expect(html).toContain(REVIEW_COPY.endDateKept)
+    expect(html).not.toContain('name="termMonths"')
+
+    const approve = (extra: Record<string, string> = {}) => decision({ decision: 'approve', ...Object.fromEntries(REVIEW_CHECKS.map((check) => [`check_${check}`, 'on'])), ...extra })
+    await world.query(`update public.opportunities set expires_at = now() - interval '1 minute' where id = $1`, [live.id])
+    expect((await decideListingAction(waiting, idle, await approve())).message).toBe(ERROR_COPY.review_changed)
+    expect(await reviewPage()).toContain('name="termMonths"')
+    await world.query(`update public.opportunities set expires_at = $2 where id = $1`, [live.id, before])
+    // A length sent anyway, from an old page, changes nothing.
+    expect((await decideListingAction(waiting, idle, await approve({ termMonths: '6' }))).status).toBe('success')
+    expect(await endDate()).toEqual(before)
   })
 
   it('asks for a reason to send back or reject', async () => {

@@ -85,6 +85,7 @@ export async function readManagedListing(query: Query, opportunityId: string): P
     termMonths: listing.term_months === null ? null : Number(listing.term_months) as ListingTerm,
     publishedAt: iso(listing.published_at),
     expiresAt: iso(listing.expires_at),
+    running: Boolean(live) && listing.expired !== true,
     takenDownReason: typeof listing.taken_down_reason === 'string' ? listing.taken_down_reason : null,
     hiddenContact: listing.hidden_contact === true,
     working: toVersion(versions.find((row) => ['draft', 'submitted', 'changes_requested'].includes(String(row.state)))),

@@ -48,10 +48,12 @@ export async function decideListingAction(opportunityId: string, _previous: Revi
     const decision = formData.get('decision')
     let message: string
     if (decision === 'approve') {
-      const termMonths = Number(formData.get('termMonths'))
-      if (!LISTING_TERMS.includes(termMonths as ListingTerm)) return { status: 'error', message: 'Choose how long the listing runs.' }
+      // Not on the form while the listing is still running: an edit keeps its end date.
+      const chosen = formData.get('termMonths')
+      const termMonths = chosen === null ? null : Number(chosen)
+      if (termMonths !== null && !LISTING_TERMS.includes(termMonths as ListingTerm)) return { status: 'error', message: 'Choose how long the listing runs.' }
       await reviewRepository.approve(user.id, id, reviewed, {
-        termMonths: termMonths as ListingTerm,
+        termMonths: termMonths as ListingTerm | null,
         featured: formData.get('featured') === 'on',
         checks: REVIEW_CHECKS.filter((check) => formData.get(`check_${check}`) === 'on'),
       })
