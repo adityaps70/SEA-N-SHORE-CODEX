@@ -41,6 +41,7 @@ Last updated: 24 Dec 2026.
 | seaandshore.in in one hop (after deploy 1, owner 22 Dec) | Old domain lands on seanshore.net in one redirect, not two | Live 23 Dec (arm #848, run 51284634838): one change, the redirect function; one hop checked live; guard back to `plan` | Done |
 | Batch 1 deploy (23 Dec) | App feed actions (#810–#816) and the Jobs vessel-type fix (#847) | Live 23 Dec: deploy `4736c8ce` (arm #849, run 51292657110); vessel filter returns jobs for 8 of 15 types (was 0); new app routes answer 401 without a token | Done (`staging-deploy`). Batches 2–3 and the firewall change (#825) follow |
 | Firewall change for app batches 2 and 8 (#825, 24 Dec) | Bearer JSON POSTs to /api/mobile/v1/profile, /support and /learn/answers skip the managed body XSS block, like messages and posts | Applied 24 Dec (arm #850, run 51579538290): one web ACL update, drift-free after apply, checked from outside. The run then stopped at its mobile-client check, which predates the Apple sign-in setup (ALLOW_CUSTOM_AUTH); that check is fixed separately. Guard back to `plan` | Done |
+| App batches 2–3 deploy (24 Dec) | Onboarding and username, privacy, message edit/react/delete, notification filters, blocked & muted, profile connection state (#819, #822, #817, #818, #820, #823) | Live 24 Dec: deploy `64af3f02` (arm #852, run 51588421546); new routes answer 401 without a token (onboarding and privacy were 404); website profile, help and contact unchanged | Done (`staging-deploy`). Batches 4–6 (with #843) and 7–8 follow |
 
 ## Round DB
 
