@@ -5,6 +5,9 @@ const mocks = vi.hoisted(() => ({
   get: vi.fn(async () => Response.json({ profile: {} })),
   change: vi.fn(async () => Response.json({ profile: {} })),
   photoUpload: vi.fn(async () => Response.json({ upload: {} })),
+  organizationSearch: vi.fn(async () => Response.json({ query: '', organizations: [] })),
+  cv: vi.fn(async () => new Response('%PDF', { headers: { 'content-type': 'application/pdf' } })),
+  taxonomy: vi.fn(async () => Response.json({ kind: 'vessel', options: [] })),
   complete: vi.fn(async () => Response.json({ completed: true })),
   username: vi.fn(async () => Response.json({ available: true })),
   changeUsername: vi.fn(async () => Response.json({ username: 'a-member', changesLeft: 1 })),
@@ -12,7 +15,12 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('@/features/mobile-api/production-auth', () => ({ verifyMobileRequest: mocks.verifyMobileRequest }))
-vi.mock('@/features/mobile-api/production-profile-edit', () => ({ mobileProfileEdit: { get: mocks.get, change: mocks.change, photoUpload: mocks.photoUpload } }))
+vi.mock('@/features/mobile-api/production-profile-edit', () => ({
+  mobileProfileEdit: {
+    get: mocks.get, change: mocks.change, photoUpload: mocks.photoUpload,
+    organizationSearch: mocks.organizationSearch, cv: mocks.cv, taxonomy: mocks.taxonomy,
+  },
+}))
 vi.mock('@/features/mobile-api/production-onboarding', () => ({ mobileOnboarding: { complete: mocks.complete, username: mocks.username, changeUsername: mocks.changeUsername, setup: mocks.setup } }))
 vi.mock('@/features/auth/aws-queries', () => ({ AwsAuthenticationRequiredError: class extends Error {} }))
 
@@ -91,5 +99,42 @@ describe('mobile edit profile routes', () => {
     expect(mocks.setup).toHaveBeenCalledWith(USER)
     await username.GET!(request('profile/username?u=a', 'GET'), undefined)
     expect(mocks.username).toHaveBeenCalledWith(USER, expect.any(Request))
+  })
+
+  it('part B: offers the organization search, the CV and the suggestion lists (GET only) to a signed-in member only', async () => {
+    const search = await import('./organization-search/route') as unknown as Record<string, Route | undefined>
+    const cv = await import('./cv/route') as unknown as Record<string, Route | undefined>
+    const taxonomy = await import('../taxonomy/route') as unknown as Record<string, Route | undefined>
+    for (const route of [search, cv, taxonomy]) expect(methods(route)).toEqual(['GET'])
+    mocks.verifyMobileRequest.mockResolvedValue({ user: null, sessionRevoked: false, tokenPresent: false })
+    expect((await search.GET!(request('profile/organization-search?q=ocean', 'GET'), undefined)).status).toBe(401)
+    expect((await cv.GET!(request('profile/cv', 'GET'), undefined)).status).toBe(401)
+    expect((await taxonomy.GET!(request('taxonomy?kind=vessel', 'GET'), undefined)).status).toBe(401)
+    expect(mocks.organizationSearch).not.toHaveBeenCalled()
+    expect(mocks.cv).not.toHaveBeenCalled()
+    expect(mocks.taxonomy).not.toHaveBeenCalled()
+    mocks.verifyMobileRequest.mockResolvedValue({ user: USER, sessionRevoked: false, tokenPresent: true })
+    await search.GET!(request('profile/organization-search?q=ocean', 'GET'), undefined)
+    expect(mocks.organizationSearch).toHaveBeenCalledWith(USER, expect.any(Request))
+    const pdf = await cv.GET!(request('profile/cv', 'GET'), undefined)
+    expect(mocks.cv).toHaveBeenCalledWith(USER)
+    expect(pdf.headers.get('content-type')).toBe('application/pdf')
+    await taxonomy.GET!(request('taxonomy?kind=vessel', 'GET'), undefined)
+    expect(mocks.taxonomy).toHaveBeenCalledWith(USER, expect.any(Request))
+  })
+
+  it('part B: sends the new section actions (cover, identity, professional, goals) to the profile change', async () => {
+    const profile = await import('./route') as unknown as Record<string, Route>
+    mocks.verifyMobileRequest.mockResolvedValue({ user: USER, sessionRevoked: false, tokenPresent: true })
+    for (const action of ['cover', 'removeCover', 'identity', 'professional', 'goals']) {
+      await profile.POST(new Request('https://seanshore.example/api/mobile/v1/profile', {
+        method: 'POST',
+        headers: { authorization: 'Bearer t', 'content-type': 'application/json' },
+        body: JSON.stringify({ action }),
+      }), undefined)
+    }
+    expect(mocks.change).toHaveBeenCalledTimes(5)
+    expect(mocks.complete).not.toHaveBeenCalled()
+    expect(mocks.changeUsername).not.toHaveBeenCalled()
   })
 })

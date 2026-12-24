@@ -332,6 +332,17 @@ export async function getPeopleSimilarTo(profileId: string, limit = 5): Promise<
   return cards.map((profile) => ({ ...profile, relationship: NO_RELATIONSHIP }))
 }
 
+/**
+ * The same "People similar to <name>" for a member already identified (the mobile API's bearer-token member): the
+ * cards are read as that member sees them (profileQueriesFor), so blocked, hidden and suspended members stay out.
+ */
+export async function getPeopleSimilarToFor(user: AwsVerifiedUser, profileId: string, limit = 5): Promise<NetworkProfile[]> {
+  if (!await isRankingEnabled('people', user.id)) return []
+  const ids = await peopleCandidateRepository.listSimilarTo(user.id, profileId, limit)
+  const cards = await profileQueriesFor(user).getAwsProfileCards(ids)
+  return cards.map((profile) => ({ ...profile, relationship: NO_RELATIONSHIP }))
+}
+
 /** Round G (G4): people search results as cards with the viewer's real relationship (Connect, Pending, Message). */
 export async function getNetworkProfilesByIds(ids: readonly string[]): Promise<NetworkProfile[]> {
   if (!ids.length) return []

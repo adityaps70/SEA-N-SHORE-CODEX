@@ -97,7 +97,8 @@ describe('GET /api/mobile/v1/profiles/:slug: connection state and counts (batch 
   it('sends only the listed fields', async () => {
     const { api } = setup({ relationship: { following: true, connection: { kind: 'connected', connectionId: CONNECTION } } })
     const body = await read(await api.bySlug(viewer, 'placeholder.member'))
-    expect(Object.keys(body).sort()).toEqual(['network', 'profile', 'relationship'])
+    // Part B5 added organizations and similarPeople.
+    expect(Object.keys(body).sort()).toEqual(['network', 'organizations', 'profile', 'relationship', 'similarPeople'])
     expect(Object.keys(body.network as object).sort()).toEqual(['canViewLists', 'connections', 'followers', 'following', 'isOwner', 'note', 'visibility'])
   })
 })
