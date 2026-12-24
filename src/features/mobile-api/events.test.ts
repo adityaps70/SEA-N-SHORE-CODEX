@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AwsVerifiedUser } from '@/features/auth/aws-queries'
 import type { CalendarEvent } from '@/features/events/calendar-types'
-import { createMobileEvents } from './events'
+import { createMobileEvents, mobileEventFrom } from './events'
 
 const member: AwsVerifiedUser = { id: '00000000-0000-4000-8000-000000000001', cognitoSub: 'sub', email: 'member@example.org' }
 const EVENT_ID = '00000000-0000-4000-8000-0000000000e1'
@@ -244,5 +244,15 @@ describe('mobile event attend and withdraw', () => {
     expect((await read(await setup({ found: null }).api.withdraw(member, EVENT_ID))).body).toEqual({ event: null })
     expect((await setup().api.withdraw(member, 'x')).status).toBe(404)
     expect((await setup().api.attend(member, 'x')).status).toBe(404)
+  })
+})
+
+describe('mobileEventFrom (lists, organisation Events tab, hosting)', () => {
+  it('drops the website link for paid online and hybrid events only', () => {
+    const web = (path: string) => `https://seanshore.example${path}`
+    expect(mobileEventFrom(event({ format: 'online', pricing: 'paid' }), web).webUrl).toBe('')
+    expect(mobileEventFrom(event({ format: 'hybrid', pricing: 'paid' }), web).webUrl).toBe('')
+    expect(mobileEventFrom(event({ format: 'in_person', pricing: 'paid' }), web).webUrl).toBe(`https://seanshore.example/events/${EVENT_ID}`)
+    expect(mobileEventFrom(event({ format: 'online' }), web).webUrl).toBe(`https://seanshore.example/events/${EVENT_ID}`)
   })
 })
