@@ -6,6 +6,7 @@ import { commentInputSchema, reactionSchema, updateCommentInputSchema } from '@/
 import { EMPTY_REACTION_SUMMARY, reactionCount, type FeedComment, type FeedPost, type PostReactionType, type ReactionSummary } from '@/features/feed/types'
 import { toMobileAuthor, toMobileMentions, toMobileOrganizationMentions, type MobileAuthor, type MobileMention, type MobileOrganizationMention } from './feed'
 import { mobileError, mobileJson, readMobileJsonBody } from './http'
+import { mentionIssueMessage, mentionLimitMessage, mergedMentions } from './mention-ids'
 
 /**
  * Mobile app (API v1): reacting to a post and its comments, with the website's own feed code (features/feed): the
@@ -17,14 +18,16 @@ import { mobileError, mobileJson, readMobileJsonBody } from './http'
  * GET  /posts/:id/comments[?cursor=<token>]
  *      → { comments, nextCursor }  top-level comments oldest first, 10 a page (the website's "View more comments"
  *        step), each with its replies (one level, oldest first, as the website's thread shows them)
- * POST /comments { postId, body, parentId? }   (preferred: the edge firewall's exact text path, every id in the body)
+ * POST /comments { postId, body, parentId?, mentionProfileIds?, organizationMentionIds? }   (preferred: the edge
+ *      firewall's exact text path, every id in the body). Batch 6: the "@" tags, ids from GET /mentions (mention-ids.ts).
  * POST /posts/:id/comments { body, parentId? }   the same, with the post id in the path
  *      → 201 { comment, comments }  (the new comment and the post's new comment total)
  *
  * Batch 1 (January), the website's comment menu and "Like" on a comment:
  * POST   /comments/:id/reaction { reaction: 'like' | 'support' | 'respect' | 'on_point' | null }   null removes it
  *        → 200 { reaction, reactions }  (the viewer's reaction and the comment's new total)
- * POST   /comments { action: 'edit', commentId, body }   edit your own comment, on the firewall's exact text path
+ * POST   /comments { action: 'edit', commentId, body, mentionProfileIds?, organizationMentionIds? }   edit your own
+ *        comment, on the firewall's exact text path
  *        → 200 { comment }  (as the thread now shows it). The website's 15-minute edit window applies.
  * DELETE /comments/:id
  *        → 200 { commentId, comment, comments }  `comment` is the "Comment deleted" placeholder when replies remain
@@ -103,9 +106,20 @@ export type MobilePostInteractionDependencies = {
 
 const uuid = z.string().uuid()
 const reactionBody = z.object({ reaction: reactionSchema.nullable() })
-const commentBody = z.object({ body: z.unknown(), parentId: z.unknown().optional() })
+const commentBody = z.object({
+  body: z.unknown(),
+  parentId: z.unknown().optional(),
+  mentionProfileIds: z.unknown().optional(),
+  organizationMentionIds: z.unknown().optional(),
+})
 const commentBodyWithPost = commentBody.extend({ postId: z.unknown() })
-const editBody = z.object({ action: z.literal('edit'), commentId: z.unknown(), body: z.unknown() })
+const editBody = z.object({
+  action: z.literal('edit'),
+  commentId: z.unknown(),
+  body: z.unknown(),
+  mentionProfileIds: z.unknown().optional(),
+  organizationMentionIds: z.unknown().optional(),
+})
 
 const commentsCursor = z.object({ createdAt: z.string().datetime({ offset: true }), id: uuid }).strict()
 type CommentsCursor = z.infer<typeof commentsCursor>
@@ -200,8 +214,9 @@ export function findInThreads(threads: MobileComment[], commentId: string): Mobi
 }
 
 /**
- * The mentions to keep when the app edits a comment: the app can't tag yet (batch 6), so a mention stays while its
- * "@Name" is still in the text, as the website's editor keeps it; one whose name was removed is dropped.
+ * The mentions to keep when the app edits a comment: a mention stays while its "@Name" is still in the text, as the
+ * website's editor keeps it; one whose name was removed is dropped. Batch 6: the ids the app sends with the edit are
+ * the tags it added (mention-ids.ts).
  */
 export function keptMentions(comment: FeedComment | undefined, body: string) {
   return {
@@ -241,7 +256,13 @@ export function createMobilePostInteractions(deps: MobilePostInteractionDependen
     return null
   }
 
-  async function createComment(user: AwsVerifiedUser, postId: unknown, input: { body: unknown; parentId?: unknown }) {
+  function commentInputFailure(issues: z.ZodError['issues'], body: unknown) {
+    const message = issues.find((issue) => issue.path[0] === 'body')?.message
+    if (typeof body === 'string' && message) return mobileError(400, 'invalid_request', message)
+    return mobileError(400, 'invalid_request', mentionIssueMessage(issues) ?? 'Write a comment first.')
+  }
+
+  async function createComment(user: AwsVerifiedUser, postId: unknown, input: { body: unknown; parentId?: unknown; mentionProfileIds?: unknown; organizationMentionIds?: unknown }) {
     if (typeof postId !== 'string' || !uuid.safeParse(postId).success) return mobileError(404, 'not_found', POST_UNAVAILABLE)
     if (input.parentId != null && (typeof input.parentId !== 'string' || !uuid.safeParse(input.parentId).success)) {
       return mobileError(404, 'not_found', COMMENT_UNAVAILABLE)
@@ -250,13 +271,10 @@ export function createMobilePostInteractions(deps: MobilePostInteractionDependen
       postId,
       body: input.body,
       parentCommentId: input.parentId ?? undefined,
-      mentionProfileIds: [],
-      organizationMentionIds: [],
+      mentionProfileIds: input.mentionProfileIds,
+      organizationMentionIds: input.organizationMentionIds,
     })
-    if (!parsed.success) {
-      const message = parsed.error.issues.find((issue) => issue.path[0] === 'body')?.message
-      return mobileError(400, 'invalid_request', typeof input.body === 'string' && message ? message : 'Write a comment first.')
-    }
+    if (!parsed.success) return commentInputFailure(parsed.error.issues, input.body)
     // The website checks the text before anything else, and stores nothing it refuses.
     const moderation = deps.assessText([parsed.data.body])
     if (moderation.decision === 'block') return mobileError(403, 'content_blocked', deps.moderationBlockMessage())
@@ -292,14 +310,16 @@ export function createMobilePostInteractions(deps: MobilePostInteractionDependen
     throw error
   }
 
-  async function editComment(user: AwsVerifiedUser, input: { commentId: unknown; body: unknown }) {
+  async function editComment(user: AwsVerifiedUser, input: { commentId: unknown; body: unknown; mentionProfileIds?: unknown; organizationMentionIds?: unknown }) {
     if (typeof input.commentId !== 'string' || !uuid.safeParse(input.commentId).success) return mobileError(404, 'not_found', THIS_COMMENT_UNAVAILABLE)
     const commentId = input.commentId
-    const parsed = updateCommentInputSchema.safeParse({ commentId, body: input.body, mentionProfileIds: [], organizationMentionIds: [] })
-    if (!parsed.success) {
-      const message = parsed.error.issues.find((issue) => issue.path[0] === 'body')?.message
-      return mobileError(400, 'invalid_request', typeof input.body === 'string' && message ? message : 'Write a comment first.')
-    }
+    const parsed = updateCommentInputSchema.safeParse({
+      commentId,
+      body: input.body,
+      mentionProfileIds: input.mentionProfileIds,
+      organizationMentionIds: input.organizationMentionIds,
+    })
+    if (!parsed.success) return commentInputFailure(parsed.error.issues, input.body)
     // As the website: the text is checked first, and nothing it refuses is stored.
     const moderation = deps.assessText([parsed.data.body])
     if (moderation.decision === 'block') return mobileError(403, 'content_blocked', deps.moderationBlockMessage())
@@ -309,7 +329,10 @@ export function createMobilePostInteractions(deps: MobilePostInteractionDependen
     const queries = deps.feedQueriesFor(user)
     const before = await queries.getAllPostComments(target.postId)
     if (!before) return mobileError(404, 'not_found', THIS_COMMENT_UNAVAILABLE)
-    const mentions = keptMentions(before.find((item) => item.id === commentId), parsed.data.body)
+    // Batch 6: the tags still in the text, and the ones the app added, by the website's limits.
+    const mentions = mergedMentions(keptMentions(before.find((item) => item.id === commentId), parsed.data.body), parsed.data)
+    const tooMany = mentionLimitMessage(mentions)
+    if (tooMany) return mobileError(400, 'invalid_request', tooMany)
     try {
       await deps.updateComment(user.id, commentId, parsed.data.body, mentions.mentionProfileIds, mentions.organizationMentionIds)
     } catch (error) {

@@ -14,7 +14,7 @@ How to read it:
 
 Run numbers are GitHub Actions runs, taken from the rearm commits on feat.
 
-Last updated: 21 Dec 2026.
+Last updated: 24 Dec 2026.
 
 ## Summary
 
@@ -36,7 +36,13 @@ Last updated: 21 Dec 2026.
 | Mobile interactions deploy (17 Dec) | App likes, comments, video; privacy wording | Live 17 Dec, run 50046658995 | Done (`staging-deploy`) |
 | Admin › All posts media deploy (17 Dec) | Posts shown in full for moderators | Live 17 Dec, run 50101622127 | Done (`staging-deploy`) |
 | App-route batch (21 Dec, owner's urgent decision) | 19 new app routes before the freeze | Live 21 Dec, run 50792994993 | Done (`staging-deploy`) |
-| First January deploy (2–3 Jan) | Held PRs, app push tables, Sign in with Apple, one-hop redirect | Planned, below | Yes: 0124, 0125, 0127, the Apple infra apply, the deploy, then the redirect apply |
+| Deploy 1 (brought forward to 22 Dec; owner cancelled the freeze) | Held PRs, app push tables, Sign in with Apple infra | Live 22 Dec: 0124 (run 51059745789), 0125 (run 51082444696), 0127 (run 51088624809), Apple infra (run 51094206585; `APPLE_SIGN_IN_READY` off), deploy `af512f2c` (run 51109539706) | Done. The one-hop redirect (#761) followed on 23 Dec with its own infra arm |
+| Test / tutorial account flag (migration 0125) | Admins hide test accounts from people search, suggestions, other members' feeds and admin totals | Live 22 Dec (0125 run 51082444696, deploy run 51109539706) | Done |
+| seaandshore.in in one hop (after deploy 1, owner 22 Dec) | Old domain lands on seanshore.net in one redirect, not two | Live 23 Dec (arm #848, run 51284634838): one change, the redirect function; one hop checked live; guard back to `plan` | Done |
+| Batch 1 deploy (23 Dec) | App feed actions (#810–#816) and the Jobs vessel-type fix (#847) | Live 23 Dec: deploy `4736c8ce` (arm #849, run 51292657110); vessel filter returns jobs for 8 of 15 types (was 0); new app routes answer 401 without a token | Done (`staging-deploy`). Batches 2–3 and the firewall change (#825) follow |
+| Firewall change for app batches 2 and 8 (#825, 24 Dec) | Bearer JSON POSTs to /api/mobile/v1/profile, /support and /learn/answers skip the managed body XSS block, like messages and posts | Applied 24 Dec (arm #850, run 51579538290): one web ACL update, drift-free after apply, checked from outside. The run then stopped at its mobile-client check, which predates the Apple sign-in setup (ALLOW_CUSTOM_AUTH); that check is fixed separately. Guard back to `plan` | Done |
+| App batches 2–3 deploy (24 Dec) | Onboarding and username, privacy, message edit/react/delete, notification filters, blocked & muted, profile connection state (#819, #822, #817, #818, #820, #823) | Live 24 Dec: deploy `64af3f02` (arm #852, run 51588421546); new routes answer 401 without a token (onboarding and privacy were 404); website profile, help and contact unchanged | Done (`staging-deploy`). Batches 4–6 (with #843) and 7–8 follow |
+| App batches 4–6 deploy (24 Dec) | Communities, events, saved jobs/applications/alerts, search tabs and recent searches, organisation follow, video and document posts, DG profile upload, @mentions, photo tags, and #843 (community members, suggestion dismiss, network lists, hashtag suggestions) (#821, #824, #826, #827, #828, #830, #832, #833, #835, #843) | Live 24 Dec: deploy `2003ed28` (arm #854, run 51622545124); all 31 new route/method pairs answer 401 without a token (25 were 404 before); website home, jobs, learn, help, events, community and search unchanged; health ok | Done (`staging-deploy`). Batches 7–8 follow |
 
 ## Round DB
 
@@ -364,6 +370,17 @@ Last updated: 21 Dec 2026.
   sign-up (`MOBILE_APP_SIGN_UP_ENABLED`) is off.
 - **After it:** the app routes in the order of `docs/mobile-app-route-plan.md`, starting with onboarding and the
   firewall's `profile` and `support` paths.
+## seaandshore.in in one hop (live 23 Dec, run 51284634838)
+- **What:** the redirect function of seaandshore.in (and www) sends visitors straight to `https://seanshore.net`
+  instead of `https://seanshore.in`, which redirected again. Same old-page map (`/FAQs` → `/help`, ...), query
+  string kept. Only the function's code changes; the redirect distribution, seanshore.in and the main
+  distribution are not touched. seanshore.in keeps redirecting to seanshore.net (permanent).
+- **Apply:** `scripts/aws/seaandshore-domain.sh`, guard `scripts/aws/seaandshore-domain-action.txt` set to
+  `one-hop-once <sha>` (owner-merged arm). The plan must be exactly that one function update; then it checks the
+  LIVE function code, the unchanged distribution, and seaandshore.in/www over http and https.
+- **Not in this step:** seanshore.ph/.nl/.si (console redirect, `domain-move.tf`) still go through seanshore.in.
+  Their function is a fixed file imported byte for byte, Terraform does not publish it (`publish` is ignored), and
+  Phase 2 plans to move those names to one Terraform redirect distribution.
 
 ## Recent CI-only changes (no AWS change)
 - **25-minute wait (8 Dec, #691):** every exact-head wait for AWS Infrastructure CI allows 25 minutes instead of 15.

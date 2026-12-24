@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RelationshipControls } from './relationship-controls'
@@ -185,6 +185,27 @@ describe('RelationshipControls', () => {
       fireEvent.click(screen.getByRole('button', { name: 'More' }))
       expect(screen.getByRole('menuitem', { name: 'Following' })).toBeInTheDocument()
       expect(screen.getByRole('menuitem', { name: 'Remove connection' })).toBeInTheDocument()
+    })
+
+    it('asks before removing a connection, and removes only after Remove connection', async () => {
+      const { removeConnection } = await import('../actions')
+      vi.mocked(removeConnection).mockClear()
+      render(
+        <RelationshipControls profileId={profileId} initialRelationship={{ following: true, connection: { kind: 'connected', connectionId } }} variant="profile" reportProfile />,
+      )
+      fireEvent.click(screen.getByRole('button', { name: 'More' }))
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Remove connection' }))
+      const confirm = screen.getByRole('dialog', { name: 'Remove this connection?' })
+      expect(removeConnection).not.toHaveBeenCalled()
+
+      fireEvent.click(within(confirm).getByRole('button', { name: 'Cancel' }))
+      expect(removeConnection).not.toHaveBeenCalled()
+      expect(screen.getByRole('button', { name: 'Message' })).toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: 'More' }))
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Remove connection' }))
+      fireEvent.click(within(screen.getByRole('dialog', { name: 'Remove this connection?' })).getByRole('button', { name: 'Remove connection' }))
+      await waitFor(() => expect(removeConnection).toHaveBeenCalledWith(connectionId))
     })
 
     it('opens the report dialog for this profile from Report profile', () => {

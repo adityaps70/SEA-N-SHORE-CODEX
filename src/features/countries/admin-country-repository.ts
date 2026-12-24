@@ -11,6 +11,7 @@ import {
 } from './member-country-sql'
 import { isCountryCode } from './catalog'
 import { CountrySchemaMissingError, countrySchemaReady } from './country-schema'
+import { testAccountFlagReady, type TestAccountFilter } from '@/features/profiles/test-account-flag'
 import { loadCountryAdminAccess } from '@/features/country-admins/scope'
 import { allows } from '@/features/country-admins/sections'
 
@@ -107,8 +108,11 @@ const emptyStats = (code: CountryKey): CountryStatsRow => ({
   code, registered: 0, verified: 0, newThisWeek: 0, newThisMonth: 0, estimated: 0, organizations: 0, activeJobs: 0,
 })
 
-/** Stats for every country with at least one member, organization or live job ('' stands for "no country"). */
-export function statsSql(basis: CountryBasis, countryFilter: string | null) {
+/**
+ * Stats for every country with at least one member, organization or live job ('' stands for "no country").
+ * `testAccountFlag`: migration 0125 is applied, so test / tutorial accounts are not counted.
+ */
+export function statsSql(basis: CountryBasis, countryFilter: string | null, testAccountFlag: TestAccountFilter) {
   const { ctes, values } = memberCodes(basis, 1)
   const filter = countryFilter === null ? '' : `where codes.code = ${String.fromCharCode(36)}${values.length + 1}`
   return {
@@ -117,7 +121,7 @@ export function statsSql(basis: CountryBasis, countryFilter: string | null) {
         select coalesce(mc.code, '') as code, mc.source, p.created_at, ${VERIFIED_MEMBER_SQL('p')} as verified
         from public.profiles p
         join member_country mc on mc.profile_id = p.id
-        where ${REGISTERED_MEMBER_SQL('p')}
+        where ${REGISTERED_MEMBER_SQL('p', testAccountFlag)}
       ),
       member_counts as (
         select code,
@@ -155,7 +159,7 @@ export function statsSql(basis: CountryBasis, countryFilter: string | null) {
   }
 }
 
-function weeksSql(basis: CountryBasis, country: string) {
+function weeksSql(basis: CountryBasis, country: string, testAccountFlag: boolean) {
   const { ctes, values } = memberCodes(basis, 1)
   const at = (offset: number) => `${String.fromCharCode(36)}${values.length + offset}`
   return {
@@ -167,7 +171,7 @@ function weeksSql(basis: CountryBasis, country: string) {
       members as (
         select p.created_at from public.profiles p
         join member_country mc on mc.profile_id = p.id
-        where ${REGISTERED_MEMBER_SQL('p')} and coalesce(mc.code, '') = ${at(1)}
+        where ${REGISTERED_MEMBER_SQL('p', testAccountFlag)} and coalesce(mc.code, '') = ${at(1)}
       ),
       organizations as (
         select c.created_at from public.companies c where coalesce(c.country, '') = ${at(1)}
@@ -191,14 +195,14 @@ function weeksSql(basis: CountryBasis, country: string) {
   }
 }
 
-function departmentsSql(basis: CountryBasis, country: string) {
+function departmentsSql(basis: CountryBasis, country: string, testAccountFlag: boolean) {
   const { ctes, values } = memberCodes(basis, 1)
   return {
     text: `with ${ctes}
       select p.role_department_key as department_key, (p.role_department_key is null and p.cadet_stage_key is not null) as cadet, count(*) as members
       from public.profiles p
       join member_country mc on mc.profile_id = p.id
-      where ${REGISTERED_MEMBER_SQL('p')} and coalesce(mc.code, '') = ${String.fromCharCode(36)}${values.length + 1}
+      where ${REGISTERED_MEMBER_SQL('p', testAccountFlag)} and coalesce(mc.code, '') = ${String.fromCharCode(36)}${values.length + 1}
       group by 1, 2
       order by 3 desc, 1 asc nulls last`,
     values: [...values, country],
@@ -213,10 +217,13 @@ export function createAdminCountryRepository(input: {
   countryAdminCountries?: (userId: string) => Promise<string[] | null>
   cacheTtlMs?: number
   countrySchemaReady?: () => Promise<boolean>
+  /** Whether migration 0125 (profiles.is_test_account) is applied; see profiles/test-account-flag.ts. */
+  testAccountFlagReady?: () => Promise<boolean>
 } = {}) {
   // Round GP safety net: before migration 0108 the country pages say so instead of failing, and member lists show
   // estimates only (location text, phone code, session country).
   const countryColumnsReady = input.countrySchemaReady ?? countrySchemaReady
+  const flagReady = input.testAccountFlagReady ?? testAccountFlagReady
   const query: Query = input.query ?? ((text, values) => databaseQuery<Row>(text, values))
   const isPlatformAdministrator = input.isPlatformAdministrator ?? (async (userId: string) => {
     const rows = await query(`select 1 as allowed from public.user_roles where user_id = $1 and role::text = 'administrator' limit 1`, [userId])
@@ -249,15 +256,16 @@ export function createAdminCountryRepository(input: {
   }
 
   async function loadStats(basis: CountryBasis): Promise<CountryStatsRow[]> {
-    const { text, values } = statsSql(basis, null)
+    const { text, values } = statsSql(basis, null, await flagReady())
     return (await query(text, values)).map(statsRow)
   }
 
   async function loadDetail(basis: CountryBasis, code: CountryKey): Promise<CountryDetail> {
     const country = code ?? ''
-    const totalsSql = statsSql(basis, country)
-    const weekSql = weeksSql(basis, country)
-    const departmentSql = departmentsSql(basis, country)
+    const testAccountFlag = await flagReady()
+    const totalsSql = statsSql(basis, country, testAccountFlag)
+    const weekSql = weeksSql(basis, country, testAccountFlag)
+    const departmentSql = departmentsSql(basis, country, testAccountFlag)
     const [totals, weeks, departments] = await Promise.all([
       query(totalsSql.text, totalsSql.values),
       query(weekSql.text, weekSql.values),

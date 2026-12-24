@@ -1,5 +1,6 @@
 import type { QueryResultRow } from 'pg'
 import { query as databaseQuery } from '@/lib/db/client'
+import { discoverableProfileSql, testAccountFlagReady } from '@/features/profiles/test-account-flag'
 import { createResendEmailClient, loadResendApiKey, ResendApiError, type ResendEmailClient } from '@/lib/email/resend'
 import { withEmailSuppression } from '@/lib/email/suppression'
 import { siteSettingsRepository } from '@/features/site-settings/repository'
@@ -61,8 +62,13 @@ export function renderSignupSpikeEmail(input: { count: number; threshold: number
   return { subject, text: lines.join('\n\n'), html }
 }
 
-export function createSignupSpikeRepository(input: { query?: Query; loadThreshold?: () => Promise<number> } = {}) {
+export function createSignupSpikeRepository(input: {
+  query?: Query
+  loadThreshold?: () => Promise<number>
+  testAccountFlagReady?: () => Promise<boolean>
+} = {}) {
   const queryRows: Query = input.query ?? ((text, values) => databaseQuery<QueryResultRow>(text, values))
+  const flagReady = input.testAccountFlagReady ?? testAccountFlagReady
   const loadThreshold = input.loadThreshold
     ?? (async () => (await siteSettingsRepository.get('signup_protection')).spikeThresholdPerHour)
 
@@ -76,13 +82,17 @@ export function createSignupSpikeRepository(input: { query?: Query; loadThreshol
       }
     },
 
-    /** Accounts created in the window, without load-test accounts and @example.com test accounts. */
+    /**
+     * Accounts created in the window, without load-test accounts, @example.com test accounts and (once 0125 is
+     * applied) test / tutorial accounts.
+     */
     async countRecentSignups(windowMinutes: number): Promise<number> {
       const rows = await queryRows(
         `select count(*)::int as count
          from public.profiles p
          where p.created_at > now() - make_interval(mins => $1::int)
            and not p.is_load_test
+           and ${discoverableProfileSql('p', await flagReady())}
            and not exists (
              select 1 from public.identity_accounts ia
              where ia.profile_id = p.id and ia.email like '%@example.com'

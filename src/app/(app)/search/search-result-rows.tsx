@@ -8,6 +8,7 @@ import { hashtagHref } from '@/features/hashtags/parse'
 import { PersonCardActions } from '@/features/network/components/person-card-actions'
 import type { NetworkProfile } from '@/features/network/types'
 import { personContextParts } from '@/features/network/person-context'
+import { nameInitials } from '@/features/profiles/display-name'
 
 /*
  * Phone search results (round 8, below md only): compact rows with a thin divider, instead of
@@ -15,7 +16,7 @@ import { personContextParts } from '@/features/network/person-context'
  */
 
 function initials(name: string) {
-  return name.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]?.toUpperCase()).join('')
+  return nameInitials(name, '')
 }
 
 /** Divided list wrapper for phone result rows. */

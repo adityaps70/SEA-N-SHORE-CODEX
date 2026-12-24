@@ -323,12 +323,15 @@ describe('Cancel and Esc', () => {
     expect(mocks.updateProfileAboutSection).not.toHaveBeenCalled()
   })
 
-  it('Esc cancels the open card', () => {
+  it('Esc cancels the open card (after asking, once something was changed)', () => {
     render(inProvider(<MaritimeProfileCard profile={seafarer} editHref="inline" />))
     fireEvent.click(screen.getByRole('button', { name: 'Edit Professional Record' }))
     const rank = screen.getByRole('combobox', { name: 'Current or most recent rank' })
     fireEvent.change(rank, { target: { value: 'chief_officer' } })
     fireEvent.keyDown(rank, { key: 'Escape' })
+    // UX fixes (G): Esc no longer throws away changes silently; it asks first.
+    expect(rank).toBeInTheDocument()
+    fireEvent.click(within(screen.getByTestId('profile-card-discard-prompt')).getByRole('button', { name: 'Discard' }))
 
     expect(screen.queryByRole('combobox', { name: 'Current or most recent rank' })).not.toBeInTheDocument()
     expect(screen.getByText('Master')).toBeInTheDocument()
@@ -463,6 +466,37 @@ describe('Organizations card', () => {
     expect(screen.getByRole('radio', { name: /Harbour Crew/ })).toBeChecked()
     expect(screen.queryByRole('radio', { name: /Keep/ })).not.toBeInTheDocument()
   })
+
+  it('says a join request is waiting for approval instead of "not part of an organization yet"', () => {
+    render(inProvider(
+      <ProfileOrganizations
+        organizations={[]}
+        editable
+        pending={[{ id: '77777777-7777-4777-8777-777777777777', name: 'Tide Line Shipping', slug: 'tide-line-shipping', kind: 'request' }]}
+      />,
+    ))
+    expect(screen.getByTestId('profile-organizations-pending')).toHaveTextContent('Your request to join Tide Line Shipping is waiting for approval.')
+    expect(screen.queryByText(/not part of an organization/)).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'See your requests' })).toHaveAttribute('href', '/organizations#your-requests')
+  })
+
+  it('says Sea N Shore is reviewing an organization the member registered', () => {
+    render(inProvider(
+      <ProfileOrganizations
+        organizations={[]}
+        editable
+        pending={[{ id: '88888888-8888-4888-8888-888888888888', name: 'Quayside Training', slug: 'quayside-training', kind: 'application' }]}
+      />,
+    ))
+    expect(screen.getByTestId('profile-organizations-pending')).toHaveTextContent('Sea N Shore is reviewing Quayside Training. It appears here once approved.')
+    expect(screen.queryByText(/not part of an organization/)).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'See your organization' })).toHaveAttribute('href', '/organizations#your-pages')
+  })
+
+  it('keeps the empty state when nothing is pending', () => {
+    render(inProvider(<ProfileOrganizations organizations={[]} editable />))
+    expect(screen.getByText(/You are not part of an organization on Sea N Shore yet\./)).toBeInTheDocument()
+  })
 })
 
 describe('Access & goals Profile box', () => {
@@ -542,6 +576,37 @@ describe('Experience follows the profile type', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save experience' }))
     await waitFor(() => expect(mocks.updateProfileExperience).toHaveBeenCalledWith(seaService.id, expect.anything(), expect.any(FormData)))
     await waitFor(() => expect(screen.queryByLabelText('Vessel')).not.toBeInTheDocument())
+  })
+
+  it('Esc in the experience form asks before discarding typed text, and Keep editing keeps it', () => {
+    render(inProvider(<ProfileCareerTimeline experiences={[]} editable persona="maritime_enthusiast" />))
+    fireEvent.click(screen.getByRole('button', { name: 'Add your first experience' }))
+    const title = screen.getByLabelText('Job title')
+    fireEvent.change(title, { target: { value: 'Port captain' } })
+    fireEvent.keyDown(title, { key: 'Escape' })
+
+    const prompt = screen.getByRole('alertdialog', { name: 'Discard your changes?' })
+    expect(within(prompt).getByRole('button', { name: 'Keep editing' })).toHaveFocus()
+    expect(screen.getByLabelText('Job title')).toHaveValue('Port captain')
+
+    // Esc on the question keeps editing too, never discards.
+    fireEvent.keyDown(within(prompt).getByRole('button', { name: 'Keep editing' }), { key: 'Escape' })
+    expect(screen.queryByRole('alertdialog', { name: 'Discard your changes?' })).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Job title')).toHaveValue('Port captain')
+
+    fireEvent.keyDown(screen.getByLabelText('Job title'), { key: 'Escape' })
+    fireEvent.click(within(screen.getByRole('alertdialog', { name: 'Discard your changes?' })).getByRole('button', { name: 'Discard' }))
+    expect(screen.queryByLabelText('Job title')).not.toBeInTheDocument()
+    expect(mocks.createProfileExperience).not.toHaveBeenCalled()
+  })
+
+  it('Esc closes the experience form at once when nothing was typed', () => {
+    render(inProvider(<ProfileCareerTimeline experiences={[]} editable persona="maritime_enthusiast" />))
+    fireEvent.click(screen.getByRole('button', { name: 'Add your first experience' }))
+    fireEvent.keyDown(screen.getByLabelText('Job title'), { key: 'Escape' })
+
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Job title')).not.toBeInTheDocument()
   })
 
   it('deletes an item in place after confirming', async () => {

@@ -5,10 +5,15 @@ const mocks = vi.hoisted(() => ({
   get: vi.fn(async () => Response.json({ profile: {} })),
   change: vi.fn(async () => Response.json({ profile: {} })),
   photoUpload: vi.fn(async () => Response.json({ upload: {} })),
+  complete: vi.fn(async () => Response.json({ completed: true })),
+  username: vi.fn(async () => Response.json({ available: true })),
+  changeUsername: vi.fn(async () => Response.json({ username: 'a-member', changesLeft: 1 })),
+  setup: vi.fn(async () => Response.json({ completed: false })),
 }))
 
 vi.mock('@/features/mobile-api/production-auth', () => ({ verifyMobileRequest: mocks.verifyMobileRequest }))
 vi.mock('@/features/mobile-api/production-profile-edit', () => ({ mobileProfileEdit: { get: mocks.get, change: mocks.change, photoUpload: mocks.photoUpload } }))
+vi.mock('@/features/mobile-api/production-onboarding', () => ({ mobileOnboarding: { complete: mocks.complete, username: mocks.username, changeUsername: mocks.changeUsername, setup: mocks.setup } }))
 vi.mock('@/features/auth/aws-queries', () => ({ AwsAuthenticationRequiredError: class extends Error {} }))
 
 const USER = { id: 'profile-1', cognitoSub: 'sub-1', email: 'member@example.com' }
@@ -39,5 +44,52 @@ describe('mobile edit profile routes', () => {
     expect(mocks.change).toHaveBeenCalledWith(USER, expect.any(Request))
     await upload.POST!(request('profile/photo-upload', 'POST'), undefined)
     expect(mocks.photoUpload).toHaveBeenCalledWith(USER, expect.any(Request))
+  })
+
+  it('sends { action: "onboard" } to the onboarding step and every other action to the profile change', async () => {
+    const profile = await import('./route') as unknown as Record<string, Route>
+    mocks.verifyMobileRequest.mockResolvedValue({ user: USER, sessionRevoked: false, tokenPresent: true })
+    const post = (body: unknown) => new Request('https://seanshore.example/api/mobile/v1/profile', {
+      method: 'POST',
+      headers: { authorization: 'Bearer t', 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    await profile.POST(post({ action: 'onboard', fullName: 'A Member' }), undefined)
+    expect(mocks.complete).toHaveBeenCalledWith(USER, expect.any(Request))
+    expect(mocks.change).not.toHaveBeenCalled()
+    await profile.POST(post({ action: 'headline', headline: 'Chief Officer' }), undefined)
+    expect(mocks.change).toHaveBeenCalledTimes(1)
+    expect(mocks.complete).toHaveBeenCalledTimes(1)
+    expect(mocks.changeUsername).not.toHaveBeenCalled()
+  })
+
+  it('sends { action: "username" } to the username change (owner, 22 Dec), with the bearer member', async () => {
+    const profile = await import('./route') as unknown as Record<string, Route>
+    mocks.verifyMobileRequest.mockResolvedValue({ user: USER, sessionRevoked: false, tokenPresent: true })
+    const response = await profile.POST(new Request('https://seanshore.example/api/mobile/v1/profile', {
+      method: 'POST',
+      headers: { authorization: 'Bearer t', 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'username', username: 'a-member' }),
+    }), undefined)
+    expect(response.status).toBe(200)
+    expect(mocks.changeUsername).toHaveBeenCalledWith(USER, expect.any(Request))
+    expect(mocks.change).not.toHaveBeenCalled()
+    expect(mocks.complete).not.toHaveBeenCalled()
+  })
+
+  it('offers the onboarding setup and the username check (GET only) to a signed-in member only', async () => {
+    const onboarding = await import('../onboarding/route') as unknown as Record<string, Route | undefined>
+    const username = await import('./username/route') as unknown as Record<string, Route | undefined>
+    expect(methods(onboarding)).toEqual(['GET'])
+    expect(methods(username)).toEqual(['GET'])
+    mocks.verifyMobileRequest.mockResolvedValue({ user: null, sessionRevoked: false, tokenPresent: false })
+    expect((await onboarding.GET!(request('onboarding', 'GET'), undefined)).status).toBe(401)
+    expect((await username.GET!(request('profile/username?u=a', 'GET'), undefined)).status).toBe(401)
+    expect(mocks.setup).not.toHaveBeenCalled()
+    mocks.verifyMobileRequest.mockResolvedValue({ user: USER, sessionRevoked: false, tokenPresent: true })
+    await onboarding.GET!(request('onboarding', 'GET'), undefined)
+    expect(mocks.setup).toHaveBeenCalledWith(USER)
+    await username.GET!(request('profile/username?u=a', 'GET'), undefined)
+    expect(mocks.username).toHaveBeenCalledWith(USER, expect.any(Request))
   })
 })
