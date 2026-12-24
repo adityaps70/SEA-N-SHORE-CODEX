@@ -45,6 +45,7 @@ function setup(overrides: Partial<MobileLearnWorkDependencies> = {}) {
     submitAssignment: vi.fn(async () => ({ attemptId: SUBMISSION, attemptNumber: 1, status: 'submitted' as const, submittedAt: '2026-12-22T08:00:00.000Z', completed: false as const })),
     getAttachment: vi.fn(async () => ({ storagePath: 'learning-submissions/x/a.pdf', fileName: 'a.pdf', contentType: 'application/pdf' })),
     attachmentUrl: vi.fn(async () => 'https://media.example/a.pdf?signed'),
+    saveReview: vi.fn(async (_learnerId, _courseId, input) => ({ id: 'review-1', rating: input.rating, body: input.body.trim(), status: 'pending' as const, updatedAt: '2026-12-24T08:00:00.000Z' })),
     ...overrides,
   }
   return { work: createMobileLearnWork(deps), deps }
@@ -206,5 +207,63 @@ describe('mobile Learn: assignments', () => {
     expect(deps.getAttachment).toHaveBeenCalledWith(viewer.id, ATTACHMENT)
     expect((await setup({ getAttachment: vi.fn(async () => null) }).work.attachment(viewer, ATTACHMENT)).status).toBe(404)
     expect((await work.attachment(viewer, 'nope')).status).toBe(404)
+  })
+})
+
+describe('mobile Learn: rating a course (parity F2)', () => {
+  it('saves the rating for the member behind the token, before any lesson check', async () => {
+    const { work, deps } = setup()
+    const response = await work.answers(viewer, post({ action: 'review', slug: 'ballast', rating: 4, body: '  Clear and practical.  ' }))
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ review: { id: 'review-1', rating: 4, body: 'Clear and practical.', status: 'pending', updatedAt: '2026-12-24T08:00:00.000Z' } })
+    expect(deps.saveReview).toHaveBeenCalledWith(viewer.id, 'course-1', { rating: 4, body: '  Clear and practical.  ' })
+    expect(deps.getQuiz).not.toHaveBeenCalled()
+    // Without a review, as the website's form allows.
+    await work.answers(viewer, post({ action: 'review', slug: 'ballast', rating: 5 }))
+    expect(deps.saveReview).toHaveBeenLastCalledWith(viewer.id, 'course-1', { rating: 5, body: '' })
+  })
+
+  it('checks the rating and the review with the website’s words', async () => {
+    const { work, deps } = setup()
+    for (const rating of [0, 6, 3.5, '4', null]) {
+      const response = await work.answers(viewer, post({ action: 'review', slug: 'ballast', rating }))
+      expect(response.status).toBe(400)
+      expect((await response.json()).error).toMatchObject({ code: 'invalid_request', message: 'Choose from 1 to 5 stars.', fields: { rating: ['Choose from 1 to 5 stars.'] } })
+    }
+    const long = await work.answers(viewer, post({ action: 'review', slug: 'ballast', rating: 4, body: 'x'.repeat(2001) }))
+    expect((await long.json()).error.message).toBe('Your review can be at most 2,000 characters.')
+    for (const body of [{ action: 'review', slug: 'Bad Slug', rating: 4 }, { action: 'review', rating: 4 }, { action: 'review', slug: 'ballast', rating: 4, lessonId: LESSON }]) {
+      expect((await work.answers(viewer, post(body))).status).toBe(400)
+    }
+    expect(deps.saveReview).not.toHaveBeenCalled()
+  })
+
+  it('keeps paid and live courses out of the app', async () => {
+    for (const overrides of [{ accessType: 'paid', priceMinor: 50000 }, { courseFormat: 'live_cohort' }] as Partial<MarketplaceCourse>[]) {
+      const { work, deps } = setup({ getPublishedCourseBySlug: vi.fn(async () => course(overrides)) })
+      const response = await work.answers(viewer, post({ action: 'review', slug: 'ballast', rating: 4 }))
+      expect(response.status).toBe(404)
+      expect((await response.json()).error.message).toBe('This course isn’t available in the app.')
+      expect(deps.saveReview).not.toHaveBeenCalled()
+    }
+  })
+
+  it('maps the website’s refusals: not permitted, blocked by screening, anything else', async () => {
+    const cases: [string, number, string, string][] = [
+      ['review_not_enrolled', 403, 'not_permitted', 'Only learners enrolled in this course can rate it.'],
+      ['review_course_team', 403, 'not_permitted', 'People who run this course can’t rate it.'],
+      ['review_access_ended', 403, 'not_permitted', 'Your access to this course has ended, so you can’t rate it now.'],
+      ['review_progress_too_low', 403, 'not_permitted', 'You can rate this course once you’ve completed at least 20% of it.'],
+      ['review_blocked', 403, 'content_blocked', 'This content could not be published because it appears to violate Sea N Shore community safety rules. Please revise it and try again.'],
+      ['database_down', 500, 'server_error', 'We could not save your rating. Please try again.'],
+    ]
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    for (const [thrown, status, code, message] of cases) {
+      const { work } = setup({ saveReview: vi.fn(async () => { throw new Error(thrown) }) })
+      const response = await work.answers(viewer, post({ action: 'review', slug: 'ballast', rating: 4, body: 'Fine.' }))
+      expect(response.status).toBe(status)
+      expect((await response.json()).error).toEqual({ code, message })
+    }
+    log.mockRestore()
   })
 })

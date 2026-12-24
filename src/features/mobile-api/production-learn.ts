@@ -1,9 +1,14 @@
 import { userCan } from '@/features/access/server'
+import { courseAnnouncementRepository } from '@/features/learning/course-announcement-repository'
+import { courseCommunityRepository } from '@/features/learning/course-community-repository'
+import { courseRatingRepository } from '@/features/learning/course-rating-repository'
 import { enrollmentRepository } from '@/features/learning/enrollment-repository'
 import { learnerCourseRepository } from '@/features/learning/learner-course-repository'
+import { learnerHomeRepository } from '@/features/learning/learner-home-repository'
 import { learnerProgressRepository } from '@/features/learning/learner-progress-repository'
 import { courseVideoSource } from '@/features/learning/lesson-media-source'
 import { marketplaceRepository } from '@/features/learning/marketplace-repository'
+import { getLearnersAlsoTook, getRecommendedCourses } from '@/features/ranking/course-suggestions'
 import { createMediaReadUrl } from '@/lib/aws/storage'
 import { cdnImageSrc } from '@/lib/media-cdn/media-cdn'
 import { siteOrigin } from '@/lib/site-url'
@@ -25,4 +30,13 @@ export const mobileLearn = createMobileLearn({
   // As the website's course player: images from their CDN size when the media CDN is configured, else a signed URL.
   readUrl: async (path, imageWidth) => (imageWidth ? cdnImageSrc(path, imageWidth) : null) ?? createMediaReadUrl(path),
   siteOrigin,
+  // Parity F1–F3: the website's own reads and the discussion grant, each with the id of the member behind the token.
+  getRecommendedCourses: (viewerId) => getRecommendedCourses(viewerId),
+  getLearnersAlsoTook: (courseId, viewerId) => getLearnersAlsoTook(courseId, viewerId),
+  getPublicReviews: (courseId) => courseRatingRepository.getPublicReviews(courseId),
+  getReviewEligibility: (learnerId, courseId) => courseRatingRepository.getEligibility(learnerId, courseId),
+  getResumeCourse: (learnerId) => learnerHomeRepository.getResumeCourse(learnerId),
+  listAnnouncements: (learnerId, courseId) => courseAnnouncementRepository.listForLearner(learnerId, courseId),
+  getDiscussion: (courseId) => courseCommunityRepository.getDiscussion(courseId),
+  openDiscussion: (learnerId, courseId) => courseCommunityRepository.openDiscussion(learnerId, courseId),
 })
