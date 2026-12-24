@@ -1,9 +1,13 @@
 import { z } from 'zod'
 import type { AwsVerifiedUser } from '@/features/auth/aws-queries'
 import { articlePlainText, sanitizeArticleHtml, ARTICLE_IMAGE_PATH_ATTRIBUTE } from '@/features/learning/article-html'
+import type { CourseAnnouncement } from '@/features/learning/course-announcement-repository'
+import type { CourseDiscussion } from '@/features/learning/course-community-repository'
 import { isPaidCourse } from '@/features/learning/course-pricing'
+import type { CourseReviewEligibility, PublicCourseReviews } from '@/features/learning/course-rating-repository'
 import type { LearnerCourseEnrollment } from '@/features/learning/enrollment-repository'
 import type { LearnerCourse, LearnerLesson } from '@/features/learning/learner-course-repository'
+import type { ResumeCourse } from '@/features/learning/learner-home-repository'
 import { lessonTypeLabel } from '@/features/learning/lesson-type-labels'
 import type { LessonMediaSource } from '@/features/learning/lesson-media-source'
 import type { MarketplaceCourse, PublishedCourseOverview } from '@/features/learning/marketplace-repository'
@@ -15,8 +19,11 @@ import { mobileError, mobileJson, readMobileJsonBody } from './http'
  * (store rules: payments stay on the website). Recorded courses only: live and hybrid courses need a batch and
  * sessions, which stay on the website for now.
  *
- * GET  /learn/courses[?q=]              { courses: MobileCourseSummary[], myCourses: MobileMyCourse[] }
+ * GET  /learn/courses[?q=&category=]   { courses, myCourses, categories, recommended, resume }
  * GET  /learn/courses/:slug             { course: MobileCourse }   overview, curriculum, the member's progress
+ * GET  /learn/courses/:slug/reviews     { averageRating, reviewCount, reviews, eligibility }   (parity F2)
+ * GET  /learn/courses/:slug/announcements { announcements }                                  (parity F3)
+ * POST /learn/courses/:slug/discussion  { community: { slug } }    "Ask the trainer / Discuss" (parity F3)
  * POST /learn/courses/:slug/enroll      { enrolled: true }         the website's free enrolment
  * GET  /learn/courses/:slug/lessons/:id { lesson: MobileLesson }   what the app shows for one lesson
  * POST /learn/progress { slug, lessonId, action: 'complete' | 'position', ... }
@@ -45,6 +52,22 @@ export type MobileMyCourse = MobileCourseSummary & {
   completedLessons: number
   totalLessons: number
   progressPercent: number
+  /** Parity F3: My learning's filter ("In progress" / "Completed"); archived courses are not in the app's list. */
+  group: 'in_progress' | 'completed'
+}
+
+/** Parity F1: "Recommended for you" (the website's reason line, e.g. "Popular with members in your rank"). */
+export type MobileRecommendedCourse = MobileCourseSummary & { reason: string | null }
+
+/** Parity F3: My learning's "Pick up where you left off" card. */
+export type MobileResumeCourse = {
+  slug: string
+  title: string
+  kind: 'next' | 'all_done' | 'waiting'
+  lesson: { id: string; title: string; typeLabel: string } | null
+  position: number | null
+  total: number | null
+  opensAt: string | null
 }
 
 export type MobileLessonType = 'video' | 'audio' | 'article' | 'image' | 'file' | 'link' | 'website'
@@ -76,6 +99,26 @@ export type MobileCourse = MobileCourseSummary & {
   curriculum: { id: string; title: string; lessons: MobileCurriculumLesson[] }[]
   /** The course's page on the website (certificates, discussions). */
   url: string
+  /** Parity F1: the trailer, signed as the website's course page signs it; null without one. */
+  trailer: { url: string; hlsUrl: string | null; expiresAt: string | null } | null
+  /** Parity F1: who publishes it ("Verified organization" / "Verified trainer"); null without a public page. */
+  publisher: { kind: 'organization' | 'trainer'; slug: string; name: string; label: string } | null
+  /** Parity F1: "Learners also took" (courses the app shows only); null while course suggestions are off. */
+  alsoTook: MobileCourseSummary[] | null
+  /** Parity F1: the average of approved reviews; null with none. */
+  rating: { average: number; count: number } | null
+  /** Parity F3: the course's discussion community ("Ask the trainer / Discuss"), for enrolled members only. */
+  discussion: { name: string } | null
+}
+
+export type MobileCourseReview = {
+  id: string
+  rating: number
+  body: string
+  reviewedAt: string
+  /** The website links the name to the profile when it has a slug. */
+  reviewer: { slug: string | null; name: string }
+  reply: { body: string; repliedAt: string } | null
 }
 
 export type ArticleBlock =
@@ -106,7 +149,7 @@ export type MobileLesson = {
 }
 
 export type MobileLearnDependencies = {
-  listPublishedCourses: (filters: { search?: string | null }) => Promise<MarketplaceCourse[]>
+  listPublishedCourses: (filters: { search?: string | null; category?: string | null }) => Promise<MarketplaceCourse[]>
   getPublishedCourseBySlug: (slug: string) => Promise<MarketplaceCourse | null>
   getOverview: (courseId: string) => Promise<PublishedCourseOverview>
   listEnrollments: (learnerId: string) => Promise<LearnerCourseEnrollment[]>
@@ -115,8 +158,19 @@ export type MobileLearnDependencies = {
   enrollFree: (profileId: string, courseId: string) => Promise<{ enrollmentId: string; alreadyEnrolled: boolean }>
   completeLesson: (learnerId: string, slug: string, lessonId: string) => Promise<{ progressPercent: number; enrollmentCompleted: boolean }>
   savePosition: (learnerId: string, slug: string, lessonId: string, position: number, duration?: number, watched?: number) => Promise<{ completed?: boolean }>
-  /** A signed lesson video or audio source (the website's courseVideoSource). */
-  videoSource: (assetPath: string, use: 'lesson' | 'audio') => Promise<LessonMediaSource>
+  /** A signed lesson video or audio source, or a course trailer (the website's courseVideoSource). */
+  videoSource: (assetPath: string, use: 'lesson' | 'audio' | 'trailer') => Promise<LessonMediaSource>
+  /** The website's "Recommended for you" (null while course suggestions are off for this member). */
+  getRecommendedCourses: (viewerId: string) => Promise<{ course: MarketplaceCourse; reason: string | null }[] | null>
+  /** The website's "Learners also took" (null while course suggestions are off for this member). */
+  getLearnersAlsoTook: (courseId: string, viewerId: string) => Promise<MarketplaceCourse[] | null>
+  getPublicReviews: (courseId: string) => Promise<PublicCourseReviews>
+  getReviewEligibility: (learnerId: string, courseId: string) => Promise<CourseReviewEligibility>
+  getResumeCourse: (learnerId: string) => Promise<ResumeCourse | null>
+  /** Null when the member may not see the course's announcements (not enrolled). */
+  listAnnouncements: (learnerId: string, courseId: string) => Promise<CourseAnnouncement[] | null>
+  getDiscussion: (courseId: string) => Promise<CourseDiscussion | null>
+  openDiscussion: (learnerId: string, courseId: string) => Promise<{ slug: string; granted: boolean }>
   /** A signed read URL for a course file, image or thumbnail. */
   readUrl: (storagePath: string, imageWidth?: number) => Promise<string | null>
   siteOrigin: () => string
@@ -124,6 +178,18 @@ export type MobileLearnDependencies = {
 }
 
 const QUERY_MAX = 120
+const CATEGORY_MAX = 80
+/** The website's category chips on Learn (app/(public)/learn/page.tsx), in its order. */
+export const COURSE_CATEGORIES = [
+  'Deck', 'Engine', 'Tankers', 'LNG/LPG', 'Offshore', 'SIRE 2.0', 'Safety', 'Maritime Law', 'Leadership',
+  'Human Factors', 'Shore Careers', 'Mental Health', 'Exams & Assessments',
+] as const
+/** The website's words when "Ask the trainer / Discuss" cannot open (course-community-actions.ts). */
+const DISCUSSION_ERRORS: Record<string, { status: 403 | 404; message: string }> = {
+  discussion_not_enrolled: { status: 403, message: 'The course discussion is for learners enrolled in this course.' },
+  discussion_unavailable: { status: 404, message: 'This course doesn’t have a discussion community at the moment.' },
+  discussion_removed: { status: 403, message: 'A community admin removed you from this course’s community, so it can’t add you back. Contact the trainer if you think this is a mistake.' },
+}
 const slugSchema = z.string().min(1).max(120).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
 const uuid = z.string().uuid()
 const NOT_IN_APP = 'This course isn’t available in the app.'
@@ -287,18 +353,45 @@ export function createMobileLearn(deps: MobileLearnDependencies) {
     return course && isAppCourse(course) ? course : null
   }
 
+  /** My learning's Continue card, when its course is one the app shows (the website's card, ResumeCourseCard). */
+  async function resumeCard(user: AwsVerifiedUser): Promise<MobileResumeCourse | null> {
+    // A shortcut, as on the website: when it cannot be worked out, the list still answers.
+    const resume = await deps.getResumeCourse(user.id).catch(() => null)
+    if (!resume || resume.point.kind === 'empty' || !await appCourse(resume.slug)) return null
+    const { point } = resume
+    return {
+      slug: resume.slug,
+      title: resume.title,
+      kind: point.kind,
+      lesson: point.kind === 'next' ? { id: point.lesson.id, title: point.lesson.title, typeLabel: lessonTypeLabel(point.lesson.lessonType) } : null,
+      position: point.kind === 'next' ? point.position : null,
+      total: point.total,
+      opensAt: point.kind === 'waiting' && point.opensAt ? point.opensAt.toISOString() : null,
+    }
+  }
+
   return {
     async list(user: AwsVerifiedUser, request: Request) {
-      const q = (new URL(request.url).searchParams.get('q') ?? '').trim()
+      const params = new URL(request.url).searchParams
+      const q = (params.get('q') ?? '').trim()
       if (q.length > QUERY_MAX) return mobileError(400, 'invalid_request', 'Shorten your search and try again.')
-      const [published, enrollments] = await Promise.all([
-        deps.listPublishedCourses({ search: q || null }),
-        q ? Promise.resolve([]) : deps.listEnrollments(user.id),
+      // Parity F1: the website's category chips (any category it has, as an old ?category= link keeps working there).
+      const category = (params.get('category') ?? '').trim()
+      if (category.length > CATEGORY_MAX) return mobileError(400, 'invalid_request', 'No published courses match these filters yet.')
+      const filtered = Boolean(q || category)
+      const [published, enrollments, recommended, resume] = await Promise.all([
+        deps.listPublishedCourses(category ? { search: q || null, category } : { search: q || null }),
+        filtered ? Promise.resolve([]) : deps.listEnrollments(user.id),
+        // "Recommended for you" only without filters, as on the website; a convenience the list works without.
+        filtered ? Promise.resolve(null) : deps.getRecommendedCourses(user.id).catch(() => null),
+        filtered ? Promise.resolve(null) : resumeCard(user),
       ])
       const free = published.filter(isAppCourse)
-      // My courses (no search only): the member's own enrolments in courses the app shows (free and recorded).
+      // My courses (no search or category only): the member's own enrolments in courses the app shows (free and recorded).
       const appCourseIds = new Set(free.map((course) => course.id))
       const mine = enrollments.filter((enrollment) => appCourseIds.has(enrollment.courseId) && !enrollment.courseArchived)
+      const categories: string[] = [...COURSE_CATEGORIES]
+      if (category && !categories.includes(category)) categories.push(category)
       return mobileJson({
         courses: await Promise.all(free.slice(0, 60).map(summary)),
         myCourses: await Promise.all(mine.map(async (enrollment): Promise<MobileMyCourse> => ({
@@ -307,14 +400,29 @@ export function createMobileLearn(deps: MobileLearnDependencies) {
           completedLessons: enrollment.completedLessons,
           totalLessons: enrollment.totalLessons,
           progressPercent: enrollment.progressPercent,
+          group: enrollment.enrollmentStatus === 'completed' ? 'completed' : 'in_progress',
         }))),
+        categories,
+        recommended: recommended
+          ? await Promise.all(recommended.filter(({ course }) => isAppCourse(course)).map(async ({ course, reason }): Promise<MobileRecommendedCourse> => ({ ...await summary(course), reason })))
+          : null,
+        resume,
       })
     },
 
     async course(user: AwsVerifiedUser, slug: string) {
       const course = await appCourse(slug)
       if (!course) return mobileError(404, 'not_found', NOT_IN_APP)
-      const [overview, learner] = await Promise.all([deps.getOverview(course.id), deps.getLearnerCourse(user.id, slug)])
+      // Parity F1/F3: the trailer, reviews, "Learners also took" and the discussion are conveniences, as on the
+      // website's course page and player: each one is left out when it cannot be loaded.
+      const [overview, learner, trailer, reviews, alsoTook] = await Promise.all([
+        deps.getOverview(course.id),
+        deps.getLearnerCourse(user.id, slug),
+        course.trailerPath ? deps.videoSource(course.trailerPath, 'trailer').catch(() => null) : Promise.resolve(null),
+        deps.getPublicReviews(course.id).catch(() => null),
+        deps.getLearnersAlsoTook(course.id, user.id).catch(() => null),
+      ])
+      const discussion = learner ? await deps.getDiscussion(course.id).catch(() => null) : null
       const result: MobileCourse = {
         ...await summary(course),
         description: course.description,
@@ -347,8 +455,74 @@ export function createMobileLearn(deps: MobileLearnDependencies) {
           })),
         })) : [],
         url: new URL(`/learn/courses/${course.slug}`, origin()).toString(),
+        trailer: trailer ? { url: trailer.url, hlsUrl: trailer.stream?.hls ?? null, expiresAt: trailer.expiresAt } : null,
+        publisher: overview.publisher ? {
+          kind: overview.publisher.kind === 'organization' ? 'organization' : 'trainer',
+          slug: overview.publisher.slug,
+          name: course.mentorName,
+          label: overview.publisher.kind === 'organization' ? 'Verified organization' : 'Verified trainer',
+        } : null,
+        alsoTook: alsoTook ? await Promise.all(alsoTook.filter(isAppCourse).map(summary)) : null,
+        rating: reviews && reviews.reviewCount > 0 && reviews.averageRating !== null ? { average: reviews.averageRating, count: reviews.reviewCount } : null,
+        discussion: discussion ? { name: discussion.name } : null,
       }
       return mobileJson({ course: result })
+    },
+
+    /** Parity F2: the course page's approved reviews and the member's own rating state (the player's widget). */
+    async reviews(user: AwsVerifiedUser, slug: string) {
+      const course = await appCourse(slug)
+      if (!course) return mobileError(404, 'not_found', NOT_IN_APP)
+      const [reviews, eligibility] = await Promise.all([deps.getPublicReviews(course.id), deps.getReviewEligibility(user.id, course.id)])
+      return mobileJson({
+        averageRating: reviews.averageRating,
+        reviewCount: reviews.reviewCount,
+        // As the website's list: approved reviews, suspended and deleting members already left out by the repository.
+        reviews: reviews.reviews.map((review): MobileCourseReview => ({
+          id: review.id,
+          rating: review.rating,
+          body: review.body,
+          reviewedAt: review.reviewedAt,
+          reviewer: { slug: review.reviewer.slug, name: review.reviewer.name },
+          reply: review.reply ? { body: review.reply.body, repliedAt: review.reply.repliedAt } : null,
+        })),
+        eligibility: {
+          canReview: eligibility.canReview,
+          reason: eligibility.reason,
+          progressPercent: eligibility.progressPercent,
+          review: eligibility.review,
+        },
+      })
+    },
+
+    /** Parity F3: the player's Announcements tab, for enrolled members (newest first, 50 at most). */
+    async announcements(user: AwsVerifiedUser, slug: string) {
+      const course = await appCourse(slug)
+      if (!course) return mobileError(404, 'not_found', NOT_IN_APP)
+      const announcements = await deps.listAnnouncements(user.id, course.id)
+      if (!announcements) return mobileError(403, 'not_permitted', NOT_ENROLLED)
+      return mobileJson({
+        announcements: announcements.map((item) => ({ id: item.id, title: item.title, body: item.body, createdAt: item.createdAt })),
+      })
+    },
+
+    /**
+     * Parity F3: "Ask the trainer / Discuss". The website's own check and grant (openDiscussion re-checks the
+     * enrolment and makes the learner a member of a private community); the app then opens the community.
+     */
+    async openDiscussion(user: AwsVerifiedUser, slug: string) {
+      const course = await appCourse(slug)
+      if (!course) return mobileError(404, 'not_found', NOT_IN_APP)
+      try {
+        const { slug: communitySlug } = await deps.openDiscussion(user.id, course.id)
+        return mobileJson({ community: { slug: communitySlug } })
+      } catch (error) {
+        const code = error instanceof Error ? error.message : ''
+        const known = DISCUSSION_ERRORS[code]
+        if (known) return mobileError(known.status, known.status === 404 ? 'not_found' : 'not_permitted', known.message)
+        console.error('[mobile_course_discussion_failed]', { code: code.slice(0, 80) || 'unknown_error' })
+        return mobileError(500, 'server_error', 'We could not open the discussion. Please try again.')
+      }
     },
 
     async enroll(user: AwsVerifiedUser, slug: string) {

@@ -54,7 +54,7 @@ describe('quizzes and assignments never use the website cookie session', () => {
 
   it('wires every repository call to the member id the app route passes', () => {
     const wiring = readFileSync('src/features/mobile-api/production-learn-work.ts', 'utf8')
-    for (const call of ['getQuizForLearner(learnerId,', 'startQuizAttempt(learnerId,', 'saveQuizAnswers(learnerId,', 'submitQuizAttempt(learnerId,', 'getState(learnerId,', 'getSubmissionTarget(learnerId,', 'submit(learnerId,', 'getAttachmentForViewer(viewerId,']) {
+    for (const call of ['saveReview(learnerId,', 'getQuizForLearner(learnerId,', 'startQuizAttempt(learnerId,', 'saveQuizAnswers(learnerId,', 'submitQuizAttempt(learnerId,', 'getState(learnerId,', 'getSubmissionTarget(learnerId,', 'submit(learnerId,', 'getAttachmentForViewer(viewerId,']) {
       expect(wiring).toContain(call)
     }
     const work = readFileSync('src/features/mobile-api/learn-work.ts', 'utf8')

@@ -7,11 +7,17 @@ const mocks = vi.hoisted(() => ({
   enroll: vi.fn(async () => Response.json({ enrolled: true })),
   lesson: vi.fn(async () => Response.json({ lesson: {} })),
   progress: vi.fn(async () => Response.json({ saved: true })),
+  reviews: vi.fn(async () => Response.json({ reviews: [] })),
+  announcements: vi.fn(async () => Response.json({ announcements: [] })),
+  openDiscussion: vi.fn(async () => Response.json({ community: { slug: 'c' } })),
 }))
 
 vi.mock('@/features/mobile-api/production-auth', () => ({ verifyMobileRequest: mocks.verifyMobileRequest }))
 vi.mock('@/features/mobile-api/production-learn', () => ({
-  mobileLearn: { list: mocks.list, course: mocks.course, enroll: mocks.enroll, lesson: mocks.lesson, progress: mocks.progress },
+  mobileLearn: {
+    list: mocks.list, course: mocks.course, enroll: mocks.enroll, lesson: mocks.lesson, progress: mocks.progress,
+    reviews: mocks.reviews, announcements: mocks.announcements, openDiscussion: mocks.openDiscussion,
+  },
 }))
 vi.mock('@/features/auth/aws-queries', () => ({ AwsAuthenticationRequiredError: class extends Error {} }))
 
@@ -48,5 +54,28 @@ describe('mobile learn routes', () => {
     expect(mocks.lesson).toHaveBeenCalledWith(USER, 'ballast', LESSON)
     await progress!.POST!(request('progress', 'POST'), undefined)
     expect(mocks.progress).toHaveBeenCalledWith(USER, expect.any(Request))
+  })
+
+  it('parity F2/F3: reviews, announcements and the discussion, only to a signed-in member, with the slug from the path', async () => {
+    const paths = ['./courses/[slug]/reviews/route', './courses/[slug]/announcements/route', './courses/[slug]/discussion/route']
+    const [reviews, announcements, discussion] = await Promise.all(paths.map(async (path) => await import(path) as unknown as Record<string, Route | undefined>))
+    expect([reviews, announcements, discussion].map((route) => methods(route!))).toEqual([['GET'], ['GET'], ['POST']])
+    const params = { params: Promise.resolve({ slug: 'ballast' }) }
+
+    mocks.verifyMobileRequest.mockResolvedValue({ user: null, sessionRevoked: false, tokenPresent: false })
+    expect((await reviews!.GET!(request('courses/ballast/reviews'), params)).status).toBe(401)
+    expect((await announcements!.GET!(request('courses/ballast/announcements'), params)).status).toBe(401)
+    expect((await discussion!.POST!(request('courses/ballast/discussion', 'POST'), params)).status).toBe(401)
+    expect(mocks.reviews).not.toHaveBeenCalled()
+    expect(mocks.announcements).not.toHaveBeenCalled()
+    expect(mocks.openDiscussion).not.toHaveBeenCalled()
+
+    mocks.verifyMobileRequest.mockResolvedValue({ user: USER, sessionRevoked: false, tokenPresent: true })
+    await reviews!.GET!(request('courses/ballast/reviews'), params)
+    expect(mocks.reviews).toHaveBeenCalledWith(USER, 'ballast')
+    await announcements!.GET!(request('courses/ballast/announcements'), params)
+    expect(mocks.announcements).toHaveBeenCalledWith(USER, 'ballast')
+    await discussion!.POST!(request('courses/ballast/discussion', 'POST'), params)
+    expect(mocks.openDiscussion).toHaveBeenCalledWith(USER, 'ballast')
   })
 })

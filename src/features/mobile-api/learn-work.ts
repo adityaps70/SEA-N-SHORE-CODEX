@@ -1,11 +1,14 @@
 import { z } from 'zod'
 import type { AwsVerifiedUser } from '@/features/auth/aws-queries'
+import { REVIEW_BODY_MAX_LENGTH, type OwnCourseReview } from '@/features/learning/course-rating-repository'
 import type { AssignmentSubmissionTarget, LearnerAssignmentState, VerifiedAssignmentAttachment } from '@/features/learning/learner-assignment-repository'
 import { assignmentErrorMessage, assignmentFileSchema, assignmentSubmissionSchema } from '@/features/learning/learner-assignment-rules'
 import type { LearnerQuiz, LearnerQuizAnswerInput, LearnerQuizAttemptResult, LearnerQuizSession } from '@/features/learning/learner-quiz-repository'
 import { QUIZ_SUBMIT_FAILED, quizAnswersSchema, quizErrorMessage } from '@/features/learning/learner-quiz-rules'
 import type { LearnerCourse } from '@/features/learning/learner-course-repository'
 import type { MarketplaceCourse } from '@/features/learning/marketplace-repository'
+import { moderationBlockMessage } from '@/features/moderation/automated'
+import { firstPlainIssue, plainFieldErrors } from '@/lib/validation/plain-messages'
 import { mobileError, mobileJson, readMobileJsonBody } from './http'
 import { isAppCourse } from './learn'
 
@@ -24,6 +27,7 @@ import { isAppCourse } from './learn'
  *   { action: 'quiz_save', slug, lessonId, sessionId, answers }                    → { savedAt } | { timeUp: true, result }
  *   { action: 'quiz_submit', slug, lessonId, answers, submissionKey, sessionId? }  → { result }
  *   { action: 'assignment_submit', slug, lessonId, responseText, submissionId, attachments } → { submission }
+ *   { action: 'review', slug, rating, body? }                                      → { review }   (parity F2: rate a course)
  */
 
 export type MobileQuiz = Pick<LearnerQuiz,
@@ -57,6 +61,8 @@ export type MobileLearnWorkDependencies = {
   }>
   getAttachment: (viewerId: string, attachmentId: string) => Promise<{ storagePath: string; fileName: string; contentType: string } | null>
   attachmentUrl: (attachment: { storagePath: string; fileName: string; contentType: string }) => Promise<string>
+  /** Parity F2: the website's rating write (course-rating-repository saveReview: eligibility, screening, moderation). */
+  saveReview: (learnerId: string, courseId: string, input: { rating: number; body: string }) => Promise<OwnCourseReview>
 }
 
 const slugSchema = z.string().min(1).max(120).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
@@ -73,6 +79,23 @@ const answersBody = z.discriminatedUnion('action', [
   z.object({ action: z.literal('assignment_submit'), ...where, ...assignmentSubmissionSchema.shape }).strict(),
 ])
 const uploadBody = z.object({ submissionId: uuid, file: assignmentFileSchema }).strict()
+
+/**
+ * Parity F2: rating a course, with the website's rules and words (course-rating-actions.ts saveCourseReview, a
+ * server action the app cannot call). The rating and the optional review are checked exactly as the website checks them.
+ */
+const reviewBody = z.object({ action: z.literal('review'), slug: slugSchema, rating: z.unknown(), body: z.unknown().optional() }).strict()
+const reviewSchema = z.object({
+  rating: z.number({ error: 'Choose from 1 to 5 stars.' }).int('Choose from 1 to 5 stars.').min(1, 'Choose from 1 to 5 stars.').max(5, 'Choose from 1 to 5 stars.'),
+  body: z.string().max(REVIEW_BODY_MAX_LENGTH, 'Your review can be at most 2,000 characters.').default(''),
+})
+const REVIEW_LABELS = { rating: 'Rating', body: 'Your review' }
+const REVIEW_ERRORS: Record<string, string> = {
+  review_not_enrolled: 'Only learners enrolled in this course can rate it.',
+  review_course_team: 'People who run this course can’t rate it.',
+  review_access_ended: 'Your access to this course has ended, so you can’t rate it now.',
+  review_progress_too_low: 'You can rate this course once you’ve completed at least 20% of it.',
+}
 
 /** Quiz refusals: the website's words, with a status the app can branch on. */
 function quizRefusal(error: unknown, fallback = QUIZ_SUBMIT_FAILED) {
@@ -138,6 +161,29 @@ export function createMobileLearnWork(deps: MobileLearnWorkDependencies) {
     return null
   }
 
+  async function review(user: AwsVerifiedUser, raw: unknown) {
+    const envelope = reviewBody.safeParse(raw)
+    if (!envelope.success) return mobileError(400, 'invalid_request', 'Check your rating and try again.')
+    const { slug, rating, body } = envelope.data
+    const parsed = reviewSchema.safeParse({ rating, body: typeof body === 'string' ? body : '' })
+    if (!parsed.success) {
+      return mobileJson({
+        error: { code: 'invalid_request', message: firstPlainIssue(parsed.error, 'Check your rating and try again.', REVIEW_LABELS), fields: plainFieldErrors(parsed.error, REVIEW_LABELS) },
+      }, { status: 400 })
+    }
+    const course = await deps.getPublishedCourseBySlug(slug)
+    if (!course || !isAppCourse(course)) return mobileError(404, 'not_found', NOT_IN_APP)
+    try {
+      return mobileJson({ review: await deps.saveReview(user.id, course.id, parsed.data) })
+    } catch (error) {
+      const code = error instanceof Error ? error.message : ''
+      if (code === 'review_blocked') return mobileError(403, 'content_blocked', moderationBlockMessage())
+      if (REVIEW_ERRORS[code]) return mobileError(403, 'not_permitted', REVIEW_ERRORS[code]!)
+      console.error('[mobile_course_review_save_failed]', { code: code.slice(0, 80) || 'unknown_error' })
+      return mobileError(500, 'server_error', 'We could not save your rating. Please try again.')
+    }
+  }
+
   return {
     async quiz(user: AwsVerifiedUser, slug: string, lessonId: string) {
       if (!await inAppCourse(slug, lessonId)) return mobileError(404, 'not_found', NOT_IN_APP)
@@ -196,6 +242,8 @@ export function createMobileLearnWork(deps: MobileLearnWorkDependencies) {
     async answers(user: AwsVerifiedUser, request: Request) {
       const body = await readMobileJsonBody(request, LEARN_ANSWERS_BODY_MAX_BYTES)
       if (!body.ok) return body.response
+      // A rating names a course, not a lesson: handled before the quiz and assignment checks, with its own course check.
+      if (body.body && typeof body.body === 'object' && (body.body as { action?: unknown }).action === 'review') return review(user, body.body)
       const parsed = answersBody.safeParse(body.body)
       if (!parsed.success) return mobileError(400, 'invalid_request', 'Invalid quiz or assignment submission.')
       const input = parsed.data

@@ -1,4 +1,5 @@
 import { createAssignmentAttachmentDownloadUrl, createPendingAssignmentUpload, verifyAssignmentUpload } from '@/features/learning/assignment-attachments'
+import { courseRatingRepository } from '@/features/learning/course-rating-repository'
 import { learnerAssignmentRepository } from '@/features/learning/learner-assignment-repository'
 import { learnerCourseRepository } from '@/features/learning/learner-course-repository'
 import { learnerQuizRepository } from '@/features/learning/learner-quiz-repository'
@@ -26,4 +27,6 @@ export const mobileLearnWork = createMobileLearnWork({
   submitAssignment: (learnerId, slug, lessonId, submission) => learnerAssignmentRepository.submit(learnerId, slug, lessonId, submission),
   getAttachment: (viewerId, attachmentId) => learnerAssignmentRepository.getAttachmentForViewer(viewerId, attachmentId),
   attachmentUrl: (attachment) => createAssignmentAttachmentDownloadUrl(attachment),
+  // Parity F2: the website's rating write, for the member behind the token.
+  saveReview: (learnerId, courseId, input) => courseRatingRepository.saveReview(learnerId, courseId, input),
 })
