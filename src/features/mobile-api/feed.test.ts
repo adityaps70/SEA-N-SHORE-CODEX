@@ -134,7 +134,7 @@ describe('the app’s post shape', () => {
 
   it('gives photos no poster', () => {
     expect(toMobilePost(post()).media).toEqual([
-      { kind: 'image', url: 'https://cdn.example/1.webp', mimeType: 'image/webp', altText: 'Bridge at dawn', fileName: null, posterUrl: null },
+      { id: null, kind: 'image', url: 'https://cdn.example/1.webp', mimeType: 'image/webp', altText: 'Bridge at dawn', fileName: null, posterUrl: null },
     ])
   })
 })
@@ -163,7 +163,7 @@ describe('videos', () => {
     const videos = videoUrls()
     const [mobile] = await toMobilePosts([post({ mediaItems: [video] })], videos)
     expect(mobile!.media).toEqual([{
-      kind: 'video', url: `/m/f/${VIDEO.length}/file.mp4?Signature=s`, mimeType: 'video/mp4', altText: 'Mooring', fileName: 'mooring.mp4',
+      id: null, kind: 'video', url: `/m/f/${VIDEO.length}/file.mp4?Signature=s`, mimeType: 'video/mp4', altText: 'Mooring', fileName: 'mooring.mp4',
       posterUrl: `https://media.example/${VIDEO.replace('.mp4', '.poster.jpg')}?X-Amz-Signature=p`,
     }])
     expect(JSON.stringify(mobile)).not.toContain('/api/feed-media')
