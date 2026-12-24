@@ -43,15 +43,17 @@ describe('deleting an account', () => {
     const org = await world.organization()
     const id = await world.listings.createDraft(org.owner, org.id, listingContent({ contactProfileId: org.owner }))
     await world.addDocument(org.owner, org.id, id)
+    await world.addCertificate(org.owner, org.id, id)
     await world.listings.submit(org.owner, id)
     await world.approve(admin, id)
-    // An edit in progress shares the approved version's file: it is returned once.
+    // An edit in progress shares the approved version's files: each is returned once.
     await world.listings.startEdit(org.owner, id)
-    const [file] = await world.query(`select d.storage_path from public.opportunity_documents d join public.opportunity_versions v on v.id = d.version_id where v.opportunity_id = $1`, [id])
+    const files = await world.query(`select distinct d.storage_path from public.opportunity_documents d join public.opportunity_versions v on v.id = d.version_id where v.opportunity_id = $1`, [id])
 
     expect((await deletion().getDeletionPlan(org.owner)).organizations[0]!.summary).toBe('Page stays; its 1 opportunity listing will be removed')
     const result = await deletion().finalizeAccountDeletion(org.owner)
-    expect(result.mediaPaths).toEqual([file!.storage_path])
+    expect(files).toHaveLength(2)
+    expect([...result.mediaPaths].sort()).toEqual(files.map((file) => String(file.storage_path)).sort())
     expect(await count('opportunities', 'id = $1', id)).toBe(0)
   })
 
