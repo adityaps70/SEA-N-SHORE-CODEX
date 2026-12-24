@@ -17,6 +17,7 @@ import {
   unfollowProfile,
 } from '../actions'
 import type { RelationshipState } from '../types'
+import { RemoveConnectionConfirm } from './remove-connection-confirm'
 
 /** Public profile header on phones: one wide filled pill, an outline pill and a round "…". Round H (H6): the filled pill is navy. */
 /** Phones, list rows (compact + icon-only menu): Message becomes a 44px outline icon button so the name keeps its width. */
@@ -64,6 +65,7 @@ export function RelationshipControls({
   const [awaitingRefresh, setAwaitingRefresh] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [reporting, setReporting] = useState(false)
+  const [confirmingRemove, setConfirmingRemove] = useState(false)
   const menuTriggerRef = useRef<HTMLButtonElement | null>(null)
 
   useEffect(() => {
@@ -288,7 +290,8 @@ export function RelationshipControls({
               disabled={pending || awaitingRefresh}
               onClick={() => {
                 setMenuOpen(false)
-                respond('remove')
+                // UX fixes (J): asks before removing.
+                setConfirmingRemove(true)
               }}
               className={menuItemClass}
               icon={<UserMinus aria-hidden="true" className={phoneIcon} />}
@@ -333,6 +336,14 @@ export function RelationshipControls({
           onClose={() => setReporting(false)}
         />
       ) : null}
+      <RemoveConnectionConfirm
+        open={confirmingRemove}
+        onCancel={() => setConfirmingRemove(false)}
+        onConfirm={() => {
+          setConfirmingRemove(false)
+          respond('remove')
+        }}
+      />
       {error ? <p role="alert" className="text-xs font-medium text-red-700">{error}</p> : null}
     </div>
   )

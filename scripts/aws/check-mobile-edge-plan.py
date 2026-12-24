@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Mobile app (owner 14 Dec): the only changes scripts/aws/mobile-edge-infra.sh may make.
 
-  - create aws_cognito_user_pool_client.mobile, exactly as approved (no secret; password and SRP sign-in; refresh token
+  - create aws_cognito_user_pool_client.mobile, exactly as approved (no secret; password, SRP and, since the Apple sign-in setup of 22 Dec,
+    custom-auth sign-in; refresh token
     rotation with a 60-second grace; 3650 days; token revocation on; Google code flow back to the app's and the preview APK's schemes only);
   - create aws_cloudfront_cache_policy.mobile_api (Authorization and x-sns-viewer-host in the key, no cookies, all query
     strings, TTL 0/0/300);
@@ -10,6 +11,9 @@
   - update aws_wafv2_web_acl.edge in place: PerIpRateLimit gains only the "no bearer token" exclusion, the body-XSS block
     gains only the exact mobile text-route exemption, and PerBearerRateLimit is added; every other rule and setting
     stays exactly as it is.
+After that first apply (PerBearerRateLimit already live), the one change it may make is batch 2 of the Jan 2027 route
+plan: the body-XSS exemption's exact paths move from PREVIOUS_MOBILE_TEXT_PATHS_REGEX to MOBILE_TEXT_PATHS_REGEX (adding
+profile and support, and batch 8's learn/answers; one change, owner 22 Dec); every rule, and the rest of that exemption, stays exactly as it is.
 Everything else in the plan must be a no-op. Prints addresses, actions and true/false only; never a value from state.
 """
 import json
@@ -56,22 +60,34 @@ def _exact(field, value):
 
 # PerIpRateLimit: one more statement in its scope-down and_statement.
 IP_BEARER_EXCLUSION = {'not_statement': [{'statement': [_bearer_match()]}]}
+# The app's exact text paths (POST, JSON, bearer token). Batches 2 and 8 of the Jan 2027 route plan add profile,
+# support and learn/answers (one firewall change, owner 22 Dec).
+MOBILE_TEXT_PATHS_REGEX = '^/api/mobile/v1/(messages|reports|posts|comments|account/delete|profile|support|learn/answers)$'
+# What an earlier apply left live: the one list this runner may move on from (exactly to the list above).
+PREVIOUS_MOBILE_TEXT_PATHS_REGEX = '^/api/mobile/v1/(messages|reports|posts|comments|account/delete)$'
+
+
+def _xss_mobile_exemption(regex):
+    return {'not_statement': [{'statement': [{'and_statement': [{'statement': [
+        _exact({'method': [{}]}, 'POST'),
+        {'regex_match_statement': [{
+            'field_to_match': [{'uri_path': [{}]}],
+            'regex_string': regex,
+            'text_transformation': [{'priority': 0, 'type': 'NONE'}],
+        }]},
+        _bearer_match(),
+        {'byte_match_statement': [{
+            'field_to_match': [{'single_header': [{'name': 'content-type'}]}],
+            'positional_constraint': 'STARTS_WITH',
+            'search_string': 'application/json',
+            'text_transformation': [{'priority': 0, 'type': 'LOWERCASE'}],
+        }]},
+    ]}]}]}]}
+
+
 # The body-XSS block: one more statement in its top-level and_statement.
-XSS_MOBILE_EXEMPTION = {'not_statement': [{'statement': [{'and_statement': [{'statement': [
-    _exact({'method': [{}]}, 'POST'),
-    {'regex_match_statement': [{
-        'field_to_match': [{'uri_path': [{}]}],
-        'regex_string': '^/api/mobile/v1/(messages|reports|posts|comments|account/delete)$',
-        'text_transformation': [{'priority': 0, 'type': 'NONE'}],
-    }]},
-    _bearer_match(),
-    {'byte_match_statement': [{
-        'field_to_match': [{'single_header': [{'name': 'content-type'}]}],
-        'positional_constraint': 'STARTS_WITH',
-        'search_string': 'application/json',
-        'text_transformation': [{'priority': 0, 'type': 'LOWERCASE'}],
-    }]},
-]}]}]}]}
+XSS_MOBILE_EXEMPTION = _xss_mobile_exemption(MOBILE_TEXT_PATHS_REGEX)
+PREVIOUS_XSS_MOBILE_EXEMPTION = _xss_mobile_exemption(PREVIOUS_MOBILE_TEXT_PATHS_REGEX)
 BEARER_RULE_EXPECTED = {
     'name': BEARER_RULE,
     'priority': 23,
@@ -132,8 +148,9 @@ def check_client(change):
         refuse('the mobile client must be named sea-n-shore-staging-mobile')
     if after.get('generate_secret') not in (False, None):
         refuse('the mobile client must have no secret')
-    if flows != ['ALLOW_USER_PASSWORD_AUTH', 'ALLOW_USER_SRP_AUTH']:
-        refuse('the mobile client may allow only password and SRP sign-in (Apple custom auth is January)')
+    # Sign in with Apple (owner-approved apply, 22 Dec) added ALLOW_CUSTOM_AUTH; infra/aws/app/auth.tf declares all three.
+    if flows != ['ALLOW_CUSTOM_AUTH', 'ALLOW_USER_PASSWORD_AUTH', 'ALLOW_USER_SRP_AUTH']:
+        refuse('the mobile client may allow only password, SRP and Apple custom-auth sign-in')
     if rotation.get('feature') != 'ENABLED' or rotation.get('retry_grace_period_seconds') != 60:
         refuse('refresh token rotation must be ENABLED with a 60-second grace')
     if after.get('refresh_token_validity') != 3650 or units.get('refresh_token') != 'days':
@@ -249,7 +266,8 @@ def check_waf(change):
         refuse('the web ACL may change only its rules, not: ' + ','.join(changed))
     old, new = _rules(before), _rules(after)
     if BEARER_RULE in old:
-        refuse(BEARER_RULE + ' already exists')
+        check_waf_text_paths(old, new)
+        return
     if set(new) != set(old) | {BEARER_RULE}:
         refuse('the web ACL must keep its rules and add only ' + BEARER_RULE)
     if new[BEARER_RULE] != BEARER_RULE_EXPECTED:
@@ -280,6 +298,29 @@ def check_waf(change):
     if xss_new != xss_old:
         refuse(XSS_RULE + ' may only add the exact mobile text-route exemption')
     print('WAF_PLANNED=update|+PerBearerRateLimit|PerIpRateLimit+bearer-exclusion|body-xss+mobile-exemption|other-rules-unchanged')
+
+
+def check_waf_text_paths(old, new):
+    """After the first apply: only the exemption's path list may move, from the previous list to the current one."""
+    if set(new) != set(old):
+        refuse('the web ACL must keep exactly its rules')
+    for name in sorted(set(old) - {XSS_RULE}):
+        if new[name] != old[name]:
+            refuse('rule ' + name + ' must not change')
+    if XSS_RULE not in old:
+        refuse('the web ACL must have ' + XSS_RULE)
+    xss_old, xss_new = json.loads(json.dumps(old[XSS_RULE])), json.loads(json.dumps(new[XSS_RULE]))
+    try:
+        top_old = first(first(xss_old['statement'])['and_statement'])
+        top_new = first(first(xss_new['statement'])['and_statement'])
+        statements_old, statements_new = top_old['statement'], top_new['statement']
+    except (KeyError, TypeError):
+        refuse(XSS_RULE + ' must keep its and_statement')
+    top_old['statement'] = _without_last(statements_old, PREVIOUS_XSS_MOBILE_EXEMPTION, XSS_RULE + ' (live)')
+    top_new['statement'] = _without_last(statements_new, XSS_MOBILE_EXEMPTION, XSS_RULE)
+    if xss_new != xss_old:
+        refuse(XSS_RULE + ' may only change the mobile text-route paths')
+    print('WAF_PLANNED=update|body-xss-mobile-paths+profile+support+learn-answers|other-rules-unchanged')
 
 
 def main(path):

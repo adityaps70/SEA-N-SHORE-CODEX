@@ -2,13 +2,13 @@ import { PERSONA_LABELS } from '@/features/profiles/persona'
 import { acceptedRolesLabel, ladderDistance, personaMatchesSeaJobs, personaPicksRole, roleByKey } from '@/features/roles/taxonomy'
 import {
   certificateTypeByCode,
-  matchCertificateType,
+  certificateTypeForText,
   normaliseTaxonomyText,
   vesselGroupOf,
   vesselTypeByCode,
-  vesselTypeCodes,
 } from '@/features/taxonomy/maritime-taxonomy'
 import { candidatePersona, candidateRoleKeys, isSeaJob, jobAcceptedRoleKeys } from '@/features/jobs/matching'
+import { certificateCode, credentialSatisfies, exactVesselMatch, jobVesselCodes, memberVesselCodes, memberVesselNames, vesselLabel } from '@/features/jobs/match-signals'
 import { availabilityCheck, certificateCheck, experienceCheck, pushCheck, rankCheck, vesselCheck } from '@/features/jobs/match-checks'
 import type { JobCandidateProfile, JobCredential, JobListing, JobMatchBand, JobMatchCheck, JobMatchResult, JobProfileGap } from '@/features/jobs/types'
 import { JOB_WEIGHTS, JOB_WEIGHTS_VERSION, jobFreshness, specificityFactor } from './job-weights'
@@ -61,38 +61,6 @@ function yearsBetween(from: string | null, to: string | null, today: Date): numb
   if (!start) return 0
   const end = parseDate(to) ?? today
   return Math.max(0, (end.getTime() - start.getTime()) / (365.25 * DAY))
-}
-
-/** The certificate type code of a requirement or credential: stored, else matched from the name. */
-function certificateCode(item: { name: string; code?: string | null }): string | null {
-  return item.code ?? matchCertificateType(item.name)
-}
-
-/**
- * Whether a credential satisfies a required certificate. COC grades: a higher grade on the same
- * ladder satisfies a lower one (Master covers Chief Mate); an ungraded COC covers a graded
- * requirement only when the member's own rank is at or above that grade.
- */
-function satisfies(credential: JobCredential, requiredName: string, requiredCode: string | null, memberRoleKeys: readonly string[]): boolean {
-  const credentialCode = certificateCode(credential)
-  if (requiredCode && credentialCode) {
-    if (credentialCode === requiredCode) return true
-    const required = certificateTypeByCode(requiredCode)
-    const held = certificateTypeByCode(credentialCode)
-    if (required?.category === 'coc' && held?.category === 'coc') {
-      if (!required.cocRankCode) return true
-      if (held.cocRankCode) {
-        const distance = ladderDistance(held.cocRankCode, required.cocRankCode)
-        return distance !== null && distance <= 0
-      }
-      return memberRoleKeys.some((key) => {
-        const distance = ladderDistance(key, required.cocRankCode)
-        return distance !== null && distance <= 0
-      })
-    }
-    return false
-  }
-  return normaliseTaxonomyText(credential.name) === normaliseTaxonomyText(requiredName)
 }
 
 function isExpired(credential: JobCredential, today: Date) {
@@ -171,24 +139,22 @@ export function scoreJobV2(job: JobListing, profile: JobCandidateProfile, today 
 
   // Vessel type or group, from the profile's vessel types and its sea-service history.
   if (job.vesselTypes.length || job.vesselTypeCodes?.length) {
-    const jobCodes = [...new Set([...(job.vesselTypeCodes ?? []), ...vesselTypeCodes(job.vesselTypes)])]
-    const historyCodes = (profile.experiences ?? []).flatMap((experience) => (experience.vesselTypeCode ? [experience.vesselTypeCode] : []))
-    const memberCodes = [...new Set([...(profile.vesselTypeCodes ?? []), ...vesselTypeCodes(profile.vesselTypes), ...historyCodes])]
-    const exact = jobCodes.find((code) => memberCodes.includes(code))
-      ?? job.vesselTypes.find((vessel) => profile.vesselTypes.some((own) => normaliseTaxonomyText(own) === normaliseTaxonomyText(vessel)))
+    const jobCodes = jobVesselCodes(job)
+    const memberCodes = memberVesselCodes(profile)
+    const exact = exactVesselMatch(job, profile)
     const jobGroups = new Set(jobCodes.map(vesselGroupOf).filter(Boolean))
     const sameGroup = memberCodes.find((code) => jobGroups.has(vesselGroupOf(code)))
     if (!memberCodes.length && !profile.vesselTypes.length && persona === 'seafarer') profileGaps.push({ key: 'vessel_types', label: 'Vessel types you have sailed on' })
     if (exact) {
       add('vessel', W.vessel, 1)
-      reasons.push(`${vesselTypeByCode(exact)?.name ?? exact} experience matches`)
+      reasons.push(`${vesselLabel(exact)} experience matches`)
     } else if (sameGroup) {
       add('vessel', W.vessel, JOB_WEIGHTS.credit.vesselSameGroup)
       reasons.push(`${vesselTypeByCode(sameGroup)?.name ?? 'Similar vessel'} experience is close`)
     } else {
       add('vessel', W.vessel, 0)
       for (const vessel of job.vesselTypes) pushUnique(missingRequirements, vessel)
-      if (job.vesselTypes.length) pushCheck(checks, vesselCheck(job.vesselTypes, [...new Set([...profile.vesselTypes, ...memberCodes.map((code) => vesselTypeByCode(code)?.name ?? code)])]))
+      if (job.vesselTypes.length) pushCheck(checks, vesselCheck(job.vesselTypes, memberVesselNames(profile)))
     }
   }
 
@@ -198,8 +164,8 @@ export function scoreJobV2(job: JobListing, profile: JobCandidateProfile, today 
     if (!profile.certificates.length) profileGaps.push({ key: 'certificates', label: 'Your certificates' })
     let credit = 0
     for (const requirement of certificates) {
-      const code = requirement.code ?? matchCertificateType(requirement.name)
-      const matches = profile.certificates.filter((credential) => satisfies(credential, requirement.name, code, memberKeys))
+      const code = requirement.code ?? certificateTypeForText(requirement.name)
+      const matches = profile.certificates.filter((credential) => credentialSatisfies(credential, requirement.name, code, memberKeys))
       const valid = matches.filter((credential) => !isExpired(credential, today))
       const best = valid.find((credential) => credential.verified) ?? valid[0]
       if (best) {
@@ -230,7 +196,7 @@ export function scoreJobV2(job: JobListing, profile: JobCandidateProfile, today 
 
   // Sea time in an accepted rank (or one step away) or on the job's vessel types; else total years.
   if (job.experienceMinYears !== null && job.experienceMinYears > 0) {
-    const jobCodes = new Set([...(job.vesselTypeCodes ?? []), ...vesselTypeCodes(job.vesselTypes)])
+    const jobCodes = new Set(jobVesselCodes(job))
     const experiences = profile.experiences ?? []
     const relevant = experiences.filter((experience) => {
       if (seaJob && experience.track !== 'sea_service') return false

@@ -4,6 +4,7 @@ import { mapPublicProfile } from './mappers'
 import { organizationClaimStatusSql } from '@/features/organizations/unclaimed-organization-policy'
 import { listableOrganizationSql } from './organization-link-repository'
 import { PERSONAS, PROFILE_INTENTS, type Persona, type ProfileIntent } from './persona'
+import { discoverableProfileSql, testAccountFlagReady } from './test-account-flag'
 import {
   PROFILE_TYPES,
   type ContactVisibility,
@@ -141,9 +142,10 @@ export const SYNTHETIC_PROFILE_PATTERN_SQL = String.raw`\ye2e([-_[:space:]]|$)|\
  * - members the viewer follows; blocks in either direction;
  * - members the viewer asked to connect whose request is gone, so it was declined (or withdrawn),
  *   within the declined-request window (social_action_events remembers each request).
+ * - test / tutorial accounts (migration 0125; `testAccountFlag` once it is applied).
  * The rest are ordered by the shared-attribute score, then most recently updated.
  */
-function peopleSuggestionSql(roundG = false, onlyIds = false) {
+function peopleSuggestionSql(roundG = false, onlyIds = false, testAccountFlag = false) {
   return `
   with viewer as (
     select
@@ -201,6 +203,7 @@ function peopleSuggestionSql(roundG = false, onlyIds = false) {
           and e.created_at > now() - $9::interval
       )
       and not cp.is_load_test
+      and ${discoverableProfileSql('cp', testAccountFlag)}
       and not ${syntheticTextSql("concat_ws(' ', cp.slug, cp.full_name, cp.headline, cp.summary, cmp.rank, cmp.current_company)", '$10')}
       ${roundG ? ROUND_G_PEOPLE_EXCLUSIONS_SQL : ''}
       ${onlyIds ? 'and cp.id = any($11::uuid[])' : ''}
@@ -428,9 +431,14 @@ function searchTokens(value?: string) {
     .slice(0, 8)
 }
 
-export function createProfileRepository(input: { query?: ProfileQuery } = {}) {
+export function createProfileRepository(input: {
+  query?: ProfileQuery
+  /** Whether migration 0125 (profiles.is_test_account) is applied; see test-account-flag.ts. */
+  testAccountFlagReady?: () => Promise<boolean>
+} = {}) {
   const queryRows: ProfileQuery = input.query ?? ((text, values) =>
     databaseQuery<ProfileRow>(text, values))
+  const flagReady = input.testAccountFlagReady ?? testAccountFlagReady
 
   async function getOwnProfile(profileId: string): Promise<OwnProfile | null> {
     const rows = await queryRows(
@@ -546,11 +554,14 @@ export function createProfileRepository(input: { query?: ProfileQuery } = {}) {
     const values: readonly unknown[] = hasSearch
       ? [lookup.viewerProfileId, tokens.map((token) => `%${token}%`), limit]
       : [lookup.viewerProfileId, limit]
+    // Test / tutorial accounts (0125) are never found: Network search and the @-mention and photo-tag pickers.
+    const discoverable = discoverableProfileSql('p', await flagReady())
     const discoverySql = (searchSql: string) => `${PROFILE_SELECT}
        where p.id <> $1
          and p.account_status = 'active'
          and p.onboarding_completed_at is not null
          and not p.is_load_test
+         and ${discoverable}
          ${blockVisibilitySql(1)}
          ${searchSql}
        order by p.updated_at desc, p.id asc
@@ -572,7 +583,7 @@ export function createProfileRepository(input: { query?: ProfileQuery } = {}) {
     const { weights } = lookup
     const onlyIds = lookup.onlyIds ? [...lookup.onlyIds] : null
     if (onlyIds && !onlyIds.length) return []
-    const rows = await queryRows(peopleSuggestionSql(Boolean(lookup.roundG), Boolean(onlyIds)), [
+    const rows = await queryRows(peopleSuggestionSql(Boolean(lookup.roundG), Boolean(onlyIds), await flagReady()), [
       lookup.viewerProfileId,
       limit,
       weights.sharedVesselType,
@@ -608,12 +619,15 @@ export const getDiscoveryCandidatesFromAurora = profileRepository.getDiscoveryCa
 
 /**
  * Round H (H5): public profile pages the sitemap may list: active, onboarded members who turned on
- * "Let search engines show my profile". Everyone else is left out (and their page carries noindex).
+ * "Let search engines show my profile". Everyone else is left out (and their page carries noindex), and so are
+ * test / tutorial accounts (0125), whatever their own setting.
  */
 export async function listSearchIndexableProfiles(
   limit = 50_000,
   queryRows: (text: string, values?: readonly unknown[]) => Promise<QueryResultRow[]> = (text, values) => databaseQuery(text, values),
+  flagReady: () => Promise<boolean> = testAccountFlagReady,
 ): Promise<Array<{ slug: string; updatedAt: string }>> {
+  const discoverable = discoverableProfileSql('p', await flagReady())
   const rows = await queryRows(
     `select p.slug, p.updated_at
      from public.profiles p
@@ -623,6 +637,7 @@ export async function listSearchIndexableProfiles(
      where p.account_status = 'active'
        and p.onboarding_completed_at is not null
        and p.slug is not null
+       and ${discoverable}
      order by p.updated_at desc, p.id asc
      limit $1`,
     [Math.min(Math.max(Math.trunc(limit), 1), 50_000)],

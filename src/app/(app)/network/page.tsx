@@ -1,11 +1,11 @@
 import type { Metadata } from 'next'
 // Round P3: prefetch on intent only (viewport prefetch of these links cost thousands of requests).
 import Link from '@/components/navigation/intent-link'
-import { Search } from 'lucide-react'
 import { PremiumPageHero } from '@/components/product/premium-page-hero'
 import { ConnectionRequestCard } from '@/features/network/components/connection-request-card'
 import { ManageNetworkRow } from '@/features/network/components/manage-network-row'
 import { NetworkInvitationRow } from '@/features/network/components/network-invitation-row'
+import { NetworkLiveSearch } from '@/features/network/components/network-live-search'
 import { NetworkPersonListRow } from '@/features/network/components/network-person-list-row'
 import { NetworkProfileCard } from '@/features/network/components/network-profile-card'
 import { NetworkSuggestionGrid } from '@/features/network/components/network-suggestion-grid'
@@ -15,7 +15,6 @@ import { PEOPLE_SECTIONS, PEOPLE_SECTION_LABELS, type PeopleSection } from '@/fe
 import { dedupePeopleSections } from '@/features/network/people-section-dedupe'
 import { parseNetworkTab } from '@/features/network/schemas'
 import type { NetworkFollowView, NetworkProfile } from '@/features/network/types'
-import { buttonClass } from '@/components/ui/interactive-styles'
 import { pluralize } from '@/lib/format'
 
 export const metadata: Metadata = { title: 'My Network' }
@@ -47,44 +46,6 @@ function EmptyState({ title, body, compact = false }: { title: string; body: str
 function sortProfiles(profiles: NetworkProfile[], sort: string) {
   if (sort !== 'name') return profiles
   return [...profiles].sort((left, right) => left.fullName.localeCompare(right.fullName))
-}
-
-function SearchField({
-  tab,
-  query,
-  sort,
-  view,
-  ariaLabel,
-  placeholder,
-}: {
-  tab: string
-  query: string
-  sort?: string
-  view?: string
-  ariaLabel: string
-  placeholder: string
-}) {
-  return (
-    <form action="/network" method="get" role="search" className="flex w-full max-w-xl items-center gap-2">
-      <input type="hidden" name="tab" value={tab} />
-      {sort ? <input type="hidden" name="sort" value={sort} /> : null}
-      {view ? <input type="hidden" name="view" value={view} /> : null}
-      <div className="relative flex-1">
-        <label htmlFor={`network-search-${tab}`} className="sr-only">{ariaLabel}</label>
-        <Search aria-hidden="true" className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-muted" />
-        <input
-          id={`network-search-${tab}`}
-          name="q"
-          type="search"
-          defaultValue={query}
-          maxLength={100}
-          placeholder={placeholder}
-          className="min-h-11 w-full rounded-xl border border-mist-100 bg-white py-2.5 pl-10 pr-3 text-sm text-ink outline-none placeholder:text-muted focus:border-ocean-400"
-        />
-      </div>
-      <button type="submit" className={buttonClass()}>Search</button>
-    </form>
-  )
 }
 
 export default async function NetworkPage({
@@ -127,20 +88,14 @@ export default async function NetworkPage({
         description="Discover trusted maritime people by role, organization, location, experience and specialist skills."
       >
         {tab === 'discover' ? (
-          <form action="/network" method="get" role="search" className="relative mt-4 max-w-2xl rounded-2xl bg-white p-2">
-            <input type="hidden" name="tab" value="discover" />
-            <label htmlFor="network-search" className="sr-only">Search Sea N Shore members</label>
-            <Search aria-hidden="true" className="pointer-events-none absolute left-6 top-1/2 size-4 -translate-y-1/2 text-muted" />
-            <input
-              id="network-search"
-              name="q"
-              type="search"
-              defaultValue={query}
-              maxLength={100}
-              placeholder="Search by name, rank, company, location, vessel type or skill"
-              className="min-h-12 w-full rounded-xl bg-mist-50 py-3 pl-11 pr-4 text-sm text-ink outline-none placeholder:text-muted focus:bg-white focus:ring-1 focus:ring-teal-200"
-            />
-          </form>
+          <NetworkLiveSearch
+            variant="hero"
+            id="network-search"
+            tab="discover"
+            initialQuery={query}
+            label="Search Sea N Shore members"
+            placeholder="Search by name, rank, company, location, vessel type or skill"
+          />
         ) : null}
       </PremiumPageHero>
       </div>
@@ -235,7 +190,7 @@ export default async function NetworkPage({
                 </details>
               </div>
               <div className="flex flex-1 flex-col gap-2 sm:flex-row sm:items-center sm:justify-end">
-                <SearchField tab="connections" query={query} sort={sort} ariaLabel="Search connections" placeholder="Search by name" />
+                <NetworkLiveSearch variant="inline" id="network-search-connections" tab="connections" initialQuery={query} hidden={{ sort }} label="Search connections" placeholder="Search by name" />
                 <span className="text-xs font-semibold text-ocean-700 max-md:hidden">Search also matches rank, company & location</span>
               </div>
             </div>
@@ -276,7 +231,7 @@ export default async function NetworkPage({
                 ? `You are following ${hub.totalCount} ${hub.totalCount === 1 ? 'person' : 'people'} in your maritime network.`
                 : `${hub.totalCount} ${hub.totalCount === 1 ? 'person follows' : 'people follow'} you in the maritime community.`}
             </p>
-            <SearchField tab="following" query={query} view={followView} ariaLabel={followView === 'following' ? 'Search following' : 'Search followers'} placeholder={followView === 'following' ? 'Search following' : 'Search followers'} />
+            <NetworkLiveSearch variant="inline" id="network-search-following" tab="following" initialQuery={query} hidden={{ view: followView }} label={followView === 'following' ? 'Search following' : 'Search followers'} placeholder={followView === 'following' ? 'Search following' : 'Search followers'} />
           </div>
 
           {profiles.length ? (
