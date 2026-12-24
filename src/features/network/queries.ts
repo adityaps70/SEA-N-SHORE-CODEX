@@ -351,6 +351,16 @@ export async function getNetworkProfilesByIds(ids: readonly string[]): Promise<N
   return withRelationship(user.id, profilesInIdOrder(cards, ids), graph.followedIds, graph.connections)
 }
 
+/**
+ * The same cards for a member already identified (the mobile API's bearer-token member), no cookie session: the same
+ * card read (blocks, hidden profiles) and the same relationship, from only the rows between the viewer and these members.
+ */
+export async function getNetworkProfilesByIdsFor(user: AwsVerifiedUser, ids: readonly string[]): Promise<NetworkProfile[]> {
+  if (!ids.length) return []
+  const [cards, graph] = await Promise.all([profileQueriesFor(user).getAwsProfileCards([...ids]), loadViewerGraphWith(user.id, ids)])
+  return withRelationship(user.id, profilesInIdOrder(cards, ids), graph.followedIds, graph.connections)
+}
+
 /** Round G: whether the precomputed People you may know (with sections and dismiss) is on for this member. */
 export async function isPeopleRankingEnabled() {
   const user = await requireAwsUser()

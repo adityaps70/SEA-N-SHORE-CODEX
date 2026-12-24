@@ -327,6 +327,22 @@ limit 1`,
   }
 
   /**
+   * The published courses among these ids, with the same visibility as getPublishedCourseBySlug (a course its own page
+   * opens). Read-only; the app's search uses it to keep only courses it may show (free and recorded).
+   */
+  async function listPublishedCoursesByIds(ids: readonly string[]): Promise<MarketplaceCourse[]> {
+    const unique = [...new Set(ids)].slice(0, 100)
+    if (!unique.length) return []
+    const rows = await queryRows(
+      `${marketplaceSelect}
+where course.id = any($1::uuid[])
+  and ${marketplaceVisibility}`,
+      [unique],
+    ) as MarketplaceCourseRow[]
+    return rows.map(mapCourse)
+  }
+
+  /**
    * Curriculum summary (published lessons only, no lesson content), learner count and the
    * publisher's profile or organization slug for a course the caller already loaded as published.
    */
@@ -381,6 +397,7 @@ limit 1`,
     listCourseCandidates,
     listLearnersAlsoTook,
     getPublishedCourseBySlug,
+    listPublishedCoursesByIds,
     getPublishedCourseOverview,
   }
 }
