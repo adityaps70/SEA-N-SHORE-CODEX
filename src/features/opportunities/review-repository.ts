@@ -137,14 +137,16 @@ export function createReviewRepository(input: RepositoryInput = {}) {
       await assertReviewer(read, actorId)
       const listing = await readManagedListing(read, opportunityId)
       if (!listing) return null
-      const [[company], reports] = await Promise.all([
+      // The version the reviewer reads: what was sent, not a draft the business is still writing.
+      const version = (listing.working?.state === 'submitted' ? listing.working : null) ?? listing.live ?? listing.rejected ?? listing.working
+      const [[company], reports, [contact]] = await Promise.all([
         read(
           `select c.id, c.slug, c.name, c.is_verified, c.closed_at is not null as closed, sender.full_name as submitted_by_name
            from public.companies c
            left join public.opportunity_versions v on v.id = $2
            left join public.profiles sender on sender.id = v.submitted_by
            where c.id = $1`,
-          [listing.companyId, (listing.working ?? listing.live ?? listing.rejected)?.id ?? null],
+          [listing.companyId, version?.id ?? null],
         ),
         read(
           `select r.id, r.reason, r.details, r.created_at, p.full_name from public.opportunity_reports r
@@ -152,12 +154,23 @@ export function createReviewRepository(input: RepositoryInput = {}) {
            where r.opportunity_id = $1 and r.status = 'open' order by r.created_at, r.id limit 100`,
           [opportunityId],
         ),
+        read(
+          `select p.full_name, p.slug, p.headline,
+                  (select cm.role::text from public.company_members cm
+                   where cm.company_id = $2 and cm.user_id = p.id and ${activeMemberSql('p.id', '$2::uuid')}) as role
+           from public.profiles p where p.id = $1`,
+          [version?.content.contactProfileId ?? null, listing.companyId],
+        ),
       ])
       if (!company) return null
       return {
         listing,
         company: { id: String(company.id), slug: String(company.slug), name: String(company.name), verified: company.is_verified === true, closed: company.closed === true },
         submittedByName: typeof company.submitted_by_name === 'string' ? company.submitted_by_name : null,
+        contact: contact ? {
+          name: String(contact.full_name ?? 'Sea N Shore member'), slug: typeof contact.slug === 'string' ? contact.slug : null,
+          headline: typeof contact.headline === 'string' ? contact.headline : null, role: typeof contact.role === 'string' ? contact.role : null,
+        } : null,
         reports: reports.map((row) => ({
           id: String(row.id), reason: row.reason as OpportunityReportReason, details: typeof row.details === 'string' ? row.details : null,
           reporterName: String(row.full_name ?? 'Sea N Shore member'), createdAt: iso(row.created_at)!,
