@@ -102,6 +102,38 @@ describe('application row "…" sheet (phones)', () => {
   })
 })
 
+describe('application Actions menu on desktop', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.startDirectConversationAction.mockResolvedValue({ ok: true, conversationId: 'conv-9' })
+  })
+
+  it('opens the same menu from a labelled Actions button, as a dialog that is not hidden on desktop', async () => {
+    renderMenu({ variant: 'desktop' })
+    const trigger = screen.getByRole('button', { name: 'Actions for Second Engineer' })
+    expect(trigger).toHaveTextContent('Actions')
+    fireEvent.click(trigger)
+
+    const dialog = screen.getByRole('dialog', { name: 'Application actions' })
+    expect(dialog.parentElement).not.toHaveClass('md:hidden')
+    const menu = within(dialog).getByRole('menu', { name: 'Actions for Second Engineer' })
+    expect(within(menu).getByRole('menuitem', { name: 'View job' })).toHaveAttribute('href', '/jobs/job-1')
+    expect(within(menu).getByRole('menuitem', { name: 'Application timeline' })).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: 'Withdraw application' })).toBeInTheDocument()
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Message recruiter' }))
+    await waitFor(() => expect(mocks.push).toHaveBeenCalledWith('/messages/conv-9'))
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('keeps the phone sheet hidden on desktop', () => {
+    renderMenu()
+    fireEvent.click(screen.getByRole('button', { name: 'Actions for Second Engineer' }))
+    expect(screen.getByRole('menu', { name: 'Actions for Second Engineer' }).closest('[role="dialog"]')!.parentElement).toHaveClass('md:hidden')
+  })
+})
+
 describe('desktop Withdraw button', () => {
   beforeEach(() => {
     vi.clearAllMocks()

@@ -22,6 +22,7 @@ import {
   type JobFormValidation,
 } from '../job-form-rules'
 import { todayIsoDate } from '../job-lifecycle'
+import { VESSEL_TYPES } from '../catalog'
 import { FORM_FIELD_SCROLL_MARGIN_CLASS, FormIssueSummary, focusFormField } from '@/components/ui/form-issue-summary'
 import { formDraftStorageKey, useFormAutosave, type StoredFormDraft } from '@/hooks/use-form-autosave'
 import { useUnsavedChangesWarning } from '@/hooks/use-unsaved-changes-warning'
@@ -88,6 +89,19 @@ function csv(formData: FormData, key: string) {
   return [...new Set(text(formData, key).split(',').map((item) => item.trim()).filter(Boolean))]
 }
 
+const STANDARD_VESSEL_TYPES: readonly string[] = VESSEL_TYPES
+
+/** The ticked standard vessel types, then any typed under "Other" (bug fix 22 Dec: the filter only knows the standard list). */
+function vesselTypesFrom(formData: FormData) {
+  const ticked = formData.getAll('vesselTypes').map(String).filter((value) => STANDARD_VESSEL_TYPES.includes(value))
+  return [...new Set([...ticked, ...csv(formData, 'vesselTypesOther')])]
+}
+
+/** A saved job's vessel types outside the standard list, for the "Other" box. */
+function otherVesselTypes(values: string[] | undefined) {
+  return (values ?? []).filter((value) => !STANDARD_VESSEL_TYPES.includes(value))
+}
+
 function buildInput(formData: FormData): HiringJobUpdateInput {
   const domainValue = text(formData, 'domain')
   const salaryPeriodValue = text(formData, 'salaryPeriod')
@@ -102,7 +116,7 @@ function buildInput(formData: FormData): HiringJobUpdateInput {
     domain: domainValue === 'shore' ? 'shore' : 'sea',
     department: nullableText(formData, 'department'),
     rank: nullableText(formData, 'rank'),
-    vesselTypes: csv(formData, 'vesselTypes'),
+    vesselTypes: vesselTypesFrom(formData),
     location: nullableText(formData, 'location'),
     regions: csv(formData, 'regions'),
     summary: text(formData, 'summary'),
@@ -298,6 +312,7 @@ function HiringJobFormFields(props: HiringJobFormProps & {
   }, [draftContext, initial?.status, savedJoiningFrom, today])
 
   const live = withRoles(current)
+  const descriptionLength = live.description.length
   const shown = rulesFor(attempt ?? 'save', live)
   const errors = attempt ? shown.errors : []
   // Before you publish: what a saved draft still needs (shown on a draft, never blocking the save).
@@ -656,7 +671,18 @@ function HiringJobFormFields(props: HiringJobFormProps & {
               Description
               <textarea className={`${inputClass} min-h-40`} name="description" defaultValue={values.description ?? ''} placeholder="Responsibilities, contract details and role context." required maxLength={12000} {...fieldProps('description', 'hiring-job-description-hint')} />
             </label>
-            <span id="hiring-job-description-hint" className="block text-xs font-normal text-muted">At least {JOB_DESCRIPTION_MIN_LENGTH} characters, and more than the job title.</span>
+            {/* The rule, with a live count next to it (trimmed, as the check counts), so it is hard to miss while typing. */}
+            <span id="hiring-job-description-hint" className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs font-normal text-muted">
+              <span>At least {JOB_DESCRIPTION_MIN_LENGTH} characters, and more than the job title.</span>{' '}
+              <span
+                data-testid="hiring-job-description-count"
+                className={descriptionLength >= JOB_DESCRIPTION_MIN_LENGTH ? 'font-semibold text-emerald-700' : 'font-semibold text-amber-800'}
+              >
+                {descriptionLength >= JOB_DESCRIPTION_MIN_LENGTH
+                  ? `${descriptionLength} characters`
+                  : `${descriptionLength} of ${JOB_DESCRIPTION_MIN_LENGTH} characters`}
+              </span>
+            </span>
             <FieldIssue id="hiring-job-description-issue" issue={fieldIssue('description')} />
           </div>
         </div>
@@ -669,13 +695,22 @@ function HiringJobFormFields(props: HiringJobFormProps & {
         </div>
 
         <div className="grid gap-4 sm:grid-cols-2">
-          <div className="space-y-1.5 sm:col-span-2">
+          <fieldset className="space-y-2 sm:col-span-2">
+            <legend className={labelClass}>Vessel types</legend>
+            <div className="grid grid-cols-1 gap-2 min-[420px]:grid-cols-2 sm:grid-cols-3">
+              {VESSEL_TYPES.map((vessel) => (
+                <label key={vessel} className="flex min-h-11 items-center gap-2 rounded-lg border border-mist-100 px-3 text-sm text-navy-900">
+                  <input type="checkbox" name="vesselTypes" value={vessel} defaultChecked={values.vesselTypes?.includes(vessel) ?? false} />
+                  {vessel}
+                </label>
+              ))}
+            </div>
             <label className={`block ${labelClass}`}>
-              Vessel types
-              <input className={inputClass} name="vesselTypes" defaultValue={join(values.vesselTypes)} placeholder="Oil Tanker, Chemical Tanker" aria-describedby="hiring-job-vesselTypes-hint" />
+              Other vessel types
+              <input className={inputClass} name="vesselTypesOther" defaultValue={join(otherVesselTypes(values.vesselTypes))} placeholder="Only if it is not in the list above" aria-describedby="hiring-job-vesselTypes-hint" />
             </label>
-            <span id="hiring-job-vesselTypes-hint" className="block text-xs font-normal text-muted">Separate multiple values with commas.</span>
-          </div>
+            <span id="hiring-job-vesselTypes-hint" className="block text-xs font-normal text-muted">Tick every vessel type that fits. Use Other only for a type not in the list; separate several with commas.</span>
+          </fieldset>
 
           <fieldset className="rounded-xl border border-mist-100 p-4 sm:col-span-2">
             <legend className="px-1 text-sm font-semibold text-navy-900">Experience</legend>
@@ -806,7 +841,7 @@ function HiringJobFormFields(props: HiringJobFormProps & {
                 />
                 <span className="text-sm font-semibold text-muted">%</span>
               </span>
-              <span id="hiring-job-min-match-hint" className="block text-xs font-normal text-muted">0 turns it off. Candidates below this match can’t apply.</span>
+              <span id="hiring-job-min-match-hint" className="block text-xs font-normal text-muted">The default is {DEFAULT_MIN_MATCH_TO_APPLY}%. Candidates below this match can’t apply; 0 turns it off.</span>
             </label>
             <p className="mt-3 text-xs leading-5 text-muted">
               {props.mode === 'create'

@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { AwsVerifiedUser } from '@/features/auth/aws-queries'
+import { NOTIFICATION_FILTERS, notificationMatchesFilter, type NotificationFilter } from '@/features/notifications/filters'
 import type { NetworkNotification, NetworkNotificationType } from '@/features/notifications/types'
 import { mobileError, mobileJson, readMobileJsonBody } from './http'
 
@@ -8,7 +9,10 @@ import { mobileError, mobileJson, readMobileJsonBody } from './http'
  * (features/notifications/queries.ts: the /notifications page): its wording, grouping of reactions and comments, post
  * previews (signed photos) and "this post is no longer available" rule.
  *
- * GET  /notifications → { notifications, unreadCount }   the latest 50, newest first, only MOBILE_NOTIFICATION_TYPES
+ * GET  /notifications[?filter=all|jobs|my_posts|mentions|learning] → { notifications, unreadCount, filter }
+ *      the latest 50, newest first, only MOBILE_NOTIFICATION_TYPES. `filter` is the website's chip (features/notifications/
+ *      filters.ts, the same rule), applied to the same latest 50 the website's page filters; `unreadCount` is always
+ *      the member's whole count, as the website's header shows it.
  * POST /notifications/read { ids: string[] } | { all: true } → { unreadCount }   (a grouped row sends all its `ids`)
  *
  * Each notification says where it leads as a `target` the app can open natively: a post (and comment), a member's
@@ -80,6 +84,7 @@ export function isMobileNotificationType(type: string) {
 }
 
 const LIMIT = 50
+const filterParam = z.enum(NOTIFICATION_FILTERS)
 const MARK_MAX = 100
 const readBody = z.union([
   z.object({ all: z.literal(true) }).strict(),
@@ -130,13 +135,17 @@ export function createMobileNotifications(deps: {
   siteOrigin: () => string
 }) {
   return {
-    /** GET /api/mobile/v1/notifications */
-    async list(user: AwsVerifiedUser) {
+    /** GET /api/mobile/v1/notifications[?filter=] */
+    async list(user: AwsVerifiedUser, request?: Request) {
+      const raw = request ? new URL(request.url).searchParams.get('filter') : null
+      const parsedFilter = raw === null ? null : filterParam.safeParse(raw)
+      if (parsedFilter && !parsedFilter.success) return mobileError(400, 'invalid_request', 'Choose All, Jobs, My posts, Mentions or Learning.')
+      const filter: NotificationFilter = parsedFilter?.data ?? 'all'
       const queries = deps.queriesFor(user)
       const [notifications, unreadCount] = await Promise.all([queries.getNotifications(LIMIT), queries.getUnreadNotificationCount()])
       const origin = deps.siteOrigin()
-      const shown = notifications.filter((item) => isMobileNotificationType(item.type))
-      return mobileJson({ notifications: shown.map((item) => toMobileNotification(item, origin)), unreadCount })
+      const shown = notifications.filter((item) => isMobileNotificationType(item.type) && notificationMatchesFilter(item, filter))
+      return mobileJson({ notifications: shown.map((item) => toMobileNotification(item, origin)), unreadCount, filter })
     },
 
     /** POST /api/mobile/v1/notifications/read */
