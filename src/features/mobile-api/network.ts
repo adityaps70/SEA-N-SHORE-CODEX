@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { AwsVerifiedUser } from '@/features/auth/aws-queries'
 import type { NetworkMemberActionResult, networkMemberActions } from '@/features/network/member-actions'
+import { isPersonSuggestion } from '@/features/network/person-suggestion'
 import { NETWORK_FOLLOW_VIEWS, NETWORK_TABS, type NetworkHubData, type NetworkProfile, type NetworkTab, type NetworkFollowView, type RelationshipState } from '@/features/network/types'
 import { mobileError, mobileJson, readMobileJsonBody } from './http'
 
@@ -11,7 +12,9 @@ import { mobileError, mobileJson, readMobileJsonBody } from './http'
  * GET  /network?tab=connections|requests|following|discover&q=<search>&view=following|followers
  * POST /network/actions { action, targetId | connectionId }
  *
- * Only the fields listed here leave the server.
+ * Only the fields listed here leave the server. Discover without a search is People you may know: organisation profiles
+ * are left out there, as every website suggestion row does (features/network/person-suggestion.ts); a search on
+ * Discover lists everyone it finds, as the website's search results do.
  */
 export type MobileNetworkPerson = {
   id: string
@@ -121,6 +124,12 @@ function actionFailure(result: Extract<NetworkMemberActionResult, { ok: false }>
   }
 }
 
+/** People you may know without organisation pages; the count is the list's own, as the website's is. */
+function peopleYouMayKnow(data: NetworkHubData): NetworkHubData {
+  const profiles = data.profiles.filter(isPersonSuggestion)
+  return { ...data, profiles, totalCount: profiles.length }
+}
+
 export function createMobileNetwork(dependencies: { getNetworkHubFor: GetNetworkHub; actions: MemberActions }) {
   return {
     async list(user: AwsVerifiedUser, request: Request) {
@@ -134,7 +143,7 @@ export function createMobileNetwork(dependencies: { getNetworkHubFor: GetNetwork
       const { tab, q, view } = parsed.data
       try {
         const data = await dependencies.getNetworkHubFor(user, tab, q, view)
-        return mobileJson(toMobileNetworkPage(data))
+        return mobileJson(toMobileNetworkPage(tab === 'discover' && !q ? peopleYouMayKnow(data) : data))
       } catch (error) {
         if (error instanceof Error && error.message === PROFILE_REQUIRED) {
           return mobileError(403, 'onboarding_required', 'Finish your profile to discover people.')
