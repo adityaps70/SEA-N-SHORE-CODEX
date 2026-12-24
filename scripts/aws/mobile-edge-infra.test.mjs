@@ -95,6 +95,11 @@ test('the mobile client and cache policy are planned by this runner only', async
   assert.match(apple, /FLOWS_AFTER = \['ALLOW_CUSTOM_AUTH', 'ALLOW_USER_PASSWORD_AUTH', 'ALLOW_USER_SRP_AUTH'\]/)
 })
 
+test('the live mobile-client check expects the flows Sign in with Apple applied (22 Dec)', () => {
+  // Run 51579538290 (24 Dec) applied its firewall change, then stopped here: the check still expected password + SRP only.
+  assert.match(script, /\(\.ExplicitAuthFlows \| sort\) == \["ALLOW_CUSTOM_AUTH", "ALLOW_USER_PASSWORD_AUTH", "ALLOW_USER_SRP_AUTH"\]/)
+})
+
 test('post-apply evidence reads the live client, web ACL, distribution and a request through the edge', () => {
   const markers = ['MOBILE_EDGE_DRIFT_FREE', 'MOBILE_CLIENT_VERIFIED', 'WAF_BEARER_RATE_LIMIT_VERIFIED', 'MOBILE_API_CACHE_POLICY_VERIFIED', 'MOBILE_API_BEHAVIOR_VERIFIED', 'MOBILE_BEARER_REACHES_ORIGIN', 'MOBILE_CONFIG_LIVE', 'PUBLIC_SITE_LIVE_VERIFIED', 'MOBILE_EDGE_INFRA_APPLY_VERIFIED']
   let last = script.indexOf('apply -input=false -no-color "$WORK_DIR/mobile-edge.tfplan"')
@@ -237,7 +242,7 @@ const distributionUnknown = () => ({ etag: true, last_modified_time: true, order
 
 const clientAfter = () => ({
   name: 'sea-n-shore-staging-mobile', user_pool_id: 'ap-south-1_TEST', generate_secret: false, prevent_user_existence_errors: 'ENABLED', enable_token_revocation: true,
-  enable_propagate_additional_user_context_data: false, explicit_auth_flows: ['ALLOW_USER_SRP_AUTH', 'ALLOW_USER_PASSWORD_AUTH'],
+  enable_propagate_additional_user_context_data: false, explicit_auth_flows: ['ALLOW_USER_SRP_AUTH', 'ALLOW_CUSTOM_AUTH', 'ALLOW_USER_PASSWORD_AUTH'],
   refresh_token_rotation: [{ feature: 'ENABLED', retry_grace_period_seconds: 60 }], supported_identity_providers: ['COGNITO', 'Google'],
   allowed_oauth_flows_user_pool_client: true, allowed_oauth_flows: ['code'], allowed_oauth_scopes: ['openid', 'email', 'profile', 'aws.cognito.signin.user.admin'],
   callback_urls: ['net.seanshore.app.preview://auth/callback', 'net.seanshore.app://auth/callback'], logout_urls: null, default_redirect_uri: null, access_token_validity: 60, id_token_validity: 60, refresh_token_validity: 3650,
@@ -316,8 +321,8 @@ test('the classifier refuses anything outside the approved plan', async () => {
     ['the behavior without the policy', validPlan().filter((r) => r.address !== POLICY), /added only together with its cache policy/],
     // Client
     ['a client secret', edit(CLIENT, (c) => (c.after.generate_secret = true)), /no secret/],
-    ['custom auth', edit(CLIENT, (c) => c.after.explicit_auth_flows.push('ALLOW_CUSTOM_AUTH')), /only password and SRP/],
-    ['REFRESH_TOKEN_AUTH', edit(CLIENT, (c) => c.after.explicit_auth_flows.push('ALLOW_REFRESH_TOKEN_AUTH')), /only password and SRP/],
+    ['no custom auth', edit(CLIENT, (c) => (c.after.explicit_auth_flows = ['ALLOW_USER_SRP_AUTH', 'ALLOW_USER_PASSWORD_AUTH'])), /only password, SRP and Apple custom-auth/],
+    ['REFRESH_TOKEN_AUTH', edit(CLIENT, (c) => c.after.explicit_auth_flows.push('ALLOW_REFRESH_TOKEN_AUTH')), /only password, SRP and Apple custom-auth/],
     ['rotation off', edit(CLIENT, (c) => (c.after.refresh_token_rotation = [])), /rotation must be ENABLED/],
     ['a 30-day refresh token', edit(CLIENT, (c) => (c.after.refresh_token_validity = 30)), /3650 days/],
     ['day-long access tokens', edit(CLIENT, (c) => (c.after.access_token_validity = 1440)), /60 minutes/],
