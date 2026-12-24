@@ -16,6 +16,7 @@ import { createPostInputSchema } from '@/features/feed/schemas'
 import type { FeedPost, PostAudience, PostCategory } from '@/features/feed/types'
 import { toMobilePosts, type MobilePost, type MobileVideoUrls } from './feed'
 import { mobileError, mobileJson, readMobileJsonBody } from './http'
+import { mentionFields, mentionIssueMessage } from './mention-ids'
 
 /**
  * Mobile app (API v1): writing a post from the app, with the website's own feed code (features/feed): the website's
@@ -41,6 +42,8 @@ import { mobileError, mobileJson, readMobileJsonBody } from './http'
  * POST /posts { category, body, audience?, poll?: { options }, photos?: { postId, items: [{ storagePath, mimeType,
  *      size, altText? }] }, groupId? }   a poll has no photos; `audience` is 'members' (default) or 'anyone'
  *      → 201 { post }  (the new post as the feed shows it)
+ *      Batch 6: `mentionProfileIds?`, `organizationMentionIds?`: the members and organization pages tagged with "@"
+ *      (ids from GET /mentions; the text carries "@Name"), checked and notified as on the website (mention-ids.ts).
  *      Batch 6: `media: { postId, items: [{ storagePath, mimeType, size, altText?, fileName?, pageCount? }] }` instead
  *      of `photos`, for a video or a PDF (or photos): every item goes through the website's check that the stored
  *      bytes really are the declared photo, video or PDF (and a PDF's page count), as the website does before posting.
@@ -72,8 +75,18 @@ export type MobileCreatePostDependencies = {
     audience: PostAudience
     groupId?: string
     media?: Array<{ storagePath: string; mimeType: string; altText: string | null; position: number; fileName: string; pageCount: number | null }>
+    mentionProfileIds?: string[]
+    organizationMentionIds?: string[]
   }) => Promise<string>
-  createPollPost: (actorId: string, post: { category: PostCategory; body: string; audience: PostAudience; groupId?: string; pollOptions: string[] }) => Promise<string>
+  createPollPost: (actorId: string, post: {
+    category: PostCategory
+    body: string
+    audience: PostAudience
+    groupId?: string
+    pollOptions: string[]
+    mentionProfileIds?: string[]
+    organizationMentionIds?: string[]
+  }) => Promise<string>
   assessText: (texts: string[]) => AutomatedModerationAssessment
   moderationBlockMessage: () => string
   flagForReview: (targetType: 'post', targetId: string, assessment: AutomatedModerationAssessment) => Promise<void>
@@ -135,6 +148,8 @@ const postBody = z.object({
     })).min(1).max(POST_IMAGE_MAX_COUNT),
   }).optional(),
   media: z.object({ postId: z.string().uuid(), items: mediaItems }).optional(),
+  mentionProfileIds: z.unknown().optional(),
+  organizationMentionIds: z.unknown().optional(),
 })
 
 function errorCode(error: unknown) {
@@ -254,17 +269,18 @@ export function createMobileCreatePost(deps: MobileCreatePostDependencies) {
           fileName: item.fileName ?? `${MEDIA_LABEL[item.mimeType]}-${position + 1}.${POST_MEDIA_MIME_EXTENSION[item.mimeType]}`,
           pageCount: item.pageCount ?? null,
         })),
-        mentionProfileIds: [],
-        organizationMentionIds: [],
+        mentionProfileIds: shape.data.mentionProfileIds,
+        organizationMentionIds: shape.data.organizationMentionIds,
       })
       if (!parsed.success) {
         const issue = parsed.error.issues[0]
         const field = issue?.path[0]
-        const message = field === 'category' ? 'Choose a topic for your post.' : issue?.message ?? 'Write something before posting.'
+        const message = field === 'category' ? 'Choose a topic for your post.' : mentionIssueMessage(parsed.error.issues) ?? issue?.message ?? 'Write something before posting.'
         return mobileError(400, 'invalid_request', message)
       }
       const data = parsed.data
       const group = data.groupId ? { groupId: data.groupId } : {}
+      const mentions = mentionFields(data)
 
       // The website checks the text before anything else, and stores nothing it refuses.
       const moderation = deps.assessText([
@@ -277,7 +293,7 @@ export function createMobileCreatePost(deps: MobileCreatePostDependencies) {
       let postId: string
       try {
         if (data.mode === 'poll') {
-          postId = await deps.createPollPost(user.id, { category: data.category, body: data.body, audience: data.audience, ...group, pollOptions: data.pollOptions })
+          postId = await deps.createPollPost(user.id, { category: data.category, body: data.body, audience: data.audience, ...group, pollOptions: data.pollOptions, ...mentions })
         } else if (data.media?.length) {
           const id = data.media[0]!.postId
           try {
@@ -302,9 +318,10 @@ export function createMobileCreatePost(deps: MobileCreatePostDependencies) {
               fileName: media.fileName,
               pageCount: media.pageCount,
             })),
+            ...mentions,
           })
         } else {
-          postId = await deps.createStandardPost(user.id, { category: data.category, body: data.body, audience: data.audience, ...group })
+          postId = await deps.createStandardPost(user.id, { category: data.category, body: data.body, audience: data.audience, ...group, ...mentions })
         }
       } catch (error) {
         const failure = serviceFailure(error)
