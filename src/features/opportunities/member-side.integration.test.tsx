@@ -25,7 +25,7 @@ import { reportOpportunityAction, sendInterestAction, withdrawInterestAction } f
 import { testApp } from './test-app'
 import { FAKE_CIN, FAKE_GSTIN, opportunitiesWorld } from './test-fixtures'
 import { pageHtml } from './test-render'
-import { CONVERSATION_LINE, FREE_MEMBER_COPY, INTEREST_COPY, NOTIFICATION_COPY, OPPORTUNITY_NOTICE, OPPORTUNITY_NOTICE_VERSION } from './wording'
+import { CONVERSATION_LINE, FREE_MEMBER_COPY, HELP_COPY, INTEREST_COPY, NOTIFICATION_COPY, OPPORTUNITY_NOTICE, OPPORTUNITY_NOTICE_VERSION } from './wording'
 
 let db: TestDatabase
 let world: ReturnType<typeof opportunitiesWorld>
@@ -39,6 +39,7 @@ let free: string
 let listing: { id: string; slug: string }
 let shownDocument: string
 let hiddenDocument: string
+let certificate: string
 
 const TITLE = 'Placeholder Harbour listing'
 
@@ -73,11 +74,13 @@ beforeAll(async () => {
   await world.addDocument(org.owner, org.id, id, 'hidden-placeholder.pdf')
   const documents = (await world.listings.getForManager(org.owner, org.id, id))!.working!.documents
   await world.listings.setDocumentVisibility(org.owner, id, documents[0]!.id, true)
+  await world.addCertificate(org.owner, org.id, id)
   await world.listings.submit(org.owner, id)
   await world.approve(admin, id, { featured: true })
   const live = await world.query(`select d.id, d.file_name from public.opportunity_documents d join public.opportunities o on o.live_version_id = d.version_id where o.id = $1`, [id])
   shownDocument = String(live.find((row) => row.file_name === 'shown-placeholder.pdf')!.id)
   hiddenDocument = String(live.find((row) => row.file_name === 'hidden-placeholder.pdf')!.id)
+  certificate = String(live.find((row) => row.file_name === 'placeholder-certificate.pdf')!.id)
   const [row] = await world.query(`select slug from public.opportunities where id = $1`, [id])
   listing = { id, slug: String(row!.slug) }
 }, 120_000)
@@ -110,12 +113,13 @@ describe('who can browse', () => {
     expect(list).toContain(TITLE)
     const html = await page()
     for (const expected of [TITLE, OPPORTUNITY_NOTICE.slice(0, 40), INTEREST_COPY.button, 'shown-placeholder.pdf', 'Placeholder Contact', 'Checked by Sea N Shore', 'Report']) expect(html).toContain(expected)
-    for (const hidden of [FAKE_CIN, FAKE_GSTIN, 'hidden-placeholder.pdf', hiddenDocument]) {
+    for (const hidden of [FAKE_CIN, FAKE_GSTIN, 'hidden-placeholder.pdf', hiddenDocument, 'placeholder-certificate.pdf', certificate]) {
       expect(html).not.toContain(hidden)
       expect(list).not.toContain(hidden)
     }
     expect((await open(shownDocument)).status).toBe(302)
     expect((await open(hiddenDocument)).status).toBe(404)
+    expect((await open(certificate)).status).toBe(404)
   })
 
   it('tells a free member what the section is and reads no listing at all', async () => {
@@ -133,7 +137,7 @@ describe('who can browse', () => {
       expect(result).toMatchObject({ ok: false, code: 'plan_needed' })
       expectNoListingData(JSON.stringify(result))
     }
-    for (const document of [shownDocument, hiddenDocument]) expect((await open(document)).status).toBe(404)
+    for (const document of [shownDocument, hiddenDocument, certificate]) expect((await open(document)).status).toBe(404)
   })
 
   it('answers not found and refuses everything while the section is off, or on for administrators only', async () => {
@@ -223,7 +227,11 @@ describe('“I’m interested”', () => {
   it('lists the member’s own requests and lets only them withdraw a waiting one', async () => {
     testApp.signIn(paid)
     await sendInterestAction(interest())
-    expect(await requests()).toContain(TITLE)
+    const html = await requests()
+    expect(html).toContain(TITLE)
+    // Help opens the site's support form with the listing's name; it is for Sea N Shore, not for the deal.
+    expect(html).toContain(HELP_COPY.text)
+    expect(html).toContain(`/contact?${new URLSearchParams({ topic: 'other', listing: TITLE })}#contact-form`.replaceAll('&', '&amp;'))
     const [row] = await world.query(`select id from public.opportunity_interests`)
     testApp.signIn(trial)
     expect(await requests()).not.toContain(TITLE)
@@ -240,6 +248,7 @@ describe('“I’m interested”', () => {
     await world.query(`update public.account_subscriptions set status = 'expired' where profile_id = $1`, [lapsed])
     const html = await requests()
     expect(html).toContain('Waiting')
+    expect(html).toContain('/contact?topic=other#contact-form')
     expectNoListingData(html)
     const [row] = await world.query(`select id from public.opportunity_interests where member_profile_id = $1`, [lapsed])
     expect(await withdrawInterestAction(String(row!.id))).toEqual({ ok: true })

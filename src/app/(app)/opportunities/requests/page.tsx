@@ -4,12 +4,13 @@ import { ArrowLeft, Handshake } from 'lucide-react'
 import { MobilePageBar } from '@/components/navigation/mobile-page-bar'
 import { backLinkClass, primaryButtonClass, textLinkClass } from '@/components/ui/interactive-styles'
 import { cardClass, shortDate } from '@/features/opportunities/components/styles'
+import { HelpLink } from '@/features/opportunities/components/help-link'
 import { WithdrawButton } from '@/features/opportunities/components/withdraw-button'
 import { interestRepository } from '@/features/opportunities/interest-repository'
 import type { InterestStatus } from '@/features/opportunities/options'
 import { OPPORTUNITIES_PATH, opportunityHref } from '@/features/opportunities/paths'
 import { memberCanBrowse, requireOpportunitiesPage } from '@/features/opportunities/server'
-import { FREE_MEMBER_COPY, INTEREST_COPY, REQUESTS_COPY } from '@/features/opportunities/wording'
+import { FREE_MEMBER_COPY, HELP_COPY, INTEREST_COPY, REQUESTS_COPY } from '@/features/opportunities/wording'
 
 export const metadata: Metadata = { title: REQUESTS_COPY.title, robots: { index: false, follow: false } }
 export const dynamic = 'force-dynamic'
@@ -38,6 +39,7 @@ export default async function MyRequestsPage() {
       {!canBrowse && requests.length ? (
         <p className="rounded-xl bg-mist-100 px-4 py-3 text-sm text-navy-950">{REQUESTS_COPY.hiddenListing} <Link href="/plans" className={textLinkClass}>{FREE_MEMBER_COPY.link}</Link></p>
       ) : null}
+      {requests.length ? <p className="text-sm leading-6 text-muted">{HELP_COPY.text}</p> : null}
       {requests.length ? (
         <ul className="grid grid-cols-1 gap-3">
           {requests.map((request) => (
@@ -58,6 +60,7 @@ export default async function MyRequestsPage() {
               <p className="mt-2 text-xs text-muted">Sent {shortDate(request.createdAt)}{request.status === 'accepted' || request.status === 'declined' ? `, answered ${shortDate(request.decidedAt)}` : ''}</p>
               {request.status === 'waiting' ? <div className="mt-3"><WithdrawButton interestId={request.id} about={request.listing?.title ?? 'this request'} /></div> : null}
               {request.conversationId ? <Link href={`/messages/${request.conversationId}`} className={`${primaryButtonClass} mt-3`}>{INTEREST_COPY.openConversation}</Link> : null}
+              <p className="mt-3 border-t border-mist-100 pt-3 text-sm"><HelpLink listing={request.listing?.title ?? null} /></p>
             </li>
           ))}
         </ul>
