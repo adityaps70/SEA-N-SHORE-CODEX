@@ -34,6 +34,23 @@ describe('ProfileNetworkStats', () => {
     expect(screen.getByText('Your connections can see who is in these lists. Other members see only the numbers.')).toBeInTheDocument()
   })
 
+  it('follows the member’s "Who can see my connections" choice, for the owner and for visitors', () => {
+    const cases: Array<[Parameters<typeof ProfileNetworkStats>[0]['summary'], string]> = [
+      [{ counts, isOwner: true, canViewLists: true, visibility: 'everyone' }, 'All Sea N Shore members can see who is in these lists.'],
+      [{ counts, isOwner: true, canViewLists: true, visibility: 'connections' }, 'Your connections can see who is in these lists. Other members see only the numbers.'],
+      [{ counts, isOwner: true, canViewLists: true, visibility: 'only_me' }, 'Only you can see who is in these lists. Other members see only the numbers.'],
+      [{ counts, isOwner: false, canViewLists: true, visibility: 'everyone' }, 'Asha lets all Sea N Shore members see who is in these lists.'],
+      [{ counts, isOwner: false, canViewLists: true, visibility: 'connections' }, 'You can see these lists because you are connected.'],
+      [{ counts, isOwner: false, canViewLists: false, visibility: 'connections' }, "Only Asha's connections can see who is in these lists."],
+      [{ counts, isOwner: false, canViewLists: false, visibility: 'only_me' }, 'Only Asha can see who is in these lists.'],
+    ]
+    for (const [summary, note] of cases) {
+      render(<ProfileNetworkStats summary={summary} slug="asha" fullName="Asha Singh" />)
+      expect(screen.getByText(note)).toBeInTheDocument()
+      cleanup()
+    }
+  })
+
   it('renders inside the profile header together with owner badges', () => {
     const profile = {
       id: '11111111-1111-4111-8111-111111111111',

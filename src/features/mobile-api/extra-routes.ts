@@ -4,6 +4,7 @@ import { GROUP_ROLE_LABELS, viewerCanSeeGroupContent, type CommunityGroup, type 
 import type { HashtagSuggestion } from '@/features/hashtags/repository'
 import {
   PROFILE_NETWORK_LIST_LIMIT,
+  profileNetworkLockedCopy,
   PROFILE_NETWORK_LISTS,
   type ProfileNetworkList,
   type ProfileNetworkSummary,
@@ -176,7 +177,10 @@ export function createMobileExtraRoutes(deps: MobileExtraRoutesDependencies) {
           canViewLists: false,
           people: null,
           limited: false,
-          message: `Only ${firstName}’s connections can see this list.`,
+          // The member's "Who can see my connections" choice: only them, or (the default) their connections.
+          message: summary?.visibility === 'only_me' ? `Only ${firstName} can see this list.` : `Only ${firstName}’s connections can see this list.`,
+          /** The website's second line under it (profileNetworkLockedCopy). */
+          detail: profileNetworkLockedCopy(summary?.visibility, profile.fullName).detail,
         })
       }
       const people = ids.length ? (await deps.getProfilesByIds(user, ids)).map(toListPerson) : []

@@ -4,9 +4,12 @@ import { Lock } from 'lucide-react'
 import { firstNameOf } from '../display-name'
 import {
   profileNetworkListHref,
+  profileNetworkPrivacyNote,
   type ProfileNetworkList,
   type ProfileNetworkSummary,
 } from '../profile-network-links'
+
+export { profileNetworkPrivacyNote }
 
 const numberFormat = new Intl.NumberFormat('en')
 
@@ -14,12 +17,6 @@ const LABELS: Record<ProfileNetworkList, [singular: string, plural: string]> = {
   connections: ['Connection', 'Connections'],
   followers: ['Follower', 'Followers'],
   following: ['Following', 'Following'],
-}
-
-export function profileNetworkPrivacyNote(summary: ProfileNetworkSummary, fullName: string) {
-  if (summary.isOwner) return 'Your connections can see who is in these lists. Other members see only the numbers.'
-  if (summary.canViewLists) return 'You can see these lists because you are connected.'
-  return `Only ${firstNameOf(fullName, 'this member')}'s connections can see who is in these lists.`
 }
 
 export function ProfileNetworkStats({
