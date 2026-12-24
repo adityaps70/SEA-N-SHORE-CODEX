@@ -13,6 +13,7 @@ const service = createProductionMessagingService()
 export const mobileMessages = createMobileMessages({
   queriesFor: messagingQueriesFor,
   peerFor: getConversationPeerFor,
+  otherReadCursor: (viewerId, conversationId) => messagingRepository.findOtherParticipantReadCursor(conversationId, viewerId),
   recruiterLine: async (conversationId, viewerId) => (await getRecruiterContact(conversationId, viewerId))?.line ?? null,
   service: {
     startDirectConversation: (actorId, targetProfileId) => service.startDirectConversation(actorId, targetProfileId),

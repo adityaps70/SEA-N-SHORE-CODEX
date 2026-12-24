@@ -33,6 +33,7 @@ vi.mock('@/features/notifications/repository', () => ({
   createNotificationRepository: () => ({ listRecent: mocks.listRecent, countUnread: vi.fn(async () => 0) }),
   markNotificationsReadInAurora: mocks.markReadMany,
   markAllNotificationsReadInAurora: mocks.markAllRead,
+  deleteNotificationsInAurora: vi.fn(async () => 0),
 }))
 vi.mock('@/lib/db/client', () => ({ query: mocks.query }))
 vi.mock('@/features/ranking/switches', () => ({ isRankingEnabled: vi.fn(async () => false) }))
