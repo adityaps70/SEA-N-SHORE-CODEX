@@ -1,5 +1,6 @@
 import { flagAutomatedModeration } from '@/features/feed/automated-moderation-flag'
 import { createPendingPostMediaUpload, verifyPendingPostMedia } from '@/features/feed/media'
+import { createPostMediaUploadsFor, createPostVideoPosterUploadFor, discardPendingPostMediaFor } from '@/features/feed/media-uploads'
 import { feedQueriesFor } from '@/features/feed/queries'
 import { createPollPostWithAurora, createStandardPostWithAurora } from '@/features/feed/service'
 import { assessPlatformText, moderationBlockMessage } from '@/features/moderation/automated'
@@ -12,6 +13,10 @@ export const mobileCreatePost = createMobileCreatePost({
   videos: mobileVideoUrls,
   createUpload: createPendingPostMediaUpload,
   verifyUpload: verifyPendingPostMedia,
+  createUploads: createPostMediaUploadsFor,
+  // The member's own video only: the website's administrator backfill reads the cookie session's admin sign-in.
+  createPosterUpload: (profileId, poster) => createPostVideoPosterUploadFor(profileId, poster),
+  discardUpload: discardPendingPostMediaFor,
   createStandardPost: createStandardPostWithAurora,
   createPollPost: createPollPostWithAurora,
   assessText: assessPlatformText,

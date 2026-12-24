@@ -87,7 +87,17 @@ test('the mobile client and cache policy are planned by this runner only', async
     const text = await readFile(new URL(name, dir), 'utf8')
     if (/aws_cognito_user_pool_client\.mobile\b/.test(text)) owners.push(name)
   }
-  assert.deepEqual(owners, ['mobile-edge-infra.sh'])
+  // Sign in with Apple (January 2027) also plans the mobile client, and may only add ALLOW_CUSTOM_AUTH to it
+  // (scripts/aws/check-apple-sign-in-plan.py).
+  assert.deepEqual(owners, ['apple-sign-in-infra.sh', 'mobile-edge-infra.sh'])
+  const apple = await readFile(new URL('check-apple-sign-in-plan.py', dir), 'utf8')
+  assert.match(apple, /    if changed != \{'explicit_auth_flows'\}:\n        refuse\(f'the mobile client update changes more than its sign-in flows/)
+  assert.match(apple, /FLOWS_AFTER = \['ALLOW_CUSTOM_AUTH', 'ALLOW_USER_PASSWORD_AUTH', 'ALLOW_USER_SRP_AUTH'\]/)
+})
+
+test('the live mobile-client check expects the flows Sign in with Apple applied (22 Dec)', () => {
+  // Run 51579538290 (24 Dec) applied its firewall change, then stopped here: the check still expected password + SRP only.
+  assert.match(script, /\(\.ExplicitAuthFlows \| sort\) == \["ALLOW_CUSTOM_AUTH", "ALLOW_USER_PASSWORD_AUTH", "ALLOW_USER_SRP_AUTH"\]/)
 })
 
 test('post-apply evidence reads the live client, web ACL, distribution and a request through the edge', () => {
@@ -123,11 +133,12 @@ test('Terraform: the mobile client is the web client\'s twin for the app (no sec
   assert.equal(callback, 'net.seanshore.app://auth/callback')
   assert.match(mobileClient, /callback_urls\s+= \["net\.seanshore\.app:\/\/auth\/callback", "net\.seanshore\.app\.preview:\/\/auth\/callback"\]\n/)
   assert.match(mobileClient, /generate_secret\s+= false\n/)
-  assert.match(mobileClient, /explicit_auth_flows = \[\n    "ALLOW_USER_PASSWORD_AUTH",\n    "ALLOW_USER_SRP_AUTH",\n  \]/)
+  // January 2027: Sign in with Apple adds CUSTOM_AUTH (apple-sign-in.tf), on this client only.
+  assert.match(mobileClient, /explicit_auth_flows = \[\n    "ALLOW_CUSTOM_AUTH",\n    "ALLOW_USER_PASSWORD_AUTH",\n    "ALLOW_USER_SRP_AUTH",\n  \]/)
   assert.match(mobileClient, /refresh_token_rotation \{\n    feature                    = "ENABLED"\n    retry_grace_period_seconds = 60\n  \}/)
   assert.match(mobileClient, /access_token_validity  = 60\n  id_token_validity      = 60\n  refresh_token_validity = 3650\n/)
   assert.match(mobileClient, /enable_token_revocation\s+= true/)
-  assert.doesNotMatch(mobileClient, /logout_urls|ALLOW_CUSTOM_AUTH|ALLOW_REFRESH_TOKEN_AUTH|implicit|client_credentials|https?:\/\//)
+  assert.doesNotMatch(mobileClient, /logout_urls|ALLOW_REFRESH_TOKEN_AUTH|implicit|client_credentials|https?:\/\//)
   for (const line of ['allowed_oauth_scopes', 'supported_identity_providers']) {
     assert.equal(mobileClient.match(new RegExp(`\n  ${line}\\s+= (.+)\n`))[1], webClient.match(new RegExp(`\n  ${line}\\s+= (.+)\n`))[1], line)
   }
@@ -137,7 +148,8 @@ test('Terraform: the mobile client is the web client\'s twin for the app (no sec
 
 test('Terraform: the WAF and CloudFront pieces the classifier expects', () => {
   assert.match(edge, /name     = "PerBearerRateLimit"\n    priority = 23\n/)
-  assert.match(edge, /regex_string = "\^\/api\/mobile\/v1\/\(messages\|reports\|posts\|comments\|account\/delete\)\$"/)
+  // Batches 2 and 8 of the Jan 2027 route plan: profile, support and learn/answers join the app's exact text paths.
+  assert.match(edge, /regex_string = "\^\/api\/mobile\/v1\/\(messages\|reports\|posts\|comments\|account\/delete\|profile\|support\|learn\/answers\)\$"/)
   assert.match(edge, /path_pattern             = "\/api\/mobile\/\*"\n    target_origin_id         = "sea-n-shore-staging-alb"\n    viewer_protocol_policy   = "https-only"/)
   assert.match(edge, /items = \["Authorization", "x-sns-viewer-host"\]/)
   // The mobile behavior is the last ordered behavior (the classifier requires an append, not an insert).
@@ -197,17 +209,20 @@ const bearerRule = () => ({
   }] }],
   visibility_config: visibility('sea-n-shore-staging-bearer-rate-limit'),
 })
-const xssExemption = () => notStatement({ and_statement: [{ statement: [
+const TEXT_PATHS = '^/api/mobile/v1/(messages|reports|posts|comments|account/delete|profile|support|learn/answers)$'
+// The list the first apply (16 Dec) left live; the checker lets a later plan move from it to TEXT_PATHS only.
+const PREVIOUS_TEXT_PATHS = '^/api/mobile/v1/(messages|reports|posts|comments|account/delete)$'
+const xssExemption = (paths = TEXT_PATHS) => notStatement({ and_statement: [{ statement: [
   byteMatch({ method: [{}] }, 'EXACTLY', 'POST', NONE),
-  { regex_match_statement: [{ field_to_match: field({ uri_path: [{}] }), regex_string: '^/api/mobile/v1/(messages|reports|posts|comments|account/delete)$', text_transformation: NONE }] },
+  { regex_match_statement: [{ field_to_match: field({ uri_path: [{}] }), regex_string: paths, text_transformation: NONE }] },
   bearer(),
   byteMatch({ single_header: [{ name: 'content-type' }] }, 'STARTS_WITH', 'application/json', LOWER),
 ] }] })
-const wafAfter = () => {
+const wafAfter = (paths = TEXT_PATHS) => {
   const waf = wafBefore()
   waf.lock_token = 'token-before'
   waf.capacity = 790
-  ruleNamed(waf, 'BlockManagedBodyXssExceptProfileMedia').statement[0].and_statement[0].statement.push(xssExemption())
+  ruleNamed(waf, 'BlockManagedBodyXssExceptProfileMedia').statement[0].and_statement[0].statement.push(xssExemption(paths))
   ruleNamed(waf, 'PerIpRateLimit').statement[0].rate_based_statement[0].scope_down_statement[0].and_statement[0].statement.push(notStatement(bearer()))
   waf.rule.push(bearerRule())
   return waf
@@ -227,7 +242,7 @@ const distributionUnknown = () => ({ etag: true, last_modified_time: true, order
 
 const clientAfter = () => ({
   name: 'sea-n-shore-staging-mobile', user_pool_id: 'ap-south-1_TEST', generate_secret: false, prevent_user_existence_errors: 'ENABLED', enable_token_revocation: true,
-  enable_propagate_additional_user_context_data: false, explicit_auth_flows: ['ALLOW_USER_SRP_AUTH', 'ALLOW_USER_PASSWORD_AUTH'],
+  enable_propagate_additional_user_context_data: false, explicit_auth_flows: ['ALLOW_USER_SRP_AUTH', 'ALLOW_CUSTOM_AUTH', 'ALLOW_USER_PASSWORD_AUTH'],
   refresh_token_rotation: [{ feature: 'ENABLED', retry_grace_period_seconds: 60 }], supported_identity_providers: ['COGNITO', 'Google'],
   allowed_oauth_flows_user_pool_client: true, allowed_oauth_flows: ['code'], allowed_oauth_scopes: ['openid', 'email', 'profile', 'aws.cognito.signin.user.admin'],
   callback_urls: ['net.seanshore.app.preview://auth/callback', 'net.seanshore.app://auth/callback'], logout_urls: null, default_redirect_uri: null, access_token_validity: 60, id_token_validity: 60, refresh_token_validity: 3650,
@@ -306,8 +321,8 @@ test('the classifier refuses anything outside the approved plan', async () => {
     ['the behavior without the policy', validPlan().filter((r) => r.address !== POLICY), /added only together with its cache policy/],
     // Client
     ['a client secret', edit(CLIENT, (c) => (c.after.generate_secret = true)), /no secret/],
-    ['custom auth', edit(CLIENT, (c) => c.after.explicit_auth_flows.push('ALLOW_CUSTOM_AUTH')), /only password and SRP/],
-    ['REFRESH_TOKEN_AUTH', edit(CLIENT, (c) => c.after.explicit_auth_flows.push('ALLOW_REFRESH_TOKEN_AUTH')), /only password and SRP/],
+    ['no custom auth', edit(CLIENT, (c) => (c.after.explicit_auth_flows = ['ALLOW_USER_SRP_AUTH', 'ALLOW_USER_PASSWORD_AUTH'])), /only password, SRP and Apple custom-auth/],
+    ['REFRESH_TOKEN_AUTH', edit(CLIENT, (c) => c.after.explicit_auth_flows.push('ALLOW_REFRESH_TOKEN_AUTH')), /only password, SRP and Apple custom-auth/],
     ['rotation off', edit(CLIENT, (c) => (c.after.refresh_token_rotation = [])), /rotation must be ENABLED/],
     ['a 30-day refresh token', edit(CLIENT, (c) => (c.after.refresh_token_validity = 30)), /3650 days/],
     ['day-long access tokens', edit(CLIENT, (c) => (c.after.access_token_validity = 1440)), /60 minutes/],
@@ -367,6 +382,59 @@ test('the classifier refuses anything outside the approved plan', async () => {
     assert.equal(result.ok, false, `${label} must be refused:\n${result.output}`)
     assert.match(result.output, pattern, label)
   }
+})
+
+// Batch 2 (Jan 2027 route plan): after the first apply, the only change this runner may make is the path list.
+const pathsPlan = (before = wafAfter(PREVIOUS_TEXT_PATHS), after = wafAfter(TEXT_PATHS)) => [
+  noop('aws_cognito_user_pool_client.mobile'),
+  noop('aws_cloudfront_cache_policy.mobile_api'),
+  noop('aws_cloudfront_distribution.app'),
+  change('aws_wafv2_web_acl.edge', ['update'], before, after, { capacity: true, lock_token: true }),
+]
+const xssPathOf = (waf) => ruleNamed(waf, 'BlockManagedBodyXssExceptProfileMedia').statement[0].and_statement[0].statement.at(-1)
+  .not_statement[0].statement[0].and_statement[0].statement[1].regex_match_statement[0]
+
+test('after the first apply, the classifier accepts moving the text paths to add profile, support and learn/answers, and nothing else', async () => {
+  const accepted = await classify(pathsPlan())
+  assert.equal(accepted.ok, true, accepted.output)
+  assert.ok(accepted.output.includes('WAF_PLANNED=update|body-xss-mobile-paths+profile+support+learn-answers|other-rules-unchanged'))
+  assert.ok(accepted.output.includes('MOBILE_EDGE_PLAN_CHANGES=1'))
+})
+
+test('after the first apply, the classifier refuses any other path list or any other WAF change', async () => {
+  const withAfter = (fn) => { const after = wafAfter(TEXT_PATHS); fn(after); return pathsPlan(undefined, after) }
+  const withBefore = (fn) => { const before = wafAfter(PREVIOUS_TEXT_PATHS); fn(before); return pathsPlan(before) }
+  const cases = [
+    ['a wider path list', withAfter((w) => (xssPathOf(w).regex_string = '^/api/mobile/v1/(messages|reports|posts|comments|account/delete|profile|support|learn/answers|.*)$')), /must end with exactly the mobile statement/],
+    ['a prefix instead of exact paths', withAfter((w) => (xssPathOf(w).regex_string = '^/api/mobile/v1/(messages|reports|posts|comments|account/delete|profile|support|learn/answers)')), /must end with exactly the mobile statement/],
+    ['a live list that is not the previous one', withBefore((w) => (xssPathOf(w).regex_string = '^/api/mobile/v1/(messages|reports)$')), /\(live\) must end with exactly the mobile statement/],
+    ['GET exempted too', withAfter((w) => (ruleNamed(w, 'BlockManagedBodyXssExceptProfileMedia').statement[0].and_statement[0].statement.at(-1).not_statement[0].statement[0].and_statement[0].statement.splice(0, 1))), /must end with exactly the mobile statement/],
+    ['the bearer limit changed', withAfter((w) => (ruleNamed(w, 'PerBearerRateLimit').statement[0].rate_based_statement[0].limit = 5000)), /rule PerBearerRateLimit must not change/],
+    ['the IP limit changed', withAfter((w) => (ruleNamed(w, 'PerIpRateLimit').statement[0].rate_based_statement[0].limit = 4000)), /rule PerIpRateLimit must not change/],
+    ['a rule removed', withAfter((w) => (w.rule = w.rule.filter((r) => r.name !== 'PerIpCeiling'))), /must keep exactly its rules/],
+    ['the /profile media exemption changed', withAfter((w) => (ruleNamed(w, 'BlockManagedBodyXssExceptProfileMedia').statement[0].and_statement[0].statement[1].not_statement[0].statement[0].and_statement[0].statement[1].byte_match_statement[0].search_string = '/')), /may only change the mobile text-route paths/],
+    ['the XSS block counting', withAfter((w) => (ruleNamed(w, 'BlockManagedBodyXssExceptProfileMedia').action = [{ count: [{}] }])), /may only change the mobile text-route paths/],
+  ]
+  for (const [label, plan, pattern] of cases) {
+    const result = await classify(plan)
+    assert.equal(result.ok, false, `${label} must be refused:\n${result.output}`)
+    assert.match(result.output, pattern, label)
+  }
+  // The distribution and the client stay untouched in this step: any change to them follows the first-apply rules.
+  const withDistribution = [...pathsPlan().filter((r) => r.address !== 'aws_cloudfront_distribution.app'), change('aws_cloudfront_distribution.app', ['update'], distributionBefore(), distributionAfter(), distributionUnknown())]
+  const refused = await classify(withDistribution)
+  assert.equal(refused.ok, false, refused.output)
+})
+
+test('the checker, Terraform, the edge recovery check and the app contract agree on the text paths', async () => {
+  const checker = await read('./check-mobile-edge-plan.py')
+  assert.ok(checker.includes(`MOBILE_TEXT_PATHS_REGEX = '${TEXT_PATHS}'`))
+  assert.ok(checker.includes(`PREVIOUS_MOBILE_TEXT_PATHS_REGEX = '${PREVIOUS_TEXT_PATHS}'`))
+  assert.ok(edge.includes(`regex_string = "${TEXT_PATHS}"`))
+  const recovery = await read('./edge-recovery.sh')
+  assert.ok(recovery.includes(`'${TEXT_PATHS}'`))
+  const contract = await read('../../src/features/mobile-api/message-text-path-contract.test.ts')
+  assert.ok(contract.includes(`regex_string = "${TEXT_PATHS}"`))
 })
 
 test('the deploy gives the web task the mobile client id the apply printed, in the form the app accepts', () => {

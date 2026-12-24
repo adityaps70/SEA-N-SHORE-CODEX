@@ -1,5 +1,5 @@
 import { roleByKey } from '@/features/roles/taxonomy'
-import type { JobMatchCheck } from './types'
+import type { JobMatchCheck, JobMatchResult } from './types'
 
 /**
  * Round H (H7): "Check before applying" items, each saying what the job requires and what the
@@ -69,4 +69,18 @@ export function availabilityCheck(joinBy: Date, availableFrom: Date): JobMatchCh
 /** Adds a check unless the same label and requirement is already listed. */
 export function pushCheck(target: JobMatchCheck[], check: JobMatchCheck) {
   if (!target.some((item) => item.label === check.label && item.required === check.required)) target.push(check)
+}
+
+export type MatchCheckItem = { id: string; check: JobMatchCheck | null; text: string }
+
+/**
+ * Round H (H7): the "Check before applying" items: each explained check (what is required, what the
+ * profile has), or the plain strings for a match without them. Shown by the job page (JobMatchChecks)
+ * and sent to the app (features/mobile-api/jobs).
+ */
+export function matchCheckItems(match: Pick<JobMatchResult, 'checks' | 'missingRequirements' | 'warnings'>): MatchCheckItem[] {
+  if (match.checks?.length) {
+    return match.checks.map((check) => ({ id: `${check.label}|${check.required}`, check, text: `${check.label}: ${check.required}` }))
+  }
+  return [...new Set([...match.missingRequirements, ...match.warnings])].map((text) => ({ id: text, check: null, text }))
 }
