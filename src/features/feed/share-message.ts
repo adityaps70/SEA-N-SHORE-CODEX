@@ -25,6 +25,11 @@ export async function postShareUrl(postId: string) {
   return `${await siteOrigin()}/posts/${postId}`
 }
 
+/** The name a shared post goes out under: the organization it was published as, else its author (as the post card). */
+export function sharedPostAuthorName(post: { author: { fullName: string }; organization?: { name: string } | null }) {
+  return post.organization?.name ?? post.author.fullName
+}
+
 export function composeSharedPostMessage(input: { note: string; authorName: string; url: string }) {
   const note = input.note.trim()
   const reference = `${input.authorName}'s post on Sea N Shore:\n${input.url}`

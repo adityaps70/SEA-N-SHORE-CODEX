@@ -7,7 +7,7 @@ import { sendMessageAction, startDirectConversationAction } from '@/features/mes
 import { getNetworkHub } from '@/features/network/queries'
 import { getPostById } from './queries'
 import { sendPostInputSchema, shareRecipientSearchSchema } from './schemas'
-import { composeSharedPostMessage, postShareUrl } from './share-message'
+import { composeSharedPostMessage, postShareUrl, sharedPostAuthorName } from './share-message'
 import { SHARE_RECIPIENT_LIMIT, toShareRecipient, type ShareRecipient } from './share-recipients'
 import { plainFieldErrors } from '@/lib/validation/plain-messages'
 
@@ -71,7 +71,7 @@ export async function sendPostToConnection(input: {
       clientMessageId: randomUUID(),
       body: composeSharedPostMessage({
         note: parsed.data.note,
-        authorName: post.author.fullName,
+        authorName: sharedPostAuthorName(post),
         url: await postShareUrl(post.id),
       }),
     })
