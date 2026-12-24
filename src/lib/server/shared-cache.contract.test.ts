@@ -12,6 +12,8 @@ const SHARED_CACHES: Record<string, string[]> = {
   'src/features/learning/marketplace-repository.ts': ['published_courses'],
   'src/features/site-settings/queries.ts': ['member_numbers'],
   'src/features/site-settings/share-settings.ts': ['share_settings'],
+  // The section's mode (off, admins, on) and whether its tables exist; the role is asked for outside the cache.
+  'src/features/opportunities/switch.ts': ['opportunities_mode'],
   // Round GP: Admin › Members by country (counts only, read after the permission check).
   'src/features/countries/admin-country-repository.ts': ['admin_country_stats', 'admin_country_detail'],
   // Round GP Part E: the admin Overview counts per set of countries (counts only, read after the permission check).
