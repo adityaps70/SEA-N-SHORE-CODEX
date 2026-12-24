@@ -5,7 +5,8 @@ import type { ProfileCredentialRecord, ProfileExperienceRecord, ProfilePortfolio
 import type { PublicProfile } from '@/features/profiles/types'
 import type { NetworkProfile } from '@/features/network/types'
 import type { ProfileOrganization } from '@/features/profiles/organization-link-repository'
-import { createMobileProfiles, toMobileProfile } from './profiles'
+import { readFileSync } from 'node:fs'
+import { createMobileProfiles, isSeafarerProfile, toMobileProfile } from './profiles'
 
 const viewer: AwsVerifiedUser = { id: '00000000-0000-4000-8000-000000000001', cognitoSub: 'sub', email: 'viewer@example.org' }
 const MEMBER_ID = '00000000-0000-4000-8000-000000000002'
@@ -238,5 +239,55 @@ describe('GET /api/mobile/v1/profiles/:slug: availability, Organizations and Peo
     expect((await profiles.bySlug(viewer, 'blocked.member')).status).toBe(404)
     expect(organizationsFor).not.toHaveBeenCalled()
     expect(similarPeopleFor).not.toHaveBeenCalled()
+  })
+})
+
+describe('GET /api/mobile/v1/profiles/:slug: the professional record only for Seafarer profiles (owner, 24 Dec)', () => {
+  const RECORD = {
+    rank: 'Marine Superintendent', currentVessel: 'MV Placeholder', sailingExperienceYears: 12, vesselTypes: ['bulk_carrier'],
+    tradingAreas: ['asia'], availableFrom: '2027-02-01', shoreCareerPreference: true,
+  } satisfies Partial<PublicProfile>
+  const SENT = {
+    rank: 'Marine Superintendent', currentVessel: 'MV Placeholder', sailingExperienceYears: 12, vesselTypes: ['bulk_carrier'],
+    tradingAreas: ['asia'], availableFrom: '2027-02-01', openToShoreCareer: true,
+  }
+  const EMPTY = { rank: null, currentVessel: null, sailingExperienceYears: null, vesselTypes: [], tradingAreas: [], availableFrom: null, openToShoreCareer: false }
+  const answer = async (member: PublicProfile) => {
+    const { profiles } = setup({ profile: member, portfolio: { experiences: [], credentials: [], learningCertificates: [] } })
+    return (await body<{ profile: Record<string, unknown> }>(await profiles.bySlug(viewer, member.slug))).profile
+  }
+
+  it('sends someone else’s non-Seafarer profile with the same keys, the professional record empty', async () => {
+    const seafarerKeys = Object.keys(await answer(profile(RECORD))).sort()
+    for (const member of [
+      profile({ ...RECORD, profileType: 'maritime_professional' }),
+      profile({ ...RECORD, profileType: 'seafarer', persona: 'shore_professional' }),
+      profile({ ...RECORD, profileType: 'trainer', persona: null }),
+    ]) {
+      const result = await answer(member)
+      expect(result).toMatchObject(EMPTY)
+      expect(Object.keys(result).sort()).toEqual(seafarerKeys)
+      // The rest of the profile is unchanged.
+      expect(result).toMatchObject({ fullName: 'Placeholder Member', headline: 'Second Officer', summary: 'Ten years at sea.', skills: ['ECDIS'], isViewer: false })
+    }
+  })
+
+  it('sends a Seafarer profile’s professional record unchanged', async () => {
+    expect(await answer(profile(RECORD))).toMatchObject(SENT)
+    expect(await answer(profile({ ...RECORD, profileType: 'maritime_professional', persona: 'seafarer' }))).toMatchObject(SENT)
+  })
+
+  it('always sends the viewer their own professional record', async () => {
+    const own = await answer(profile({ ...RECORD, id: viewer.id, profileType: 'trainer', persona: null }))
+    expect(own).toMatchObject({ ...SENT, isViewer: true })
+  })
+
+  it('follows the website’s Maritime Experience card rule', () => {
+    const card = readFileSync('src/features/profiles/components/maritime-profile-card.tsx', 'utf8')
+    expect(card).toContain("const isSeafarer = profile.persona === 'seafarer' || (!profile.persona && profile.profileType === 'seafarer')")
+    expect(card).toContain('if (!isSeafarer) return null')
+    expect(isSeafarerProfile({ persona: null, profileType: 'seafarer' })).toBe(true)
+    expect(isSeafarerProfile({ persona: 'seafarer', profileType: 'company' })).toBe(true)
+    expect(isSeafarerProfile({ persona: undefined, profileType: 'recruiter' })).toBe(false)
   })
 })

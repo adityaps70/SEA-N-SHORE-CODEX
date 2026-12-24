@@ -42,6 +42,10 @@ import { toMobileNetworkPerson, type MobileNetworkPerson } from './network'
  *     organizations Sea N Shore lists; [] when they cannot be read, as the website then shows none.
  *   similarPeople (part B5): "People similar to {name}", on someone else's profile only, 5 at most; [] while people
  *     suggestions (ranking) are off for the viewer, or when they cannot be read.
+ *
+ * The professional record (rank, currentVessel, sailingExperienceYears, vesselTypes, tradingAreas, availableFrom,
+ * openToShoreCareer: the website's Maritime Experience card) is sent for Seafarer profiles and the viewer's own only;
+ * on anyone else's profile those keys are null, [] or false, as the website shows no card there.
  */
 export type MobileProfileOrganization = {
   slug: string
@@ -204,33 +208,42 @@ const SIMILAR_PEOPLE_LIMIT = 5
 
 const NO_PORTFOLIO: ProfilePortfolio = { experiences: [], credentials: [], learningCertificates: [] }
 
+/** The website's rule for its Maritime Experience card (features/profiles/components/maritime-profile-card.tsx). */
+export function isSeafarerProfile(profile: Pick<PublicProfile, 'persona' | 'profileType'>) {
+  return profile.persona === 'seafarer' || (!profile.persona && profile.profileType === 'seafarer')
+}
+
 export function toMobileProfile(profile: PublicProfile, viewerId: string, portfolio: ProfilePortfolio = NO_PORTFOLIO): MobileProfile {
+  const isViewer = profile.id === viewerId
+  // The owner's 24 Dec rule, as the website's profile page: the professional record (the Maritime Experience card)
+  // only for Seafarer profiles; the member always gets their own. Otherwise every key stays, empty, for older builds.
+  const record = isViewer || isSeafarerProfile(profile)
   return {
     id: profile.id,
     slug: profile.slug,
     fullName: profile.fullName,
     headline: profile.headline,
     summary: profile.summary,
-    rank: profile.rank,
+    rank: record ? profile.rank : null,
     location: profile.location,
     avatarUrl: profile.avatarUrl ?? null,
     coverUrl: profile.coverUrl ?? null,
     currentCompany: profile.currentCompany
       ? { name: profile.currentCompany, organizationSlug: profile.currentOrganization?.slug ?? null }
       : null,
-    currentVessel: profile.currentVessel,
-    sailingExperienceYears: profile.sailingExperienceYears,
-    vesselTypes: [...profile.vesselTypes],
-    tradingAreas: [...profile.tradingAreas],
+    currentVessel: record ? profile.currentVessel : null,
+    sailingExperienceYears: record ? profile.sailingExperienceYears : null,
+    vesselTypes: record ? [...profile.vesselTypes] : [],
+    tradingAreas: record ? [...profile.tradingAreas] : [],
     skills: [...profile.skills],
-    availableFrom: profile.availableFrom ?? null,
-    openToShoreCareer: profile.shoreCareerPreference === true,
+    availableFrom: record ? profile.availableFrom ?? null : null,
+    openToShoreCareer: record && profile.shoreCareerPreference === true,
     experience: portfolio.experiences.map(toMobileExperience),
     certificates: [
       ...(portfolio.learningCertificates ?? []).filter((certificate) => !certificate.hidden).map(toMobileLearningCertificate),
       ...portfolio.credentials.map(toMobileCredential),
     ],
-    isViewer: profile.id === viewerId,
+    isViewer,
   }
 }
 
