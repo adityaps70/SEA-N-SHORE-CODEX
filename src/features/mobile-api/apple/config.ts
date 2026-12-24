@@ -16,9 +16,20 @@ import { MOBILE_APP_PACKAGE } from '../app-integrity/config'
  *                                 (infra/aws/app/lambda/cognito-apple-custom-auth.mjs), which reads the same value
  *                                 from SSM. Generated, never typed by a person.
  *
- * The client id is the app's bundle id: the app's native sheet issues tokens for it.
+ * The client id is the app's bundle id: the app's native sheet issues tokens for it. Staff test builds are a second
+ * app, `net.seanshore.app.preview`, grouped under the store app's App ID in the Apple account, so the same key and the
+ * same Apple user id serve both. A sign-in is accepted for either; Apple's token exchange, and the revocation when the
+ * account is deleted, use the bundle id that sign-in's token was issued for (kept on its apple_sign_ins row, 0127).
  */
 export const APPLE_CLIENT_ID = MOBILE_APP_PACKAGE
+export const APPLE_PREVIEW_CLIENT_ID = `${MOBILE_APP_PACKAGE}.preview`
+/** Every bundle id an Apple identity token may be issued for; the store app first. */
+export const APPLE_CLIENT_IDS: readonly string[] = [APPLE_CLIENT_ID, APPLE_PREVIEW_CLIENT_ID]
+
+/** A known bundle id, or the store app's for anything else (rows from before 0127 carry no other). */
+export function appleClientIdOrDefault(value: unknown): string {
+  return typeof value === 'string' && APPLE_CLIENT_IDS.includes(value) ? value : APPLE_CLIENT_ID
+}
 
 export type AppleSignInConfig = {
   clientId: string
@@ -26,6 +37,11 @@ export type AppleSignInConfig = {
   keyId: string
   privateKey: KeyObject
   proofKey: string
+}
+
+/** The same settings, for Apple's endpoints on behalf of one bundle id (the store app's unless it is known). */
+export function appleConfigFor(config: AppleSignInConfig, clientId: unknown): AppleSignInConfig {
+  return { ...config, clientId: appleClientIdOrDefault(clientId) }
 }
 
 type Environment = Readonly<Record<string, string | undefined>>

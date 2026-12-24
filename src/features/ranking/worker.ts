@@ -52,7 +52,7 @@ export function createRankingSweeps(input: {
     { name: 'taxonomy_backfill', everyMs: TAXONOMY_BACKFILL_SWEEP_MS, run: () => runTaxonomyBackfill() },
     // Nightly People you may know (02:00 IST), 10 members every 30 seconds; it keeps its own schedule.
     createPeopleSweep(),
-    // Release 2 (migration 0085): job alerts are queued from 02:00 UTC, and the queue is sent every minute.
+    // Release 2 (migration 0085): daily and weekly job alerts are queued from 02:00 UTC, instant ones at any hour, and the queue is sent every minute.
     createJobAlertSweep(),
     createWeeklyDigestSweep(),
     createRankingEmailSweep(),

@@ -194,6 +194,14 @@ jobs:
       SEO_GOOGLE_READY: ${{ vars.SEO_GOOGLE_READY }}
       SEO_GOOGLE_PARAMETER_PREFIX: /sea-n-shore/staging/seo-google
       SEO_GOOGLE_PARAMETER_ARN_PREFIX: arn:aws:ssm:ap-south-1:310356785722:parameter/sea-n-shore/staging/seo-google
+      # Sign in with Apple for the app (infra/aws/app/apple-sign-in.tf): the web task reads APPLE_SIGN_IN_PROOF_KEY,
+      # APPLE_SIGN_IN_PRIVATE_KEY, APPLE_TEAM_ID and APPLE_SIGN_IN_KEY_ID from these SSM parameters (created by the
+      # apple-sign-in-infra runner; the owner sets the key, team id and key id in the console). As with sign-up
+      # protection they are added only once the owner sets the repository variable APPLE_SIGN_IN_READY=true after that
+      # apply. Until then deploys run exactly as before and the app shows no Apple button.
+      APPLE_SIGN_IN_READY: ${{ vars.APPLE_SIGN_IN_READY }}
+      APPLE_SIGN_IN_PARAMETER_PREFIX: /sea-n-shore/staging/apple-sign-in
+      APPLE_SIGN_IN_PARAMETER_ARN_PREFIX: arn:aws:ssm:ap-south-1:310356785722:parameter/sea-n-shore/staging/apple-sign-in
       AWS_MEDIA_BUCKET: sea-n-shore-staging-310356785722-media
       AURORA_HOST: sea-n-shore-staging-aurora.cluster-cvaiukw021g5.ap-south-1.rds.amazonaws.com
       AURORA_PORT: "5432"
@@ -302,6 +310,20 @@ jobs:
             true) echo "SEO_GOOGLE_SECRETS=true" >> "$GITHUB_ENV"; echo "SEO_GOOGLE=on" ;;
             ''|false) echo "SEO_GOOGLE_SECRETS=false" >> "$GITHUB_ENV"; echo "SEO_GOOGLE=off (repository variable SEO_GOOGLE_READY not set)" ;;
             *) echo "SEO_GOOGLE_READY must be true or unset." >&2; exit 1 ;;
+          esac
+
+      - name: Resolve Sign in with Apple parameters
+        if: env.DEPLOY_TO_ECS == 'true'
+        run: |
+          set -euo pipefail
+          # No parameter is read here (no call to AWS at all): the owner sets APPLE_SIGN_IN_READY=true only after the
+          # apple-sign-in-infra apply has created all four parameters.
+          [[ "$APPLE_SIGN_IN_PARAMETER_ARN_PREFIX" == "arn:aws:ssm:${AWS_REGION}:310356785722:parameter${APPLE_SIGN_IN_PARAMETER_PREFIX}" ]] \
+            || { echo "Unexpected Sign in with Apple parameter ARN prefix." >&2; exit 1; }
+          case "${APPLE_SIGN_IN_READY:-}" in
+            true) echo "APPLE_SIGN_IN_SECRETS=true" >> "$GITHUB_ENV"; echo "APPLE_SIGN_IN=on" ;;
+            ''|false) echo "APPLE_SIGN_IN_SECRETS=false" >> "$GITHUB_ENV"; echo "APPLE_SIGN_IN=off (repository variable APPLE_SIGN_IN_READY not set)" ;;
+            *) echo "APPLE_SIGN_IN_READY must be true or unset." >&2; exit 1 ;;
           esac
 
       - name: Login to Amazon ECR
@@ -463,6 +485,8 @@ jobs:
             --arg SIGNUP_SECRETS "${SIGNUP_SECRETS:-false}" \
             --arg SEO_GOOGLE_PARAMETER_ARN_PREFIX "$SEO_GOOGLE_PARAMETER_ARN_PREFIX" \
             --arg SEO_GOOGLE_SECRETS "${SEO_GOOGLE_SECRETS:-false}" \
+            --arg APPLE_SIGN_IN_PARAMETER_ARN_PREFIX "$APPLE_SIGN_IN_PARAMETER_ARN_PREFIX" \
+            --arg APPLE_SIGN_IN_SECRETS "${APPLE_SIGN_IN_SECRETS:-false}" \
             --arg APP_CLOUDFRONT_DISTRIBUTION_ID "$APP_CLOUDFRONT_DISTRIBUTION_ID" \
             --arg AWS_COGNITO_MOBILE_CLIENT_ID "$AWS_COGNITO_MOBILE_CLIENT_ID" \
             '
@@ -528,6 +552,10 @@ jobs:
                             and .name != "GOOGLE_SEO_OAUTH_CLIENT_ID"
                             and .name != "GOOGLE_SEO_OAUTH_CLIENT_SECRET"
                             and .name != "GOOGLE_SEO_TOKEN_KEY"
+                            and .name != "APPLE_SIGN_IN_PROOF_KEY"
+                            and .name != "APPLE_SIGN_IN_PRIVATE_KEY"
+                            and .name != "APPLE_TEAM_ID"
+                            and .name != "APPLE_SIGN_IN_KEY_ID"
                           )))
                       + [
                           {"name":"AURORA_USER","valueFrom":$AURORA_USER_SECRET},
@@ -545,6 +573,13 @@ jobs:
                           {"name":"GOOGLE_SEO_OAUTH_CLIENT_ID","valueFrom":($SEO_GOOGLE_PARAMETER_ARN_PREFIX + "/oauth-client-id")},
                           {"name":"GOOGLE_SEO_OAUTH_CLIENT_SECRET","valueFrom":($SEO_GOOGLE_PARAMETER_ARN_PREFIX + "/oauth-client-secret")},
                           {"name":"GOOGLE_SEO_TOKEN_KEY","valueFrom":($SEO_GOOGLE_PARAMETER_ARN_PREFIX + "/token-key")}
+                        ] end)
+                      # Sign in with Apple: only once the owner has set APPLE_SIGN_IN_READY=true (parameters exist).
+                      + (if $APPLE_SIGN_IN_SECRETS != "true" then [] else [
+                          {"name":"APPLE_SIGN_IN_PROOF_KEY","valueFrom":($APPLE_SIGN_IN_PARAMETER_ARN_PREFIX + "/proof-key")},
+                          {"name":"APPLE_SIGN_IN_PRIVATE_KEY","valueFrom":($APPLE_SIGN_IN_PARAMETER_ARN_PREFIX + "/private-key")},
+                          {"name":"APPLE_TEAM_ID","valueFrom":($APPLE_SIGN_IN_PARAMETER_ARN_PREFIX + "/team-id")},
+                          {"name":"APPLE_SIGN_IN_KEY_ID","valueFrom":($APPLE_SIGN_IN_PARAMETER_ARN_PREFIX + "/key-id")}
                         ] end)
                     )
                 else . end

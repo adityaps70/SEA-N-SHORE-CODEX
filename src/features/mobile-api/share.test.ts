@@ -129,7 +129,7 @@ describe('mobile repost', () => {
 
   it('refuses unknown fields (the app sends exactly what the route takes)', async () => {
     const { api, deps } = setup()
-    const { status } = await read(await api.repost(member, json('posts', { action: 'repost', postId: ORIGINAL, mentionProfileIds: [CONNECTION] })))
+    const { status } = await read(await api.repost(member, json('posts', { action: 'repost', postId: ORIGINAL, groupId: CONNECTION })))
     expect(status).toBe(400)
     expect(deps.repostPost).not.toHaveBeenCalled()
   })
