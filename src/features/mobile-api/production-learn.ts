@@ -8,6 +8,7 @@ import { learnerHomeRepository } from '@/features/learning/learner-home-reposito
 import { learnerProgressRepository } from '@/features/learning/learner-progress-repository'
 import { courseVideoSource } from '@/features/learning/lesson-media-source'
 import { marketplaceRepository } from '@/features/learning/marketplace-repository'
+import { networkRepository } from '@/features/network/repository'
 import { getLearnersAlsoTook, getRecommendedCourses } from '@/features/ranking/course-suggestions'
 import { createMediaReadUrl } from '@/lib/aws/storage'
 import { cdnImageSrc } from '@/lib/media-cdn/media-cdn'
@@ -35,6 +36,12 @@ export const mobileLearn = createMobileLearn({
   getLearnersAlsoTook: (courseId, viewerId) => getLearnersAlsoTook(courseId, viewerId),
   getPublicReviews: (courseId) => courseRatingRepository.getPublicReviews(courseId),
   getReviewEligibility: (learnerId, courseId) => courseRatingRepository.getEligibility(learnerId, courseId),
+  // The owner's 24 Dec rule: the network repository's read-only block lookup (either direction), as messaging uses it.
+  // An id it returns no row for counts as blocked.
+  blockedAmong: async (viewerId, profileIds) => {
+    const access = await networkRepository.loadMessageAccess(viewerId, profileIds)
+    return new Set(profileIds.filter((id) => access.get(id)?.blocked !== false))
+  },
   getResumeCourse: (learnerId) => learnerHomeRepository.getResumeCourse(learnerId),
   listAnnouncements: (learnerId, courseId) => courseAnnouncementRepository.listForLearner(learnerId, courseId),
   getDiscussion: (courseId) => courseCommunityRepository.getDiscussion(courseId),

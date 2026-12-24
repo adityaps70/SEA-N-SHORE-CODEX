@@ -16,6 +16,7 @@ const FILES = [
   'src/features/learning/course-announcement-repository.ts',
   'src/features/learning/course-community-repository.ts',
   'src/features/learning/learner-home-repository.ts',
+  'src/features/network/repository.ts',
   'src/app/api/mobile/v1/learn/courses/route.ts',
   'src/app/api/mobile/v1/learn/courses/[slug]/route.ts',
   'src/app/api/mobile/v1/learn/courses/[slug]/reviews/route.ts',
@@ -54,11 +55,12 @@ describe('Learn parity routes never use the website cookie session', () => {
     for (const call of [
       'getRecommendedCourses(viewerId)', 'getLearnersAlsoTook(courseId, viewerId)', 'getEligibility(learnerId, courseId)',
       'getResumeCourse(learnerId)', 'listForLearner(learnerId, courseId)', 'openDiscussion(learnerId, courseId)',
+      'loadMessageAccess(viewerId, profileIds)',
     ]) {
       expect(wiring).toContain(call)
     }
     const learn = readFileSync('src/features/mobile-api/learn.ts', 'utf8')
-    for (const call of ['deps.getRecommendedCourses(user.id)', 'deps.getLearnersAlsoTook(course.id, user.id)', 'deps.getReviewEligibility(user.id, course.id)', 'deps.getResumeCourse(user.id)', 'deps.listAnnouncements(user.id, course.id)', 'deps.openDiscussion(user.id, course.id)']) {
+    for (const call of ['deps.blockedAmong(user.id, reviewerIds)', 'deps.getRecommendedCourses(user.id)', 'deps.getLearnersAlsoTook(course.id, user.id)', 'deps.getReviewEligibility(user.id, course.id)', 'deps.getResumeCourse(user.id)', 'deps.listAnnouncements(user.id, course.id)', 'deps.openDiscussion(user.id, course.id)']) {
       expect(learn).toContain(call)
     }
   })
