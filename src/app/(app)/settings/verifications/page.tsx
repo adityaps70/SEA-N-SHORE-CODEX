@@ -6,26 +6,34 @@ import { requireAwsUser } from '@/features/auth/aws-queries'
 import { learningRepository, type MentorApplicationState } from '@/features/learning/repository'
 import { creatorVerificationRepository } from '@/features/verifications/repository'
 import type { CreatorVerificationState } from '@/features/verifications/application'
+import {
+  creatorVerificationStatus,
+  trainerVerificationStatus,
+  VERIFICATION_STATUS_LABELS,
+  type VerificationStatus,
+} from '@/features/verifications/status'
 
 export const metadata: Metadata = { title: 'Verifications · Settings' }
 
+const STATUS_TONES: Record<VerificationStatus, string> = {
+  not_applied: 'bg-mist-50 text-muted',
+  verified: 'bg-emerald-50 text-emerald-800',
+  under_review: 'bg-amber-50 text-amber-900',
+  suspended: 'bg-red-50 text-red-800',
+  action_required: 'bg-orange-50 text-orange-900',
+  processing: 'bg-sky-50 text-sky-900',
+}
+
+function details(status: VerificationStatus) {
+  return { label: VERIFICATION_STATUS_LABELS[status], tone: STATUS_TONES[status] }
+}
+
 function statusDetails(state: CreatorVerificationState | null) {
-  if (!state) return { label: 'Not applied', tone: 'bg-mist-50 text-muted' }
-  if (state.status === 'approved') return { label: 'Verified', tone: 'bg-emerald-50 text-emerald-800' }
-  if (state.status === 'pending') return { label: 'Under review', tone: 'bg-amber-50 text-amber-900' }
-  if (state.status === 'suspended') return { label: 'Suspended', tone: 'bg-red-50 text-red-800' }
-  return { label: 'Action required', tone: 'bg-orange-50 text-orange-900' }
+  return details(creatorVerificationStatus(state))
 }
 
 function trainerStatusDetails(state: MentorApplicationState) {
-  if (state.kind === 'none') return { label: 'Not applied', tone: 'bg-mist-50 text-muted' }
-  if (state.kind === 'mentor' && state.mentorStatus === 'active') return { label: 'Verified', tone: 'bg-emerald-50 text-emerald-800' }
-  if (state.kind === 'mentor' && state.mentorStatus === 'suspended') return { label: 'Suspended', tone: 'bg-red-50 text-red-800' }
-  if (state.kind === 'application' && state.status === 'pending') return { label: 'Under review', tone: 'bg-amber-50 text-amber-900' }
-  if (state.kind === 'application' && (state.status === 'changes_requested' || state.status === 'rejected')) {
-    return { label: 'Action required', tone: 'bg-orange-50 text-orange-900' }
-  }
-  return { label: 'Approval processing', tone: 'bg-sky-50 text-sky-900' }
+  return details(trainerVerificationStatus(state))
 }
 
 function TrainerVerificationCard({ state }: { state: MentorApplicationState }) {
