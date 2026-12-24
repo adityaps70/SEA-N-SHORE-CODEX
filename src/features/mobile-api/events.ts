@@ -29,7 +29,10 @@ import { mobileError, mobileJson } from './http'
  *      → { view, events: MobileEvent[] }   upcoming (default, up to 100) and past (up to 30) take the filters;
  *        for-you is the website's "For you" tab (no filters): { view: 'for-you', available: false, events: [] } when the
  *        website has it switched off for this member
- * GET  /events/my                → { upcoming: MobileEvent[], past: MobileEvent[] }  events the member is attending
+ * GET  /events/my                → { upcoming: MobileEvent[], past: MobileEvent[], hosting: MobileEvent[] }  events the
+ *      member is attending; `hosting` (parity D1) is My Activities › Events › Hosting: the first 6 events the member
+ *      hosts or manages, in the website's order (upcoming first), drafts and cancelled events included as the website
+ *      lists them ("Manage hosted events" stays on the website)
  * GET  /events/:id               → { event: MobileEventDetail }
  * POST /events/:id/attend        → { event: MobileEventDetail }  free events only
  * POST /events/:id/withdraw      → { event: MobileEventDetail | null }  unpaid seats only
@@ -91,7 +94,7 @@ export type MobileEventDetail = MobileEvent & {
 }
 
 type Repository = Pick<typeof calendarEventRepository,
-  'listDiscoverEvents' | 'listPastEvents' | 'listMyEvents' | 'listMyPastEvents' | 'getEvent' | 'attendEvent' | 'withdrawAttendance'>
+  'listDiscoverEvents' | 'listPastEvents' | 'listMyEvents' | 'listMyPastEvents' | 'listHostedEvents' | 'getEvent' | 'attendEvent' | 'withdrawAttendance'>
 
 export type MobileEventsDependencies = {
   repository: Repository
@@ -104,6 +107,8 @@ export type MobileEventsDependencies = {
 }
 
 const NOT_FOUND = 'This event is no longer available.'
+/** My Activities › Events shows this many hosted events (app/(app)/activities/page.tsx). */
+export const HOSTED_EVENTS_SHOWN = 6
 /** The website's words (features/events/calendar-actions.ts safeError), with the payment step pointing at the website. */
 const CONFLICTS: Record<string, string> = {
   event_host_cannot_attend: 'Hosts are already part of their own event.',
@@ -210,11 +215,16 @@ export function createMobileEvents(deps: MobileEventsDependencies) {
 
     /** GET /api/mobile/v1/events/my */
     async mine(user: AwsVerifiedUser) {
-      const [upcoming, past] = await Promise.all([
+      const [upcoming, past, hosted] = await Promise.all([
         deps.repository.listMyEvents(user.id),
         deps.repository.listMyPastEvents(user.id),
+        deps.repository.listHostedEvents(user.id),
       ])
-      return mobileJson({ upcoming: upcoming.map(toMobileEvent), past: past.map(toMobileEvent) })
+      return mobileJson({
+        upcoming: upcoming.map(toMobileEvent),
+        past: past.map(toMobileEvent),
+        hosting: hosted.slice(0, HOSTED_EVENTS_SHOWN).map(toMobileEvent),
+      })
     },
 
     /** GET /api/mobile/v1/events/:id */

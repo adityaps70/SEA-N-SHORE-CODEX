@@ -27,6 +27,7 @@ function setup(options: { found?: CalendarEvent | null; canAttend?: boolean; att
       listPastEvents: vi.fn(async () => [event({ isPast: true })]),
       listMyEvents: vi.fn(async () => [event({ viewerIsAttending: true })]),
       listMyPastEvents: vi.fn(async () => []),
+      listHostedEvents: vi.fn(async (): Promise<CalendarEvent[]> => []),
       getEvent: vi.fn(async () => options.found === undefined ? event() : options.found),
       attendEvent: vi.fn(options.attend ?? (async () => undefined)),
       withdrawAttendance: vi.fn(options.withdraw ?? (async () => undefined)),
@@ -77,6 +78,38 @@ describe('mobile events lists', () => {
     expect(deps.repository.listMyPastEvents).toHaveBeenCalledWith(member.id)
     expect((body.upcoming as Array<{ viewer: unknown }>)[0]!.viewer).toEqual({ attending: true, paid: false, host: false })
     expect(body.past).toEqual([])
+  })
+
+  it('adds the first 6 events the member hosts, in the website’s order, drafts and cancelled ones included (D1)', async () => {
+    const { api, deps } = setup()
+    const hosted = Array.from({ length: 8 }, (_, n) => event({
+      id: `00000000-0000-4000-8000-0000000001${String(n).padStart(2, '0')}`,
+      viewerIsHost: true,
+      status: n === 0 ? 'draft' : n === 1 ? 'cancelled' : 'published',
+    } as Partial<CalendarEvent>))
+    deps.repository.listHostedEvents.mockResolvedValue(hosted)
+    const { body } = await read(await api.mine(member))
+    expect(deps.repository.listHostedEvents).toHaveBeenCalledWith(member.id)
+    const hosting = body.hosting as Array<{ id: string; status: string; registration: string; viewer: { host: boolean } }>
+    expect(hosting.map((entry) => entry.id)).toEqual(hosted.slice(0, 6).map((entry) => entry.id))
+    expect(hosting.slice(0, 2).map((entry) => [entry.status, entry.registration])).toEqual([['draft', 'closed'], ['cancelled', 'closed']])
+    expect(hosting[2]!.viewer.host).toBe(true)
+  })
+
+  it('keeps every field old builds read on /events/my, and only adds `hosting`', async () => {
+    const { api } = setup()
+    const { body } = await read(await api.mine(member))
+    expect(Object.keys(body).sort()).toEqual(['hosting', 'past', 'upcoming'])
+    expect(body.hosting).toEqual([])
+    expect(body.past).toEqual([])
+    expect(body.upcoming).toEqual([{
+      id: EVENT_ID, title: 'Ballast water webinar', summary: 'One hour.', category: 'technical', eventType: 'webinar', format: 'online',
+      status: 'published', startAt: '2027-01-10T10:00:00.000Z', endAt: '2027-01-10T11:00:00.000Z', timezone: 'Asia/Kolkata',
+      location: { name: null, address: null, city: null, country: null }, bannerUrl: null,
+      publisher: { type: 'personal', name: 'Placeholder Host', slug: 'placeholder.host', verified: false },
+      pricing: 'free', priceLabel: 'Free', capacity: 50, attendeeCount: 10, seatsLeft: 40, registration: 'open',
+      viewer: { attending: true, paid: false, host: false }, webUrl: `https://seanshore.example/events/${EVENT_ID}`,
+    }])
   })
 
   it('shows the website’s registration badge', async () => {
