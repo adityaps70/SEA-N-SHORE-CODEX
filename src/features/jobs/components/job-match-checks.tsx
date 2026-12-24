@@ -1,18 +1,8 @@
 import { TriangleAlert } from 'lucide-react'
-import type { JobMatchCheck, JobMatchResult } from '../types'
+import { matchCheckItems } from '../match-checks'
+import type { JobMatchResult } from '../types'
 
-type CheckItem = { id: string; check: JobMatchCheck | null; text: string }
-
-/**
- * Round H (H7): the "Check before applying" items: each explained check (what is required, what the
- * profile has), or the plain strings for a match without them.
- */
-export function matchCheckItems(match: Pick<JobMatchResult, 'checks' | 'missingRequirements' | 'warnings'>): CheckItem[] {
-  if (match.checks?.length) {
-    return match.checks.map((check) => ({ id: `${check.label}|${check.required}`, check, text: `${check.label}: ${check.required}` }))
-  }
-  return [...new Set([...match.missingRequirements, ...match.warnings])].map((text) => ({ id: text, check: null, text }))
-}
+export { matchCheckItems }
 
 export function JobMatchChecks({ match, textClassName = 'text-sm leading-6' }: { match: Pick<JobMatchResult, 'checks' | 'missingRequirements' | 'warnings'>; textClassName?: string }) {
   const items = matchCheckItems(match)

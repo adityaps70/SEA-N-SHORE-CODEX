@@ -9,6 +9,7 @@ import { CURRENCY_LABELS, DEFAULT_PAYMENT_CURRENCY, isPaymentCurrency, minorToPr
 import { CURRENCY_UNAVAILABLE_ORGANIZER_MESSAGE } from '@/features/payments/event-payment-rules'
 import { PAYMENT_CURRENCIES, type PaymentCurrency } from '@/features/payments/types'
 import { cancelEventAction, createEventAction, createEventBannerUploadAction, updateEventAction } from '../calendar-actions'
+import { deleteDraftEventAction } from '../draft-delete-actions'
 import { calendarFieldErrors, parseCalendarEventInput } from '../calendar-validation'
 import { EVENT_BANNER_MAX_BYTES, EVENT_BANNER_MIME_TYPES } from '../event-banner-policy'
 import { EVENT_TIMEZONES } from '../event-timezones'
@@ -249,13 +250,17 @@ export function EventForm(props: Props) {
   const formRef = useRef<HTMLFormElement>(null)
   const summaryRef = useRef<HTMLDivElement>(null)
   const keepEventRef = useRef<HTMLButtonElement>(null)
+  const keepDraftRef = useRef<HTMLButtonElement>(null)
   const [pending, startTransition] = useTransition()
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState(false)
   const [fieldErrors, setFieldErrors] = useState<CalendarFieldErrors>({})
   const [attemptedStatus, setAttemptedStatus] = useState<'draft' | 'published' | null>(null)
   const [confirmingCancel, setConfirmingCancel] = useState(false)
+  const [confirmingDelete, setConfirmingDelete] = useState(false)
   const initial = props.mode === 'edit' ? props.initial : undefined
+  // A draft nobody registered for can be deleted for good (the server checks every rule again); published events keep Cancel.
+  const canDeleteDraft = props.mode === 'edit' && initial?.status === 'draft' && initial.attendeeCount === 0
   const initialPublisher = props.mode === 'create'
     ? props.publisherOptions.find((option) => option.canPublish) ?? props.publisherOptions[0] ?? null
     : null
@@ -291,6 +296,10 @@ export function EventForm(props: Props) {
   useEffect(() => {
     if (confirmingCancel) keepEventRef.current?.focus()
   }, [confirmingCancel])
+
+  useEffect(() => {
+    if (confirmingDelete) keepDraftRef.current?.focus()
+  }, [confirmingDelete])
 
   function updateLocation(key: keyof LocationState, value: string) {
     setLocation((current) => ({ ...current, [key]: value }))
@@ -456,6 +465,20 @@ export function EventForm(props: Props) {
       }
       // cancelEventAction revalidated /events/[id], so the event page we open is already fresh.
       router.push(`/events/${props.eventId}`)
+    })
+  }
+
+  function deleteDraft() {
+    if (props.mode !== 'edit') return
+    startTransition(async () => {
+      const result = await deleteDraftEventAction(props.eventId)
+      if (!result.ok) {
+        setConfirmingDelete(false)
+        setError(true)
+        setMessage(result.error)
+        return
+      }
+      router.push('/events/hosting?notice=draft-deleted')
     })
   }
 
@@ -748,11 +771,30 @@ export function EventForm(props: Props) {
         </div>
       ) : null}
 
+      {confirmingDelete && canDeleteDraft ? (
+        <div
+          role="alertdialog"
+          aria-labelledby="delete-draft-title"
+          aria-describedby="delete-draft-body"
+          onKeyDown={(event) => { if (event.key === 'Escape') setConfirmingDelete(false) }}
+          className="rounded-2xl border border-rose-200 bg-white p-4 shadow-sm"
+          data-testid="event-delete-draft-confirm"
+        >
+          <p id="delete-draft-title" className="font-bold text-navy-950">Delete this draft event?</p>
+          <p id="delete-draft-body" className="mt-1 text-sm leading-6 text-navy-700">This can&apos;t be undone.</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button ref={keepDraftRef} type="button" onClick={() => setConfirmingDelete(false)} disabled={pending} className="min-h-11 rounded-xl border border-mist-200 bg-white px-4 text-sm font-bold text-navy-900 hover:bg-mist-50 disabled:opacity-60">Keep draft</button>
+            <button type="button" onClick={deleteDraft} disabled={pending} className="min-h-11 rounded-xl bg-rose-600 px-4 text-sm font-bold text-white hover:bg-rose-700 disabled:opacity-60">{pending ? 'Deleting…' : 'Yes, delete draft'}</button>
+          </div>
+        </div>
+      ) : null}
+
       {/* Create and edit are full-screen on phones (no tab bar), so the bar sits at the bottom edge. */}
       <div className="sticky bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-30 flex flex-wrap gap-3 max-md:bottom-[calc(0.5rem+env(safe-area-inset-bottom))] rounded-2xl border border-mist-100 bg-white/95 p-3 shadow-xl backdrop-blur sm:p-4 md:bottom-3">
         <button disabled={busy} type="submit" name="status" value="draft" className={buttonClass({ variant: 'secondary' })}>{bannerUploading ? 'Uploading banner…' : pending ? 'Saving…' : initial?.status === 'published' ? 'Unpublish to draft' : 'Save draft'}</button>
         <button disabled={busy} type="submit" name="status" value="published" className={buttonClass({ variant: 'primary' })}>{pending ? 'Saving…' : initial?.status === 'published' ? 'Save & keep published' : 'Publish event'}</button>
-        {props.mode === 'edit' ? <button disabled={busy} type="button" onClick={() => setConfirmingCancel(true)} aria-expanded={confirmingCancel} className="rounded-xl border border-rose-200 px-5 py-3 text-sm font-bold text-rose-700 hover:bg-rose-50 disabled:opacity-60 sm:ml-auto">Cancel event</button> : null}
+        {canDeleteDraft ? <button disabled={busy} type="button" onClick={() => { setConfirmingCancel(false); setConfirmingDelete(true) }} aria-expanded={confirmingDelete} className="inline-flex items-center gap-2 rounded-xl border border-rose-200 px-5 py-3 text-sm font-bold text-rose-700 hover:bg-rose-50 disabled:opacity-60 sm:ml-auto"><Trash2 aria-hidden="true" className="size-4" />Delete draft</button> : null}
+        {props.mode === 'edit' ? <button disabled={busy} type="button" onClick={() => { setConfirmingDelete(false); setConfirmingCancel(true) }} aria-expanded={confirmingCancel} className={`rounded-xl border border-rose-200 px-5 py-3 text-sm font-bold text-rose-700 hover:bg-rose-50 disabled:opacity-60 ${canDeleteDraft ? '' : 'sm:ml-auto'}`}>Cancel event</button> : null}
       </div>
     </form>
   )

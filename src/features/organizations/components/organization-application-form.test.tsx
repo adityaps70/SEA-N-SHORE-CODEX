@@ -234,3 +234,17 @@ describe('OrganizationApplicationForm type-dependent fields', () => {
     expect(await screen.findByRole('status')).toHaveTextContent('Claim sent')
   })
 })
+
+describe('OrganizationApplicationForm Organization Pro note', () => {
+  it('says before submitting that jobs, events and Team & roles need Organization Pro, without trial terms', () => {
+    render(<OrganizationApplicationForm mode="create" />)
+
+    const note = screen.getByTestId('organization-pro-note')
+    expect(note).toHaveTextContent('Registering and verification are free.')
+    expect(note).toHaveTextContent('Jobs, events, courses and Team & roles need Organization Pro')
+    expect(note).not.toHaveTextContent(/trial|free for|month/i)
+    // Shown above the submit button, so it is read before submitting.
+    const submit = screen.getByRole('button', { name: 'Submit for verification' })
+    expect(note.compareDocumentPosition(submit) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+})
