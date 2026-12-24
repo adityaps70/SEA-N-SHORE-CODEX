@@ -382,6 +382,7 @@ describe('mobile edit profile (B2): organization search', () => {
     const { edit, deps } = setup({ organizationSearch: vi.fn(async () => ({ ok: false as const, code: 'rate_limited' as const, message })) })
     const limited = await edit.organizationSearch(viewer, search('ocean'))
     expect(limited.status).toBe(429)
+    expect(limited.headers.get('Retry-After')).toBe('60')
     expect(await limited.json()).toEqual({ error: { code: 'rate_limited', message } })
     vi.mocked(deps.organizationSearch).mockRejectedValueOnce(new Error('db'))
     const failed = await edit.organizationSearch(viewer, search('ocean'))

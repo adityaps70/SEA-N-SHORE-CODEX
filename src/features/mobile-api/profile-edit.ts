@@ -403,7 +403,7 @@ export function createMobileProfileEdit(deps: MobileProfileEditDependencies) {
       } catch {
         return mobileError(500, 'server_error', 'We could not search organizations right now. You can keep typing the name and save it as text.')
       }
-      if (!result.ok) return mobileError(429, 'rate_limited', result.message, { 'Retry-After': '30' })
+      if (!result.ok) return mobileError(429, 'rate_limited', result.message, { 'Retry-After': '60' }) // the limit counts the last 60 seconds
       const origin = deps.siteOrigin()
       return mobileJson({
         query: result.query,
