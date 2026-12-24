@@ -6,7 +6,6 @@ document; the server PRs implement it one part at a time (A–H; I needs no serv
 plan differ, the live code decided and the difference is listed under **Plan vs code** at the end.
 
 Revised 24 Dec 2026 against the built parts A–H (all merged for trial) and the owner's answers to the open questions.
-"Being built" marks the two owner decisions whose server change is still in progress (F2, B5 professional record).
 
 ## Changes since the first draft
 
@@ -21,7 +20,7 @@ Revised 24 Dec 2026 against the built parts A–H (all merged for trial) and the
   search has its own 60-a-minute limit (owner), a 500 for failures, and `[]` under 2 characters.
 - **B3** `goals` takes `rank?`; `persona` is never null; `fullName` is the name as typed; `detailFields` values listed.
 - **B5** CV is `Cache-Control: private, no-store`; heading "People similar to {full name}"; `organizations[].logoUrl`
-  rule; other members' professional record only on Seafarer profiles (owner; being built).
+  rule; other members' professional record only on Seafarer profiles (owner).
 - **C3** 403 words: "You can’t ask to see less of your own post." (owner approved).
 - **C5 + H1** Organisation profiles are left out of `people`, every section and `more` on Discover without a search;
   `totalCount` is the filtered count.
@@ -35,7 +34,7 @@ Revised 24 Dec 2026 against the built parts A–H (all merged for trial) and the
 - **F1** `category`: any text up to 80; `recommended[].reason` may be null and the list may hold fewer than 6;
   `trailer.expiresAt` may be null.
 - **F2** `reviewer` is never null (`slug` may be); `eligibility.review.id`; 400 carries `fields`; written reviews of
-  blocked reviewers are hidden (owner; being built).
+  blocked reviewers are hidden (owner).
 - **F3** `resume` only without `q`/`category`; `resume.lesson.typeLabel`.
 - **G1** People the website's cards drop are left out; card failure drops `relationship`/`canMessage`; courses lookup
   failure; hashtags page 2.
@@ -196,7 +195,7 @@ its saved value; `''` or `null` clears it. In `identity` and `goals` a `rank` th
 - **New** `GET /profile/organization-search?q=` (2–80 characters; shorter answers `organizations: []`) → `{ query,
   organizations: [{ id, slug, name, logoUrl, verified, type, location }] }` (8 at most; `logoUrl` absolute, a verified
   organization's logo only, else null). The app's own limit of 60 searches a minute, counted apart from the
-  website's (owner): 429 `rate_limited` (with `Retry-After`) "You searched a lot in the last minute. Wait a moment
+  website's (owner): 429 `rate_limited` (with `Retry-After: 60`) "You searched a lot in the last minute. Wait a moment
   and try again, or keep typing the name and save it as text." 500 "We could not search organizations right now. You
   can keep typing the name and save it as text."
 - `GET /profile` adds `fullName` (the name as the member typed it), `location`, `currentCompany`,
@@ -242,12 +241,13 @@ its saved value; `''` or `null` clears it. In `identity` and `goals` a `rank` th
   or manages" / "Works at"; `logoUrl` absolute, a verified organization's logo only, else null; `[]` when they cannot
   be read) and `similarPeople: MobileNetworkPerson[]` (5 at most, someone else's profile only, `[]` while people
   suggestions are off or when they cannot be read; heading "People similar to {full name}").
-- **Professional record (owner; being built).** On someone else's profile, `GET /profiles/:slug` fills the
-  Maritime experience fields (`currentVessel`, `sailingExperienceYears`, `vesselTypes`, `tradingAreas`,
-  `availableFrom`, `openToShoreCareer`) only for Seafarer profiles, as the website shows that card only there. For
-  other profile types the keys stay, with empty values (`null`, `[]`, `false`), so old builds keep working. The
-  member's own profile is unchanged. `profile.rank` is not settled yet: the website's profile page shows rank only in
-  this card, but its people cards show it for every profile type. Do not rely on `rank` to decide on the card.
+- **Professional record (owner).** On someone else's profile, `GET /profiles/:slug` fills the Maritime experience
+  fields (`rank`, `currentVessel`, `sailingExperienceYears`, `vesselTypes`, `tradingAreas`, `availableFrom`,
+  `openToShoreCareer`) only for Seafarer profiles (persona seafarer, or no persona and profile type seafarer), as the
+  website shows that card only there. For other profile types the keys stay, with empty values (`null`, `[]`,
+  `false`), so old builds keep working. The member's own profile (`GET /profile`, `/me`, or their own slug) is
+  unchanged. People cards (search, network, mentions, feed) keep `rank` for every profile type, as the website's
+  cards do. Show the card only for Seafarer profiles; do not decide it from `rank`.
 
 ---
 
@@ -471,9 +471,10 @@ type MobileAccessRequest = {
   eligibility: { canReview: boolean; reason: 'not_enrolled' | 'access_ended' | 'course_team' | 'progress' | null;
   progressPercent: number; review: { id, rating, body, status: 'pending' | 'approved' | 'rejected' | 'removed',
   updatedAt } | null } }` (20 reviews at most). `reviewer` is never null; link the name only when `slug` is set.
-- **Blocked reviewers (owner; being built).** `reviews` leaves out the written reviews of reviewers where a block
-  exists between the member and the reviewer, either way. `averageRating` and `reviewCount` stay the website's, so
-  `reviewCount` can be more than the reviews listed.
+- **Blocked reviewers (owner).** `reviews` leaves out the whole entry (stars, name and text) of any reviewer where a
+  block exists between the member and the reviewer, either way. If the block check fails, `reviews` is `[]`.
+  `averageRating` and `reviewCount` stay the website's, so `reviewCount` can be more than the reviews listed: when
+  `reviewCount` > 0 and `reviews` is empty, show the average and count without a list.
 - Write: `POST /learn/answers` `{ action: 'review', slug, rating: 1–5, body?: string (2,000 at most) }` →
   `{ review }` (the same shape as `eligibility.review`).
   - 400 "Check your rating and try again." (a body of the wrong shape)
@@ -624,7 +625,7 @@ Settings rows and where each goes in the app:
    website's forms always send every field, filled in). The safety check answers 400, as the existing profile
    actions do. The organization search counts its own 60 a minute (in memory, per server).
 6. **B5** Closing the completion reminder is device-only on the website. Similar people show only on desktop there.
-   The professional record goes to other members only for Seafarer profiles (owner; being built).
+   The professional record goes to other members only for Seafarer profiles (owner).
 7. **C3** The repository records feedback for any post id; the route checks the post is visible first. The item
    is shown only in the ranked feed. The 403 words are new (the website never offers the item there).
 8. **C4** `audience` was not sent before. The same leak was in three website places (repost photo description,
@@ -643,7 +644,7 @@ Settings rows and where each goes in the app:
 14. **F1** Requirements, audience, length, learners and publisher name were already sent. The website accepts any
     category in its link, so the app does too.
 15. **F2** `getOwnReview` is private; eligibility already includes the member's review. Reviews are keyed by slug.
-    The website shows reviews from blocked members; the app hides their written reviews (owner; being built).
+    The website shows reviews from blocked members; the app hides their reviews (owner; the website follows in a separate PR).
 16. **F3** Opening the discussion needs a write (`openDiscussion`), which the plan did not list. The website's
     "Archived" filter cannot be shown without prices, so it is left out.
 17. **G1** The website's current search has Courses and Events but no Hashtags (only its older page has them); the
