@@ -53,7 +53,7 @@ export const JOB_WEIGHTS = {
     strongPushPerDay: 1,
     /** "Brand-new" for the push: published within this many hours. */
     strongPushNewHours: 24,
-    /** Alerts send from this hour (UTC) onwards; 02:00 UTC is 07:30 IST. */
+    /** Daily and weekly alerts send from this hour (UTC) onwards; 02:00 UTC is 07:30 IST. Instant alerts do not wait. */
     sendHourUtc: 2,
     /** Weekly alerts send on this weekday (0 = Sunday). */
     weeklyDay: 1,
