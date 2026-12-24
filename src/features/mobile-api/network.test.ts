@@ -124,7 +124,9 @@ describe('mobile network: People you may know (C5)', () => {
     const data = hub({ tab: 'discover', profiles: [member], totalCount: 1 })
     const { network } = setup({ hub: async () => data })
     const body = await (await network.list(viewer, new Request('https://example.test/api/mobile/v1/network?tab=discover'))).json()
-    expect(body).toEqual(JSON.parse(JSON.stringify(toMobileNetworkPage(data))))
+    const before = JSON.parse(JSON.stringify(toMobileNetworkPage(data)))
+    // Only H1's added fields (no grouping here, so no sections and `more` is `people`) are new.
+    expect(body).toEqual({ ...before, sections: [], more: before.people })
   })
 })
 

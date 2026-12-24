@@ -14,6 +14,9 @@ import { mobileError, mobileJson, readMobileJsonBody } from './http'
  *      filters.ts, the same rule), applied to the same latest 50 the website's page filters; `unreadCount` is always
  *      the member's whole count, as the website's header shows it.
  * POST /notifications/read { ids: string[] } | { all: true } → { unreadCount }   (a grouped row sends all its `ids`)
+ * POST /notifications/delete { ids: string[] } (1–50) → { deleted, unreadCount }   (H3, the website's "Delete
+ *      notification": a grouped row sends all its `ids`; only the member's own are deleted. Fewer deleted than sent
+ *      answers 404 with the website's words: the others were already gone, refresh the list.)
  *
  * Each notification says where it leads as a `target` the app can open natively: a post (and comment), a member's
  * profile, an organisation, the network's requests, job alerts, or `web` (the website's page, absolute) for what the
@@ -86,6 +89,9 @@ export function isMobileNotificationType(type: string) {
 const LIMIT = 50
 const filterParam = z.enum(NOTIFICATION_FILTERS)
 const MARK_MAX = 100
+/** The website's limit (notifications/actions.ts parseNotificationIds): 50 ids, each a uuid. */
+const DELETE_MAX = 50
+const deleteBody = z.object({ ids: z.array(z.string().uuid()).min(1).max(DELETE_MAX) }).strict()
 const readBody = z.union([
   z.object({ all: z.literal(true) }).strict(),
   z.object({ ids: z.array(z.string().uuid()).min(1).max(MARK_MAX) }).strict(),
@@ -132,6 +138,8 @@ export function createMobileNotifications(deps: {
   queriesFor: (user: AwsVerifiedUser) => NotificationQueries
   markRead: (recipientId: string, ids: string[]) => Promise<number>
   markAllRead: (recipientId: string) => Promise<void>
+  /** notifications/repository.ts deleteManyForRecipient: deletes only the recipient's own, answers how many. */
+  deleteMany: (recipientId: string, ids: string[]) => Promise<number>
   siteOrigin: () => string
 }) {
   return {
@@ -158,6 +166,26 @@ export function createMobileNotifications(deps: {
       if ('all' in parsed.data) await deps.markAllRead(user.id)
       else await deps.markRead(user.id, [...new Set(parsed.data.ids)])
       return mobileJson({ unreadCount: await deps.queriesFor(user).getUnreadNotificationCount() })
+    },
+
+    /** POST /api/mobile/v1/notifications/delete (H3) */
+    async remove(user: AwsVerifiedUser, request: Request) {
+      const body = await readMobileJsonBody(request)
+      if (!body.ok) return body.response
+      const parsed = deleteBody.safeParse(body.body)
+      if (!parsed.success) return mobileError(400, 'invalid_request', 'Invalid notification.')
+      const ids = [...new Set(parsed.data.ids)]
+      let deleted: number
+      try {
+        deleted = await deps.deleteMany(user.id, ids)
+      } catch {
+        return mobileError(500, 'server_error', 'We could not delete this notification. Please try again.')
+      }
+      // The website's rule (deleteNotifications): if any of them was already gone, say so; the rest are deleted.
+      if (deleted < ids.length) {
+        return mobileError(404, 'not_found', 'This notification is no longer available. Refresh the page to see your latest notifications.')
+      }
+      return mobileJson({ deleted, unreadCount: await deps.queriesFor(user).getUnreadNotificationCount() })
     },
   }
 }
