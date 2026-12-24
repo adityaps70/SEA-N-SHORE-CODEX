@@ -17,6 +17,20 @@ export const credentialVerificationStates = [
 
 export type CredentialVerificationState = (typeof credentialVerificationStates)[number]
 
+/** The badge a credential shows on a profile (website and app). */
+export function credentialVerificationLabel(state: CredentialVerificationState) {
+  switch (state) {
+    case 'verified':
+      return 'Verified'
+    case 'pending':
+      return 'Verification pending'
+    case 'rejected':
+      return 'Needs review'
+    default:
+      return 'Self-reported'
+  }
+}
+
 export type ProfileExperienceRecord = {
   id: string
   profileId: string

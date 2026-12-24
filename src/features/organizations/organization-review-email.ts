@@ -1,3 +1,4 @@
+import { ORGANIZATION_PRO_TOOLS_NOTE } from './organization-pro-note'
 import type { OrganizationReviewNoticeDetails } from './organization-review-notice'
 
 /**
@@ -41,7 +42,8 @@ export function renderOrganizationReviewEmail(input: { details: OrganizationRevi
   const copy = input.details.decision === 'approved'
     ? {
       subject: `${name} is verified on Sea N Shore`,
-      lead: `Good news: Sea N Shore has verified ${name}. Its page is now public, and its owners and administrators can post jobs, events and courses for it.`,
+      lead: `Good news: Sea N Shore has verified ${name}. Its page is now public, and its owners and administrators can post updates as the organization.`,
+      note: ORGANIZATION_PRO_TOOLS_NOTE,
       link: pageLink,
       linkLabel: 'Open the organization page',
     }
@@ -51,16 +53,19 @@ export function renderOrganizationReviewEmail(input: { details: OrganizationRevi
         lead: `Sea N Shore could not verify ${name} from the details you sent.`,
         link: applicationLink,
         linkLabel: 'Review and resubmit',
+        note: null,
       }
       : {
         subject: `Changes needed to verify ${name}`,
         lead: `Sea N Shore needs a few changes before it can verify ${name}.`,
         link: applicationLink,
         linkLabel: 'Update your application',
+        note: null,
       }
 
   const text = [
     copy.lead,
+    ...(copy.note ? ['', copy.note] : []),
     ...(reason ? ['', 'The reviewer wrote:', reason] : []),
     '',
     `${copy.linkLabel}: ${copy.link}`,
@@ -73,6 +78,7 @@ export function renderOrganizationReviewEmail(input: { details: OrganizationRevi
 <p style="font-weight:bold;color:#071b2d;font-size:18px;margin:0 0 20px">Sea N Shore</p>
 <div style="background:#ffffff;border-radius:16px;padding:24px">
 <p style="margin:0 0 12px;line-height:1.6">${escapeHtml(copy.lead)}</p>
+${copy.note ? `<p style="margin:0 0 12px;line-height:1.6">${escapeHtml(copy.note)}</p>` : ''}
 ${reason ? `<p style="margin:16px 0 4px;font-weight:bold">The reviewer wrote:</p><p style="margin:0 0 12px;line-height:1.6;white-space:pre-wrap">${escapeHtml(reason)}</p>` : ''}
 <p style="margin:20px 0 0"><a href="${escapeHtml(copy.link)}" style="display:inline-block;background:#0b5c7a;color:#ffffff;text-decoration:none;font-weight:bold;padding:10px 16px;border-radius:8px">${escapeHtml(copy.linkLabel)}</a></p>
 </div>

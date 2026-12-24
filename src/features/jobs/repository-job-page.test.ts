@@ -43,12 +43,15 @@ describe('jobs repository: job page extras (Round H, H7)', () => {
     // P6: the job's department (and its extras' departments), and its department's ranks as extras on other jobs.
     expect(seen[0]?.values?.[7]).toEqual(['deck_officers'])
     expect(seen[0]?.values?.[8]).toEqual(expect.arrayContaining(['master', 'chief_officer', 'second_officer']))
+    // Bug fix 22 Dec: a shared vessel type also counts through the codes read from typed text.
+    expect(text).toContain("coalesce(j.vessel_type_codes, '{}'::text[]) && $10::text[]")
+    expect(seen[0]?.values?.[9]).toEqual(['oil_tanker'])
   })
 
   it('caps the limit and copes with an older job without rank keys', async () => {
     const seen: Seen = []
     const repository = createJobsRepository({ query: async (text, values) => { seen.push({ text, values }); return [] } })
     await repository.listSimilarJobs({ id: 'job-2', rank: null, department: 'Deck', vesselTypes: [] }, 50)
-    expect(seen[0]?.values).toEqual(['job-2', [], null, null, 'Deck', [], 12, [], []])
+    expect(seen[0]?.values).toEqual(['job-2', [], null, null, 'Deck', [], 12, [], [], []])
   })
 })

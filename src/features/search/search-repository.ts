@@ -6,6 +6,7 @@ import { matchRank, matchVesselType } from '@/features/taxonomy/maritime-taxonom
 import { SEARCH_KINDS, SEARCH_WEIGHTS, SEARCH_WEIGHTS_VERSION, normaliseSearchQuery, type SearchKind } from './search-weights'
 import { displayName } from '@/features/profiles/display-name'
 import { organizationIdOpenSql } from '@/features/organizations/organization-closure'
+import { discoverableProfileSql, testAccountFlagReady } from '@/features/profiles/test-account-flag'
 
 /**
  * Round G (G4): one SQL statement per keystroke over public.search_documents.
@@ -103,8 +104,12 @@ const POST_VISIBLE = `p.deleted_at is null
   and not exists (select 1 from public.user_mutes muted where muted.viewer_id = $1
     and (muted.muted_profile_id = p.author_id or (p.company_id is not null and muted.muted_org_id = p.company_id)))`
 
-/** The search statement with only the branches this query needs (Postgres cannot skip a LATERAL branch by itself). */
-export function searchSql(branches: { fuzzy: boolean; fullText: boolean }) {
+/**
+ * The search statement with only the branches this query needs (Postgres cannot skip a LATERAL branch by itself).
+ * `testAccounts`: migration 0125 is applied, so test / tutorial accounts are left out of People (the viewer's own
+ * account still finds itself).
+ */
+export function searchSql(branches: { fuzzy: boolean; fullText: boolean; testAccounts?: boolean }) {
   return `
 with terms as (
   select $2::text as norm, $3::text as prefix, $4::boolean as fuzzy,
@@ -202,7 +207,8 @@ visible as materialized (
   select c.* from capped c
   where (c.owner_id is null or c.owner_id not in (select id from blocked))
     and case c.kind
-      when 'person' then exists (select 1 from public.profiles person where person.id = c.entity_id and person.account_status = 'active' and person.onboarding_completed_at is not null and not person.is_load_test)
+      when 'person' then exists (select 1 from public.profiles person where person.id = c.entity_id and person.account_status = 'active' and person.onboarding_completed_at is not null and not person.is_load_test
+        and (person.id = $1 or ${discoverableProfileSql('person', branches.testAccounts ?? true)}))
       when 'org' then exists (select 1 from public.companies org where org.id = c.entity_id and ${listableOrganizationSql('org')})
       when 'community' then exists (select 1 from public.community_groups g where g.id = c.entity_id and g.archived_at is null and not g.is_load_test)
       when 'job' then exists (select 1 from public.jobs j where j.id = c.entity_id and ${JOB_OPEN})
@@ -210,7 +216,8 @@ visible as materialized (
       when 'event' then exists (select 1 from public.events e where e.id = c.entity_id and ${EVENT_OPEN})
       when 'post' then exists (
         select 1 from public.posts p join public.profiles author on author.id = p.author_id
-        where p.id = c.entity_id and not author.is_load_test and ${POST_VISIBLE})
+        where p.id = c.entity_id and not author.is_load_test and ${POST_VISIBLE}
+          and (author.id = $1 or ${discoverableProfileSql('author', branches.testAccounts ?? true)}))
       else false
     end
 ),
@@ -260,9 +267,10 @@ export class SearchTimeoutError extends Error {
   }
 }
 
-export function createSearchRepository(input: { transaction?: Transaction; statementTimeoutMs?: number } = {}) {
+export function createSearchRepository(input: { transaction?: Transaction; statementTimeoutMs?: number; testAccountFlagReady?: () => Promise<boolean> } = {}) {
   const transaction = input.transaction ?? runtimeTransaction
   const timeout = input.statementTimeoutMs ?? SEARCH_WEIGHTS.statementTimeoutMs
+  const flagReady = input.testAccountFlagReady ?? testAccountFlagReady
 
   async function search(request: SearchRequest): Promise<SearchHit[]> {
     const terms = searchTerms(request.query, { fullText: request.fullText !== false })
@@ -272,6 +280,7 @@ export function createSearchRepository(input: { transaction?: Transaction; state
     }))
     if (!terms.normalized || !Object.keys(limits).length) return []
     const W = SEARCH_WEIGHTS
+    const testAccounts = await flagReady()
     try {
       return await transaction(async (query) => {
         await query(
@@ -279,7 +288,7 @@ export function createSearchRepository(input: { transaction?: Transaction; state
           `select set_config('statement_timeout', $1, true), set_config('pg_trgm.word_similarity_threshold', $2, true), set_config('jit', 'off', true), set_config('plan_cache_mode', 'force_generic_plan', true)`,
           [String(timeout), String(W.wordSimilarityThreshold)],
         )
-        const branches = { fuzzy: terms.fuzzy, fullText: Boolean(terms.simpleQuery || terms.englishQuery) }
+        const branches = { fuzzy: terms.fuzzy, fullText: Boolean(terms.simpleQuery || terms.englishQuery), testAccounts }
         // Planning this statement costs more than running it, so each variant is a prepared statement
         // (planned once per pooled connection, generic plan).
         const rows = await query(searchSql(branches), [
@@ -288,7 +297,7 @@ export function createSearchRepository(input: { transaction?: Transaction; state
           W.tiers.exact, W.tiers.prefix, W.tiers.trigram, W.tiers.fullText, W.trigramScale, W.fullTextScale,
           W.popularityCap, W.boosts.connection, W.boosts.secondDegree, W.boosts.verified, W.recentlyActiveDays, W.boosts.recentlyActive,
           terms.rankQuery, W.tiers.rank,
-        ], `search_${SEARCH_WEIGHTS_VERSION.replace(/[^a-z0-9]/gi, '_')}_${branches.fuzzy ? 'f' : 'n'}${branches.fullText ? 't' : 'n'}`)
+        ], `search_${SEARCH_WEIGHTS_VERSION.replace(/[^a-z0-9]/gi, '_')}_${branches.fuzzy ? 'f' : 'n'}${branches.fullText ? 't' : 'n'}${testAccounts ? 'x' : ''}`)
         return rows.map((row) => ({
           kind: row.kind as SearchKind,
           id: String(row.entity_id),
