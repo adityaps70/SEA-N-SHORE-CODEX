@@ -9,6 +9,7 @@ import { departmentRoleKeys, jobDepartmentDisplay, jobDepartmentKeys, jobRankDis
 import { PERSONAS } from '@/features/profiles/persona'
 import { matchPersonaSql } from '@/features/roles/sql'
 import { urgentActiveSql } from './urgent'
+import { vesselFilterCodes, vesselTypeCodes } from '@/features/taxonomy/maritime-taxonomy'
 import type {
   JobAlert,
   JobApplication,
@@ -535,7 +536,11 @@ export function createJobsRepository(input: { query?: JobsQuery } = {}) {
       const legacyParam = bind(legacyRankTexts(filters.ranks))
       where.push(`(j.accepted_role_keys && ${keysParam}::text[] or (cardinality(j.accepted_role_keys) = 0 and lower(j.rank) = any(${legacyParam}::text[])))`)
     }
-    if (filters.vesselTypes.length) where.push(`j.vessel_types && ${bind(filters.vesselTypes)}::text[]`)
+    if (filters.vesselTypes.length) {
+      // Employers type vessel types by hand ("Panamax Bulk Carrier", "PSV DP2"): match the job's vessel-type codes,
+      // which are read from that text the same way as Maritime Match (taxonomy matchVesselTypes), or the exact text.
+      where.push(`(j.vessel_types && ${bind(filters.vesselTypes)}::text[] or coalesce(j.vessel_type_codes, '{}'::text[]) && ${bind(vesselFilterCodes(filters.vesselTypes))}::text[])`)
+    }
     if (filters.minExperienceYears !== null) {
       where.push(`(j.experience_min_years is null or j.experience_min_years <= ${bind(filters.minExperienceYears)})`)
     }
@@ -694,7 +699,8 @@ export function createJobsRepository(input: { query?: JobsQuery } = {}) {
                   or coalesce(j.department_key = any($8::text[]), false)
                   or coalesce(j.accepted_role_keys && $9::text[], false)
                   or coalesce(lower(j.department) = lower($5::text), false) as same_department,
-                coalesce(j.vessel_types, '{}'::text[]) && $6::text[] as same_vessel
+                coalesce(j.vessel_types, '{}'::text[]) && $6::text[]
+                  or coalesce(j.vessel_type_codes, '{}'::text[]) && $10::text[] as same_vessel
          from public.jobs j
          where ${LIVE_JOB_SQL}
            and j.id <> $1
@@ -716,6 +722,7 @@ export function createJobsRepository(input: { query?: JobsQuery } = {}) {
         // P6: the job's department and the departments of its extra ranks; and its department's ranks as extras elsewhere.
         jobDepartmentKeys(job),
         job.departmentKey ? departmentRoleKeys([job.departmentKey]) : [],
+        vesselTypeCodes(job.vesselTypes),
       ],
     ) as JobRow[]
     return rows.map(mapJob)

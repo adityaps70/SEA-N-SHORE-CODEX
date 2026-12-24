@@ -90,3 +90,42 @@ describe('OrganizationTeamPanel remove from team', () => {
     await waitFor(() => expect(mocks.push).toHaveBeenCalledWith('/organizations/oceanic'))
   })
 })
+
+describe('Team & roles role changes ask first (UX fixes J)', () => {
+  beforeEach(() => {
+    mocks.updateOrganizationMemberRole.mockResolvedValue({ ok: true })
+  })
+
+  it('changes nothing until the change is confirmed, and Cancel keeps the current role', async () => {
+    render(<OrganizationTeamPanel companyId="c1" members={members} viewer={{ userId: 'owner-1', role: 'owner' }} />)
+    const select = screen.getByRole('combobox', { name: 'Role for Chen Member' })
+    fireEvent.change(select, { target: { value: 'recruiter' } })
+
+    const dialog = screen.getByRole('dialog', { name: 'Change Chen Member’s role?' })
+    expect(dialog).toHaveTextContent('Chen Member will change from Member to Recruiter / HR.')
+    expect(mocks.updateOrganizationMemberRole).not.toHaveBeenCalled()
+    expect(select).toHaveValue('member')
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(mocks.updateOrganizationMemberRole).not.toHaveBeenCalled()
+    expect(select).toHaveValue('member')
+
+    fireEvent.change(select, { target: { value: 'recruiter' } })
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Change Chen Member’s role?' })).getByRole('button', { name: 'Make Recruiter / HR' }))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Team role updated.'))
+    expect(mocks.updateOrganizationMemberRole).toHaveBeenCalledWith({ companyId: 'c1', memberId: 'member-1', role: 'recruiter' })
+    expect(select).toHaveValue('recruiter')
+  })
+
+  it('says plainly when the change grants or removes administrator access', () => {
+    render(<OrganizationTeamPanel companyId="c1" members={members} viewer={{ userId: 'owner-1', role: 'owner' }} />)
+    fireEvent.change(screen.getByRole('combobox', { name: 'Role for Chen Member' }), { target: { value: 'administrator' } })
+    expect(screen.getByTestId('team-role-change-confirm')).toHaveTextContent('This gives them administrator access to this organization’s workspace.')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'Role for Ben Admin' }), { target: { value: 'member' } })
+    expect(screen.getByTestId('team-role-change-confirm')).toHaveTextContent('They will no longer have administrator access to this organization’s workspace.')
+    expect(mocks.updateOrganizationMemberRole).not.toHaveBeenCalled()
+  })
+})

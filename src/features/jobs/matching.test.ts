@@ -331,3 +331,40 @@ describe('P6: ranks from other departments on a job', () => {
     `)
   })
 })
+
+describe('round-12 certificates and vessels read like matching v2 (bug fix, Dec)', () => {
+  const today = new Date('2026-09-11T00:00:00.000Z')
+  const cocJob: JobListing = { ...job, rank: 'Second Officer', acceptedRoleKeys: ['second_officer'], vesselTypes: ['Bulk Carrier'], certificateRequirements: ['COC Second Officer'], regions: [], experienceMinYears: null }
+  const secondOfficer: JobCandidateProfile = { ...profile, roleKey: 'second_officer', rank: 'Second Officer', vesselTypes: ['Bulk Carrier'], certificates: [] }
+
+  it('a higher COC grade covers a lower one, in any word order', () => {
+    const result = scoreJobMatch(cocJob, { ...secondOfficer, certificates: [{ name: 'Master COC', expiresAt: '2030-01-01', verified: true }] }, today)
+    expect(result.missingRequirements).toEqual([])
+    expect(result.reasons).toContain('Required certificates are valid')
+    const lower = scoreJobMatch(cocJob, { ...secondOfficer, certificates: [{ name: 'Able Seafarer Deck', expiresAt: '2030-01-01', verified: true }] }, today)
+    expect(lower.missingRequirements).toEqual(['COC Second Officer'])
+  })
+
+  it('a valid copy of a certificate wins over an expired one, and an expired one alone still says so', () => {
+    const both = scoreJobMatch(cocJob, { ...secondOfficer, certificates: [
+      { name: 'COC Second Officer', expiresAt: '2020-01-01', verified: true },
+      { name: 'Second Officer COC', expiresAt: '2030-01-01', verified: true },
+    ] }, today)
+    expect(both.missingRequirements).toEqual([])
+    expect(both.warnings).toEqual([])
+    const expired = scoreJobMatch(cocJob, { ...secondOfficer, certificates: [{ name: 'Second Officer COC', expiresAt: '2020-01-01', verified: true }] }, today)
+    expect(expired.missingRequirements).toEqual(['COC Second Officer'])
+    expect(expired.warnings).toContain('COC Second Officer is expired.')
+  })
+
+  it('vessel experience counts from the sea-service history and the stored codes, not only the vessel-type text', () => {
+    const fromHistory = scoreJobMatch(cocJob, { ...secondOfficer, vesselTypes: [], experiences: [{ track: 'sea_service', rankCode: 'second_officer', vesselTypeCode: 'bulk_carrier', startedOn: '2020-01-01', endedOn: '2023-01-01' }] }, today)
+    expect(fromHistory.reasons).toContain('Bulk Carrier vessel experience matches')
+    expect((fromHistory.profileGaps ?? []).map((gap) => gap.key)).not.toContain('vessel_types')
+    const fromSynonym = scoreJobMatch(cocJob, { ...secondOfficer, vesselTypes: ['Bulker'] }, today)
+    expect(fromSynonym.missingRequirements).not.toContain('Bulk Carrier')
+    const none = scoreJobMatch(cocJob, { ...secondOfficer, vesselTypes: [] }, today)
+    expect(none.missingRequirements).toContain('Bulk Carrier')
+    expect((none.profileGaps ?? []).map((gap) => gap.key)).toContain('vessel_types')
+  })
+})

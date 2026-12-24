@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { RelationshipState } from '../types'
 import { PersonCardActions } from './person-card-actions'
@@ -99,6 +99,25 @@ describe('PersonCardActions (search result cards)', () => {
     expect(screen.getByRole('button', { name: 'Following' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'More actions for Meera Nair' }))
     expect(screen.getByRole('menuitem', { name: 'Remove connection' })).toBeInTheDocument()
+  })
+
+  it('asks before removing a connection, and removes nothing on Cancel', async () => {
+    const actions = await import('../actions')
+    renderCard({ following: true, connection: { kind: 'connected', connectionId } })
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for Meera Nair' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Remove connection' }))
+
+    const confirm = screen.getByRole('dialog', { name: 'Remove your connection with Meera Nair?' })
+    expect(actions.removeConnection).not.toHaveBeenCalled()
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(actions.removeConnection).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Message' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for Meera Nair' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Remove connection' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Remove your connection with Meera Nair?' })).getByRole('button', { name: 'Remove connection' }))
+    await waitFor(() => expect(actions.removeConnection).toHaveBeenCalledWith(connectionId))
   })
 
   it('opens the report dialog from the menu', () => {

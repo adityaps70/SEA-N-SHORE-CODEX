@@ -50,8 +50,10 @@ describe('mobile notification and post routes', () => {
   it('pass the member (and the post id) through', async () => {
     mocks.verifyMobileRequest.mockResolvedValue({ user: USER, sessionRevoked: false, tokenPresent: true })
     const all = await routes()
-    await all.list.GET!(request('notifications'), undefined)
-    expect(mocks.list).toHaveBeenCalledWith(USER)
+    const list = request('notifications?filter=mentions')
+    await all.list.GET!(list, undefined)
+    // Batch 3: the request goes too, for the website's filter chip (?filter=).
+    expect(mocks.list).toHaveBeenCalledWith(USER, list)
     await all.read.POST!(request('notifications/read', 'POST'), undefined)
     expect(mocks.markRead).toHaveBeenCalledWith(USER, expect.any(Request))
     await all.post.GET!(request(`posts/${POST_ID}`), { params: Promise.resolve({ id: POST_ID }) })

@@ -82,6 +82,8 @@ describe('premium candidate jobs experience contract', () => {
     const applications = source('src/app/(app)/jobs/applications/page.tsx')
     expect(applications).toContain('WithdrawApplicationButton')
     expect(applications).toContain('ApplicationRowMenu')
+    // UX fixes (H): desktop gets the same Actions menu, not only phones.
+    expect(applications).toContain('<ApplicationRowMenu variant="desktop"')
     expect(source('src/app/(app)/jobs/alerts/page.tsx')).toContain('CreateJobAlertSheet')
   })
 })

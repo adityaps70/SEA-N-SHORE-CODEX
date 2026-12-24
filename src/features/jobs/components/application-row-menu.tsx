@@ -8,6 +8,7 @@ import { BottomSheet, MobileSheetCancel, SheetRow } from '@/components/ui/mobile
 import { startDirectConversationAction } from '@/features/messaging/actions'
 import { withdrawJobApplication } from '../actions'
 import { JOB_APPLICATION_STATUS_LABELS, type JobApplicationEvent } from '../types'
+import { secondaryButtonClass } from '@/components/ui/interactive-styles'
 import { MORE_BUTTON_CLASS, PHONE_OUTLINE_BUTTON } from './mobile-chip'
 import { SheetPortal } from './sheet-portal'
 
@@ -48,7 +49,10 @@ function useWithdraw(applicationId: string) {
   return { pending, error, done, withdraw }
 }
 
-/** Phone "…" sheet for one application: View job, Message recruiter, timeline, Withdraw. */
+/**
+ * The "Actions" menu for one application: View job, Message recruiter, timeline, Withdraw. On phones a "…" button
+ * opens it as a bottom sheet; on desktop (variant "desktop") an "Actions" button opens the same menu as a dialog.
+ */
 export function ApplicationRowMenu({
   applicationId,
   jobId,
@@ -59,6 +63,7 @@ export function ApplicationRowMenu({
   appliedAt,
   events,
   coverNote,
+  variant = 'phone',
 }: {
   applicationId: string
   jobId: string
@@ -69,7 +74,10 @@ export function ApplicationRowMenu({
   appliedAt: string
   events: JobApplicationEvent[]
   coverNote: string | null
+  /** "phone": the "…" button and bottom sheet (hidden on desktop). "desktop": an "Actions" button and a dialog. */
+  variant?: 'phone' | 'desktop'
 }) {
+  const desktop = variant === 'desktop'
   const router = useRouter()
   const [open, setOpen] = useState(false)
   const [view, setView] = useState<'menu' | 'timeline' | 'withdraw'>('menu')
@@ -98,21 +106,29 @@ export function ApplicationRowMenu({
 
   return (
     <>
-      <button
-        type="button"
-        aria-label={`Actions for ${jobTitle}`}
-        aria-haspopup="dialog"
-        onClick={() => setOpen(true)}
-        className={`${MORE_BUTTON_CLASS} relative z-10 -mr-2 -mt-2`}
-      >
-        <MoreHorizontal aria-hidden="true" className="size-5" />
-      </button>
+      {desktop ? (
+        <button type="button" aria-label={`Actions for ${jobTitle}`} aria-haspopup="dialog" onClick={() => setOpen(true)} className={secondaryButtonClass}>
+          <MoreHorizontal aria-hidden="true" className="size-4" />
+          Actions
+        </button>
+      ) : (
+        <button
+          type="button"
+          aria-label={`Actions for ${jobTitle}`}
+          aria-haspopup="dialog"
+          onClick={() => setOpen(true)}
+          className={`${MORE_BUTTON_CLASS} relative z-10 -mr-2 -mt-2`}
+        >
+          <MoreHorizontal aria-hidden="true" className="size-5" />
+        </button>
+      )}
       <SheetPortal>
       <BottomSheet
         open={open}
         onClose={close}
-        desktop="hidden"
-        title={view === 'timeline' ? 'Application timeline' : view === 'withdraw' ? 'Withdraw application?' : undefined}
+        desktop={desktop ? 'dialog' : 'hidden'}
+        // The desktop dialog has no Cancel row (phones only), so its menu gets a title with a Close button.
+        title={view === 'timeline' ? 'Application timeline' : view === 'withdraw' ? 'Withdraw application?' : desktop ? 'Application actions' : undefined}
       >
         {view === 'menu' ? (
           <div role="menu" aria-label={`Actions for ${jobTitle}`}>

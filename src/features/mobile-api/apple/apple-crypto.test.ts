@@ -1,7 +1,7 @@
 import { generateKeyPairSync, randomBytes, sign, verify, type JsonWebKey } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
 import { AppleTokenError, APPLE_REVOKE_URL, APPLE_TOKEN_URL, appleClientSecret, createAppleClient } from './apple-client'
-import type { AppleSignInConfig } from './config'
+import { appleClientIdOrDefault, appleConfigFor, type AppleSignInConfig } from './config'
 import { appleNonceHash, createAppleKeySource, verifyAppleIdentityToken } from './identity-token'
 import { openAppleToken, sealAppleToken } from './token-vault'
 
@@ -32,16 +32,26 @@ function appleToken(claims: Record<string, unknown> = {}, header: Record<string,
 }
 
 const keys = vi.fn(async () => [appleJwk])
-const check = (token: string, nonce = NONCE) => verifyAppleIdentityToken(token, { audience: 'net.seanshore.app', nonce, now: NOW, keys })
+const AUDIENCES = ['net.seanshore.app', 'net.seanshore.app.preview']
+const check = (token: string, nonce = NONCE) => verifyAppleIdentityToken(token, { audiences: AUDIENCES, nonce, now: NOW, keys })
 
 describe('verifyAppleIdentityToken', () => {
   it('accepts Apple’s token for our app and this nonce', async () => {
     await expect(check(appleToken())).resolves.toEqual({
       subject: '001234.abcdef0123456789.1234',
+      audience: 'net.seanshore.app',
       email: 'member@privaterelay.appleid.com',
       emailVerified: true,
       isPrivateEmail: true,
     })
+  })
+
+  it('accepts the staff test build’s token too, and says which app it was issued for', async () => {
+    await expect(check(appleToken({ aud: 'net.seanshore.app.preview' }))).resolves.toMatchObject({ audience: 'net.seanshore.app.preview' })
+    await expect(check(appleToken({ aud: ['com.example.other', 'net.seanshore.app.preview'] }))).resolves.toMatchObject({ audience: 'net.seanshore.app.preview' })
+    // Only the exact bundle ids: no prefix or look-alike.
+    await expect(check(appleToken({ aud: 'net.seanshore.app.preview.extra' }))).resolves.toBeNull()
+    await expect(check(appleToken({ aud: 'net.seanshore' }))).resolves.toBeNull()
   })
 
   it('refuses another app’s token, another issuer, an expired token or another nonce', async () => {
@@ -63,7 +73,7 @@ describe('verifyAppleIdentityToken', () => {
 
   it('looks up an unknown key id once more, fresh (Apple rotates keys)', async () => {
     const rotating = vi.fn(async (options?: { refresh?: boolean }) => (options?.refresh ? [appleJwk] : []))
-    await expect(verifyAppleIdentityToken(appleToken(), { audience: 'net.seanshore.app', nonce: NONCE, now: NOW, keys: rotating })).resolves.not.toBeNull()
+    await expect(verifyAppleIdentityToken(appleToken(), { audiences: AUDIENCES, nonce: NONCE, now: NOW, keys: rotating })).resolves.not.toBeNull()
     expect(rotating).toHaveBeenCalledWith({ refresh: true })
   })
 })
@@ -122,6 +132,27 @@ describe('Apple client', () => {
     const client = createAppleClient(config, { transport, now: () => NOW })
     await expect(client.exchangeCode('apple-code')).resolves.toEqual({ refreshToken: 'apple-refresh', idToken: 'h.p.s' })
     await expect(client.revokeRefreshToken('apple-refresh')).resolves.toBeUndefined()
+  })
+
+  it('names the staff test build as the client for its own sign-ins, with the same key and team', async () => {
+    const preview = appleConfigFor(config, 'net.seanshore.app.preview')
+    expect(preview).toEqual({ ...config, clientId: 'net.seanshore.app.preview' })
+    const payload = JSON.parse(Buffer.from(appleClientSecret(preview, NOW).split('.')[1]!, 'base64url').toString())
+    expect(payload).toMatchObject({ iss: 'ABCDE12345', sub: 'net.seanshore.app.preview' })
+    const transport = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      expect(new URLSearchParams(String(init?.body)).get('client_id')).toBe('net.seanshore.app.preview')
+      return new Response('', { status: 200 })
+    })
+    await createAppleClient(preview, { transport, now: () => NOW }).revokeRefreshToken('apple-refresh')
+    expect(transport).toHaveBeenCalledTimes(1)
+  })
+
+  it('falls back to the store app for a stored value it does not know (rows from before 0127)', () => {
+    expect(appleClientIdOrDefault('net.seanshore.app.preview')).toBe('net.seanshore.app.preview')
+    expect(appleClientIdOrDefault('net.seanshore.app')).toBe('net.seanshore.app')
+    expect(appleClientIdOrDefault(null)).toBe('net.seanshore.app')
+    expect(appleClientIdOrDefault('com.example.other')).toBe('net.seanshore.app')
+    expect(appleConfigFor(config, undefined).clientId).toBe('net.seanshore.app')
   })
 
   it('says whether Apple refused the code or could not be reached', async () => {

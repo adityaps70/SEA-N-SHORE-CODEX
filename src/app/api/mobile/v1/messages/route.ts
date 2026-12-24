@@ -11,11 +11,14 @@ export const dynamic = 'force-dynamic'
 export const GET = withMobileAuth(verifyMobileRequest, async ({ user }) => mobileMessages.inbox(user))
 
 /**
- * Mobile app (API v1): send a text message ({ conversationId, clientMessageId, body, replyToMessageId? }), or send a
- * post to a connection ({ action: 'send_post', postId, recipientId, note? }, features/mobile-api/share.ts). This exact
- * path, with every id in the body, is the one the edge firewall exempts for message text: keep it that way.
+ * Mobile app (API v1): send a text message ({ conversationId, clientMessageId, body, replyToMessageId? }), send a
+ * post to a connection ({ action: 'send_post', postId, recipientId, note? }, features/mobile-api/share.ts), or edit a
+ * message the member sent ({ action: 'edit', messageId, body }). This exact path, with every id in the body, is the
+ * one the edge firewall exempts for message text: keep it that way.
  */
 export const POST = withMobileAuth(verifyMobileRequest, async ({ user, request }) => {
-  if (await mobileBodyAction(request) === 'send_post') return mobileShare.sendPost(user, request)
+  const action = await mobileBodyAction(request)
+  if (action === 'send_post') return mobileShare.sendPost(user, request)
+  if (action === 'edit') return mobileMessages.edit(user, request)
   return mobileMessages.send(user, request)
 })
