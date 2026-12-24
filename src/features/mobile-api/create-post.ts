@@ -13,18 +13,21 @@ import { mobileError, mobileJson, readMobileJsonBody } from './http'
  * input rules (createPostInputSchema: 1–5,000 characters, a category, 2–6 distinct poll options of up to 120
  * characters, up to 10 photos), its safety filter on the text, poll options and photo descriptions, its media checks
  * (the photo must be the member's own pending upload, really stored, of the declared type and size), its per-member
- * posting quota and its post service. The app posts as the member (not as an organization, not into a group).
+ * posting quota and its post service. The app posts as the member (not as an organization). Batch 4: with `groupId`
+ * the post goes into that community, with the website's rule that only its active members post there; a community post
+ * is always for the community's members, whatever `audience` says (features/feed/service.ts audienceFor).
  *
  * POST /posts/uploads { photos: [{ mimeType, size }] }   1–10 JPEG, PNG or WebP photos of up to 5 MB
  *      → 200 { postId, uploads: [{ storagePath, uploadUrl, mimeType, size }] }
  *        The app PUTs each photo to its `uploadUrl` with that Content-Type, then sends the post with the `postId`.
  * POST /posts { category, body, audience?, poll?: { options }, photos?: { postId, items: [{ storagePath, mimeType,
- *      size, altText? }] } }   a poll has no photos; `audience` is 'members' (default) or 'anyone'
+ *      size, altText? }] }, groupId? }   a poll has no photos; `audience` is 'members' (default) or 'anyone'
  *      → 201 { post }  (the new post as the feed shows it)
  *
  * Errors: 400 invalid_request (the website's words for what is wrong, or photos that did not upload), 403
  * content_blocked (the safety filter), 403 onboarding_required (a member who can't post yet), 429 rate_limited (the
- * website's posting quota). Never 401 for these: the app signs out on 401.
+ * website's posting quota), 404 not_found (the community is gone or archived), 403 not_permitted (not an active member
+ * of the community). Never 401 for these: the app signs out on 401.
  */
 export type MobileCreatePostDependencies = {
   feedQueriesFor: (user: AwsVerifiedUser) => Pick<ReturnType<typeof createFeedQueries>, 'getPostById'>
@@ -39,9 +42,10 @@ export type MobileCreatePostDependencies = {
     category: PostCategory
     body: string
     audience: PostAudience
+    groupId?: string
     media?: Array<{ storagePath: string; mimeType: string; altText: string | null; position: number; fileName: string; pageCount: null }>
   }) => Promise<string>
-  createPollPost: (actorId: string, post: { category: PostCategory; body: string; audience: PostAudience; pollOptions: string[] }) => Promise<string>
+  createPollPost: (actorId: string, post: { category: PostCategory; body: string; audience: PostAudience; groupId?: string; pollOptions: string[] }) => Promise<string>
   assessText: (texts: string[]) => AutomatedModerationAssessment
   moderationBlockMessage: () => string
   flagForReview: (targetType: 'post', targetId: string, assessment: AutomatedModerationAssessment) => Promise<void>
@@ -68,6 +72,7 @@ const postBody = z.object({
   category: z.unknown(),
   body: z.unknown(),
   audience: z.unknown().optional(),
+  groupId: z.unknown().optional(),
   poll: z.object({ options: z.array(z.unknown()).max(20) }).optional(),
   photos: z.object({
     postId: z.string().uuid(),
@@ -91,6 +96,8 @@ export function createMobileCreatePost(deps: MobileCreatePostDependencies) {
     if (code === 'feed_interaction_unavailable') {
       return mobileError(403, 'onboarding_required', 'Finish setting up your profile before you post.')
     }
+    if (code === 'feed_group_unavailable') return mobileError(404, 'not_found', 'This community isn’t available.')
+    if (code === 'feed_group_post_forbidden') return mobileError(403, 'not_permitted', 'Join this community to post in it.')
     return null
   }
 
@@ -137,6 +144,7 @@ export function createMobileCreatePost(deps: MobileCreatePostDependencies) {
         category: shape.data.category,
         body: shape.data.body,
         audience: shape.data.audience,
+        groupId: shape.data.groupId,
         pollOptions: poll?.options ?? [],
         media: photos?.items.map((item, position) => ({
           postId: photos.postId,
@@ -158,6 +166,7 @@ export function createMobileCreatePost(deps: MobileCreatePostDependencies) {
         return mobileError(400, 'invalid_request', message)
       }
       const data = parsed.data
+      const group = data.groupId ? { groupId: data.groupId } : {}
 
       // The website checks the text before anything else, and stores nothing it refuses.
       const moderation = deps.assessText([
@@ -170,7 +179,7 @@ export function createMobileCreatePost(deps: MobileCreatePostDependencies) {
       let postId: string
       try {
         if (data.mode === 'poll') {
-          postId = await deps.createPollPost(user.id, { category: data.category, body: data.body, audience: data.audience, pollOptions: data.pollOptions })
+          postId = await deps.createPollPost(user.id, { category: data.category, body: data.body, audience: data.audience, ...group, pollOptions: data.pollOptions })
         } else if (data.media?.length) {
           const id = data.media[0]!.postId
           try {
@@ -185,6 +194,7 @@ export function createMobileCreatePost(deps: MobileCreatePostDependencies) {
             category: data.category,
             body: data.body,
             audience: data.audience,
+            ...group,
             media: data.media.map((media) => ({
               storagePath: media.storagePath,
               mimeType: media.mimeType,
@@ -195,7 +205,7 @@ export function createMobileCreatePost(deps: MobileCreatePostDependencies) {
             })),
           })
         } else {
-          postId = await deps.createStandardPost(user.id, { category: data.category, body: data.body, audience: data.audience })
+          postId = await deps.createStandardPost(user.id, { category: data.category, body: data.body, audience: data.audience, ...group })
         }
       } catch (error) {
         const failure = serviceFailure(error)
