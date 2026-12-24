@@ -131,31 +131,36 @@ function errorCode(error: unknown) {
   return error instanceof Error ? error.message : ''
 }
 
+/** One event as the app's lists show it (also an organisation's Events tab: organization-pages.ts). */
+export function mobileEventFrom(event: CalendarEvent, webUrl: (path: string) => string): MobileEvent {
+  return {
+    id: event.id,
+    title: event.title,
+    summary: event.summary,
+    category: event.category,
+    eventType: event.eventType,
+    format: event.format,
+    status: event.status,
+    startAt: event.startAt,
+    endAt: event.endAt,
+    timezone: event.timezone,
+    location: { name: event.locationName, address: event.locationAddress, city: event.city, country: event.country },
+    bannerUrl: event.bannerUrl,
+    publisher: { type: event.publisherType, name: event.publisherName, slug: event.publisherSlug, verified: event.publisherVerified },
+    pricing: event.pricing,
+    priceLabel: eventPriceLabel(event),
+    capacity: event.capacity,
+    attendeeCount: event.attendeeCount,
+    seatsLeft: event.capacity === null ? null : Math.max(event.capacity - event.attendeeCount, 0),
+    registration: registration(event),
+    viewer: { attending: event.viewerIsAttending, paid: event.viewerHasPaid, host: event.viewerIsHost },
+    webUrl: webUrl(`/events/${event.id}`),
+  }
+}
+
 export function createMobileEvents(deps: MobileEventsDependencies) {
   function toMobileEvent(event: CalendarEvent): MobileEvent {
-    return {
-      id: event.id,
-      title: event.title,
-      summary: event.summary,
-      category: event.category,
-      eventType: event.eventType,
-      format: event.format,
-      status: event.status,
-      startAt: event.startAt,
-      endAt: event.endAt,
-      timezone: event.timezone,
-      location: { name: event.locationName, address: event.locationAddress, city: event.city, country: event.country },
-      bannerUrl: event.bannerUrl,
-      publisher: { type: event.publisherType, name: event.publisherName, slug: event.publisherSlug, verified: event.publisherVerified },
-      pricing: event.pricing,
-      priceLabel: eventPriceLabel(event),
-      capacity: event.capacity,
-      attendeeCount: event.attendeeCount,
-      seatsLeft: event.capacity === null ? null : Math.max(event.capacity - event.attendeeCount, 0),
-      registration: registration(event),
-      viewer: { attending: event.viewerIsAttending, paid: event.viewerHasPaid, host: event.viewerIsHost },
-      webUrl: deps.webUrl(`/events/${event.id}`),
-    }
+    return mobileEventFrom(event, deps.webUrl)
   }
 
   function toMobileEventDetail(event: CalendarEvent): MobileEventDetail {

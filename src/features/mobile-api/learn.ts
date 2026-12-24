@@ -252,23 +252,33 @@ export function videoWatermark(profileId: string, now: Date) {
   return `${code} · ${date}`
 }
 
+type SummaryCourse = Pick<MarketplaceCourse, 'id' | 'slug' | 'title' | 'subtitle' | 'category' | 'level' | 'language' | 'mentorName' | 'thumbnailPath' | 'certificateEnabled'>
+
+/** One course as the app's lists show it (also an organisation's Courses tab: organization-pages.ts). */
+export async function mobileCourseSummary(
+  course: SummaryCourse,
+  readUrl: MobileLearnDependencies['readUrl'],
+): Promise<MobileCourseSummary> {
+  return {
+    id: course.id,
+    slug: course.slug,
+    title: course.title,
+    subtitle: course.subtitle,
+    category: course.category,
+    level: course.level,
+    language: course.language,
+    publisherName: course.mentorName,
+    thumbnailUrl: course.thumbnailPath ? await readUrl(course.thumbnailPath, 768).catch(() => null) : null,
+    certificate: course.certificateEnabled,
+  }
+}
+
 export function createMobileLearn(deps: MobileLearnDependencies) {
   const origin = () => deps.siteOrigin()
   const now = () => deps.now?.() ?? new Date()
 
-  async function summary(course: Pick<MarketplaceCourse, 'id' | 'slug' | 'title' | 'subtitle' | 'category' | 'level' | 'language' | 'mentorName' | 'thumbnailPath' | 'certificateEnabled'>): Promise<MobileCourseSummary> {
-    return {
-      id: course.id,
-      slug: course.slug,
-      title: course.title,
-      subtitle: course.subtitle,
-      category: course.category,
-      level: course.level,
-      language: course.language,
-      publisherName: course.mentorName,
-      thumbnailUrl: course.thumbnailPath ? await deps.readUrl(course.thumbnailPath, 768).catch(() => null) : null,
-      certificate: course.certificateEnabled,
-    }
+  function summary(course: SummaryCourse): Promise<MobileCourseSummary> {
+    return mobileCourseSummary(course, deps.readUrl)
   }
 
   async function appCourse(slug: string) {
