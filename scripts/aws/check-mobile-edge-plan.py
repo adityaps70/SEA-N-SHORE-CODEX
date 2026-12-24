@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Mobile app (owner 14 Dec): the only changes scripts/aws/mobile-edge-infra.sh may make.
 
-  - create aws_cognito_user_pool_client.mobile, exactly as approved (no secret; password and SRP sign-in; refresh token
+  - create aws_cognito_user_pool_client.mobile, exactly as approved (no secret; password, SRP and, since the Apple sign-in setup of 22 Dec,
+    custom-auth sign-in; refresh token
     rotation with a 60-second grace; 3650 days; token revocation on; Google code flow back to the app's and the preview APK's schemes only);
   - create aws_cloudfront_cache_policy.mobile_api (Authorization and x-sns-viewer-host in the key, no cookies, all query
     strings, TTL 0/0/300);
@@ -147,8 +148,9 @@ def check_client(change):
         refuse('the mobile client must be named sea-n-shore-staging-mobile')
     if after.get('generate_secret') not in (False, None):
         refuse('the mobile client must have no secret')
-    if flows != ['ALLOW_USER_PASSWORD_AUTH', 'ALLOW_USER_SRP_AUTH']:
-        refuse('the mobile client may allow only password and SRP sign-in (Apple custom auth is January)')
+    # Sign in with Apple (owner-approved apply, 22 Dec) added ALLOW_CUSTOM_AUTH; infra/aws/app/auth.tf declares all three.
+    if flows != ['ALLOW_CUSTOM_AUTH', 'ALLOW_USER_PASSWORD_AUTH', 'ALLOW_USER_SRP_AUTH']:
+        refuse('the mobile client may allow only password, SRP and Apple custom-auth sign-in')
     if rotation.get('feature') != 'ENABLED' or rotation.get('retry_grace_period_seconds') != 60:
         refuse('refresh token rotation must be ENABLED with a 60-second grace')
     if after.get('refresh_token_validity') != 3650 or units.get('refresh_token') != 'days':
