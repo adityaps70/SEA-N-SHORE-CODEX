@@ -1,7 +1,8 @@
 import type { AwsVerifiedUser } from '@/features/auth/aws-queries'
 import type { ProfileLearningCertificate } from '@/features/learning/certificate-repository'
 import type { RelationshipState } from '@/features/network/types'
-import type { ProfileNetworkSummary } from '@/features/profiles/profile-network-links'
+import { profileNetworkPrivacyNote, type ProfileNetworkSummary } from '@/features/profiles/profile-network-links'
+import { DEFAULT_CONNECTIONS_VISIBILITY, type ConnectionsVisibility } from '@/features/profiles/privacy-choices'
 import type { createAwsProfileQueries } from '@/features/profiles/aws-queries'
 import { EXPERIENCE_TRACK_LABELS } from '@/features/profiles/profile-persona-rules'
 import {
@@ -47,6 +48,10 @@ export type MobileProfileNetwork = {
   following: number
   isOwner: boolean
   canViewLists: boolean
+  /** The member's own "Who can see my connections" choice (Settings › Privacy); null on someone else's profile. */
+  visibility: ConnectionsVisibility | null
+  /** The website's line under the counts, as that choice actually is (profileNetworkPrivacyNote). */
+  note: string
 }
 export type MobileProfile = {
   id: string
@@ -206,13 +211,15 @@ export function toMobileProfileRelationship(state: RelationshipState): MobilePro
   return { following: state.following, connection: { ...state.connection } }
 }
 
-export function toMobileProfileNetwork(summary: ProfileNetworkSummary): MobileProfileNetwork {
+export function toMobileProfileNetwork(summary: ProfileNetworkSummary, fullName: string): MobileProfileNetwork {
   return {
     connections: summary.counts.connections,
     followers: summary.counts.followers,
     following: summary.counts.following,
     isOwner: summary.isOwner,
     canViewLists: summary.canViewLists,
+    visibility: summary.isOwner ? summary.visibility ?? DEFAULT_CONNECTIONS_VISIBILITY : null,
+    note: profileNetworkPrivacyNote(summary, fullName),
   }
 }
 
@@ -245,7 +252,7 @@ export function createMobileProfiles(dependencies: {
       return mobileJson({
         profile: toMobileProfile(profile, user.id, portfolio),
         relationship: relationship ? toMobileProfileRelationship(relationship) : null,
-        network: summary ? toMobileProfileNetwork(summary) : null,
+        network: summary ? toMobileProfileNetwork(summary, profile.fullName) : null,
       })
     },
   }

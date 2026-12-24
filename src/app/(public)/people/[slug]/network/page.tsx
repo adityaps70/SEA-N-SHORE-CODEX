@@ -7,6 +7,7 @@ import { MobilePageBar } from '@/components/navigation/mobile-page-bar'
 import { requireUser } from '@/features/auth/queries'
 import { ProfileDirectoryCard } from '@/features/profiles/components/profile-directory-card'
 import {
+  profileNetworkLockedCopy,
   parseProfileNetworkList,
   PROFILE_NETWORK_LIST_LIMIT,
   PROFILE_NETWORK_LISTS,
@@ -55,6 +56,7 @@ export default async function PersonNetworkPage({
   ])
   const people = ids?.length ? await getPublicProfilesByIds(ids) : []
   const firstName = firstNameOf(profile.fullName)
+  const locked = profileNetworkLockedCopy(summary?.visibility, profile.fullName)
 
   return (
     <MainLandmark className="mx-auto grid w-full max-w-page-wide gap-5 px-4 py-6 max-md:gap-4 max-md:pt-4 sm:px-6 sm:py-10">
@@ -95,10 +97,8 @@ export default async function PersonNetworkPage({
       {ids === null ? (
         <div className="rounded-[1.5rem] border border-dashed border-mist-100 bg-white px-6 py-10 text-center">
           <Lock aria-hidden="true" className="mx-auto size-5 text-muted" />
-          <p className="mt-3 font-semibold text-navy-950">Only {firstName}&apos;s connections can see this list.</p>
-          <p className="mx-auto mt-2 max-w-lg text-sm leading-6 text-muted">
-            Signed-in members can see how many connections and followers someone has. Connect with {firstName} to see who is in their network.
-          </p>
+          <p className="mt-3 font-semibold text-navy-950">{locked.title}</p>
+          <p className="mx-auto mt-2 max-w-lg text-sm leading-6 text-muted">{locked.detail}</p>
           <Link
             href={`/people/${profile.slug}`}
             className={`mt-5 ${buttonClass()}`}
