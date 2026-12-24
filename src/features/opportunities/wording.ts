@@ -130,6 +130,7 @@ export const BUSINESS_COPY = {
   notVerified: 'Listings open once Sea N Shore has verified this organization.',
   emptyTitle: 'No listings yet.',
   emptyText: 'Save a draft first. Nothing is shown to members until Sea N Shore has checked it.',
+  saveFirstCertificate: 'Save the draft first, then add the certificate here.',
   saveFirst: 'Save the draft first, then add your documents here.',
   editNote: 'Members keep seeing the approved version until Sea N Shore has checked your changes.',
   hiddenContact: 'Members can’t see this listing now: its contact person is no longer an active member of your organization. Choose another one and send it for review.',

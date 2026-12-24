@@ -21,7 +21,7 @@ export type ListingFormState = ({ status: 'idle' } | { status: 'done'; result: L
 
 const id = z.uuid()
 const organizationSlug = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
-const documentSchema = z.object({ fileName: z.string().min(1).max(255), mimeType: z.string().max(100), sizeBytes: z.number().int() })
+const documentSchema = z.object({ fileName: z.string().min(1).max(255), mimeType: z.string().max(100), sizeBytes: z.number().int(), kind: z.enum(['document', 'certificate']).default('document') })
 
 /** Runs one change and answers plainly. A signed-out member, a switched-off section or a fault never throws. */
 async function change(name: string, work: (actorId: string) => Promise<string>): Promise<ListingActionResult> {
@@ -99,7 +99,7 @@ export async function prepareListingDocumentAction(opportunityId: string, input:
     const user = await requireOpportunitiesAction()
     const metadata = documentSchema.safeParse(input)
     if (!id.safeParse(opportunityId).success || !metadata.success) refuse('document_invalid')
-    const { companyId } = await listingRepository.assertCanAddDocument(user.id, opportunityId)
+    const { companyId } = await listingRepository.assertCanAddDocument(user.id, opportunityId, metadata.data.kind)
     return { ok: true, ...await createDocumentUpload({ companyId, opportunityId }, metadata.data) }
   } catch (error) {
     return failureFrom(error, 'prepare_document')
@@ -111,9 +111,10 @@ export async function addListingDocumentAction(opportunityId: string, input: unk
   return change('add_document', async (actorId) => {
     const document = documentSchema.extend({ storagePath: z.string().max(300) }).safeParse(input)
     if (!id.safeParse(opportunityId).success || !document.success) refuse('document_invalid')
-    const { companyId } = await listingRepository.assertCanAddDocument(actorId, opportunityId)
+    const { companyId } = await listingRepository.assertCanAddDocument(actorId, opportunityId, document.data.kind)
     const verified = await verifyUploadedDocument({ companyId, opportunityId }, document.data)
-    await listingRepository.addDocument(actorId, opportunityId, verified)
+    await listingRepository.addDocument(actorId, opportunityId, verified, document.data.kind)
+    if (document.data.kind === 'certificate') return 'Certificate added. Only Sea N Shore’s reviewers can open it.'
     return 'Document added. Only you and Sea N Shore’s reviewers can open it.'
   })
 }

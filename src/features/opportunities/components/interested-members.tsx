@@ -1,13 +1,14 @@
 import Link from 'next/link'
 import { primaryButtonClass } from '@/components/ui/interactive-styles'
 import type { InterestedMember } from '../types'
-import { BUSINESS_COPY, INTEREST_COPY, REQUESTS_COPY } from '../wording'
+import { BUSINESS_COPY, HELP_COPY, INTEREST_COPY, REQUESTS_COPY } from '../wording'
+import { HelpLink } from './help-link'
 import { InterestAnswerButtons } from './interest-answer-buttons'
 import { PersonAvatar } from './person-avatar'
 import { cardClass, shortDate } from './styles'
 
 /** The members who asked about a listing, waiting ones first, with Accept and Decline. */
-export function InterestedMembers({ members, avatarUrls }: { members: InterestedMember[]; avatarUrls: ReadonlyMap<string, string> }) {
+export function InterestedMembers({ listing, members, avatarUrls }: { listing: string; members: InterestedMember[]; avatarUrls: ReadonlyMap<string, string> }) {
   return (
     <section id="requests" aria-labelledby="requests-heading" className={cardClass}>
       <h2 id="requests-heading" className="text-base font-bold text-navy-950">{BUSINESS_COPY.requestsTitle} ({members.length})</h2>
@@ -35,6 +36,7 @@ export function InterestedMembers({ members, avatarUrls }: { members: Interested
           ))}
         </ul>
       ) : <p className="mt-2 text-sm text-muted">{BUSINESS_COPY.requestsEmpty}</p>}
+      <p className="mt-2 border-t border-mist-100 pt-3 text-sm leading-6 text-muted"><HelpLink listing={listing} />. {HELP_COPY.text}</p>
     </section>
   )
 }

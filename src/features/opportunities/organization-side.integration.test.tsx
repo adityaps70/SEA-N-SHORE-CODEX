@@ -29,7 +29,7 @@ import {
 import { testApp } from './test-app'
 import { FAKE_CIN, opportunitiesWorld } from './test-fixtures'
 import { pageHtml } from './test-render'
-import { ERROR_COPY } from './wording'
+import { CERTIFICATE_MISSING, ERROR_COPY, HELP_COPY } from './wording'
 
 let db: TestDatabase
 let world: ReturnType<typeof opportunitiesWorld>
@@ -179,6 +179,19 @@ describe('writing a listing', () => {
     expect(prepared.storagePath).toMatch(new RegExp(`^opportunity-documents/${org.id}/${id}/`))
     expect(await addListingDocumentAction(id, prepared)).toMatchObject({ ok: true })
 
+    // The certificate has its own place, next to the documents, and is needed for the review.
+    const early = await saveListingAction(id, { status: 'idle' }, listingForm({ title: 'Placeholder second', intent: 'submit' }))
+    expect(early).toMatchObject({ result: { ok: false, code: 'incomplete', fieldErrors: { certificate: [CERTIFICATE_MISSING] } } })
+    const certificate = await prepareListingDocumentAction(id, { kind: 'certificate', fileName: 'certificate.pdf', mimeType: 'application/pdf', sizeBytes: 1000 })
+    if (!certificate.ok) throw new Error(certificate.error)
+    expect(await addListingDocumentAction(id, { ...certificate, kind: 'certificate' })).toMatchObject({ ok: true, message: expect.stringContaining('Only Sea N Shore’s reviewers') })
+    expect(await prepareListingDocumentAction(id, { kind: 'certificate', fileName: 'again.pdf', mimeType: 'application/pdf', sizeBytes: 1000 })).toMatchObject({ ok: false, code: 'certificate_exists' })
+    const [stored] = await world.query(`select d.id from public.opportunity_documents d join public.opportunity_versions v on v.id = d.version_id where v.opportunity_id = $1 and d.kind = 'certificate'`, [id])
+    const editing = await listingPage(id)
+    expect(editing).toContain('certificate.pdf')
+    expect(editing).not.toContain(`/api/opportunities/documents/${stored!.id}`)
+    expect(editing).toContain('Please don’t upload Aadhaar, PAN or passport copies.')
+
     // Everything but a registration number is there: the draft is kept, the review refused.
     const refused = await saveListingAction(id, { status: 'idle' }, listingForm({ title: 'Placeholder second', cin: '', intent: 'submit' }))
     expect(refused).toMatchObject({ result: { ok: false, code: 'incomplete', fieldErrors: { cin: expect.any(Array) } } })
@@ -186,15 +199,19 @@ describe('writing a listing', () => {
     expect((await listingPage(id))).toContain('Waiting for review')
 
     // Nobody but the managers and the reviewers opens it: it is not marked "show to members".
-    const [document] = await world.query(`select d.id from public.opportunity_documents d join public.opportunity_versions v on v.id = d.version_id where v.opportunity_id = $1`, [id])
+    const [document] = await world.query(`select d.id from public.opportunity_documents d join public.opportunity_versions v on v.id = d.version_id where v.opportunity_id = $1 and d.kind = 'document'`, [id])
     expect((await open(String(document!.id))).status).toBe(302)
+    // The certificate opens for reviewers only, not even for the owner who added it.
+    expect((await open(String(stored!.id))).status).toBe(404)
     for (const viewer of [ordinary, outsider, paid]) {
       testApp.signIn(viewer)
       expect((await open(String(document!.id))).status).toBe(404)
+      expect((await open(String(stored!.id))).status).toBe(404)
     }
     testApp.signIn(null)
     expect((await open(String(document!.id))).status).toBe(401)
     testApp.signIn(admin)
+    expect((await open(String(stored!.id))).status).toBe(302)
     const opened = await open(String(document!.id))
     expect(opened.headers.get('location')).toContain('https://storage.example.com/read/')
     expect(opened.headers.get('cache-control')).toBe('private, no-store')
@@ -226,6 +243,18 @@ describe('writing a listing', () => {
     await expect(discardListingDraftAction(id, org.slug)).rejects.toThrow(`REDIRECT /organizations/${org.slug}/opportunities`)
     expect(storage.deleteMediaObject).toHaveBeenCalledTimes(1)
     expect(await listingPage(id)).toBe('[NOT_FOUND]')
+  })
+})
+
+describe('help from Sea N Shore', () => {
+  it('opens the support form with the listing’s name, for managers and the contact person', async () => {
+    for (const viewer of [org.owner, contact]) {
+      testApp.signIn(viewer)
+      const html = await listingPage()
+      expect(html).toContain('/contact?topic=other&amp;listing=Placeholder+live+listing#contact-form')
+      expect(html).toContain(HELP_COPY.link)
+      expect(html).toContain(HELP_COPY.text)
+    }
   })
 })
 
