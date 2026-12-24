@@ -73,6 +73,44 @@ export function createRankingSwitches(input: { query?: Query; now?: () => number
     return isAdministrator(profileId)
   }
 
+  /**
+   * Bug fix (Dec): which of these members the new ranking for `area` applies to, with one administrator lookup
+   * for all of them (the recruiter's applicant list scores each applicant with the applicant's own matcher).
+   */
+  async function enabledAmong(area: RankingArea, profileIds: readonly string[]): Promise<Set<string>> {
+    const ids = [...new Set(profileIds.filter(Boolean))]
+    const mode = await modeFor(area)
+    if (mode === 'everyone') return new Set(ids)
+    if (mode === 'off' || !ids.length) return new Set()
+    const enabled = new Set<string>()
+    const unknown: string[] = []
+    for (const id of ids) {
+      const hit = adminCache.get(id)
+      if (hit && now() - hit.at < ADMIN_TTL_MS) {
+        if (hit.admin) enabled.add(id)
+      } else {
+        unknown.push(id)
+      }
+    }
+    if (!unknown.length) return enabled
+    let admins = new Set<string>()
+    try {
+      const rows = await queryRows(
+        `select user_id from public.user_roles where user_id = any($1::uuid[]) and role::text = 'administrator'`,
+        [unknown],
+      )
+      admins = new Set(rows.map((row) => String(row.user_id)))
+    } catch {
+      admins = new Set()
+    }
+    if (adminCache.size + unknown.length > 5000) adminCache.clear()
+    for (const id of unknown) {
+      adminCache.set(id, { at: now(), admin: admins.has(id) })
+      if (admins.has(id)) enabled.add(id)
+    }
+    return enabled
+  }
+
   async function listModes(): Promise<Record<RankingArea, RankingMode>> {
     const modes = await loadModes()
     return Object.fromEntries(RANKING_AREAS.map((area) => [area, modes.get(area) ?? 'off'])) as Record<RankingArea, RankingMode>
@@ -88,8 +126,18 @@ export function createRankingSwitches(input: { query?: Query; now?: () => number
     cached = null
   }
 
-  return { isEnabled, modeFor, listModes, setMode, isAdministrator, clear: () => { cached = null; adminCache.clear() } }
+  return { isEnabled, enabledAmong, modeFor, listModes, setMode, isAdministrator, clear: () => { cached = null; adminCache.clear() } }
 }
 
 export const rankingSwitches = createRankingSwitches()
 export const isRankingEnabled = rankingSwitches.isEnabled
+
+/**
+ * Bug fix (Dec): the jobs matcher each of these members sees on their own job pages ('v2' when the jobs switch
+ * is on for them). The recruiter's applicant screens score each applicant with it, so both sides of an
+ * application show the same match. A failed read means 'v1', as the switch's own fallback does.
+ */
+export async function memberJobsMatching(profileIds: readonly string[]): Promise<Map<string, 'v1' | 'v2'>> {
+  const enabled = await rankingSwitches.enabledAmong('jobs', profileIds).catch(() => new Set<string>())
+  return new Map(profileIds.map((id) => [id, enabled.has(id) ? 'v2' as const : 'v1' as const]))
+}

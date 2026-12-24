@@ -126,7 +126,11 @@ export function withMessageAccess(profiles: NetworkProfile[], access: ReadonlyMa
 }
 
 export async function getRelationshipState(targetId: string): Promise<RelationshipState> {
-  const user = await requireAwsUser()
+  return getRelationshipStateFor(await requireAwsUser(), targetId)
+}
+
+/** For a member already identified (the app's bearer token): the same read as getRelationshipState, no cookie session. */
+export async function getRelationshipStateFor(user: Pick<AwsVerifiedUser, 'id'>, targetId: string): Promise<RelationshipState> {
   // Round DB: only the rows between the viewer and this one member, not the viewer's whole graph.
   const graph = await loadViewerGraphWith(user.id, [targetId])
   return relationshipFromRows(user.id, targetId, graph.followedIds, graph.connections)

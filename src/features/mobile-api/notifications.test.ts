@@ -107,3 +107,55 @@ describe('POST /api/mobile/v1/notifications/read', () => {
     expect(deps.markAllRead).not.toHaveBeenCalled()
   })
 })
+
+describe('GET /api/mobile/v1/notifications?filter= (batch 3: the website’s chips)', () => {
+  const get = (query: string) => new Request(`https://seanshore.net/api/mobile/v1/notifications${query}`)
+  const list = [
+    notification({ id: id(1), type: 'post_comment' as NetworkNotification['type'] }),
+    notification({ id: id(2), type: 'job_alert_match' as NetworkNotification['type'], destination: '/jobs/alerts' }),
+    notification({ id: id(3), type: 'post_mention' as NetworkNotification['type'] }),
+    notification({ id: id(4), type: 'photo_tag' as NetworkNotification['type'] }),
+    notification({ id: id(5), type: 'learning_enrolled' as NetworkNotification['type'], actor: null, destination: '/learn/my-learning' }),
+    notification({ id: id(6), type: 'connection_request' as NetworkNotification['type'], destination: '/network' }),
+    notification({ id: id(7), type: 'organization_mention' as NetworkNotification['type'] }),
+    notification({ id: id(8), type: 'comment_reaction' as NetworkNotification['type'] }),
+    // A Learn Studio notification: the app never shows it, under any chip.
+    notification({ id: id(9), type: 'learning_course_approved' as NetworkNotification['type'], actor: null, destination: '/learn/studio' }),
+  ]
+  const ids = async (query: string) => {
+    const { api } = setup(list)
+    const response = await api.list(member, get(query))
+    const body = await response.json() as { notifications: Array<{ id: string }>; filter: string; unreadCount: number }
+    return { ids: body.notifications.map((item) => item.id), filter: body.filter, unreadCount: body.unreadCount }
+  }
+
+  it('applies the website’s rule (features/notifications/filters.ts) to the same latest 50', async () => {
+    expect(await ids('?filter=jobs')).toEqual({ ids: [id(2)], filter: 'jobs', unreadCount: 3 })
+    expect((await ids('?filter=my_posts')).ids).toEqual([id(1), id(8)])
+    expect((await ids('?filter=mentions')).ids).toEqual([id(3), id(4), id(7)])
+    expect((await ids('?filter=learning')).ids).toEqual([id(5)])
+  })
+
+  it('shows everything the app allows with no filter or All, and connection news only there', async () => {
+    const all = [id(1), id(2), id(3), id(4), id(5), id(6), id(7), id(8)]
+    expect(await ids('')).toEqual({ ids: all, filter: 'all', unreadCount: 3 })
+    expect((await ids('?filter=all')).ids).toEqual(all)
+  })
+
+  it('keeps the unread count whole, as the website’s header does, and asks for the same 50', async () => {
+    const { api, queries } = setup(list)
+    const body = await (await api.list(member, get('?filter=jobs'))).json() as { unreadCount: number }
+    expect(body.unreadCount).toBe(3)
+    expect(queries.getNotifications).toHaveBeenCalledWith(50)
+  })
+
+  it('refuses an unknown chip before reading anything', async () => {
+    const { api, queries } = setup(list)
+    for (const query of ['?filter=events', '?filter=', '?filter=JOBS']) {
+      const response = await api.list(member, get(query))
+      expect(response.status).toBe(400)
+      expect((await response.json()).error.message).toBe('Choose All, Jobs, My posts, Mentions or Learning.')
+    }
+    expect(queries.getNotifications).not.toHaveBeenCalled()
+  })
+})

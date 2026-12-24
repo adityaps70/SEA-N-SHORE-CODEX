@@ -167,6 +167,54 @@ describe('mobile create post', () => {
   })
 })
 
+describe('mobile create post in a community (batch 4)', () => {
+  const GROUP = '00000000-0000-4000-8000-0000000000d1'
+  const failing = (code: string) => async () => { throw new Error(code) }
+
+  it('passes the community to the website’s post service for text and poll posts', async () => {
+    const { api, deps } = setup()
+    expect((await api.create(member, json('posts', { category: 'career_advice', body: 'Hello crew', groupId: GROUP }))).status).toBe(201)
+    expect(deps.createStandardPost).toHaveBeenCalledWith(member.id, { category: 'career_advice', body: 'Hello crew', audience: 'members', groupId: GROUP })
+    expect((await api.create(member, json('posts', { category: 'career_advice', body: 'Which?', groupId: GROUP, poll: { options: ['A', 'B'] } }))).status).toBe(201)
+    expect(deps.createPollPost).toHaveBeenCalledWith(member.id, { category: 'career_advice', body: 'Which?', audience: 'members', groupId: GROUP, pollOptions: ['A', 'B'] })
+  })
+
+  it('passes the community with photos', async () => {
+    const { api, deps } = setup()
+    const photos = { postId: UPLOAD_POST, items: [{ storagePath: `posts/${member.id}/${UPLOAD_POST}/x.jpg`, mimeType: 'image/jpeg', size: 1000 }] }
+    expect((await api.create(member, json('posts', { category: 'career_advice', body: 'Deck view', groupId: GROUP, photos }))).status).toBe(201)
+    expect(deps.createStandardPost).toHaveBeenCalledWith(member.id, expect.objectContaining({ id: UPLOAD_POST, groupId: GROUP }))
+  })
+
+  it('leaves groupId out when the body has none, null or an empty value', async () => {
+    const { api, deps } = setup()
+    for (const groupId of [undefined, null, '']) {
+      await api.create(member, json('posts', { category: 'career_advice', body: 'Fair winds', groupId }))
+    }
+    for (const [, post] of deps.createStandardPost.mock.calls) expect(post).not.toHaveProperty('groupId')
+  })
+
+  it('refuses a malformed community id with the website’s words', async () => {
+    const { api, deps } = setup()
+    const { status, body } = await read(await api.create(member, json('posts', { category: 'career_advice', body: 'Hi', groupId: 'not-a-group' })))
+    expect(status).toBe(400)
+    expect(body.error).toEqual({ code: 'invalid_request', message: 'Choose the group again.' })
+    expect(deps.createStandardPost).not.toHaveBeenCalled()
+  })
+
+  it('answers 404 for a community that is gone and 403 for a non-member, never 401', async () => {
+    const gone = setup({ create: failing('feed_group_unavailable') })
+    const goneAnswer = await read(await gone.api.create(member, json('posts', { category: 'career_advice', body: 'Hi', groupId: GROUP })))
+    expect(goneAnswer.status).toBe(404)
+    expect(goneAnswer.body.error?.code).toBe('not_found')
+    const outsider = setup({ create: failing('feed_group_post_forbidden') })
+    const outsiderAnswer = await read(await outsider.api.create(member, json('posts', { category: 'career_advice', body: 'Hi', groupId: GROUP })))
+    expect(outsiderAnswer.status).toBe(403)
+    expect(outsiderAnswer.body.error).toEqual({ code: 'not_permitted', message: 'Join this community to post in it.' })
+    expect(outsider.deps.flagForReview).not.toHaveBeenCalled()
+  })
+})
+
 const VIDEO_OBJECT = '00000000-0000-4000-8000-0000000000d1'
 const VIDEO_PATH = `${member.id}/${UPLOAD_POST}/${VIDEO_OBJECT}.mp4`
 const MB = 1024 * 1024

@@ -1,5 +1,6 @@
 import { query as databaseQuery } from '@/lib/db/client'
 import { SYNTHETIC_PROFILE_PATTERN_SQL, syntheticTextSql } from '@/features/profiles/repository'
+import { discoverableProfileSql, testAccountFlagReady } from '@/features/profiles/test-account-flag'
 import { PEOPLE_WEIGHTS } from './people-weights'
 
 /**
@@ -8,7 +9,8 @@ import { PEOPLE_WEIGHTS } from './people-weights'
  * organizations, events, courses, profile match). Every exclusion runs in SQL before ranking:
  * the viewer, connections, pending requests either way, requests declined in the last 180 days,
  * follows, blocks either way, dismissals (180 days), inactive, unfinished, synthetic and
- * organisation profiles, and members who turned off "Show me in People you may know".
+ * organisation profiles, members who turned off "Show me in People you may know", and test / tutorial accounts
+ * (migration 0125, once applied: `testAccountFlag`).
  */
 type Query = (text: string, values?: readonly unknown[]) => Promise<Array<Record<string, unknown>>>
 
@@ -72,7 +74,7 @@ export function excludedPeopleCte() {
 }
 
 /** Eligible candidate profile `alias` (with its maritime profile `maritimeAlias`). */
-export function eligiblePersonSql(alias: string, maritimeAlias: string) {
+export function eligiblePersonSql(alias: string, maritimeAlias: string, testAccountFlag = true) {
   return `
     ${alias}.account_status = 'active'
     and ${alias}.onboarding_completed_at is not null
@@ -80,6 +82,7 @@ export function eligiblePersonSql(alias: string, maritimeAlias: string) {
     and coalesce(${alias}.identity_root, 'professional') <> 'organisation'
     and ${alias}.profile_type is distinct from 'company'
     and not ${alias}.is_load_test
+    and ${discoverableProfileSql(alias, testAccountFlag)}
     and ${alias}.id not in (select id from excluded where id is not null)
     and not exists (
       select 1 from public.member_preferences opt_out
@@ -88,7 +91,9 @@ export function eligiblePersonSql(alias: string, maritimeAlias: string) {
     and not ${syntheticTextSql(`concat_ws(' ', ${alias}.slug, ${alias}.full_name, ${alias}.headline, ${alias}.summary, ${maritimeAlias}.rank, ${maritimeAlias}.current_company)`, `'${SYNTHETIC_PROFILE_PATTERN_SQL.replace(/'/g, "''")}'`)}`
 }
 
-export const CANDIDATE_SQL = `
+/** Every candidate's features for $1 (at most $2 per source). `testAccountFlag`: migration 0125 is applied. */
+export function candidateSql(testAccountFlag = true) {
+  return `
   with viewer as (
     select p.id, p.role_key, p.role_department_key, p.persona, p.institution_name, p.location,
            mp.current_company_id, mp.current_company, coalesce(mp.vessel_type_codes, '{}') as vessel_codes
@@ -247,8 +252,11 @@ export const CANDIDATE_SQL = `
   left join organizations o on o.candidate_id = c.id
   left join events e on e.candidate_id = c.id
   left join courses co on co.candidate_id = c.id
-  where ${eligiblePersonSql('c', 'cmp')}
+  where ${eligiblePersonSql('c', 'cmp', testAccountFlag)}
 `
+}
+
+export const CANDIDATE_SQL = candidateSql()
 
 function textArray(value: unknown): string[] {
   return Array.isArray(value) ? value.map(String) : []
@@ -286,7 +294,7 @@ export function mapPeopleCandidate(row: Record<string, unknown>): PeopleCandidat
 }
 
 /** "People similar to <name>": $1 = viewer, $2 = the member whose profile it is, $3 = how many. */
-export function similarToSql() {
+export function similarToSql(testAccountFlag = true) {
   return `with ${excludedPeopleCte()},
        subject as (
          select p.id, p.role_key, coalesce(mp.vessel_type_codes, '{}') as vessel_codes, mp.current_company_id,
@@ -321,7 +329,7 @@ export function similarToSql() {
        join public.profiles c on c.id = matches.id
        left join public.maritime_profiles cmp on cmp.user_id = c.id
        cross join subject
-       where c.id <> $2 and ${eligiblePersonSql('c', 'cmp')}
+       where c.id <> $2 and ${eligiblePersonSql('c', 'cmp', testAccountFlag)}
          and (
            c.role_key = any(subject.rank_band)
            or (subject.current_company_id is not null and cmp.current_company_id = subject.current_company_id)
@@ -333,8 +341,9 @@ export function similarToSql() {
 
 export type StoredSuggestion = { candidateId: string; score: number; primarySource: string; reasons: unknown[] }
 
-export function createPeopleCandidateRepository(input: { query?: Query } = {}) {
+export function createPeopleCandidateRepository(input: { query?: Query; testAccountFlagReady?: () => Promise<boolean> } = {}) {
   const queryRows: Query = input.query ?? ((text, values) => databaseQuery(text, values))
+  const flagReady = input.testAccountFlagReady ?? testAccountFlagReady
 
   async function getViewer(viewerId: string): Promise<PeopleViewer | null> {
     const rows = await queryRows(
@@ -361,7 +370,7 @@ export function createPeopleCandidateRepository(input: { query?: Query } = {}) {
   }
 
   async function listCandidates(viewerId: string, perSourceLimit = 200): Promise<PeopleCandidateFeatures[]> {
-    const rows = await queryRows(CANDIDATE_SQL, [viewerId, perSourceLimit])
+    const rows = await queryRows(candidateSql(await flagReady()), [viewerId, perSourceLimit])
     return rows.map(mapPeopleCandidate)
   }
 
@@ -398,7 +407,7 @@ export function createPeopleCandidateRepository(input: { query?: Query } = {}) {
        join public.profiles c on c.id = ps.candidate_id
        left join public.maritime_profiles cmp on cmp.user_id = c.id
        left join public.companies company on company.id = cmp.current_company_id
-       where ps.viewer_id = $1 ${sectionSql} and ${eligiblePersonSql('c', 'cmp')}
+       where ps.viewer_id = $1 ${sectionSql} and ${eligiblePersonSql('c', 'cmp', await flagReady())}
        order by ps.score desc, ps.candidate_id
        limit $2`,
       values,
@@ -445,7 +454,7 @@ export function createPeopleCandidateRepository(input: { query?: Query } = {}) {
    */
   async function listSimilarTo(viewerId: string, profileId: string, limit: number) {
     const rows = await queryRows(
-      similarToSql(),
+      similarToSql(await flagReady()),
       [viewerId, profileId, limit],
     )
     return rows.map((row) => String(row.id))

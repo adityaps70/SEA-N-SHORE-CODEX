@@ -84,8 +84,15 @@ test('post-apply evidence proves custom auth is gone without sending any SMS', (
   assert.match(script, /aws cognito-idp list-users [^\n]*--output json \\\n  \| jq -r/)
 })
 
-test('Terraform: no custom auth, no SMS, no OTP table; a random health token readable only by ECS', () => {
-  assert.doesNotMatch(auth, /"ALLOW_CUSTOM_AUTH"|define_auth_challenge\s*=|create_auth_challenge\s*=|verify_auth_challenge_response\s*=/)
+test('Terraform: no SMS custom auth, no SMS, no OTP table; a random health token readable only by ECS', () => {
+  // January 2027: custom auth is back for Sign in with Apple only: the mobile client allows it (not the web client)
+  // and the three triggers name only the Apple Lambda (apple-sign-in.tf).
+  const webClient = auth.slice(auth.indexOf('resource "aws_cognito_user_pool_client" "web"'), auth.indexOf('resource "aws_cognito_user_pool_client" "mobile"'))
+  assert.match(webClient, /explicit_auth_flows/)
+  assert.doesNotMatch(webClient, /"ALLOW_CUSTOM_AUTH"/)
+  for (const trigger of auth.matchAll(/(?:define_auth_challenge|create_auth_challenge|verify_auth_challenge_response)\s*=\s*(\S+)/g)) {
+    assert.equal(trigger[1], 'aws_lambda_function.cognito_apple_custom_auth.arn')
+  }
   assert.doesNotMatch(auth, /cognito_auth_challenge|cognito_(define|create|verify)_auth_challenge|sns:Publish/)
   // Round I (I3): REFRESH_TOKEN_AUTH went too, with refresh token rotation (refresh-rotation-infra).
   assert.match(auth, /explicit_auth_flows = \[\n    "ALLOW_USER_PASSWORD_AUTH",\n    "ALLOW_USER_SRP_AUTH",\n  \]/)

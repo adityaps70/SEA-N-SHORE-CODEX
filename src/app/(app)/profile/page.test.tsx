@@ -30,6 +30,7 @@ vi.mock('@/features/access/server', () => ({
 
 vi.mock('@/features/profiles/queries', () => ({
   getOwnRegisteredOrganization: vi.fn(async () => null),
+  getPendingProfileOrganizations: vi.fn(async () => []),
   getProfileOrganizations: vi.fn(async () => [{
     id: '33333333-3333-4333-8333-333333333333',
     slug: 'example-shipping',

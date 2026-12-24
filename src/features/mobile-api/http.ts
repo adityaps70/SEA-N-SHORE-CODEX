@@ -46,6 +46,8 @@ export type MobileErrorCode =
   | 'onboarding_required'
   // Posts and comments: the website's per-member quota (reacting or commenting very quickly); try again later
   | 'rate_limited'
+  // Events: a paid ticket is bought on the website (the app takes no payments); the answer carries the event's webUrl
+  | 'payment_required'
 
 const NO_STORE = 'private, no-store'
 
