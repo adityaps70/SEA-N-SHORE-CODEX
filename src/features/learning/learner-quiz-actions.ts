@@ -8,18 +8,12 @@ import {
   type LearnerQuizAttemptResult,
   type LearnerQuizSession,
 } from './learner-quiz-repository'
-import { QUESTION_LIMITS, QUIZ_LIMITS } from './quiz-model'
+import { quizAnswersSchema, quizErrorMessage as quizError } from './learner-quiz-rules'
 
 const slugSchema = z.string().min(1).max(120).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
 const lessonIdSchema = z.string().uuid()
 const submissionKeySchema = z.string().uuid()
 const sessionIdSchema = z.string().uuid()
-const quizAnswersSchema = z.array(z.object({
-  questionId: z.string().uuid(),
-  optionId: z.string().uuid().optional(),
-  optionIds: z.array(z.string().uuid()).max(QUESTION_LIMITS.options).optional(),
-  text: z.string().max(QUESTION_LIMITS.textResponse).optional(),
-})).max(QUIZ_LIMITS.questions)
 
 type QuizAnswers = z.infer<typeof quizAnswersSchema>
 
@@ -28,39 +22,6 @@ type SubmitLearningQuizActionResult =
   | { ok: false; error: string; limitReached?: boolean }
 
 type SubmissionUuid = `${string}-${string}-${string}-${string}-${string}`
-
-function quizError(error: unknown) {
-  if (error instanceof Error) {
-    if (error.message === 'quiz_not_accessible') {
-      return 'This quiz is not available in your learning enrollment.'
-    }
-    if (error.message === 'quiz_answers_invalid') {
-      return 'Please answer every quiz question with a valid option.'
-    }
-    if (error.message === 'quiz_not_ready') {
-      return 'This quiz is not ready for assessment yet.'
-    }
-    if (error.message === 'learning_attempt_limit_reached') {
-      return 'You have used all your attempts for this quiz, so this answer was not submitted.'
-    }
-    if (error.message === 'quiz_awaiting_grading') {
-      return 'Your last attempt is awaiting grading by your trainer. You can try again once it is graded.'
-    }
-    if (error.message === 'quiz_session_closed') {
-      return 'This attempt has already been submitted. Reload the page to see your result.'
-    }
-    if (error.message === 'quiz_already_passed') {
-      return 'You have already passed this quiz, so this answer was not submitted.'
-    }
-        if (error.message === 'quiz_session_stale') {
-      return 'Your trainer updated this quiz while you were answering. Reload the page to start again; this attempt is not counted.'
-    }
-    if (error.message === 'quiz_time_up') {
-      return 'Time is up for this attempt, so these answers were not saved.'
-    }
-  }
-  return 'We could not submit this quiz. Please try again.'
-}
 
 function refresh(slug: string) {
   revalidatePath('/learn/my-learning')

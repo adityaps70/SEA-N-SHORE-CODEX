@@ -122,11 +122,12 @@ describe('mobile learn: lessons', () => {
     expect(deps.videoSource).toHaveBeenCalledWith(`learning/u/c/lesson/${L1}.mp4`, 'lesson')
   })
 
-  it('sends quizzes to the website, refuses a locked lesson and a member not enrolled', async () => {
+  it('marks quizzes as an app task (the website for older apps), refuses a locked lesson and a member not enrolled', async () => {
     const { learn, deps } = setup()
     expect((await (await learn.lesson(viewer, 'ballast', L2)).json()).lesson).toMatchObject({
-      completion: 'website', content: { type: 'website', reason: 'Quizzes are taken on the website for now.' },
+      task: 'quiz', completion: 'website', content: { type: 'website', reason: 'Quizzes are taken on the website for now.' },
     })
+    expect((await (await learn.lesson(viewer, 'ballast', L1)).json()).lesson.task).toBeNull()
     const locked = await learn.lesson(viewer, 'ballast', L3)
     expect(locked.status).toBe(403)
     expect((await locked.json()).error.message).toBe('Complete the earlier lesson it needs first.')
