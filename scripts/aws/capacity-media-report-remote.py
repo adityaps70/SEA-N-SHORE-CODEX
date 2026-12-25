@@ -1286,7 +1286,7 @@ def section_dbcompare():
 # The signed-in-only page prefixes, as in src/lib/auth/cognito-proxy.ts PROTECTED_PREFIXES (a contract test keeps them
 # equal).
 CAP_PROTECTED_PREFIXES = ("/activities", "/admin", "/community", "/events", "/hashtags", "/help/requests", "/hiring", "/home",
-                          "/jobs", "/learn", "/messages", "/network", "/notifications", "/onboarding", "/profile", "/saved",
+                          "/jobs", "/learn", "/messages", "/network", "/notifications", "/onboarding", "/opportunities", "/profile", "/saved",
                           "/search")
 # Real-traffic windows only: the load tests are left out of every Step 0 figure. Their requests carry the load test's
 # agent and their members are load-test profiles, but Performance Insights cannot tell them apart, so every load test
