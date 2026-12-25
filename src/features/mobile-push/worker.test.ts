@@ -1,8 +1,10 @@
+import { execFileSync } from 'node:child_process'
 import { describe, expect, it, vi } from 'vitest'
 import type { ActivityDetails } from '@/features/notification-emails/sending'
 import type { ExpoPushClient, ExpoPushMessage, ExpoTicket } from './expo-client'
 import { ExpoPushError } from './expo-client'
 import { pushBody } from './kinds'
+import { mobilePushLogLine } from './log-line'
 import type { MobilePushRepository, PushDelivery } from './repository'
 import { createMobilePushWorker } from './worker'
 
@@ -146,6 +148,48 @@ describe('mobile push worker', () => {
     expect(await worker.runReceiptSweep()).toMatchObject({ checked: 1, removed: 1, disabled: null })
     expect(repository.removeTokens).toHaveBeenCalledWith([TOKEN_B])
     expect(repository.markReceiptsChecked).toHaveBeenCalledWith(['p1'])
+  })
+})
+
+describe('mobile push log lines (worker diagnostic)', () => {
+  // awslogs stores each printed line as its own event: every push line must be one complete line, and the diagnostic
+  // (scripts/aws/mobile-push-worker-lines.jq, run by aws-mobile-push-worker-diagnostic.yml) must count it.
+  const count = (messages: string[]) => Object.fromEntries(
+    execFileSync('jq', ['-r', '-f', 'scripts/aws/mobile-push-worker-lines.jq'], {
+      input: JSON.stringify({ events: messages.map((message, index) => ({ timestamp: 1_767_000_000_000 + index, message: `${message}\n` })) }),
+      encoding: 'utf8',
+    }).trim().split('\n').map((line) => line.split('=') as [string, string]),
+  )
+
+  it('logs a refused send and a receipt error each as one complete line that the diagnostic counts as an error', async () => {
+    const refused = setup({ sendError: new ExpoPushError('expo_http_401 UNAUTHORIZED: The bearer token is not authorized', true) })
+    const sweepLine = mobilePushLogLine('[mobile_push_sweep]', await refused.worker.runSweep())
+    const receipts = setup()
+    vi.mocked(receipts.client.receipts).mockResolvedValueOnce({ t1: { status: 'error', details: { error: 'InvalidCredentials' } }, t2: { status: 'ok' } })
+    const receiptLine = mobilePushLogLine('[mobile_push_receipts]', await receipts.worker.runReceiptSweep())
+
+    for (const line of [sweepLine, receiptLine]) expect(line).not.toMatch(/[\r\n]/)
+    expect(sweepLine).toMatch(/^\[mobile_push_sweep\] \{.*"error":"expo_http_401 UNAUTHORIZED: The bearer token is not authorized".*\}$/)
+    expect(receiptLine).toMatch(/^\[mobile_push_receipts\] \{.*"errors":\{"InvalidCredentials":1\}.*\}$/)
+    expect(count([sweepLine, receiptLine])).toEqual({
+      PUSH_LINES: '2', PUSH_ENABLED_LINES: '0', PUSH_REFUSED_SEND_LINES: '1', PUSH_RECEIPT_ERROR_LINES: '1', PUSH_ERROR_LINES: '2',
+    })
+  })
+
+  it('counts the enabled line, error lines (even with a line break in the message) and leaves quiet sweeps alone', async () => {
+    const quiet = setup()
+    const lines = [
+      mobilePushLogLine('[mobile_push_sweep]', { enabled: true }),
+      mobilePushLogLine('[mobile_push_sweep]', await quiet.worker.runSweep()),
+      mobilePushLogLine('[mobile_push_receipts]', await quiet.worker.runReceiptSweep()),
+      mobilePushLogLine('[mobile_push_sweep_error]', 'AccessDeniedException: not authorized\nsecond line'),
+      mobilePushLogLine('[mobile_push_receipts_error]', 'expo_unreachable'),
+      'GET /api/health 200',
+    ]
+    for (const line of lines) expect(line).not.toMatch(/[\r\n]/)
+    expect(count(lines)).toEqual({
+      PUSH_LINES: '5', PUSH_ENABLED_LINES: '1', PUSH_REFUSED_SEND_LINES: '0', PUSH_RECEIPT_ERROR_LINES: '0', PUSH_ERROR_LINES: '2',
+    })
   })
 })
 

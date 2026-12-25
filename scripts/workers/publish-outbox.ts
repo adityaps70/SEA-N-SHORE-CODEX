@@ -23,6 +23,7 @@ import { createSupportEmailSweep } from '../../src/features/support/support-emai
 import { createOrganizationReviewEmailSweep } from '../../src/features/organizations/organization-review-email-sending'
 import { createNotificationEmailWorker } from '../../src/features/notification-emails/sending'
 import { createMobilePushWorker } from '../../src/features/mobile-push/worker'
+import { mobilePushLogLine } from '../../src/features/mobile-push/log-line'
 import { createProductionAccountSecurityEmailWorker } from '../../src/features/account-security/security-email-runtime'
 import { createMediaTranscodeSweep } from '../../src/features/learning/media-transcode-worker'
 import { createSignupSpikeCheck } from '../../src/features/admin/signup-spike'
@@ -498,9 +499,9 @@ async function runMobilePushSweepIfDue() {
     nextMobilePushReceiptSweepAt = now + MOBILE_PUSH_RECEIPT_SWEEP_MS
     try {
       const result = await mobilePushWorker.runReceiptSweep()
-      if (result.checked > 0 || result.removed > 0 || 'errors' in result) console.info('[mobile_push_receipts]', result)
+      if (result.checked > 0 || result.removed > 0 || 'errors' in result) console.info(mobilePushLogLine('[mobile_push_receipts]', result))
     } catch (error) {
-      console.error('[mobile_push_receipts_error]', error instanceof Error ? error.message : 'unknown_error')
+      console.error(mobilePushLogLine('[mobile_push_receipts_error]', error instanceof Error ? error.message : 'unknown_error'))
     }
   }
   if (now < nextMobilePushSweepAt) return
@@ -508,18 +509,18 @@ async function runMobilePushSweepIfDue() {
   try {
     // Counts only, plus Expo's error code and message when it refuses a send: no names, tokens or text in the logs.
     const result = await mobilePushWorker.runSweep(25)
-    if (result.queued > 0 || result.claimed > 0) console.info('[mobile_push_sweep]', result)
+    if (result.queued > 0 || result.claimed > 0) console.info(mobilePushLogLine('[mobile_push_sweep]', result))
     if (result.disabled && !mobilePushDisabledLogged) {
       mobilePushDisabledLogged = true
-      console.info('[mobile_push_sweep]', { disabled: result.disabled })
+      console.info(mobilePushLogLine('[mobile_push_sweep]', { disabled: result.disabled }))
     }
     // Once per worker start: the switch is on and the Expo token loaded (so a quiet log after it means nothing to send).
     if (!result.disabled && !mobilePushEnabledLogged) {
       mobilePushEnabledLogged = true
-      console.info('[mobile_push_sweep]', { enabled: true })
+      console.info(mobilePushLogLine('[mobile_push_sweep]', { enabled: true }))
     }
   } catch (error) {
-    console.error('[mobile_push_sweep_error]', error instanceof Error ? error.message : 'unknown_error')
+    console.error(mobilePushLogLine('[mobile_push_sweep_error]', error instanceof Error ? error.message : 'unknown_error'))
   }
 }
 

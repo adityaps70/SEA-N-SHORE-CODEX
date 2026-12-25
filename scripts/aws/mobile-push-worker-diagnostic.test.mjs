@@ -17,5 +17,9 @@ test('prints the switch value but only "set" for the secret id, and redacts emai
   assert.match(workflow, /if \.name == "MOBILE_PUSH_ENABLED" then "=" \+ \.value else "=set" end/)
   assert.match(workflow, /\[redacted-email\]/)
   assert.match(workflow, /\[push-token\]/)
-  assert.match(workflow, /--filter-pattern '"mobile_push_sweep"'/)
+  // All four push labels, each one line "[label] <JSON>" (src/features/mobile-push/log-line.ts); the counts, receipt
+  // errors included, come from the shared jq file the worker test also runs.
+  assert.match(workflow, /--filter-pattern '\?"\[mobile_push_sweep\]" \?"\[mobile_push_sweep_error\]" \?"\[mobile_push_receipts\]" \?"\[mobile_push_receipts_error\]"'/)
+  assert.match(workflow, /jq -r -f scripts\/aws\/mobile-push-worker-lines\.jq \/tmp\/events\.json/)
+  assert.match(workflow, /uses: actions\/checkout@/)
 })

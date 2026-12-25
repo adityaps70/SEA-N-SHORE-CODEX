@@ -1,9 +1,12 @@
 name: AWS Mobile Push Worker Diagnostic
 
-# Read-only. Prints the outbox worker's app push lines ([mobile_push_sweep] and [mobile_push_sweep_error]) since its
-# PRIMARY deployment started: whether pushes are enabled, the sweep counts, and any refusal with Expo's error code and
-# message (the worker never logs the access token; it is replaced with [token] if it ever appeared). Emails and Expo
-# push tokens are redacted. Changes nothing in AWS. Run it after the push go-live deploy (owner, 25 Dec 2026).
+# Read-only. Prints the outbox worker's app push lines ([mobile_push_sweep], [mobile_push_sweep_error],
+# [mobile_push_receipts], [mobile_push_receipts_error]; one line each, "[label] <JSON>") since its PRIMARY deployment
+# started: whether pushes are enabled, the counts, Expo's refusal of a send, and receipt errors by Expo's code (e.g.
+# InvalidCredentials, seen only in the receipts 15 minutes or more after a send). The counts come from
+# scripts/aws/mobile-push-worker-lines.jq. The worker never logs the access token (replaced with [token] if it ever
+# appeared). Emails and Expo push tokens are redacted. Changes nothing in AWS. Run it after the push go-live deploy,
+# and again 20 minutes or more after the first sends for the receipts (owner, 25 Dec 2026).
 on:
   push:
     branches:
@@ -31,6 +34,9 @@ jobs:
       OUTBOX_WORKER_SERVICE: sea-n-shore-staging-outbox-worker
 
     steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
       - name: Configure AWS credentials with GitHub OIDC
         uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
@@ -55,11 +61,10 @@ jobs:
           # Setting names only (never values): the switch and the secret id the deploy wrote.
           echo "WORKER_PUSH_SETTINGS=$(jq -r '[.containerDefinitions[].environment[]? | select(.name == "MOBILE_PUSH_ENABLED" or .name == "EXPO_PUSH_SECRET_ID") | .name + (if .name == "MOBILE_PUSH_ENABLED" then "=" + .value else "=set" end)] | join(",")' /tmp/task-definition.json)"
           aws logs filter-log-events --region "$AWS_REGION" --log-group-name "$LOG_GROUP" --start-time "$START_MS" \
-            --filter-pattern '"mobile_push_sweep"' --output json > /tmp/events.json
+            --filter-pattern '?"[mobile_push_sweep]" ?"[mobile_push_sweep_error]" ?"[mobile_push_receipts]" ?"[mobile_push_receipts_error]"' \
+            --output json > /tmp/events.json
           echo "PRIMARY_DEPLOYMENT_CREATED_AT=$PRIMARY_CREATED_AT"
-          echo "PUSH_LINES=$(jq '.events | length' /tmp/events.json)"
-          echo "PUSH_ENABLED_LINES=$(jq '[.events[] | select(.message | test("mobile_push_sweep\\]") and test("enabled: true"))] | length' /tmp/events.json)"
-          echo "PUSH_ERROR_LINES=$(jq '[.events[] | select(.message | test("mobile_push_sweep_error"))] | length' /tmp/events.json)"
+          jq -r -f scripts/aws/mobile-push-worker-lines.jq /tmp/events.json
           echo "=== PUSH LINES (UTC time, message), first 20 and last 20 ==="
           jq -r '.events[] | [((.timestamp / 1000) | floor | todate), (.message | gsub("\\s+"; " ") | .[0:500])] | @tsv' /tmp/events.json \
             | sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/[redacted-email]/g; s/Expo(nent)?PushToken\[[^]]*\]/[push-token]/g' \
