@@ -49,6 +49,8 @@ import { lessonTypeLabel } from '@/features/learning/lesson-type-labels'
 import { CurriculumAccordion, type CurriculumModuleView } from '@/features/learning/components/curriculum-accordion'
 import { courseRatingRepository, type OwnerReplyView, type PublicCourseReviews } from '@/features/learning/course-rating-repository'
 import { CourseReviewsSection, formatAverageRating } from '@/features/learning/components/course-reviews-section'
+import { blockedReviewersAmong } from '@/features/learning/course-review-blocks'
+import { reviewsShownTo } from '@/features/learning/course-review-visibility'
 import { courseVideoSource } from '@/features/learning/lesson-media-source'
 import type { VideoStream } from '@/features/learning/components/use-hls-stream'
 
@@ -388,6 +390,8 @@ export default async function PublishedCoursePage({ params, searchParams }: Publ
     user ? loadReplyOwnerView(user.id, course.id) : Promise.resolve(null),
   ])
   const trailerUrl = trailer?.url ?? null
+  // The owner's 24 Dec rule: a blocked person's written review never shows; the average and count are unchanged.
+  const shownReviews = await reviewsShownTo(reviews, user?.id ?? null, blockedReviewersAmong)
   const listPriceRecentlyCharged = wasListPriceCharged(listPriceSales, { courseId: course.id, listPriceMinor: course.priceMinor, currency: course.currency })
   const publisherPhotoUrl = publisher?.photoPath ? await createMediaImageSrc(publisher.photoPath).catch(() => null) : null
   const totalDuration = formatCourseDuration(overview.durationSeconds)
@@ -625,7 +629,7 @@ export default async function PublishedCoursePage({ params, searchParams }: Publ
         ) : null}
 
         <CourseReviewsSection
-          data={reviews}
+          data={shownReviews}
           viewerId={user?.id ?? null}
           publisherName={course.mentorName}
           ownerView={replyOwnerView}
