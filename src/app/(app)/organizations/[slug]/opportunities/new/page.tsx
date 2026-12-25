@@ -14,7 +14,8 @@ export const dynamic = 'force-dynamic'
 const EMPTY: ListingContent = {
   opportunityType: 'franchise', title: '', summary: '', sector: '', regions: [], contactProfileId: null, trackRecord: '', partnerGets: '',
   joiningFeeFrom: null, joiningFeeTo: null, setupCostFrom: null, setupCostTo: null, yearlyCostFrom: null, yearlyCostTo: null,
-  moneyNote: '', earningsModel: '', launchSteps: '', cin: null, gstin: null, notAnOfferConfirmed: false,
+  moneyNote: '', earningsModel: '', launchSteps: '', cin: null, llpin: null, gstin: null, registrationType: null, registrationNumber: null,
+  notAnOfferConfirmed: false,
 }
 
 export default async function NewOpportunityListingPage({ params }: { params: Promise<{ slug: string }> }) {
@@ -22,7 +23,10 @@ export default async function NewOpportunityListingPage({ params }: { params: Pr
   if (!loaded.manager) notFound()
   const { workspace, user, ready } = loaded
   if (!ready) redirect(organizationOpportunitiesHref(workspace.slug))
-  const contacts = await listingRepository.listContactOptions(user.id, workspace.id)
+  const [contacts, everyRegistration] = await Promise.all([
+    listingRepository.listContactOptions(user.id, workspace.id),
+    listingRepository.acceptsEveryRegistration(),
+  ])
 
   return (
     <OrganizationOpportunitiesFrame loaded={loaded}>
@@ -33,6 +37,7 @@ export default async function NewOpportunityListingPage({ params }: { params: Pr
       <ListingForm
         action={createListingAction.bind(null, { companyId: workspace.id, slug: workspace.slug })}
         content={{ ...EMPTY, contactProfileId: contacts.some((entry) => entry.id === user.id) ? user.id : null }}
+        everyRegistration={everyRegistration}
         contacts={contacts}
         certificate={<p className="text-sm text-muted">{BUSINESS_COPY.saveFirstCertificate}</p>}
         hasCertificate={false}
