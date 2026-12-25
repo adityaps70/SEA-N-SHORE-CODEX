@@ -65,7 +65,7 @@ export default async function AdminOpportunityPage({ params }: { params: Promise
             <ListingFields
               content={content}
               contact={<p>{shown.contactName ?? 'No longer a member'}</p>}
-              registration={{ cin: content.cin, gstin: content.gstin, certificate: shown.certificate, openCertificate: true }}
+              registration={{ given: content, certificate: shown.certificate, openCertificate: true }}
               documents={shown.documents}
             />
             <p className="mt-4 border-t border-mist-100 pt-4 text-sm text-ink">
@@ -81,7 +81,7 @@ export default async function AdminOpportunityPage({ params }: { params: Promise
                 <ListingFields
                   content={listing.live.content}
                   contact={<p>{listing.live.contactName ?? 'No longer a member'}</p>}
-                  registration={{ cin: listing.live.content.cin, gstin: listing.live.content.gstin, certificate: listing.live.certificate, openCertificate: true }}
+                  registration={{ given: listing.live.content, certificate: listing.live.certificate, openCertificate: true }}
                   documents={listing.live.documents}
                 />
               </div>

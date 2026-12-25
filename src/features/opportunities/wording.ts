@@ -44,8 +44,12 @@ export const FIELD_LABELS = {
   earningsModel: 'Earnings model',
   launchSteps: 'Steps from first call to launch',
   cin: 'Company registration number (CIN)',
+  llpin: 'LLP identification number (LLPIN)',
   gstin: 'GST number',
-  certificate: 'Company’s registration certificate',
+  registrationKind: 'Type of registration',
+  registrationType: 'Name of the registration',
+  registrationNumber: 'Registration number',
+  certificate: 'Registration certificate',
   documents: 'Documents',
   notAnOfferConfirmed: 'Confirmation',
 } as const
@@ -61,8 +65,10 @@ export const FIELD_HINTS = {
   money: 'Whole rupees. Leave a box empty if it does not apply.',
   earningsModel: 'How the partner earns money. Do not promise an amount.',
   launchSteps: 'One step per line, from the first call to the opening day.',
-  registration: 'Fill in at least one. Only Sea N Shore’s reviewers and your organization’s owners and administrators see these.',
-  certificate: 'One PDF, up to 10 MB: the certificate of incorporation, or the GST registration certificate if the business has no CIN. Only Sea N Shore’s reviewers can open it.',
+  registration: 'Choose one. Only Sea N Shore’s reviewers and your organization’s owners and administrators see it.',
+  registrationType: 'For example Udyam, or partnership firm registration.',
+  registrationNumber: 'As printed on the certificate. Never an Aadhaar or PAN number.',
+  certificate: 'One PDF, up to 10 MB: the certificate for the registration you chose. Only Sea N Shore’s reviewers can open it.',
   documents: 'Up to 3 PDF files, 10 MB each. They stay private unless you choose “Show to members”.',
   /** By the certificate and the documents: Sea N Shore never asks for a person's identity papers here. */
   noIdentityPapers: 'Please don’t upload Aadhaar, PAN or passport copies. We don’t need them.',
@@ -182,7 +188,7 @@ export const REVIEW_COPY = {
   warningText: 'Words found in the listing:',
   safetyWarning: 'The safety filter marked this text for a closer look.',
   checklist: {
-    registration: 'Company registration checked against its certificate',
+    registration: 'Registration checked against its certificate',
     identity: 'Founder or contact person checked: Sea N Shore profile and role in the organization',
     documents: 'Documents checked',
     notPublicOffer: 'Not a public offer',
@@ -224,6 +230,7 @@ export const ERROR_COPY = {
   listing_closed: 'This listing is closed, so it can’t be changed.',
   too_many_listings: 'Your organization has reached the number of listings it can have. Close or delete one first.',
   incomplete: 'Some information is missing. Please correct the highlighted fields.',
+  registration_later: 'This type of registration can’t be saved yet. Please use the CIN or the GST number for now.',
   contact_not_member: 'Choose a contact person who is an active member of your organization.',
   content_blocked: 'This text can’t be published. Please remove threats, abuse or requests for passwords and codes.',
   nothing_to_submit: 'There is nothing to send for review.',
@@ -251,4 +258,19 @@ export const ERROR_COPY = {
 export type OpportunityErrorCode = keyof typeof ERROR_COPY
 
 /** By the certificate when a listing is sent for review without it. */
-export const CERTIFICATE_MISSING = 'Add the company’s registration certificate.'
+export const CERTIFICATE_MISSING = 'Add the registration certificate.'
+
+/** The choice of registration on the listing form, and what is wrong with the number. */
+export const REGISTRATION_KIND_LABELS = { cin: 'CIN (company)', llpin: 'LLPIN (LLP)', gstin: 'GST number', other: 'Another government registration' } as const
+export const REGISTRATION_ERRORS = {
+  missing: 'Add the number of one registration.',
+  cin: 'Check the CIN: it has 21 letters and digits, for example U00000XX0000XXX000000.',
+  llpin: 'Check the LLPIN: it has 3 letters and 4 digits, for example AAA-0000.',
+  gstin: 'Check the GST number: it has 15 letters and digits.',
+  typeMissing: 'Write which registration this is.',
+  typeInvalid: 'Use only letters, digits and simple punctuation.',
+  numberMissing: 'Add the registration number.',
+  numberInvalid: 'Check the registration number: use letters, digits, spaces and / - . ( ) only.',
+  identity: 'Aadhaar and PAN are not accepted. Give a registration of the business instead.',
+  useGst: 'This is a GST number. Choose “GST number” above.',
+} as const

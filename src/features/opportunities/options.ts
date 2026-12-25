@@ -50,6 +50,8 @@ export const LIMITS = {
   moneyNote: 1000,
   /** Whole rupees. Far above any real listing; keeps every sum exact in JavaScript. */
   money: 100_000_000_000,
+  registrationType: 60,
+  registrationNumber: 40,
   documents: 3,
   documentBytes: 10 * 1024 * 1024,
   interestNote: 500,

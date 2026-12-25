@@ -4,7 +4,8 @@ import { canBrowseOpportunities, canListOpportunities, managesOrganization } fro
 import { rupeeRange, shortRupees } from './options'
 import { publicOfferWarnings } from './public-offer-warnings'
 import { missingForReview, parseListing, readListingForm, readRegions } from './schemas'
-import { FAKE_CIN, FAKE_GSTIN, listingContent } from './test-fixtures'
+import { REGISTRATION_ERRORS } from './wording'
+import { FAKE_CIN, FAKE_GSTIN, FAKE_LLPIN, FAKE_UDYAM, listingContent } from './test-fixtures'
 
 const membership = (overrides: Partial<AccessContext['organizationMemberships'][number]> = {}) =>
   ({ companyId: 'org', plan: 'free', role: 'member', verified: true, unclaimed: false, ...overrides }) as AccessContext['organizationMemberships'][number]
@@ -66,15 +67,42 @@ describe('the listing form', () => {
     expect(form({ cin: '123', gstin: 'ABC' })).toMatchObject({ ok: false, fieldErrors: { cin: [expect.any(String)], gstin: [expect.any(String)] } })
   })
 
+  it('takes an LLPIN, or another registration by its type and number', () => {
+    for (const typed of ['AAA-0000', 'aaa 0000', 'AAA0000']) expect(form({ llpin: typed })).toMatchObject({ ok: true, content: { llpin: FAKE_LLPIN } })
+    for (const typed of ['AA-0000', 'AAA-00000', '0000-AAA']) expect(form({ llpin: typed })).toMatchObject({ ok: false, fieldErrors: { llpin: [REGISTRATION_ERRORS.llpin] } })
+    expect(form({ registrationType: ' Udyam ', registrationNumber: 'udyam-xx-00-0000000' })).toMatchObject({ ok: true, content: { registrationType: 'Udyam', registrationNumber: FAKE_UDYAM } })
+    for (const number of ['123/2020', '2019/12345678', '000012345678', 'KA/BLR/0123', '12345678901234']) {
+      expect(form({ registrationType: 'Partnership firm registration', registrationNumber: number }), number).toMatchObject({ ok: true, content: { registrationNumber: number } })
+    }
+    for (const number of ['ABC', '12_34', '1', '१२३४']) expect(form({ registrationNumber: number }), number).toMatchObject({ ok: false, fieldErrors: { registrationNumber: [REGISTRATION_ERRORS.numberInvalid] } })
+    expect(form({ registrationNumber: FAKE_GSTIN })).toMatchObject({ ok: false, fieldErrors: { registrationNumber: [REGISTRATION_ERRORS.useGst] } })
+  })
+
+  it('never takes an Aadhaar number or a PAN, however it is written', () => {
+    for (const number of ['234567890123', '2345 6789 0123', '2345-6789-0123', '2345/6789/0123', '２３４５６７８９０１２３', 'NO. 2345 6789 0123', '2345 6789 0123 4567', 'AAAPA0000A', 'aaapa 0000 a', 'AAAPA-0000-A', 'AAACA0000A', 'PAN AAAPA0000A']) {
+      expect(form({ registrationType: 'Udyam', registrationNumber: number }), number).toMatchObject({ ok: false, fieldErrors: { registrationNumber: [REGISTRATION_ERRORS.identity] } })
+      expect(form({ registrationType: `Udyam ${number}` }), number).toMatchObject({ ok: false, fieldErrors: { registrationType: [expect.any(String)] } })
+    }
+    for (const type of ['Aadhaar', 'aadhar card', 'Adhaar no', 'PAN', 'P.A.N.', 'Pan-card', 'PANcard', 'Passport', 'Voter ID']) {
+      expect(form({ registrationType: type, registrationNumber: '123/2020' }), type).toMatchObject({ ok: false, fieldErrors: { registrationType: [REGISTRATION_ERRORS.identity] } })
+    }
+    for (const type of ['Company registration', 'Panchayat trade licence', 'Shop and establishment licence', 'Import Export Code (IEC)']) expect(form({ registrationType: type }), type).toMatchObject({ ok: true })
+  })
+
   it('lists cities once, by line or comma', () => {
     expect(readRegions('Example Bay\nexample bay,  Placeholder   City ,\n')).toEqual(['Example Bay', 'Placeholder City'])
   })
 
-  it('needs one of the CIN and the GST number, and the tick, before a review', () => {
+  it('needs one registration, and the tick, before a review', () => {
     const complete = listingContent({ contactProfileId: crypto.randomUUID() })
     expect(missingForReview(complete)).toEqual({})
     expect(missingForReview({ ...complete, cin: null, gstin: FAKE_GSTIN })).toEqual({})
-    expect(Object.keys(missingForReview({ ...complete, cin: null, notAnOfferConfirmed: false }))).toEqual(['cin', 'notAnOfferConfirmed'])
+    expect(Object.keys(missingForReview({ ...complete, cin: null, notAnOfferConfirmed: false }))).toEqual(['registrationKind', 'notAnOfferConfirmed'])
+    const none = { ...complete, cin: null }
+    expect(missingForReview({ ...none, llpin: FAKE_LLPIN })).toEqual({})
+    expect(missingForReview({ ...none, registrationType: 'Udyam', registrationNumber: FAKE_UDYAM })).toEqual({})
+    expect(Object.keys(missingForReview({ ...none, registrationType: 'Udyam' }))).toEqual(['registrationNumber'])
+    expect(Object.keys(missingForReview({ ...none, registrationNumber: FAKE_UDYAM }))).toEqual(['registrationType'])
   })
 
   it('writes money the Indian way', () => {
