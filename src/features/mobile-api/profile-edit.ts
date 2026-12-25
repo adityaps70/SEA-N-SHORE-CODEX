@@ -22,10 +22,17 @@ import type { ProfilePortfolio } from '@/features/profiles/profile-portfolio-typ
 import type { ProfileSectionOutcome } from '@/features/profiles/profile-section-updates'
 import type { ContactVisibility, OwnProfile } from '@/features/profiles/types'
 import type { TaxonomyKind } from '@/features/taxonomy/components/taxonomy-datalist'
+import { COUNTRY_OPTIONS } from '@/features/countries/catalog'
 import { PUBLIC_COMPANY_LOGO_PREFIX } from '@/features/organizations/company-logo-path'
+import { organizationTypeGroups } from '@/features/organizations/organization-types'
+import type { CreateUnclaimedOrganizationOutcome } from '@/features/organizations/unclaimed-organization-service'
+import type { UnclaimedOrganizationInput } from '@/features/organizations/unclaimed-organization-policy'
+import { PROFILE_ROLE_FIELD_NAMES } from '@/features/roles/profile-role-input'
+import { defaultTargetRoleFor, departmentsFor, normaliseLegacyRankForPersona, roleByKey } from '@/features/roles/taxonomy'
 import { FILE_SIGNATURE_BYTES } from '@/lib/uploads/file-signature'
 import { plainFieldErrors, plainIssueMessage } from '@/lib/validation/plain-messages'
 import { mobileError, mobileJson, readMobileJsonBody } from './http'
+import type { MobileOnboardingOptions } from './onboarding'
 
 /**
  * Mobile app (API v1): the member's own profile, editable. The website's rules, words and writes (features/profiles).
@@ -37,12 +44,15 @@ import { mobileError, mobileJson, readMobileJsonBody } from './http'
  *   headline { headline } · about { summary, skills? } · photo { storagePath } · removePhoto
  *   cover { storagePath } · removeCover (part B1)
  *   identity { fullName, headline, location?, currentCompany?, currentCompanyId?, rank?, contactVisibility, role keys? } (B2)
- *   professional { rank, currentVessel?, … } · goals { persona, profileIntents, … } (B3)
+ *   professional { rank, currentVessel?, … } · goals { persona, profileIntents, … } (B3), both with the role fields? (B3, 25 Dec)
+ *   addOrganization { name, organizationType, location, country, website? } "Add your organization" (B6, 25 Dec)
  *   addExperience { experience } · updateExperience { id, experience } · deleteExperience { id }
  *   addCredential { credential } · updateCredential { id, credential } · deleteCredential { id }
  * GET  /profile/organization-search?q=        the website's organization picker search (B2)
  * GET  /profile/cv                            the website's Download CV PDF (B5)
  * GET  /taxonomy?kind=vessel|certificate|rank the website's suggestion lists for the experience and certificate forms (B4)
+ * GET  /taxonomy?kind=role|organization_type|country  the role pickers' lists, the organization types and the countries
+ *                                             (B3 and B6, 25 Dec)
  *
  * identity, about (with skills), professional and goals run the website's own section rules and writes
  * (features/profiles/profile-section-updates, the code behind its profile cards). An optional field the app leaves out
@@ -72,6 +82,17 @@ export type MobileEditableProfile = {
   roleDepartmentKey: string | null
   roleKey: string | null
   roleOtherText: string | null
+  /** 25 Dec: the rest of the website's role pickers (features/roles/components/profile-role-fields.tsx). */
+  cadetStageKey: string | null
+  cadetCourseKey: string | null
+  targetDepartmentKey: string | null
+  targetRoleKey: string | null
+  occupationText: string | null
+  /**
+   * The saved rank text when no rank was picked from the list (the website's `legacyRank`), else null: the website's
+   * "Saved as “…”" hint, and "Remove “…” from next to my name" (clearRank) for profile types without a rank list.
+   */
+  legacyRank: string | null
   /** Part B3: About, Maritime experience and Profile type & goals. */
   skills: string[]
   currentVessel: string | null
@@ -146,11 +167,20 @@ export type MobileProfileEditDependencies = {
   organizationSearch: (profileId: string, query: string) => Promise<OrganizationSearchOutcome>
   /** Part B4: the website's suggestion lists (taxonomyOptions). */
   taxonomyOptions: (kind: TaxonomyKind) => string[]
+  /** 25 Dec: the role pickers' lists, as GET /onboarding sends them (the live rank list, added ranks included). */
+  roleOptions: () => Promise<MobileRoleOptions>
+  /** 25 Dec: loads the added ranks before the role fields are checked (catalog-runtime's ensureRoleCatalog). */
+  ensureRoleCatalog?: () => Promise<void>
+  /** 25 Dec (B6): the website's "Add your organization" (createUnclaimedOrganizationFor), for the member's id. */
+  addOrganization: (profileId: string, input: UnclaimedOrganizationInput) => Promise<CreateUnclaimedOrganizationOutcome>
   /** Part B5: the website's CV PDF. */
   cvPdf: (input: { profile: OwnProfile; portfolio: ProfilePortfolio; publicProfileUrl: string }) => Promise<Uint8Array>
   /** The public website origin (absolute links). */
   siteOrigin: () => string
 }
+
+/** The role pickers' lists (GET /taxonomy?kind=role), the same as GET /onboarding's options. */
+export type MobileRoleOptions = Pick<MobileOnboardingOptions, 'personas' | 'departmentsByPersona' | 'departments' | 'cadetStages' | 'cadetCourses' | 'otherRoleTextMax'>
 
 const uuid = z.string().uuid()
 const PHOTO_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' } as const
@@ -160,6 +190,16 @@ const summarySchema = z.string().trim().min(20, 'Write at least 20 characters.')
 /** A text field the app may leave out (keep what is saved), send empty or null (clear), or fill in. */
 const optionalText = z.string().nullable().optional()
 const optionalTerms = z.array(z.string()).max(100).optional()
+/**
+ * 25 Dec: the website's role picker (features/roles/profile-role-input.ts), on goals and professional. Sending none of
+ * these changes nothing (older builds); sending any of them runs the picker, with the saved values for the rest.
+ */
+const roleFieldShape = {
+  roleDepartmentKey: optionalText, roleKey: optionalText, roleOtherText: optionalText, cadetStageKey: optionalText,
+  cadetCourseKey: optionalText, targetDepartmentKey: optionalText, targetRoleKey: optionalText, occupationText: optionalText,
+  clearRank: z.boolean().optional(),
+}
+type RoleFieldsSent = { [name in (typeof PROFILE_ROLE_FIELD_NAMES)[number]]?: string | null } & { clearRank?: boolean }
 const changeSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('headline'), headline: z.string() }).strict(),
   // Part B3: skills too; without them (every older build) only the summary is saved and the skills are kept.
@@ -174,14 +214,20 @@ const changeSchema = z.discriminatedUnion('action', [
     roleDepartmentKey: optionalText, roleKey: optionalText, roleOtherText: optionalText,
   }).strict(),
   z.object({
-    action: z.literal('professional'), rank: z.string(), currentVessel: optionalText,
+    // `rank` may be left out only when the role fields are sent: the picked rank's label is then the rank.
+    action: z.literal('professional'), rank: z.string().optional(), currentVessel: optionalText,
     sailingExperienceYears: z.number().nullable().optional(), vesselTypes: optionalTerms, tradingAreas: optionalTerms,
-    availableFrom: optionalText, openToShoreCareer: z.boolean().optional(),
+    availableFrom: optionalText, openToShoreCareer: z.boolean().optional(), ...roleFieldShape,
   }).strict(),
   z.object({
     action: z.literal('goals'), persona: z.string(), profileIntents: z.array(z.string()).max(20), currentCompany: optionalText,
     currentCompanyId: optionalText, specialization: optionalText, institutionName: optionalText, communityRelationship: optionalText,
-    rank: optionalText,
+    rank: optionalText, ...roleFieldShape,
+  }).strict(),
+  // 25 Dec (B6): "Add your organization" from the profile and onboarding forms (free text: the profile text path).
+  z.object({
+    action: z.literal('addOrganization'), name: z.string(), organizationType: z.string(), location: z.string(),
+    country: z.string().nullable().optional(), website: z.string().nullable().optional(),
   }).strict(),
   z.object({ action: z.literal('addExperience'), experience: z.record(z.string(), z.unknown()) }).strict(),
   z.object({ action: z.literal('updateExperience'), id: uuid, experience: z.record(z.string(), z.unknown()) }).strict(),
@@ -192,6 +238,8 @@ const changeSchema = z.discriminatedUnion('action', [
 ])
 const uploadSchema = z.object({ mimeType: z.string().max(40), size: z.number().int(), kind: z.enum(['avatar', 'cover']).optional() }).strict()
 const TAXONOMY_KINDS = ['vessel', 'certificate', 'rank'] as const satisfies readonly TaxonomyKind[]
+/** The website's occupation box (profile-role-fields.tsx, maxLength 120; profile-role-input.ts checks 120). */
+const OCCUPATION_TEXT_MAX = 120
 const SAVE_FAILED = 'We could not save this section. Please try again.'
 const SEA_SERVICE_NOT_OFFERED = 'Sea service is for seafarer and cadet profiles. Choose the type that fits this role.'
 
@@ -222,6 +270,69 @@ function sentOrSaved(sent: string | null | undefined, saved: string | null | und
 
 function terms(values: readonly string[]) {
   return values.join(', ')
+}
+
+function roleFieldsSent(change: RoleFieldsSent) {
+  return PROFILE_ROLE_FIELD_NAMES.some((name) => change[name] !== undefined) || change.clearRank !== undefined
+}
+
+/** The website's legacyRank: the saved rank text when no rank was picked from the list. */
+function legacyRankOf(profile: OwnProfile) {
+  return profile.roleKey ? null : profile.rank ?? null
+}
+
+/**
+ * A saved Department → Rank / Role pick as the website's picker opens it for this profile type
+ * (profile-role-fields.tsx: initialRolePick, effectivePick): the saved keys, else a rank text the list recognises; a
+ * department this profile type cannot pick reads as empty.
+ */
+function savedPick(persona: Persona, departmentKey: string | null | undefined, roleKey: string | null | undefined, legacyRank: string | null) {
+  let role = roleByKey(roleKey)
+  let department = role?.department ?? departmentKey ?? null
+  if (!roleKey && !departmentKey) {
+    role = roleByKey(normaliseLegacyRankForPersona(legacyRank, persona))
+    department = role?.department ?? null
+  }
+  if (!department || !departmentsFor(persona).some((entry) => entry.key === department)) return { department: null, role: null }
+  return { department, role: role?.key ?? null }
+}
+
+/**
+ * A sent rank / role pick: a role sent without its department takes the role's own department (the website's pickFor),
+ * and a role cleared without its department clears the department too (the website's empty department select).
+ */
+function sentDepartment(sentDepartmentKey: string | null | undefined, sentRoleKey: string | null | undefined, saved: string | null) {
+  if (sentDepartmentKey !== undefined) return sentDepartmentKey ?? ''
+  if (sentRoleKey !== undefined) return sentRoleKey ? roleByKey(sentRoleKey)?.department ?? saved ?? '' : ''
+  return saved ?? ''
+}
+
+/**
+ * The website's role picker fields (ROLE_FIELDS_MARKER and PROFILE_ROLE_FIELD_NAMES) as its forms submit them, opened
+ * with the saved values: what the app sent, else what is saved; `null` or '' clears. The website's rules
+ * (applyProfileRoleFields / parseProfileRoleFields) then decide which fields this profile type keeps.
+ */
+function roleForm(profile: OwnProfile, persona: Persona, change: RoleFieldsSent): Record<string, string | undefined> {
+  const legacyRank = legacyRankOf(profile)
+  const pick = savedPick(persona, profile.roleDepartmentKey, profile.roleKey, legacyRank)
+  const stage = change.cadetStageKey !== undefined ? change.cadetStageKey : profile.cadetStageKey
+  const course = change.cadetCourseKey !== undefined ? change.cadetCourseKey : profile.cadetCourseKey
+  const target = profile.targetRoleKey || profile.targetDepartmentKey
+    ? savedPick('student_cadet', profile.targetDepartmentKey, profile.targetRoleKey, null)
+    : savedPick('student_cadet', null, defaultTargetRoleFor(stage, course), null)
+  return {
+    roleFields: '1',
+    roleDepartmentKey: sentDepartment(change.roleDepartmentKey, change.roleKey, pick.department),
+    roleKey: sentOrSaved(change.roleKey, pick.role),
+    roleOtherText: sentOrSaved(change.roleOtherText, profile.roleOtherText),
+    cadetStageKey: stage ?? '',
+    cadetCourseKey: course ?? '',
+    targetDepartmentKey: sentDepartment(change.targetDepartmentKey, change.targetRoleKey, target.department),
+    targetRoleKey: sentOrSaved(change.targetRoleKey, target.role),
+    occupationText: sentOrSaved(change.occupationText, profile.occupationText),
+    // The website's "Remove “…” from next to my name" tick-box.
+    ...(change.clearRank ? { clearRank: 'on' } : {}),
+  }
 }
 
 function detailFieldsFor(profile: OwnProfile, persona: Persona): Array<keyof PersonaDetailFields> {
@@ -267,6 +378,12 @@ export function createMobileProfileEdit(deps: MobileProfileEditDependencies) {
       roleDepartmentKey: profile.roleDepartmentKey ?? null,
       roleKey: profile.roleKey ?? null,
       roleOtherText: profile.roleOtherText ?? null,
+      cadetStageKey: profile.cadetStageKey ?? null,
+      cadetCourseKey: profile.cadetCourseKey ?? null,
+      targetDepartmentKey: profile.targetDepartmentKey ?? null,
+      targetRoleKey: profile.targetRoleKey ?? null,
+      occupationText: profile.occupationText ?? null,
+      legacyRank: legacyRankOf(profile),
       skills: [...(profile.skills ?? [])],
       currentVessel: profile.currentVessel ?? null,
       sailingExperienceYears: profile.sailingExperienceYears ?? null,
@@ -376,6 +493,43 @@ export function createMobileProfileEdit(deps: MobileProfileEditDependencies) {
     }
   }
 
+  /**
+   * B6 (25 Dec): the website's "Add your organization" (features/profiles/components/unclaimed-organization-form.tsx,
+   * createUnclaimedOrganization), with its rules, words and daily limit (createUnclaimedOrganizationFor). Each failure
+   * carries `reason`; a duplicate name carries the organization to choose instead.
+   */
+  async function addOrganization(user: AwsVerifiedUser, input: UnclaimedOrganizationInput) {
+    let outcome: CreateUnclaimedOrganizationOutcome
+    try {
+      outcome = await deps.addOrganization(user.id, {
+        name: input.name, organizationType: input.organizationType, location: input.location,
+        website: input.website ?? null, country: input.country ?? null,
+      })
+    } catch {
+      outcome = { ok: false, reason: 'failed', error: 'We could not add this organization. Check your connection and try again.' }
+    }
+    const origin = deps.siteOrigin()
+    const linked = (organization: { id: string; slug: string; name: string; logoUrl: string | null; verified: boolean }) => ({
+      id: organization.id, slug: organization.slug, name: organization.name, logoUrl: absoluteLogo(origin, organization), verified: organization.verified,
+    })
+    if (outcome.ok) return mobileJson({ organization: linked(outcome.organization) })
+    const error = (status: 400 | 409 | 429 | 500, code: 'invalid_request' | 'conflict' | 'limit_reached' | 'server_error', extra: Record<string, unknown> = {}) => (
+      mobileJson({ error: { code, message: outcome.error, reason: outcome.reason, ...extra } }, { status })
+    )
+    switch (outcome.reason) {
+      case 'invalid':
+        return error(400, 'invalid_request', { fields: outcome.fieldErrors ?? {} })
+      case 'duplicate_name':
+        return error(409, 'conflict', { fields: outcome.fieldErrors ?? {}, ...(outcome.existing ? { existing: linked(outcome.existing) } : {}) })
+      case 'in_review':
+        return error(409, 'conflict')
+      case 'daily_limit':
+        return error(429, 'limit_reached')
+      default:
+        return error(500, 'server_error')
+    }
+  }
+
   return {
     async get(user: AwsVerifiedUser) {
       return answer(user)
@@ -421,7 +575,20 @@ export function createMobileProfileEdit(deps: MobileProfileEditDependencies) {
 
     /** Part B4: GET /taxonomy?kind=vessel|certificate|rank, the website's suggestion lists (typed text is still accepted). */
     async taxonomy(_user: AwsVerifiedUser, request: Request) {
-      const kind = TAXONOMY_KINDS.find((value) => value === new URL(request.url).searchParams.get('kind'))
+      const requested = new URL(request.url).searchParams.get('kind')
+      // 25 Dec: the role pickers' lists (as GET /onboarding sends them), and "Add your organization"'s type and country
+      // lists (features/profiles/components/unclaimed-organization-form.tsx: organizationTypeGroups, CountrySelect).
+      if (requested === 'role') return mobileJson({ kind: 'role', ...await deps.roleOptions(), occupationTextMax: OCCUPATION_TEXT_MAX })
+      if (requested === 'organization_type') {
+        return mobileJson({
+          kind: 'organization_type',
+          groups: organizationTypeGroups().map((group) => ({
+            id: group.id, label: group.label, types: group.types.map((type) => ({ code: type.code, label: type.label })),
+          })),
+        })
+      }
+      if (requested === 'country') return mobileJson({ kind: 'country', countries: COUNTRY_OPTIONS.map((country) => ({ code: country.code, name: country.name })) })
+      const kind = TAXONOMY_KINDS.find((value) => value === requested)
       if (!kind) return mobileError(400, 'invalid_request', 'Choose vessel, certificate or rank.')
       return mobileJson({ kind, options: deps.taxonomyOptions(kind) })
     },
@@ -448,6 +615,8 @@ export function createMobileProfileEdit(deps: MobileProfileEditDependencies) {
       if (!body.ok) return body.response
       const parsed = changeSchema.safeParse(body.body)
       if (!parsed.success) return mobileError(400, 'invalid_request', 'Invalid change.')
+      // B6: the website offers "Add your organization" in onboarding too, so it needs no finished profile.
+      if (parsed.data.action === 'addOrganization') return addOrganization(user, parsed.data)
       const profile = await deps.ownProfile(user)
       if (!profile) return mobileError(403, 'onboarding_required', 'Finish your profile on the website first.')
       const change = parsed.data
@@ -502,6 +671,10 @@ export function createMobileProfileEdit(deps: MobileProfileEditDependencies) {
         }
         case 'professional': {
           // Part B3: the website's Maritime experience card (Seafarer profiles only, checked by the website's rules).
+          // 25 Dec: with its rank picker (maritime-profile-card.tsx: ProfileRoleFields persona "seafarer").
+          const withRole = roleFieldsSent(change)
+          if (change.rank === undefined && !withRole) return mobileError(400, 'invalid_request', 'Invalid change.')
+          if (withRole) await deps.ensureRoleCatalog?.()
           const years = change.sailingExperienceYears
           const form = formOf({
             rank: change.rank,
@@ -512,6 +685,7 @@ export function createMobileProfileEdit(deps: MobileProfileEditDependencies) {
             tradingAreas: terms(change.tradingAreas ?? profile.tradingAreas ?? []),
             availableFrom: sentOrSaved(change.availableFrom, profile.availableFrom),
             shoreCareerPreference: (change.openToShoreCareer ?? profile.shoreCareerPreference) === true ? 'true' : '',
+            ...(withRole ? roleForm(profile, 'seafarer', change) : {}),
           })
           return section(user, () => deps.sections.professional(user, profile, form))
         }
@@ -520,6 +694,10 @@ export function createMobileProfileEdit(deps: MobileProfileEditDependencies) {
           const persona = PERSONAS.find((value) => value === change.persona)
           const shows = detailFieldsFor(profile, persona ?? personaForProfile(profile))
           const companySent = change.currentCompany !== undefined
+          // 25 Dec: the form's role picker for the profile type being saved (profile-persona-fields.tsx: never on an
+          // organisation account, where the website shows no rank or role).
+          const withRole = roleFieldsSent(change) && profile.identityRoot !== 'organisation'
+          if (withRole) await deps.ensureRoleCatalog?.()
           const form = formOf({
             persona: change.persona,
             profileIntents: JSON.stringify(change.profileIntents),
@@ -531,6 +709,7 @@ export function createMobileProfileEdit(deps: MobileProfileEditDependencies) {
             specialization: sentOrSaved(change.specialization, profile.specialization),
             institutionName: sentOrSaved(change.institutionName, profile.institutionName),
             familyRelationship: sentOrSaved(change.communityRelationship, profile.communityRelationship),
+            ...(withRole ? roleForm(profile, persona ?? personaForProfile(profile), change) : {}),
           })
           return section(user, () => deps.sections.goals(user, profile, form), 'We could not save your profile type and goals. Please try again.')
         }

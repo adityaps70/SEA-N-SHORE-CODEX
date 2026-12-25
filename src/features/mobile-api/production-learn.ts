@@ -1,6 +1,7 @@
 import { userCan } from '@/features/access/server'
 import { courseAnnouncementRepository } from '@/features/learning/course-announcement-repository'
 import { courseCommunityRepository } from '@/features/learning/course-community-repository'
+import { coursePageRepository } from '@/features/learning/course-page-repository'
 import { courseRatingRepository } from '@/features/learning/course-rating-repository'
 import { enrollmentRepository } from '@/features/learning/enrollment-repository'
 import { learnerCourseRepository } from '@/features/learning/learner-course-repository'
@@ -9,6 +10,7 @@ import { learnerProgressRepository } from '@/features/learning/learner-progress-
 import { courseVideoSource } from '@/features/learning/lesson-media-source'
 import { marketplaceRepository } from '@/features/learning/marketplace-repository'
 import { networkRepository } from '@/features/network/repository'
+import { profileQueriesFor } from '@/features/profiles/aws-queries'
 import { getLearnersAlsoTook, getRecommendedCourses } from '@/features/ranking/course-suggestions'
 import { createMediaReadUrl } from '@/lib/aws/storage'
 import { cdnImageSrc } from '@/lib/media-cdn/media-cdn'
@@ -46,4 +48,9 @@ export const mobileLearn = createMobileLearn({
   listAnnouncements: (learnerId, courseId) => courseAnnouncementRepository.listForLearner(learnerId, courseId),
   getDiscussion: (courseId) => courseCommunityRepository.getDiscussion(courseId),
   openDiscussion: (learnerId, courseId) => courseCommunityRepository.openDiscussion(learnerId, courseId),
+  // 25 Dec: "About the trainer" (the website's course page reads the same card), its other courses kept to those the
+  // app shows (as search does), and the trainer's profile link only when the member may open that profile.
+  getPublisherCard: (courseId) => coursePageRepository.getPublisherCard(courseId),
+  coursesByIds: (ids) => marketplaceRepository.listPublishedCoursesByIds(ids),
+  profileAvailable: async (user, slug) => Boolean(await profileQueriesFor(user).getAwsPublicProfileBySlug(slug)),
 })

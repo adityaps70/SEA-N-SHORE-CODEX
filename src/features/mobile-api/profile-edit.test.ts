@@ -3,6 +3,7 @@ import type { AwsVerifiedUser } from '@/features/auth/aws-queries'
 import type { AutomatedModerationAssessment } from '@/features/moderation/automated'
 import type { ProfilePortfolio } from '@/features/profiles/profile-portfolio-types'
 import type { OwnProfile } from '@/features/profiles/types'
+import { applyProfileRoleFields } from '@/features/roles/profile-role-input'
 import { createMobileProfileEdit, type MobileProfileEditDependencies } from './profile-edit'
 
 const viewer: AwsVerifiedUser = { id: '00000000-0000-4000-8000-000000000001', cognitoSub: 'sub', email: 'viewer@example.org' }
@@ -63,6 +64,19 @@ function setup(overrides: Partial<MobileProfileEditDependencies> = {}) {
     },
     organizationSearch: vi.fn(async (_profileId: string, query: string) => ({ ok: true as const, query, organizations: [] })),
     taxonomyOptions: vi.fn(() => ['Oil tanker', 'Bulk carrier']),
+    roleOptions: vi.fn(async () => ({
+      personas: [{ key: 'seafarer', label: 'Seafarer', picksRole: true }],
+      departmentsByPersona: { seafarer: ['deck'] },
+      departments: [{ key: 'deck', label: 'Deck', domain: 'sea', roles: [{ key: 'chief_officer', label: 'Chief Officer', other: false }] }],
+      cadetStages: [{ key: 'pre_sea', label: 'Pre-sea Student' }],
+      cadetCourses: [{ key: 'dns', label: 'DNS' }],
+      otherRoleTextMax: 60,
+    })),
+    ensureRoleCatalog: vi.fn(async () => undefined),
+    addOrganization: vi.fn(async () => ({
+      ok: true as const,
+      organization: { id: '00000000-0000-4000-8000-0000000000a1', slug: 'example-shipping-abc123', name: 'Example Shipping', logoUrl: null, verified: false, unclaimed: true },
+    })),
     cvPdf: vi.fn(async () => new TextEncoder().encode('%PDF-1.7')),
     siteOrigin: () => 'https://seanshore.example',
     ...overrides,
@@ -472,5 +486,261 @@ describe('mobile edit profile (B4, B5): suggestion lists and the CV', () => {
     expect(response.status).toBe(403)
     expect((await response.json()).error).toEqual({ code: 'onboarding_required', message: 'Finish your profile on the website first.' })
     expect(deps.cvPdf).not.toHaveBeenCalled()
+  })
+})
+
+describe('mobile edit profile (25 Dec): the role pickers on goals and professional', () => {
+  const goals = { action: 'goals', persona: 'seafarer', profileIntents: ['find_jobs'] }
+
+  it('older builds: without role fields nothing about the role is sent, and the rank catalog is not loaded', async () => {
+    const { edit, deps } = setup({ ownProfile: vi.fn(async () => fuller) })
+    await edit.change(viewer, post(goals))
+    await edit.change(viewer, post({ action: 'professional', rank: 'Chief Officer' }))
+    for (const form of [vi.mocked(deps.sections.goals).mock.calls[0]![2], vi.mocked(deps.sections.professional).mock.calls[0]![2]]) {
+      expect(Object.keys(formValues(form)).filter((key) => key === 'roleFields' || key.startsWith('role') || key.startsWith('cadet') || key.startsWith('target') || key === 'occupationText' || key === 'clearRank')).toEqual([])
+    }
+    expect(deps.ensureRoleCatalog).not.toHaveBeenCalled()
+  })
+
+  it('goals: a rank sent alone takes its department, keeps the saved values, and passes the website’s rules', async () => {
+    const { edit, deps } = setup({ ownProfile: vi.fn(async () => fuller) })
+    expect((await edit.change(viewer, post({ ...goals, roleKey: 'chief_officer' }))).status).toBe(200)
+    expect(deps.ensureRoleCatalog).toHaveBeenCalledTimes(1)
+    const form = vi.mocked(deps.sections.goals).mock.calls[0]![2]
+    expect(formValues(form)).toMatchObject({
+      roleFields: '1', roleDepartmentKey: 'deck_officers', roleKey: 'chief_officer', roleOtherText: '', cadetStageKey: '', cadetCourseKey: '',
+      occupationText: '', persona: 'seafarer',
+    })
+    const applied = applyProfileRoleFields(form, 'seafarer')
+    expect(applied).toMatchObject({ ok: true, role: { roleDepartmentKey: 'deck_officers', roleKey: 'chief_officer' } })
+    expect(applied.ok && applied.formData.get('rank')).toBe('Chief Officer')
+  })
+
+  it('goals: a saved pick fills what the app left out; a saved rank text the list knows fills an empty pick', async () => {
+    const { edit, deps } = setup({ ownProfile: vi.fn(async () => fuller) })
+    await edit.change(viewer, post({ ...goals, roleOtherText: null }))
+    expect(formValues(vi.mocked(deps.sections.goals).mock.calls[0]![2])).toMatchObject({ roleDepartmentKey: 'deck_officers', roleKey: 'second_officer', roleOtherText: '' })
+
+    const legacy = { ...fuller, roleDepartmentKey: null, roleKey: null, rank: '2nd Mate' } as unknown as OwnProfile
+    const older = setup({ ownProfile: vi.fn(async () => legacy) })
+    await older.edit.change(viewer, post({ ...goals, roleOtherText: '' }))
+    const form = vi.mocked(older.deps.sections.goals).mock.calls[0]![2]
+    expect(formValues(form)).toMatchObject({ roleDepartmentKey: 'deck_officers', roleKey: 'second_officer' })
+    expect(applyProfileRoleFields(form, 'seafarer').ok).toBe(true)
+  })
+
+  it('goals: a saved department the new profile type can’t pick reads as empty, so the website’s rules ask for a rank', async () => {
+    const shore = { ...fuller, persona: 'shore_professional', roleDepartmentKey: 'technical_fleet', roleKey: 'technical_superintendent' } as unknown as OwnProfile
+    const { edit, deps } = setup({ ownProfile: vi.fn(async () => shore) })
+    await edit.change(viewer, post({ ...goals, occupationText: '' }))
+    const form = vi.mocked(deps.sections.goals).mock.calls[0]![2]
+    expect(formValues(form)).toMatchObject({ roleDepartmentKey: '', roleKey: '' })
+    expect(applyProfileRoleFields(form, 'seafarer')).toEqual({ ok: false, fieldErrors: { roleKey: ['Choose your current or most recent rank.'] } })
+    // A role sent from another department is the website's "Choose a rank from the list."
+    await edit.change(viewer, post({ ...goals, roleDepartmentKey: 'deck_officers', roleKey: 'technical_superintendent' }))
+    expect(applyProfileRoleFields(vi.mocked(deps.sections.goals).mock.calls[1]![2], 'seafarer'))
+      .toEqual({ ok: false, fieldErrors: { roleKey: ['Choose a rank from the list.'] } })
+  })
+
+  it('goals: a Student / Cadet’s stage, course and target role, with the website’s suggested target', async () => {
+    const cadet = { ...fuller, persona: 'student_cadet', roleDepartmentKey: null, roleKey: null, rank: null } as unknown as OwnProfile
+    const { edit, deps } = setup({ ownProfile: vi.fn(async () => cadet) })
+    await edit.change(viewer, post({ ...goals, persona: 'student_cadet', profileIntents: ['learn'], cadetStageKey: 'deck_cadet' }))
+    const form = vi.mocked(deps.sections.goals).mock.calls[0]![2]
+    expect(formValues(form)).toMatchObject({ cadetStageKey: 'deck_cadet', targetDepartmentKey: 'deck_officers', targetRoleKey: 'third_officer' })
+    expect(applyProfileRoleFields(form, 'student_cadet')).toMatchObject({ ok: true, role: { cadetStageKey: 'deck_cadet', targetRoleKey: 'third_officer' } })
+
+    await edit.change(viewer, post({ ...goals, persona: 'student_cadet', profileIntents: ['learn'], cadetStageKey: 'pre_sea', cadetCourseKey: 'dns', targetRoleKey: 'second_officer' }))
+    const second = vi.mocked(deps.sections.goals).mock.calls[1]![2]
+    expect(applyProfileRoleFields(second, 'student_cadet')).toMatchObject({ ok: true, role: { cadetCourseKey: 'dns', targetDepartmentKey: 'deck_officers', targetRoleKey: 'second_officer' } })
+    await edit.change(viewer, post({ ...goals, persona: 'student_cadet', profileIntents: ['learn'], cadetStageKey: null }))
+    expect(applyProfileRoleFields(vi.mocked(deps.sections.goals).mock.calls[2]![2], 'student_cadet'))
+      .toEqual({ ok: false, fieldErrors: { cadetStageKey: ['Choose your current stage.'] } })
+  })
+
+  it('goals: an occupation and “Remove … from next to my name” for profile types without a rank list', async () => {
+    const family = { ...fuller, persona: 'seafarer_family', roleDepartmentKey: null, roleKey: null, rank: 'Bosun', occupationText: 'Teacher' } as unknown as OwnProfile
+    const { edit, deps } = setup({ ownProfile: vi.fn(async () => family) })
+    expect((await (await edit.get(viewer)).json()).profile).toMatchObject({ legacyRank: 'Bosun', occupationText: 'Teacher' })
+    await edit.change(viewer, post({ ...goals, persona: 'seafarer_family', profileIntents: ['network'], occupationText: 'Web developer', clearRank: true }))
+    const form = vi.mocked(deps.sections.goals).mock.calls[0]![2]
+    expect(formValues(form)).toMatchObject({ occupationText: 'Web developer', clearRank: 'on' })
+    const applied = applyProfileRoleFields(form, 'seafarer_family')
+    expect(applied).toMatchObject({ ok: true, role: { occupationText: 'Web developer', roleKey: null } })
+    expect(applied.ok && applied.formData.get('rank')).toBe('')
+    // clearRank false (or left out) keeps the rank text; the occupation left out keeps the saved one.
+    await edit.change(viewer, post({ ...goals, persona: 'seafarer_family', profileIntents: ['network'], clearRank: false }))
+    const kept = vi.mocked(deps.sections.goals).mock.calls[1]![2]
+    expect(formValues(kept)).toMatchObject({ roleFields: '1', occupationText: 'Teacher' })
+    expect(formValues(kept)).not.toHaveProperty('clearRank')
+    const keptApplied = applyProfileRoleFields(kept, 'seafarer_family')
+    expect(keptApplied.ok && keptApplied.formData.has('rank')).toBe(false)
+    await edit.change(viewer, post({ ...goals, persona: 'other', profileIntents: ['network'], occupationText: 'x'.repeat(121) }))
+    expect(applyProfileRoleFields(vi.mocked(deps.sections.goals).mock.calls[2]![2], 'other'))
+      .toEqual({ ok: false, fieldErrors: { occupationText: ['Keep your occupation to 120 characters or fewer.'] } })
+  })
+
+  it('goals: an organisation account sends no role fields (the website shows none there)', async () => {
+    const organisation = { ...fuller, identityRoot: 'organisation' } as unknown as OwnProfile
+    const { edit, deps } = setup({ ownProfile: vi.fn(async () => organisation) })
+    await edit.change(viewer, post({ ...goals, roleKey: 'chief_officer' }))
+    expect(formValues(vi.mocked(deps.sections.goals).mock.calls[0]![2])).not.toHaveProperty('roleFields')
+  })
+
+  it('goals: the website’s field errors come back with their words', async () => {
+    const { edit } = setup({
+      ownProfile: vi.fn(async () => fuller),
+      sections: {
+        identity: vi.fn(), about: vi.fn(), professional: vi.fn(),
+        goals: vi.fn(async () => ({ ok: false as const, reason: 'invalid' as const, fieldErrors: { roleOtherText: ['Type your rank.'] } })),
+      },
+    })
+    const response = await edit.change(viewer, post({ ...goals, roleKey: 'other_deck_officers' }))
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: { code: 'invalid_request', message: 'Type your rank.', fields: { roleOtherText: ['Type your rank.'] } } })
+  })
+
+  it('professional: the Maritime experience card’s rank picker; no rank needed with it, required without', async () => {
+    const { edit, deps } = setup({ ownProfile: vi.fn(async () => fuller) })
+    expect((await edit.change(viewer, post({ action: 'professional', roleDepartmentKey: 'deck_officers', roleKey: 'master' }))).status).toBe(200)
+    const form = vi.mocked(deps.sections.professional).mock.calls[0]![2]
+    expect(formValues(form)).not.toHaveProperty('rank')
+    expect(formValues(form)).toMatchObject({ roleFields: '1', roleKey: 'master', currentVessel: 'MT Example' })
+    const applied = applyProfileRoleFields(form, 'seafarer')
+    expect(applied.ok && applied.formData.get('rank')).toBe('Master / Captain')
+    expect(deps.ensureRoleCatalog).toHaveBeenCalledTimes(1)
+
+    const missing = await edit.change(viewer, post({ action: 'professional', currentVessel: 'MT Example' }))
+    expect(missing.status).toBe(400)
+    expect((await missing.json()).error).toEqual({ code: 'invalid_request', message: 'Invalid change.' })
+    expect(deps.sections.professional).toHaveBeenCalledTimes(1)
+  })
+
+  it('still refuses unknown fields on goals and professional', async () => {
+    const { edit } = setup({ ownProfile: vi.fn(async () => fuller) })
+    expect((await edit.change(viewer, post({ ...goals, roleKey: 'master', roleLabel: 'x' }))).status).toBe(400)
+    expect((await edit.change(viewer, post({ action: 'professional', rank: 'Master', clearRank: 'yes' }))).status).toBe(400)
+  })
+
+  it('GET /profile sends the saved role values and legacyRank (null once a rank was picked)', async () => {
+    const cadet = {
+      ...fuller, persona: 'student_cadet', cadetStageKey: 'pre_sea', cadetCourseKey: 'dns', targetDepartmentKey: 'deck_officers',
+      targetRoleKey: 'third_officer', occupationText: null,
+    } as unknown as OwnProfile
+    const { edit } = setup({ ownProfile: vi.fn(async () => cadet) })
+    expect((await (await edit.get(viewer)).json()).profile).toMatchObject({
+      cadetStageKey: 'pre_sea', cadetCourseKey: 'dns', targetDepartmentKey: 'deck_officers', targetRoleKey: 'third_officer',
+      occupationText: null, legacyRank: null, roleKey: 'second_officer',
+    })
+    const older = setup()
+    expect((await (await older.edit.get(viewer)).json()).profile).toMatchObject({
+      cadetStageKey: null, cadetCourseKey: null, targetDepartmentKey: null, targetRoleKey: null, occupationText: null, legacyRank: null,
+    })
+  })
+})
+
+describe('mobile edit profile (25 Dec): the role, organization type and country lists', () => {
+  const taxonomy = (kind: string) => new Request(`https://example.test/api/mobile/v1/taxonomy?kind=${kind}`)
+
+  it('answers kind=role with the onboarding lists (live ranks) and the occupation limit', async () => {
+    const { edit, deps } = setup()
+    const body = await (await edit.taxonomy(viewer, taxonomy('role'))).json()
+    expect(body).toMatchObject({ kind: 'role', occupationTextMax: 120, otherRoleTextMax: 60, cadetStages: [{ key: 'pre_sea', label: 'Pre-sea Student' }] })
+    expect(body.departments[0]).toEqual({ key: 'deck', label: 'Deck', domain: 'sea', roles: [{ key: 'chief_officer', label: 'Chief Officer', other: false }] })
+    expect(body).not.toHaveProperty('options')
+    expect(deps.roleOptions).toHaveBeenCalledTimes(1)
+  })
+
+  it('answers kind=organization_type in the website’s groups, and kind=country with two-letter codes', async () => {
+    const { edit } = setup()
+    const types = await (await edit.taxonomy(viewer, taxonomy('organization_type'))).json()
+    expect(types.kind).toBe('organization_type')
+    expect(types.groups.map((group: { label: string }) => group.label)).toEqual(['Shipping & maritime', 'Wellbeing & support', 'Education & training', 'Public sector & associations', 'Technology & other'])
+    expect(types.groups.flatMap((group: { types: { code: string }[] }) => group.types.map((type) => type.code))).toContain('ship_manager')
+    expect(Object.keys(types.groups[0].types[0]).sort()).toEqual(['code', 'label'])
+    const countries = await (await edit.taxonomy(viewer, taxonomy('country'))).json()
+    expect(countries.kind).toBe('country')
+    expect(countries.countries).toContainEqual({ code: 'IN', name: 'India' })
+    expect(countries.countries.every((country: { code: string }) => /^[A-Z]{2}$/.test(country.code))).toBe(true)
+  })
+
+  it('keeps the older kinds and the error for an unknown kind exactly as before', async () => {
+    const { edit } = setup()
+    expect(await (await edit.taxonomy(viewer, taxonomy('vessel'))).json()).toEqual({ kind: 'vessel', options: ['Oil tanker', 'Bulk carrier'] })
+    expect(await (await edit.taxonomy(viewer, taxonomy('cities'))).json()).toEqual({ error: { code: 'invalid_request', message: 'Choose vessel, certificate or rank.' } })
+  })
+})
+
+describe('mobile edit profile (25 Dec, B6): Add your organization', () => {
+  const add = { action: 'addOrganization', name: 'Example Shipping', organizationType: 'ship_manager', location: 'Kochi, India', country: 'IN' }
+  const EXISTING = { id: '00000000-0000-4000-8000-0000000000a2', slug: 'example-lines', name: 'Example Lines', logoUrl: '/api/public/company-logo/x.png', verified: true, unclaimed: false }
+
+  it('adds it for the bearer member, with the website’s input, and answers the new organization', async () => {
+    const { edit, deps } = setup()
+    const response = await edit.change(viewer, post({ ...add, website: 'example.test' }))
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      organization: { id: '00000000-0000-4000-8000-0000000000a1', slug: 'example-shipping-abc123', name: 'Example Shipping', logoUrl: null, verified: false },
+    })
+    expect(deps.addOrganization).toHaveBeenCalledWith(viewer.id, { name: 'Example Shipping', organizationType: 'ship_manager', location: 'Kochi, India', website: 'example.test', country: 'IN' })
+  })
+
+  it('works before onboarding is finished, as the website’s onboarding form offers it', async () => {
+    const { edit, deps } = setup({ ownProfile: vi.fn(async () => null) })
+    expect((await edit.change(viewer, post(add))).status).toBe(200)
+    expect(deps.ownProfile).not.toHaveBeenCalled()
+  })
+
+  it('tells each refusal apart with a reason, the website’s words and the organization to choose instead', async () => {
+    const duplicate = `${EXISTING.name} is already on Sea N Shore. Choose it instead of adding it again.`
+    const outcomes = [
+      [{ ok: false, reason: 'invalid', error: 'Please correct the highlighted information and try again.', fieldErrors: { country: ['Choose the country.'] } },
+        400, { code: 'invalid_request', message: 'Please correct the highlighted information and try again.', reason: 'invalid', fields: { country: ['Choose the country.'] } }],
+      [{ ok: false, reason: 'duplicate_name', error: duplicate, fieldErrors: { name: [duplicate] }, existing: EXISTING },
+        409, { code: 'conflict', message: duplicate, reason: 'duplicate_name', fields: { name: [duplicate] }, existing: { id: EXISTING.id, slug: 'example-lines', name: 'Example Lines', logoUrl: 'https://seanshore.example/api/public/company-logo/x.png', verified: true } }],
+      [{ ok: false, reason: 'in_review', error: 'An organization with this name is already waiting for Sea N Shore review. Type the name without choosing from the list for now.' },
+        409, { code: 'conflict', message: 'An organization with this name is already waiting for Sea N Shore review. Type the name without choosing from the list for now.', reason: 'in_review' }],
+      [{ ok: false, reason: 'daily_limit', error: 'You can add up to 5 organizations a day. Try again tomorrow, or type the name without choosing from the list.' },
+        429, { code: 'limit_reached', message: 'You can add up to 5 organizations a day. Try again tomorrow, or type the name without choosing from the list.', reason: 'daily_limit' }],
+      [{ ok: false, reason: 'failed', error: 'We could not add this organization. Check your connection and try again.' },
+        500, { code: 'server_error', message: 'We could not add this organization. Check your connection and try again.', reason: 'failed' }],
+    ] as const
+    for (const [outcome, status, error] of outcomes) {
+      const { edit } = setup({ addOrganization: vi.fn(async () => outcome as never) })
+      const response = await edit.change(viewer, post(add))
+      expect(response.status).toBe(status)
+      expect(await response.json()).toEqual({ error })
+    }
+  })
+
+  it('a duplicate the website does not list (no logo for an unverified page) and a thrown error', async () => {
+    const unverified = { ...EXISTING, verified: false }
+    const { edit } = setup({ addOrganization: vi.fn(async () => ({ ok: false as const, reason: 'duplicate_name' as const, error: 'x', fieldErrors: { name: ['x'] }, existing: unverified })) })
+    expect((await (await edit.change(viewer, post(add))).json()).error.existing.logoUrl).toBeNull()
+    const down = setup({ addOrganization: vi.fn(async () => { throw new Error('db') }) })
+    const failed = await down.edit.change(viewer, post(add))
+    expect(failed.status).toBe(500)
+    expect((await failed.json()).error).toEqual({ code: 'server_error', message: 'We could not add this organization. Check your connection and try again.', reason: 'failed' })
+  })
+
+  it('refuses a body of the wrong shape before any write', async () => {
+    const { edit, deps } = setup()
+    for (const body of [{ ...add, name: undefined }, { ...add, logoUrl: 'x' }, { ...add, country: 5 }]) {
+      const response = await edit.change(viewer, post(body))
+      expect(response.status).toBe(400)
+      expect((await response.json()).error).toEqual({ code: 'invalid_request', message: 'Invalid change.' })
+    }
+    expect(deps.addOrganization).not.toHaveBeenCalled()
+  })
+})
+
+describe('mobile edit profile (25 Dec): clearing an optional role', () => {
+  it('a role cleared without its department clears the department too, so an optional role can be emptied', async () => {
+    const shore = { ...fuller, persona: 'shore_professional', roleDepartmentKey: 'technical_fleet', roleKey: 'technical_superintendent', rank: 'Technical Superintendent' } as unknown as OwnProfile
+    const { edit, deps } = setup({ ownProfile: vi.fn(async () => shore) })
+    await edit.change(viewer, post({ action: 'goals', persona: 'shore_professional', profileIntents: ['network'], roleKey: null }))
+    const form = vi.mocked(deps.sections.goals).mock.calls[0]![2]
+    expect(formValues(form)).toMatchObject({ roleDepartmentKey: '', roleKey: '' })
+    expect(applyProfileRoleFields(form, 'shore_professional')).toMatchObject({ ok: true, role: { roleDepartmentKey: null, roleKey: null } })
   })
 })

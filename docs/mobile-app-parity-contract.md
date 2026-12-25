@@ -7,8 +7,22 @@ plan differ, the live code decided and the difference is listed under **Plan vs 
 
 Revised 24 Dec 2026 against the built parts A–H (all merged for trial) and the owner's answers to the open questions.
 
+Revised 25 Dec 2026 with the last app gaps from the mobile session (B3, B4, B5, B6, C6, F4).
+
 ## Changes since the first draft
 
+- **25 Dec (last app gaps)** Fields and routes only added; old builds get the same answers.
+  - **B3** `goals` and `professional` take the role fields (`roleDepartmentKey`, `roleKey`, `roleOtherText`,
+    `cadetStageKey`, `cadetCourseKey`, `targetDepartmentKey`, `targetRoleKey`, `occupationText`, `clearRank`);
+    `GET /profile` adds the saved values and `legacyRank`.
+  - **B4** `GET /taxonomy?kind=role|organization_type|country`.
+  - **B5** `GET /profiles/:slug` adds `profile.memberType`, the label under the photo (own profile too).
+  - **B6** New: Add your organization, `POST /profile { action: 'addOrganization', … }`.
+  - **C6** Every `MobileMedia` adds `pageCount` (PDFs).
+  - **F4** New: hide a recommended course (`POST`/`DELETE /learn/recommended/:courseId/dismiss`);
+    `GET /learn/courses/:slug` adds `aboutTrainer` (trainer courses, other free courses only).
+  - **CV** (website and `GET /profile/cv`): paragraphs keep their new lines, "₹" reads "Rs.", emojis are left out;
+    "Maritime snapshot" only on Seafarer profiles. No change to the request or response.
 - **Events** Paid events by format (owner, #855): online and hybrid paid events carry no website link; new
   `actions.ticketsUnavailable`. See Conventions.
 - **A1** `department` is one value (the website reads the first); `region` and `certificate` repeat (20 at most);
@@ -238,12 +252,55 @@ its saved value; `''` or `null` clears it. In `identity` and `goals` a `rank` th
   `communityRelationship`, and `detailFields: ('rank' | 'company' | 'institution' | 'relationship' |
   'specialization')[]` (the persona's extra fields, as the website shows them) and
   `canEditProfessional: boolean`. Maritime Match reads the profile when asked, so a saved change shows at once.
+- **Role pickers (25 Dec).** `goals` and `professional` also take `roleDepartmentKey?`, `roleKey?`, `roleOtherText?`,
+  `cadetStageKey?`, `cadetCourseKey?`, `targetDepartmentKey?`, `targetRoleKey?`, `occupationText?` (keys from
+  `GET /taxonomy?kind=role`; `''` or `null` clears) and `clearRank?: boolean`.
+  - None of them sent: nothing changes (old builds). Any of them sent: the website's role picker runs for the
+    profile type being saved (`goals`: the `persona` sent; `professional`: always Seafarer), and the role fields left
+    out keep their saved value. A saved department the profile type can't pick reads as empty; a saved rank text the
+    list recognises fills an empty pick (as the website's forms open). A `roleKey` sent without
+    `roleDepartmentKey` takes its own department, and a `roleKey` cleared without it clears the department too (the
+    same for `targetRoleKey`).
+  - Which fields each profile type keeps (the website's rules; the others are cleared when the picker runs):
+    Seafarer: Department → Rank, required. Shore Professional, Recruiter / HR, Trainer / Instructor: Department →
+    Role, optional. Student / Cadet: `cadetStageKey` (required), `cadetCourseKey` (pre-sea only), `targetDepartmentKey`
+    and `targetRoleKey` (required). Seafarer Family, Maritime Enthusiast, Other: `occupationText` only (120), and
+    `clearRank: true` removes the saved rank text from next to the name.
+  - An "Other (type your own)" role needs `roleOtherText` (2–60).
+  - The picked rank's label (or the typed "Other" text) becomes `rank`, shown next to the name, so `professional`
+    needs no `rank` when the role fields are sent (without them `rank` is still required).
+  - `professional` keeps only the Seafarer fields (the website's Maritime experience card has only the rank picker);
+    the others are accepted and change nothing. On an organisation account `goals` ignores the role fields (the
+    website shows none there).
+  - Words (400 with `fields`): "Choose your current or most recent rank.", "Choose your role.", "Choose a department
+    from the list.", "Choose a rank from the list." / "Choose a role from the list.", "Type your rank." / "Type your
+    role.", "Keep this to 60 characters or fewer.", "Choose your current stage.", "Choose a course from the list.",
+    "Choose the job role you are working towards.", "Keep your occupation to 120 characters or fewer."
+  - Labels: "Department" ("Department (function)" for Shore Professional), "Current or most recent rank" (Seafarer)
+    / "Role", "Current stage", "Course", "Target department", "Target job role (rank / role)", "Occupation / role
+    (optional)" with "For example: Web developer. Shown on your profile.", and the tick-box "Remove “{legacyRank}”
+    from next to my name" (offer it for profile types without a rank list when `legacyRank` is set). For a Seafarer
+    with `legacyRank` set: "Saved as “{legacyRank}”. Pick it from the list so jobs can match you."
+- `GET /profile` adds `cadetStageKey`, `cadetCourseKey`, `targetDepartmentKey`, `targetRoleKey`, `occupationText`
+  (all `string | null`) and `legacyRank: string | null` (the saved rank text when no rank was picked from the list).
 
 ### B4. Experience and certificate forms
 
 - **New** `GET /taxonomy?kind=vessel|certificate|rank` → `{ kind, options: string[] }` (the website's suggestion
   lists; typed text is still accepted). Other kinds: 400 "Choose vessel, certificate or rank."
 - Experience and certificate entries already round-trip every field through `GET`/`POST /profile`.
+- **25 Dec, new kinds** (objects, not `options`; the three kinds above are unchanged):
+  - `GET /taxonomy?kind=role` → `{ kind: 'role', personas: [{ key, label, picksRole }], departmentsByPersona:
+    { [persona]: departmentKey[] }, departments: [{ key, label, domain: 'sea' | 'shore', roles: [{ key, label, other }]
+    }], cadetStages: [{ key, label }], cadetCourses: [{ key, label }], otherRoleTextMax: 60, occupationTextMax: 120 }`
+    (the lists `GET /onboarding` sends; ranks the admins added are included, hidden ones left out). An empty
+    `departmentsByPersona` list means that profile type types an occupation instead. A Student / Cadet's target role
+    uses the same departments.
+  - `GET /taxonomy?kind=organization_type` → `{ kind: 'organization_type', groups: [{ id, label, types: [{ code,
+    label }] }] }` (B6's type list, in the website's groups: "Shipping & maritime", "Wellbeing & support", "Education &
+    training", "Public sector & associations", "Technology & other").
+  - `GET /taxonomy?kind=country` → `{ kind: 'country', countries: [{ code, name }] }` (two-letter codes).
+  - New build check: the answer has `departments`, `groups` or `countries`.
 
 ### B5. Profile completion, Download CV, fuller profile page
 
@@ -251,12 +308,17 @@ its saved value; `''` or `null` clears it. In `identity` and `goals` a `rank` th
   Banner: "Complete your profile · {percent}%" with the hint; hidden at 100%. Closing it is kept on the phone.
 - **New** `GET /profile/cv` → the PDF (`application/pdf`, `Content-Disposition: attachment;
   filename="{username}-maritime-cv.pdf"`, `Cache-Control: private, no-store`). 403 `onboarding_required` "Finish
-  your profile on the website first."; 500 `server_error` when the PDF cannot be made.
+  your profile on the website first."; 500 `server_error` when the PDF cannot be made. (25 Dec) The PDF keeps the
+  About text's paragraphs, writes "₹" as "Rs.", leaves emojis out, and shows "Maritime snapshot" on Seafarer
+  profiles only (past sea jobs stay under Career experience), the same file as the website's Download CV.
 - `GET /profiles/:slug` adds `profile.availableFrom`, `profile.openToShoreCareer`,
   `organizations: [{ slug, name, logoUrl, verified, roleLabel, relation: 'manages' | 'works_at' }]` (headings "Owns
   or manages" / "Works at"; `logoUrl` absolute, a verified organization's logo only, else null; `[]` when they cannot
   be read) and `similarPeople: MobileNetworkPerson[]` (5 at most, someone else's profile only, `[]` while people
   suggestions are off or when they cannot be read; heading "People similar to {full name}").
+- **25 Dec** `GET /profiles/:slug` adds `profile.memberType: string`, the label under the photo on the website (the
+  profile type, e.g. "Seafarer" or "Shore Professional"; an older profile's own identity or type label). Sent on every
+  profile, the member's own included.
 - **Professional record (owner).** On someone else's profile, `GET /profiles/:slug` fills the Maritime experience
   fields (`rank`, `currentVessel`, `sailingExperienceYears`, `vesselTypes`, `tradingAreas`, `availableFrom`,
   `openToShoreCareer`) only for Seafarer profiles (persona seafarer, or no persona and profile type seafarer), as the
@@ -264,6 +326,44 @@ its saved value; `''` or `null` clears it. In `identity` and `goals` a `rank` th
   `false`), so old builds keep working. The member's own profile (`GET /profile`, `/me`, or their own slug) is
   unchanged. People cards (search, network, mentions, feed) keep `rank` for every profile type, as the website's
   cards do. Show the card only for Seafarer profiles; do not decide it from `rank`.
+
+### B6. Add your organization (25 Dec)
+
+The website's "I just work there" form in the organization picker (profile forms and onboarding): it adds a basic,
+unclaimed organization page the member can then link.
+
+- `POST /profile` `{ action: 'addOrganization', name, organizationType, location, country, website? }` →
+  `{ organization: { id, slug, name, logoUrl, verified } }`. It carries free text, so it rides the profile text path.
+  It also works before onboarding is finished (the onboarding form offers it). Then link it as today: `identity` or
+  `goals` with `currentCompany` (the name) and `currentCompanyId` (the id), or onboarding's `currentCompanyId`.
+- Rules (the website's): name 2–160 (spaces collapsed); `organizationType` a `code` from
+  `GET /taxonomy?kind=organization_type`; `location` "City, Country", 2–120; `country` required, a code from
+  `GET /taxonomy?kind=country`; `website` optional, 320 ("company.com" is saved as "https://company.com"). A name any
+  organization already has (any case) is refused. 5 new organizations a member a day. `logoUrl` is null for a new
+  page (absolute, and only a verified organization's, for `existing`).
+- Errors: `error.reason` tells them apart.
+  - 400 `invalid_request`, reason `invalid`, with `fields` (`name`, `organizationType`, `location`, `country`,
+    `website`): "Please correct the highlighted information and try again." Field words: "Enter the organization name
+    using at least 2 characters.", "Keep the organization name to 160 characters or fewer.", "Choose the type or
+    industry that fits best.", "Enter the city and country, for example Mumbai, India.", "Keep the location to 120
+    characters or fewer.", "Choose the country.", "Choose a country from the list.", "Enter the website address, for
+    example company.com.", "Keep the website address to 320 characters or fewer."
+  - 409 `conflict`, reason `duplicate_name`, with `fields.name` and `existing: { id, slug, name, logoUrl, verified }`
+    (when Sea N Shore lists it): "{name} is already on Sea N Shore. Choose it instead of adding it again." Button
+    "Use {name} instead" links `existing`.
+  - 409 `conflict`, reason `in_review`: "An organization with this name is already waiting for Sea N Shore review.
+    Type the name without choosing from the list for now."
+  - 429 `limit_reached`, reason `daily_limit`: "You can add up to 5 organizations a day. Try again tomorrow, or type
+    the name without choosing from the list."
+  - 500 `server_error`, reason `failed`: "We could not add this organization. Check your connection and try again."
+  - A body of the wrong shape: 400 "Invalid change." (no `reason`), as for every action.
+- Words: "Add your organization"; "This creates a basic, unclaimed page your colleagues can link to. Nobody manages it
+  and it cannot post jobs, events or courses until someone who runs the organization claims it and Sea N Shore
+  verifies them."; labels "Organization name", "Type or industry" ("Choose a type…"), "City and country" ("Mumbai,
+  India"), "Country" ("Choose the country"), "Website (optional)" ("company.com"); buttons "Cancel", "Add and link"
+  ("Adding…").
+- Old servers answer 400 "Invalid change.": offer the form only when `GET /taxonomy?kind=organization_type` answers
+  200 with `groups`.
 
 ---
 
@@ -325,6 +425,13 @@ results list organisations too). The website places the row after every 8th post
 "You’ve seen everyone we can suggest for now" / "New members join every week. Invite colleagues you have sailed or
 worked with, or search for someone you know.", "Connection request sent to {name}.", "{name} removed from your
 suggestions."
+
+### C6. PDF page count (25 Dec)
+
+- Every `MobileMedia` (feed, post, profile, organization, hashtag and saved lists: every route that returns posts)
+  adds `pageCount: number | null`: for a document (PDF), the page count saved with the post; null for photos,
+  videos and documents saved without one. Words: "{title} · {n} page(s)", "{p} / {n}".
+- It is the number the website shows, read with the post (no extra work on the feed). Old builds ignore it.
 
 ---
 
@@ -523,6 +630,24 @@ type MobileAccessRequest = {
   mistake."; 404 "This course doesn’t have a discussion community at the moment."; 500 "We could not open the
   discussion. Please try again." Button: "Ask the trainer / Discuss".
 
+### F4. Hide a recommended course, About the trainer (25 Dec)
+
+- **New** `POST /learn/recommended/:courseId/dismiss` (no body) → `{ courseId, dismissed: true }`, and its Undo,
+  `DELETE /learn/recommended/:courseId/dismiss` → `{ courseId, dismissed: false }`. The website's X on a "Recommended
+  for you" card: hidden for 180 days, on the website too; `recommended` in `GET /learn/courses` leaves it out from then
+  on. 400 "Invalid suggestion." (not a course id); 500 "We could not hide this suggestion. Please try again." / "We
+  could not undo that. Please try again." Words: X label "Dismiss {title}" ("Not interested"); after: "We won’t
+  suggest {title} again." with "Undo".
+- `GET /learn/courses/:slug` adds `aboutTrainer: { name: string; slug: string | null; bio: string | null; photoUrl:
+  string | null; label: 'Verified trainer'; otherCourses: MobileCourseSummary[] } | null`: the website's "About the
+  trainer" card, for courses by a trainer only (null for an organization's courses, or when it cannot be read).
+  - `name` is the name on the trainer's approved application; `bio` their short bio (280 at most).
+  - `slug` opens `GET /profiles/:slug` ("View trainer profile"); null when the member can't open that profile (no
+    page, a block either way, a suspended account): show the name without a link.
+  - `otherCourses`: "More courses by {name}", only the free recorded courses the app shows, of the website's three
+    (so 0–3); hide the heading when empty. Never a paid course, a price or the website.
+  - Heading "About the trainer". New build check: the course has the `aboutTrainer` key.
+
 ---
 
 ## Part G. Search and hashtags
@@ -673,6 +798,21 @@ Settings rows and where each goes in the app:
 21. **H4** "Seen" shows under every one of your messages up to the other member's position, not only the last. The
     website reads the position only for its 100 most recent conversations; the app's thread always has it.
 22. **I1** Plan & billing stays out (section 4).
+23. **B3 (25 Dec)** The website's role rules moved nowhere: the app fills the role picker's fields from the saved
+    values and the website's own section rules check them. The website's forms always send every role field, so a
+    field left out keeps its saved value. A one-department profile type (Recruiter / HR, Trainer) is not given its
+    department when nothing is saved, so the optional role can stay empty.
+24. **B6 (25 Dec)** The website's "Add your organization" action read the cookie session; its rules, words and write
+    moved to `features/organizations/unclaimed-organization-service.ts` (createUnclaimedOrganizationFor), which the
+    website's action and the app both call (no change for the website). It is an action on `POST /profile`, not a new
+    route, because it carries free text (the edge firewall's exact paths).
+25. **B5 (25 Dec)** The label under the photo moved out of the website's header component into
+    `features/profiles/profile-identity-label.ts`; the header and the app both call it.
+26. **C6 (25 Dec)** The page count was already stored (`post_media.page_count`) and read with every post, so it is
+    only passed on.
+27. **F4 (25 Dec)** The website shows the trainer's card to everyone and links the name always; the app links it only
+    when the profile opens for the member. The website's "More courses by" can list paid courses; the app keeps the
+    free recorded ones.
 
 ## Known, out of scope
 

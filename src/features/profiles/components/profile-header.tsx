@@ -8,8 +8,9 @@ import { createContext, createElement, useActionState, useEffect, useRef, useSta
 import { Building2, MapPin, Pencil, type LucideProps } from 'lucide-react'
 import { organizationPageHref } from '../organization-link'
 import { updateProfileIdentitySection, type ProfileInlineActionState } from '../profile-inline-actions'
-import { PERSONA_LABELS, type Persona } from '../persona'
+import type { Persona } from '../persona'
 import { profileIdentityIcon } from '../persona-icons'
+import { profileIdentityLabel } from '../profile-identity-label'
 import { personaForProfile } from '../profile-persona-rules'
 import type { ContactVisibility, OwnProfile, PublicProfile } from '../types'
 import { OrganizationLogo } from './organization-logo'
@@ -22,16 +23,6 @@ import { NameCaseSuggestion } from './name-case-suggestion'
 import { LocationPicker } from './location-picker'
 import { HeadlineUrlCheck } from './headline-url-check'
 import { nameInitials } from '@/features/profiles/display-name'
-
-const profileTypeLabels: Record<PublicProfile['profileType'], string> = {
-  seafarer: 'Seafarer',
-  maritime_professional: 'Maritime Professional',
-  company: 'Company',
-  trainer: 'Trainer',
-  mentor: 'Mentor',
-  recruiter: 'Recruiter',
-  service_provider: 'Maritime Service Provider',
-}
 
 const initialState: ProfileInlineActionState = {}
 
@@ -191,7 +182,7 @@ export function ProfileHeader({
     if (registeredOrganization) router.replace('/profile', { scroll: false })
   }
 
-  const identityLabel = profile.persona ? PERSONA_LABELS[profile.persona] : profile.primaryIdentity ?? profileTypeLabels[profile.profileType]
+  const identityLabel = profileIdentityLabel(profile)
   const identityIcon = createElement(profileIdentityIcon(profile), {
     'aria-hidden': true,
     'data-testid': 'profile-identity-icon',
