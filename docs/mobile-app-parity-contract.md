@@ -21,6 +21,8 @@ Revised 25 Dec 2026 with the last app gaps from the mobile session (B3, B4, B5, 
   - **C6** Every `MobileMedia` adds `pageCount` (PDFs).
   - **F4** New: hide a recommended course (`POST`/`DELETE /learn/recommended/:courseId/dismiss`);
     `GET /learn/courses/:slug` adds `aboutTrainer` (trainer courses, other free courses only).
+  - **CV** (website and `GET /profile/cv`): paragraphs keep their new lines, "₹" reads "Rs.", emojis are left out;
+    "Maritime snapshot" only on Seafarer profiles. No change to the request or response.
 - **Events** Paid events by format (owner, #855): online and hybrid paid events carry no website link; new
   `actions.ticketsUnavailable`. See Conventions.
 - **A1** `department` is one value (the website reads the first); `region` and `certificate` repeat (20 at most);
@@ -306,7 +308,9 @@ its saved value; `''` or `null` clears it. In `identity` and `goals` a `rank` th
   Banner: "Complete your profile · {percent}%" with the hint; hidden at 100%. Closing it is kept on the phone.
 - **New** `GET /profile/cv` → the PDF (`application/pdf`, `Content-Disposition: attachment;
   filename="{username}-maritime-cv.pdf"`, `Cache-Control: private, no-store`). 403 `onboarding_required` "Finish
-  your profile on the website first."; 500 `server_error` when the PDF cannot be made.
+  your profile on the website first."; 500 `server_error` when the PDF cannot be made. (25 Dec) The PDF keeps the
+  About text's paragraphs, writes "₹" as "Rs.", leaves emojis out, and shows "Maritime snapshot" on Seafarer
+  profiles only (past sea jobs stay under Career experience), the same file as the website's Download CV.
 - `GET /profiles/:slug` adds `profile.availableFrom`, `profile.openToShoreCareer`,
   `organizations: [{ slug, name, logoUrl, verified, roleLabel, relation: 'manages' | 'works_at' }]` (headings "Owns
   or manages" / "Works at"; `logoUrl` absolute, a verified organization's logo only, else null; `[]` when they cannot

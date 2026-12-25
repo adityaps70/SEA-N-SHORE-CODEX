@@ -55,6 +55,11 @@ export type MobileMedia = {
   fileName: string | null
   /** Videos: the poster frame to show before playing, or null. Always null for photos and documents. */
   posterUrl: string | null
+  /**
+   * 25 Dec: documents (PDFs): the page count saved with the post (post_media.page_count, already read with the post),
+   * as the website's "{title} · {n} pages"; null when none was saved. Always null for photos and videos.
+   */
+  pageCount: number | null
 }
 export type MobilePostCore = {
   id: string
@@ -166,7 +171,8 @@ function media(items: FeedMedia[] | undefined, single: FeedMedia | null, context
       : kind === 'document' && context.documents ? context.documents.get(item.storagePath) ?? null : item.signedUrl
     if (!url) return []
     const posterUrl = kind === 'video' ? context.posters.get(item.storagePath) ?? null : null
-    return [{ id: item.id ?? null, kind, url, mimeType: item.mimeType, altText: item.altText, fileName: item.fileName ?? null, posterUrl }]
+    const pageCount = kind === 'document' && typeof item.pageCount === 'number' && Number.isFinite(item.pageCount) && item.pageCount > 0 ? item.pageCount : null
+    return [{ id: item.id ?? null, kind, url, mimeType: item.mimeType, altText: item.altText, fileName: item.fileName ?? null, posterUrl, pageCount }]
   })
 }
 
