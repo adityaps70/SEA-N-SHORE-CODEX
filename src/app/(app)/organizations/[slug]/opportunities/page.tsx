@@ -8,7 +8,7 @@ import { ListingStatusChip } from '@/features/opportunities/components/listing-s
 import { cardClass, shortDate } from '@/features/opportunities/components/styles'
 import { listingRepository } from '@/features/opportunities/listing-repository'
 import { loadOrganizationOpportunities, OrganizationOpportunitiesFrame } from '@/features/opportunities/organization-page'
-import { managedListingHref, organizationOpportunitiesHref } from '@/features/opportunities/paths'
+import { managedListingHref, newListingHref } from '@/features/opportunities/paths'
 import { BUSINESS_COPY, LISTING_STATUS_LABELS } from '@/features/opportunities/wording'
 
 export const metadata: Metadata = { title: BUSINESS_COPY.title, robots: { index: false, follow: false } }
@@ -29,7 +29,7 @@ export default async function OrganizationOpportunitiesPage({ params }: { params
           <p className="mt-1 max-w-2xl text-sm leading-6 text-muted max-md:mt-0">{BUSINESS_COPY.intro}</p>
         </div>
         {ready ? (
-          <Link href={`${organizationOpportunitiesHref(workspace.slug)}/new`} className={`${primaryButtonClass} max-md:min-h-11 max-md:w-full`}>
+          <Link href={newListingHref(workspace.slug)} className={`${primaryButtonClass} max-md:min-h-11 max-md:w-full`}>
             <Plus aria-hidden="true" className="size-4" /> New listing
           </Link>
         ) : null}
