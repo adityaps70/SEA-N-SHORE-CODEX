@@ -1,0 +1,67 @@
+name: AWS Mobile Push Worker Diagnostic
+
+# Read-only. Prints the outbox worker's app push lines ([mobile_push_sweep] and [mobile_push_sweep_error]) since its
+# PRIMARY deployment started: whether pushes are enabled, the sweep counts, and any refusal with Expo's error code and
+# message (the worker never logs the access token; it is replaced with [token] if it ever appeared). Emails and Expo
+# push tokens are redacted. Changes nothing in AWS. Run it after the push go-live deploy (owner, 25 Dec 2026).
+on:
+  push:
+    branches:
+      - feat/aws-native-phase-0-1
+    paths:
+      - .github/workflows/aws-mobile-push-worker-diagnostic.yml
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: aws-mobile-push-worker-diagnostic
+  cancel-in-progress: false
+
+jobs:
+  push-worker-lines:
+    runs-on: ubuntu-latest
+    environment: staging
+    timeout-minutes: 10
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      ECS_CLUSTER: ${{ vars.ECS_CLUSTER }}
+      OUTBOX_WORKER_SERVICE: sea-n-shore-staging-outbox-worker
+
+    steps:
+      - name: Configure AWS credentials with GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_TO_ASSUME }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Print the outbox worker's push lines for the PRIMARY deployment
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$AWS_REGION"
+          test -n "$ECS_CLUSTER"
+          aws ecs describe-services --region "$AWS_REGION" --cluster "$ECS_CLUSTER" --services "$OUTBOX_WORKER_SERVICE" --output json > /tmp/service.json
+          PRIMARY=$(jq -c '[.services[0].deployments[] | select(.status == "PRIMARY")][0] // empty' /tmp/service.json)
+          test -n "$PRIMARY"
+          PRIMARY_CREATED_AT=$(jq -r '.createdAt' <<<"$PRIMARY")
+          TASK_DEFINITION=$(jq -r '.taskDefinition' <<<"$PRIMARY")
+          START_MS=$(( ( $(date -d "$PRIMARY_CREATED_AT" +%s) - 30 ) * 1000 ))
+          aws ecs describe-task-definition --region "$AWS_REGION" --task-definition "$TASK_DEFINITION" --query taskDefinition --output json > /tmp/task-definition.json
+          LOG_GROUP=$(jq -r '[.containerDefinitions[] | .logConfiguration.options["awslogs-group"] // empty][0] // empty' /tmp/task-definition.json)
+          test -n "$LOG_GROUP"
+          # Setting names only (never values): the switch and the secret id the deploy wrote.
+          echo "WORKER_PUSH_SETTINGS=$(jq -r '[.containerDefinitions[].environment[]? | select(.name == "MOBILE_PUSH_ENABLED" or .name == "EXPO_PUSH_SECRET_ID") | .name + (if .name == "MOBILE_PUSH_ENABLED" then "=" + .value else "=set" end)] | join(",")' /tmp/task-definition.json)"
+          aws logs filter-log-events --region "$AWS_REGION" --log-group-name "$LOG_GROUP" --start-time "$START_MS" \
+            --filter-pattern '"mobile_push_sweep"' --output json > /tmp/events.json
+          echo "PRIMARY_DEPLOYMENT_CREATED_AT=$PRIMARY_CREATED_AT"
+          echo "PUSH_LINES=$(jq '.events | length' /tmp/events.json)"
+          echo "PUSH_ENABLED_LINES=$(jq '[.events[] | select(.message | test("mobile_push_sweep\\]") and test("enabled: true"))] | length' /tmp/events.json)"
+          echo "PUSH_ERROR_LINES=$(jq '[.events[] | select(.message | test("mobile_push_sweep_error"))] | length' /tmp/events.json)"
+          echo "=== PUSH LINES (UTC time, message), first 20 and last 20 ==="
+          jq -r '.events[] | [((.timestamp / 1000) | floor | todate), (.message | gsub("\\s+"; " ") | .[0:500])] | @tsv' /tmp/events.json \
+            | sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/[redacted-email]/g; s/Expo(nent)?PushToken\[[^]]*\]/[push-token]/g' \
+            | awk '{ lines[NR] = $0 } END { for (i = 1; i <= NR; i++) if (i <= 20 || i > NR - 20) print lines[i] }'
+          echo "MOBILE_PUSH_WORKER_DIAGNOSTIC_COMPLETE=true"
