@@ -60,6 +60,7 @@ export function AppHeader({
   organizations = [],
   organizationCount = organizations.length,
   liveSearch = false,
+  showOpportunities = false,
 }: {
   unreadCount: number
   messagingUnreadCount?: number
@@ -72,8 +73,9 @@ export function AppHeader({
   organizationCount?: number
   /** Round G (G4): search as you type with a results dropdown. */
   liveSearch?: boolean
+  showOpportunities?: boolean
 }) {
-  const accountItems = accountMenuItems({ canAccessAdmin, adminCountries, organizations, organizationCount })
+  const accountItems = accountMenuItems({ canAccessAdmin, adminCountries, organizations, organizationCount, showOpportunities })
 
   return (
     <header data-app-header="" className="fixed inset-x-0 top-0 z-50 hidden border-b border-mist-100 bg-white md:block">

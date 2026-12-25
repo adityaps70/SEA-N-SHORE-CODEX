@@ -18,6 +18,12 @@ describe('site setting schemas (round H, H7)', () => {
     expect(SITE_SETTING_DEFAULTS.about_page).toMatchObject({ founders: [], team: [], partners: [], memberNumbers: { enabled: false } })
   })
 
+  it('keeps Opportunities off until an administrator switches it on', () => {
+    expect(SITE_SETTING_DEFAULTS.opportunities).toEqual({ mode: 'off' })
+    for (const damaged of [undefined, null, 'on', { mode: 'everyone' }, {}]) expect(parseSiteSetting('opportunities', damaged)).toEqual({ mode: 'off' })
+    expect(parseSiteSetting('opportunities', { mode: 'admins' })).toEqual({ mode: 'admins' })
+  })
+
   it('keeps partial-discount coupons off for members until an administrator turns them on (owner 2 Dec)', () => {
     expect(SITE_SETTING_DEFAULTS.partial_discount_coupons).toEqual({ enabledForMembers: false })
     expect(parseSiteSetting('partial_discount_coupons', undefined)).toEqual({ enabledForMembers: false })

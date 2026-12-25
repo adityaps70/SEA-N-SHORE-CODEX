@@ -2,6 +2,7 @@ import type { Metadata } from 'next'
 import { AdminPageHeader, AdminPanel } from '@/features/admin/components/admin-ui'
 import { AboutContentForm } from '@/features/site-settings/components/about-content-form'
 import { GrievanceOfficerForm } from '@/features/site-settings/components/grievance-officer-form'
+import { OpportunitiesModeForm } from '@/features/site-settings/components/opportunities-mode-form'
 import { SignupProtectionForm } from '@/features/site-settings/components/signup-protection-form'
 import { SocialHandlesForm } from '@/features/site-settings/components/social-handles-form'
 import { getMemberNumbers } from '@/features/site-settings/queries'
@@ -23,14 +24,15 @@ const PAGE_WIDTH = 'max-w-4xl' // Round H (H6) width token: switch to max-w-page
 export default async function AdminSiteSettingsPage() {
   // Round GP (Part C): platform administrators only (default deny for country admins).
   await requireAdminAccess('platform')
-  const [officer, about, socials, signupProtection] = await Promise.all([
+  const [officer, about, socials, signupProtection, opportunities] = await Promise.all([
     siteSettingsRepository.get('grievance_officer').catch(() => null),
     siteSettingsRepository.get('about_page').catch(() => null),
     siteSettingsRepository.get('social_handles').catch(() => null),
     siteSettingsRepository.get('signup_protection').catch(() => null),
+    siteSettingsRepository.get('opportunities').catch(() => null),
   ])
 
-  if (!officer || !about || !socials || !signupProtection) {
+  if (!officer || !about || !socials || !signupProtection || !opportunities) {
     return (
       <div className={`w-full ${PAGE_WIDTH} space-y-5`}>
         <AdminPageHeader title="Site settings" />
@@ -88,6 +90,15 @@ export default async function AdminSiteSettingsPage() {
         </p>
         <div className="mt-4">
           <SignupProtectionForm initial={signupProtectionFormValues(signupProtection)} />
+        </div>
+      </AdminPanel>
+      <AdminPanel className="p-4 sm:p-5">
+        <h3 className="text-base font-semibold text-navy-950">Opportunities section</h3>
+        <p className="mt-1 text-sm text-muted">
+          Franchise and partnership listings. While it is off, nobody sees it: no menu entry, and its pages answer “not found”.
+        </p>
+        <div className="mt-4">
+          <OpportunitiesModeForm initial={opportunities} />
         </div>
       </AdminPanel>
     </div>

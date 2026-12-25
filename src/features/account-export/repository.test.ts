@@ -6,6 +6,8 @@ const profileId = '11111111-1111-4111-8111-111111111111'
 describe('account export repository', () => {
   it('collects the user profile, authored content, network, messaging, jobs, events, and learning data with one bound profile id', async () => {
     const query = vi.fn(async (sql: string, values?: readonly unknown[]) => {
+      // The Opportunities tables (migration 0129) are looked up first and are not there in this test.
+      if (sql.includes('to_regclass')) return []
       expect(values).toEqual([profileId])
       return [{
         export_data: {

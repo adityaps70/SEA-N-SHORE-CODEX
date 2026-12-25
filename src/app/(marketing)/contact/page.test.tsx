@@ -106,3 +106,19 @@ describe('/contact Grievance Officer (round H, H7)', () => {
     expect(within(section).queryByText(/being appointed/)).not.toBeInTheDocument()
   })
 })
+
+describe('/contact opened from an Opportunities listing', () => {
+  it('starts the message with the listing’s name, on one line, and picks a topic', async () => {
+    await renderPage({ topic: 'other', listing: 'Placeholder\n harbour cafe' })
+    expect(screen.getByLabelText('Message')).toHaveValue('About the Opportunities listing “Placeholder harbour cafe”:\n\n')
+    expect(screen.getByLabelText('Topic')).toHaveValue('other')
+  })
+
+  it('cuts a very long name and leaves the message empty without one', async () => {
+    await renderPage({ listing: 'x'.repeat(900) })
+    expect((screen.getByLabelText('Message') as HTMLTextAreaElement).value.length).toBeLessThan(260)
+    cleanup()
+    await renderPage({ listing: '  ' })
+    expect(screen.getByLabelText('Message')).toHaveValue('')
+  })
+})

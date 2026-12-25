@@ -2,6 +2,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { revalidatePath } from 'next/cache'
+import { opportunitiesModeCache } from '@/features/opportunities/switch'
 import { shareSettingsCache } from './share-settings'
 import { z } from 'zod'
 import { requirePlatformAdministratorUser } from '@/features/admin/access'
@@ -13,6 +14,7 @@ import { formLines, signupProtectionFormValues, type SignupProtectionFormValues 
 import {
   aboutPageSchema,
   grievanceOfficerSchema,
+  opportunitiesSettingSchema,
   SITE_IMAGE_MAX_BYTES,
   SITE_IMAGE_TYPES,
   SOCIAL_HANDLE_NETWORKS,
@@ -20,6 +22,7 @@ import {
   socialHandlesSchema,
   type AboutPageContent,
   type GrievanceOfficer,
+  type OpportunitiesSetting,
   type SocialHandles,
 } from './schemas'
 
@@ -90,6 +93,36 @@ export async function saveGrievanceOfficerAction(
     if (error instanceof SiteSettingValidationError) return { status: 'error', message: error.issues[0] ?? SAVE_FAILED, values }
     console.error('[site_settings_save_failed]', { key: 'grievance_officer', code: (error as { code?: string } | null)?.code ?? null })
     return { status: 'error', message: SAVE_FAILED, values }
+  }
+}
+
+const OPPORTUNITIES_SAVED = {
+  off: 'Saved. Opportunities is off for everyone.',
+  admins: 'Saved. Only platform administrators can open Opportunities.',
+  on: 'Saved. Opportunities is on for members.',
+} as const
+
+/** Opportunities, phase 1: off, administrators only (testing) or on. */
+export async function saveOpportunitiesModeAction(
+  _previous: SiteSettingsFormState<OpportunitiesSetting>,
+  formData: FormData,
+): Promise<SiteSettingsFormState<OpportunitiesSetting>> {
+  let adminId: string
+  try {
+    adminId = (await requireSiteSettingsAdmin()).id
+  } catch {
+    return { status: 'error', message: NOT_ALLOWED }
+  }
+  const parsed = opportunitiesSettingSchema.safeParse({ mode: formData.get('mode') })
+  if (!parsed.success) return { status: 'error', message: 'Choose off, administrators only or on, then save again.' }
+  try {
+    const saved = await siteSettingsRepository.set('opportunities', parsed.data, adminId)
+    opportunitiesModeCache.clear()
+    revalidatePath('/', 'layout')
+    return { status: 'success', message: OPPORTUNITIES_SAVED[saved.mode], values: saved }
+  } catch (error) {
+    console.error('[site_settings_save_failed]', { key: 'opportunities', code: (error as { code?: string } | null)?.code ?? null })
+    return { status: 'error', message: SAVE_FAILED }
   }
 }
 
