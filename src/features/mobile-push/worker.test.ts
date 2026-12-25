@@ -117,6 +117,30 @@ describe('mobile push worker', () => {
     expect(busy.client.send).toHaveBeenCalledTimes(1)
   })
 
+  it('reports Expo’s reason for a refused send in the sweep result, and stops the sweep on a refused token', async () => {
+    const refused = setup({
+      deliveries: [delivery(), delivery({ id: 'p2' })],
+      sendError: new ExpoPushError('expo_http_401 UNAUTHORIZED: The bearer token is not authorized', true),
+    })
+    const result = await refused.worker.runSweep()
+    expect(result).toMatchObject({ retrying: 1, error: 'expo_http_401 UNAUTHORIZED: The bearer token is not authorized' })
+    expect(refused.client.send).toHaveBeenCalledTimes(1)
+    expect(refused.repository.markFailed).toHaveBeenCalledWith('p1', 'expo_http_401 UNAUTHORIZED: The bearer token is not authorized', true)
+
+    const rejected = setup({ tickets: (messages) => messages.map(() => ({ status: 'error' as const, message: 'x', details: { error: 'InvalidCredentials' } })) })
+    expect(await rejected.worker.runSweep()).toMatchObject({ skipped: 1, error: 'expo_rejected InvalidCredentials' })
+    expect(rejected.repository.markSkipped).toHaveBeenCalledWith('p1', 'expo_rejected InvalidCredentials')
+
+    const fine = setup()
+    expect(await fine.worker.runSweep()).not.toHaveProperty('error')
+  })
+
+  it('counts receipt errors by Expo’s code', async () => {
+    const { worker, client } = setup()
+    vi.mocked(client.receipts).mockResolvedValueOnce({ t1: { status: 'error', details: { error: 'InvalidCredentials' } }, t2: { status: 'error', details: { error: 'DeviceNotRegistered' } } })
+    expect(await worker.runReceiptSweep()).toMatchObject({ removed: 1, errors: { InvalidCredentials: 1 } })
+  })
+
   it('reads receipts and removes the tokens Expo can no longer reach', async () => {
     const { worker, repository } = setup()
     expect(await worker.runReceiptSweep()).toMatchObject({ checked: 1, removed: 1, disabled: null })

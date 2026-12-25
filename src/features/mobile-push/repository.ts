@@ -37,6 +37,17 @@ const KIND_ENABLED_SQL = (preferenceRef: string, kindExpression: string) => `cas
   when 'mentions' then coalesce(${preferenceRef}.push_mentions, true)
   else false end`
 
+/**
+ * Only what happened after the recipient's phone registered (owner, 25 Dec 2026): a member gets no push for a
+ * notification or message created before they registered a phone, so switching pushes on (or registering a phone)
+ * never sends a backlog. registerDevice restarts created_at when a token moves to another member.
+ */
+const REGISTERED_BEFORE_SQL = (recipientRef: string, createdAtRef: string) => `exists (
+             select 1 from public.mobile_push_devices device
+             where device.profile_id = ${recipientRef}
+               and device.created_at <= ${createdAtRef}
+           )`
+
 /** A phone that may receive pushes: its sign-in is still current (not signed out). */
 const LIVE_DEVICE_SQL = `
   from public.mobile_push_devices device
@@ -78,10 +89,14 @@ export function createMobilePushRepository(input: { query?: Query; transaction?:
       if (!isExpoPushToken(device.token)) throw new Error('push_token_invalid')
       return transaction(async (query) => {
         await query(
-          `insert into public.mobile_push_devices (profile_id, auth_session_id, token, platform, app_version)
+          `insert into public.mobile_push_devices as existing (profile_id, auth_session_id, token, platform, app_version)
            values ($1, $2, $3, $4, $5)
            on conflict (token) do update
-             set profile_id = excluded.profile_id,
+             set created_at = case
+                   when existing.profile_id = excluded.profile_id then existing.created_at
+                   else now()
+                 end,
+                 profile_id = excluded.profile_id,
                  auth_session_id = excluded.auth_session_id,
                  platform = excluded.platform,
                  app_version = excluded.app_version,
@@ -140,7 +155,10 @@ export function createMobilePushRepository(input: { query?: Query; transaction?:
       return rows.length > 0
     },
 
-    /** One push per new, unread activity notification whose kind the recipient keeps on, for members with a phone. */
+    /**
+     * One push per new, unread activity notification whose kind the recipient keeps on, for members whose phone was
+     * registered before the notification was created.
+     */
     async enqueueActivity(now: Date, limit = 200) {
       const rows = await queryRows(
         `insert into public.member_push_notifications (dedupe_key, recipient_id, kind, notification_id)
@@ -165,7 +183,7 @@ export function createMobilePushRepository(input: { query?: Query; transaction?:
                  when n.notification_type in ('post_comment', 'comment_reply') then coalesce(preference.push_comments, true)
                  else coalesce(preference.push_mentions, true)
                end
-           and exists (select 1 from public.mobile_push_devices device where device.profile_id = n.recipient_id)
+           and ${REGISTERED_BEFORE_SQL('n.recipient_id', 'n.created_at')}
          order by n.created_at asc
          limit $4
          on conflict (dedupe_key) do nothing
@@ -177,7 +195,8 @@ export function createMobilePushRepository(input: { query?: Query; transaction?:
 
     /**
      * One push per recipient and conversation per 5-minute window, for the newest incoming message: not muted, the
-     * messages switch on, a phone registered. Whether it is still unread is checked when it is sent.
+     * messages switch on, a phone registered before the message was sent. Whether it is still unread is checked when
+     * it is sent.
      */
     async enqueueMessages(now: Date, limit = 200) {
       const rows = await queryRows(
@@ -198,7 +217,7 @@ export function createMobilePushRepository(input: { query?: Query; transaction?:
            and message.created_at <= $1::timestamptz - make_interval(secs => $3::int)
            and participant.muted_at is null
            and coalesce(preference.push_messages, true)
-           and exists (select 1 from public.mobile_push_devices device where device.profile_id = participant.profile_id)
+           and ${REGISTERED_BEFORE_SQL('participant.profile_id', 'message.created_at')}
          order by participant.profile_id, message.conversation_id, message.created_at desc
          limit $5
          on conflict (dedupe_key) do nothing
