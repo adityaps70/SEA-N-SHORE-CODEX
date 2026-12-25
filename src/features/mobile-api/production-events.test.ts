@@ -34,6 +34,15 @@ const USER = { id: '11111111-1111-4111-8111-111111111111', cognitoSub: 'sub-1', 
 const EVENT_ID = '22222222-2222-4222-8222-222222222222'
 const get = (path: string) => new Request(`https://seanshore.example/api/mobile/v1/${path}`, { headers: { authorization: 'Bearer t' } })
 const sqlCalls = () => mocks.query.mock.calls.map((call) => call as unknown as [string, unknown[]])
+/** A paid event row as the website's event query returns it (only the fields the event mapper reads). */
+const paidEventRow = (format: 'in_person' | 'online') => ({
+  id: EVENT_ID, host_user_id: 'someone-else', host_name: 'Placeholder Host', host_slug: 'placeholder.host', title: 'Paid event',
+  summary: null, description: null, category: 'technical', event_type: 'webinar', format, status: 'published',
+  start_at: '2099-01-01T10:00:00Z', end_at: '2099-01-01T11:00:00Z', timezone: 'Asia/Kolkata', meeting_url: null,
+  capacity: null, registration_mode: 'open', registration_closes_at: null, is_paid: true, price_minor: 49900, currency: 'INR',
+  attendee_count: 0, viewer_is_attending: false, viewer_has_paid: false, viewer_is_host: false, registration_open: true,
+  is_past: false, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z',
+})
 
 describe('production app events (bearer sign-in, no cookie session)', () => {
   beforeEach(() => {
@@ -61,14 +70,26 @@ describe('production app events (bearer sign-in, no cookie session)', () => {
     expect(sqlCalls()[0]![1]).toEqual([USER.id, EVENT_ID])
   })
 
-  it('checks the attend capability for the bearer member and sends a paid event to the website', async () => {
+  it('checks the attend capability for the bearer member and sends a paid in-person event to the website', async () => {
     mocks.transactionQuery.mockResolvedValueOnce({ rows: [{ id: EVENT_ID, host_user_id: 'someone-else', status: 'published', end_at: '2099-01-01T00:00:00Z', capacity: null, registration_mode: 'open', registration_closes_at: null, is_paid: true, plan_visible: true }] })
+    mocks.query.mockResolvedValueOnce([paidEventRow('in_person')])
     const { mobileEvents } = await import('./production-events')
     const response = await mobileEvents.attend(USER, EVENT_ID)
     expect(mocks.userCan).toHaveBeenCalledWith(USER.id, 'event.attend')
     expect(response.status).toBe(409)
     expect(await response.json()).toMatchObject({ error: { code: 'payment_required', webUrl: expect.stringMatching(new RegExp(`/events/${EVENT_ID}$`)) } })
     expect(mocks.transactionQuery).toHaveBeenCalledTimes(1)
+    expect(sqlCalls()[0]![1]).toEqual([USER.id, EVENT_ID])
+    expect(mocks.requireAwsUser).not.toHaveBeenCalled()
+  })
+
+  it('answers a paid online event with 409 conflict and no link to the website', async () => {
+    mocks.transactionQuery.mockResolvedValueOnce({ rows: [{ id: EVENT_ID, host_user_id: 'someone-else', status: 'published', end_at: '2099-01-01T00:00:00Z', capacity: null, registration_mode: 'open', registration_closes_at: null, is_paid: true, plan_visible: true }] })
+    mocks.query.mockResolvedValueOnce([paidEventRow('online')])
+    const { mobileEvents } = await import('./production-events')
+    const response = await mobileEvents.attend(USER, EVENT_ID)
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual({ error: { code: 'conflict', message: 'Tickets for this event aren\'t available in the app.' } })
     expect(mocks.requireAwsUser).not.toHaveBeenCalled()
   })
 

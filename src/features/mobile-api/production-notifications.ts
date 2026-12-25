@@ -1,5 +1,5 @@
 import { createNotificationQueries } from '@/features/notifications/queries'
-import { createNotificationRepository, markAllNotificationsReadInAurora, markNotificationsReadInAurora } from '@/features/notifications/repository'
+import { createNotificationRepository, deleteNotificationsInAurora, markAllNotificationsReadInAurora, markNotificationsReadInAurora } from '@/features/notifications/repository'
 import { profileQueriesFor } from '@/features/profiles/aws-queries'
 import { isRankingEnabled } from '@/features/ranking/switches'
 import { siteOrigin } from '@/lib/site-url'
@@ -35,5 +35,7 @@ export const mobileNotifications = createMobileNotifications({
   }),
   markRead: markNotificationsReadInAurora,
   markAllRead: markAllNotificationsReadInAurora,
+  // H3: the website's delete (deleteManyForRecipient), with the bearer member as the recipient.
+  deleteMany: deleteNotificationsInAurora,
   siteOrigin,
 })

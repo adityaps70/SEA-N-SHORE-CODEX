@@ -40,7 +40,7 @@ describe('search never uses the website cookie session', () => {
           const target = resolve(file, specifier)
           return target && isServerActionModule(target) ? [`${file}: ${specifier} is a server-action module`] : []
         }),
-        ...(/\b(requireAwsUser|getAwsVerifiedUser|getRecentSearchesAction|clearRecentSearchesAction|recordSearchAction)\b/.test(source.replace(/^\s*(\/\/|\*).*$/gm, ''))
+        ...(/\b(requireAwsUser|getAwsVerifiedUser|getNetworkProfilesByIds|isFollowingHashtag|getRecentSearchesAction|clearRecentSearchesAction|recordSearchAction)\b/.test(source.replace(/^\s*(\/\/|\*).*$/gm, ''))
           ? [`${file}: names a cookie-bound function`] : []),
       ]
     })
@@ -60,5 +60,17 @@ describe('search never uses the website cookie session', () => {
     const calls = [...source.matchAll(/deps\.(searchEnabled|recent|clear|record)\(([^,)]*)/g)].map((match) => match[2])
     expect(calls).toHaveLength(4)
     expect(calls.every((first) => first === 'user.id')).toBe(true)
+  })
+
+  it('G1: reads people cards with the member-taking version, which takes the member it is given', () => {
+    const wiring = readFileSync('src/features/mobile-api/production-search.ts', 'utf8')
+    expect(wiring).toMatch(/^import \{ getNetworkProfilesByIdsFor \} from '@\/features\/network\/queries'$/m)
+    expect(wiring).toMatch(/people: getNetworkProfilesByIdsFor,/)
+    const queries = readFileSync('src/features/network/queries.ts', 'utf8')
+    const body = queries.slice(queries.indexOf('export async function getNetworkProfilesByIdsFor'))
+    const fn = body.slice(0, body.indexOf('\n}\n') + 2)
+    expect(fn).toMatch(/profileQueriesFor\(user\)\.getAwsProfileCards/)
+    expect(fn).not.toMatch(/requireAwsUser|[^.]getAwsProfileCards\(/)
+    expect(readFileSync('src/features/mobile-api/search.ts', 'utf8')).toMatch(/deps\.people\(user, /)
   })
 })

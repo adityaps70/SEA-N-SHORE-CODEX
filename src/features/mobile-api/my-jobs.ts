@@ -23,7 +23,7 @@ import { toMobileJobSummary } from './jobs'
  * GET  /jobs/saved                           { jobs: MobileJobSummary[] }  open saved jobs, latest saved first (100)
  * GET  /jobs/:id/save                        { saved }
  * POST /jobs/:id/save { saved: boolean }     { saved }   saving needs a published job; unsaving always works
- * GET  /jobs/applications                    { applications: MobileJobApplication[] }
+ * GET  /jobs/applications                    { applications: MobileJobApplication[] }  each with `recruiter` (parity A3)
  * POST /jobs/applications/:id/withdraw       { withdrawn: true, jobId }  only while Applied, Under review,
  *                                            Shortlisted or Interview; otherwise 409 conflict
  * GET  /jobs/alerts                          { alerts: MobileJobAlert[] }
@@ -56,6 +56,12 @@ export type MobileJobApplication = {
   }
   /** The application's timeline, oldest first, with the employer's note where they left one for the applicant. */
   events: Array<{ id: string; status: JobApplicationStatus; statusLabel: string; note: string | null; createdAt: string }>
+  /**
+   * Parity part A3: "Message recruiter", as the website's applications page offers it (app/(app)/jobs/applications/page.tsx
+   * recruiterContacts). `canMessage` is true only for an accepted connection; otherwise the website shows "Connect first"
+   * and "You can message accepted connections only." Null when the job has no recruiter profile.
+   */
+  recruiter: { profileId: string; canMessage: boolean } | null
 }
 
 export type MobileJobAlert = {
@@ -129,9 +135,19 @@ export function createMobileMyJobs(deps: {
   repository: Repository
   /** The public website origin (absolute links). */
   siteOrigin: () => string
+  /** Whether the member and this person are accepted connections (getRelationshipStateFor(user, id), no cookie session). */
+  isConnected: (user: AwsVerifiedUser, profileId: string) => Promise<boolean>
 }) {
-  function toMobileApplication(application: JobApplication): MobileJobApplication {
+  /** The website's recruiterContacts: one read per recruiter, false when it fails. */
+  async function recruiterContacts(user: AwsVerifiedUser, applications: JobApplication[]) {
+    const ids = [...new Set(applications.map((application) => application.job.recruiterProfileId).filter((id): id is string => Boolean(id)))]
+    const entries = await Promise.all(ids.map(async (id) => [id, await deps.isConnected(user, id).catch(() => false)] as const))
+    return new Map(entries)
+  }
+
+  function toMobileApplication(application: JobApplication, contacts: ReadonlyMap<string, boolean>): MobileJobApplication {
     const job = application.job
+    const recruiterId = job.recruiterProfileId ?? null
     return {
       id: application.id,
       status: application.status,
@@ -154,6 +170,7 @@ export function createMobileMyJobs(deps: {
         note: event.note ?? null,
         createdAt: event.createdAt,
       })),
+      recruiter: recruiterId ? { profileId: recruiterId, canMessage: contacts.get(recruiterId) ?? false } : null,
     }
   }
 
@@ -195,7 +212,8 @@ export function createMobileMyJobs(deps: {
     /** GET /api/mobile/v1/jobs/applications */
     async applications(user: AwsVerifiedUser) {
       const applications = await deps.repository.listApplications(user.id)
-      return mobileJson({ applications: applications.map(toMobileApplication) })
+      const contacts = await recruiterContacts(user, applications)
+      return mobileJson({ applications: applications.map((application) => toMobileApplication(application, contacts)) })
     },
 
     /** POST /api/mobile/v1/jobs/applications/:id/withdraw */

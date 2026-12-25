@@ -80,6 +80,16 @@ describe('sendPostToConnection', () => {
     expect(message.body).toBe(`Read point 3.\n\nCaptain Rao's post on Sea N Shore:\nhttps://d3prih0q6jofyr.cloudfront.net/posts/${postId}`)
   })
 
+  it('names the organization, not the person who posted for it', async () => {
+    setSiteUrl('https://d3prih0q6jofyr.cloudfront.net/')
+    mocks.getPostById.mockResolvedValueOnce({ id: postId, author: { fullName: 'Captain Rao' }, organization: { id: 'org-1', slug: 'placeholder-shipping', name: 'Placeholder Shipping', logoUrl: null } })
+    const { sendPostToConnection } = await import('./share-actions')
+    await sendPostToConnection({ postId, recipientProfileId: recipientId })
+    const [message] = mocks.sendMessageAction.mock.calls[0] as unknown as [{ body: string }]
+    expect(message.body).toBe(`Placeholder Shipping's post on Sea N Shore:\nhttps://d3prih0q6jofyr.cloudfront.net/posts/${postId}`)
+    expect(message.body).not.toContain('Captain Rao')
+  })
+
   it('falls back to the request host when no site URL is configured', async () => {
     setSiteUrl(undefined)
     const { sendPostToConnection } = await import('./share-actions')

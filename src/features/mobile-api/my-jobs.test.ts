@@ -80,7 +80,9 @@ const alert = (overrides: Partial<JobAlert> = {}): JobAlert => ({
   ...overrides,
 })
 
-function setup(options: { published?: JobListing | null; withdrawn?: { jobId: string } | null } = {}) {
+const RECRUITER_ID = '22222222-2222-4222-8222-222222222222'
+
+function setup(options: { published?: JobListing | null; withdrawn?: { jobId: string } | null; connected?: boolean } = {}) {
   const repository = {
     getPublishedJob: vi.fn<JobsRepository['getPublishedJob']>(async () => (options.published === undefined ? job() : options.published)),
     isJobSaved: vi.fn<JobsRepository['isJobSaved']>(async () => true),
@@ -93,7 +95,8 @@ function setup(options: { published?: JobListing | null; withdrawn?: { jobId: st
     createJobAlert: vi.fn<JobsRepository['createJobAlert']>(async () => undefined),
     deleteJobAlert: vi.fn<JobsRepository['deleteJobAlert']>(async () => undefined),
   }
-  return { myJobs: createMobileMyJobs({ repository, siteOrigin: () => ORIGIN }), repository }
+  const isConnected = vi.fn<(user: AwsVerifiedUser, profileId: string) => Promise<boolean>>(async () => options.connected ?? false)
+  return { myJobs: createMobileMyJobs({ repository, siteOrigin: () => ORIGIN, isConnected }), repository, isConnected }
 }
 
 const post = (body: unknown, raw?: string) => new Request(`${ORIGIN}/api/mobile/v1/jobs/alerts`, {
@@ -168,8 +171,35 @@ describe('my applications', () => {
           { id: 'e1', status: 'applied', statusLabel: 'Applied', note: null, createdAt: '2026-12-11T08:00:00.000Z' },
           { id: 'e2', status: 'under_review', statusLabel: 'Under review', note: 'We will call you this week.', createdAt: '2026-12-12T08:00:00.000Z' },
         ],
+        // Parity A3 (added field): not connected, so the website shows "Connect first".
+        recruiter: { profileId: RECRUITER_ID, canMessage: false },
       }],
     })
+  })
+
+  it('offers "Message recruiter" only to an accepted connection, asking once per recruiter for the member (parity A3)', async () => {
+    const { myJobs, repository, isConnected } = setup({ connected: true })
+    repository.listApplications.mockResolvedValue([application(), application({ id: '00000000-0000-4000-8000-0000000000a2' })])
+    const { applications } = await json<{ applications: Array<{ recruiter: unknown }> }>(await myJobs.applications(USER))
+    expect(applications.map((item) => item.recruiter)).toEqual([
+      { profileId: RECRUITER_ID, canMessage: true },
+      { profileId: RECRUITER_ID, canMessage: true },
+    ])
+    expect(isConnected).toHaveBeenCalledTimes(1)
+    expect(isConnected).toHaveBeenCalledWith(USER, RECRUITER_ID)
+  })
+
+  it('says a recruiter cannot be messaged when the relationship cannot be read, and has no recruiter without a profile (parity A3)', async () => {
+    const { myJobs, repository, isConnected } = setup()
+    isConnected.mockRejectedValue(new Error('database down'))
+    repository.listApplications.mockResolvedValue([
+      application(),
+      application({ id: '00000000-0000-4000-8000-0000000000a2', job: { id: JOB_ID, title: 'Chief Officer', companyName: 'Placeholder Shipping', location: null, state: 'open', recruiterProfileId: null } }),
+    ])
+    const response = await myJobs.applications(USER)
+    expect(response.status).toBe(200)
+    const { applications } = await json<{ applications: Array<{ recruiter: unknown }> }>(response)
+    expect(applications.map((item) => item.recruiter)).toEqual([{ profileId: RECRUITER_ID, canMessage: false }, null])
   })
 
   it('says a decided application cannot be withdrawn and labels a rejection as the website does', async () => {

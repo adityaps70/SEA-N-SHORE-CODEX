@@ -29,6 +29,7 @@ describe('profile network counts and privacy', () => {
       counts: { connections: 3, followers: 8, following: 2 },
       isOwner: false,
       canViewLists: false,
+      visibility: 'connections',
     })
   })
 
@@ -59,6 +60,12 @@ describe('"Who can see my connections" (Round H, H2)', () => {
     await expect(service.getSummary(connection, owner)).resolves.toMatchObject({ canViewLists: false })
     expect(repository.listIds).not.toHaveBeenCalled()
     await expect(service.getListIds(owner, owner, 'connections')).resolves.toEqual([connection])
+  })
+
+  it('tells the summary which choice the member made, for the note under the counts', async () => {
+    await expect(serviceWith([[owner, connection]], 'everyone').service.getSummary(owner, owner)).resolves.toMatchObject({ isOwner: true, visibility: 'everyone' })
+    await expect(serviceWith([[owner, connection]], 'everyone').service.getSummary(stranger, owner)).resolves.toMatchObject({ canViewLists: true, visibility: 'everyone' })
+    await expect(serviceWith([[owner, connection]], 'only_me').service.getSummary(connection, owner)).resolves.toMatchObject({ canViewLists: false, visibility: 'only_me' })
   })
 
   it('reads the choice from member_preferences, defaulting to connections', async () => {

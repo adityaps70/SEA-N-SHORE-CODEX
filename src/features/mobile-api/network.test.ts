@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { AwsVerifiedUser } from '@/features/auth/aws-queries'
 import type { NetworkMemberActionResult } from '@/features/network/member-actions'
 import type { NetworkHubData, NetworkProfile } from '@/features/network/types'
-import { createMobileNetwork, toMobileNetworkPerson } from './network'
+import { createMobileNetwork, toMobileNetworkPage, toMobileNetworkPerson } from './network'
 
 const viewer: AwsVerifiedUser = { id: '00000000-0000-4000-8000-000000000001', cognitoSub: 'sub', email: 'viewer@example.org' }
 const memberId = '00000000-0000-4000-8000-000000000002'
@@ -95,6 +95,38 @@ describe('mobile network: lists', () => {
   it('maps suggestion reasons and Message access', () => {
     expect(toMobileNetworkPerson(person({ suggestionReason: '3 mutual connections', canMessage: true, relationshipSince: undefined, avatarUrl: undefined })))
       .toMatchObject({ reason: '3 mutual connections', canMessage: true, since: null, avatarUrl: null })
+  })
+})
+
+describe('mobile network: People you may know (C5)', () => {
+  const organisation = person({ id: '00000000-0000-4000-8000-0000000000e1', slug: 'placeholder-lines', identityRoot: 'organisation', relationship: { following: false, connection: { kind: 'none' } } } as Partial<NetworkProfile>)
+  const companyProfile = person({ id: '00000000-0000-4000-8000-0000000000e2', slug: 'placeholder-shipping', profileType: 'company', relationship: { following: false, connection: { kind: 'none' } } } as Partial<NetworkProfile>)
+  const member = person({ relationship: { following: false, connection: { kind: 'none' } }, relationshipSince: null, suggestionReason: '3 mutual connections' } as Partial<NetworkProfile>)
+
+  it('leaves organisation profiles out of Discover suggestions, as every website suggestion row does', async () => {
+    const { network } = setup({ hub: async () => hub({ tab: 'discover', profiles: [organisation, member, companyProfile], totalCount: 3 }) })
+    const body = await (await network.list(viewer, new Request('https://example.test/api/mobile/v1/network?tab=discover'))).json() as { people: Array<{ id: string; reason: string | null }>; totalCount: number }
+    expect(body.people.map((entry) => entry.id)).toEqual([memberId])
+    expect(body.people[0]!.reason).toBe('3 mutual connections')
+    expect(body.totalCount).toBe(1)
+  })
+
+  it('keeps everyone a Discover search finds, and every other list, as the website shows them', async () => {
+    const { network } = setup({ hub: async () => hub({ tab: 'discover', profiles: [organisation, member], totalCount: 2 }) })
+    const search = await (await network.list(viewer, new Request('https://example.test/api/mobile/v1/network?tab=discover&q=placeholder'))).json() as { people: unknown[]; totalCount: number }
+    expect(search.people).toHaveLength(2)
+    expect(search.totalCount).toBe(2)
+    const following = setup({ hub: async () => hub({ tab: 'following', profiles: [organisation, member], totalCount: 2 }) })
+    expect(((await (await following.network.list(viewer, new Request('https://example.test/api/mobile/v1/network?tab=following'))).json()) as { people: unknown[] }).people).toHaveLength(2)
+  })
+
+  it('answers exactly as before when no organisation is suggested (old app builds)', async () => {
+    const data = hub({ tab: 'discover', profiles: [member], totalCount: 1 })
+    const { network } = setup({ hub: async () => data })
+    const body = await (await network.list(viewer, new Request('https://example.test/api/mobile/v1/network?tab=discover'))).json()
+    const before = JSON.parse(JSON.stringify(toMobileNetworkPage(data)))
+    // Only H1's added fields (no grouping here, so no sections and `more` is `people`) are new.
+    expect(body).toEqual({ ...before, sections: [], more: before.people })
   })
 })
 

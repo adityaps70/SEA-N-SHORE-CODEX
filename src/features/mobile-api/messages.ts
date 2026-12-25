@@ -17,7 +17,10 @@ import { mobileError, mobileJson, readMobileJsonBody } from './http'
  * POST   /messages/attachments { conversationId, name, mimeType, size }   a link to upload a file to, before sending
  * POST   /messages/conversations { targetProfileId }   open (or reuse) the conversation with a member
  * GET    /messages/:id[?before=|?after=]    a page of the thread (older with `before`, newer with `after`); every
- *                                          answer carries `newest`, the token to ask for what arrives next
+ *                                          answer carries `newest`, the token to ask for what arrives next. The first
+ *                                          page's `conversation` carries `otherReadUpTo` and `otherReadAt` (H4): the
+ *                                          website shows "Seen" under each of your messages whose (createdAt, id) is at
+ *                                          or before (otherReadAt, otherReadUpTo), time first, else "Sent".
  * POST   /messages/:id/read { messageId }   mark read up to that message
  * DELETE /messages/:id                      delete the conversation for this member only
  * POST   /messages { action: 'edit', messageId, body }   edit a message the member sent (the website's 5-minute
@@ -43,6 +46,8 @@ export type MobileConversation = {
   unread: boolean
   /** The other member has read up to this message (for "Seen"). */
   otherReadUpTo: string | null
+  /** H4: when that message was sent (the read position's time): "Seen" under each of your messages at or before it. */
+  otherReadAt: string | null
 }
 export type MobileMessage = {
   id: string
@@ -92,6 +97,7 @@ export function toMobileConversation(item: MessagingInboxItem, viewerId: string)
       : null,
     unread: item.unread,
     otherReadUpTo: item.otherLastReadMessageId,
+    otherReadAt: item.otherLastReadAt,
   }
 }
 
@@ -134,6 +140,8 @@ export type MobileMessagesDependencies = {
     getConversationMessagesAfter: (input: unknown) => Promise<ThreadPage>
   }
   peerFor: (user: AwsVerifiedUser, conversationId: string) => Promise<Peer | null>
+  /** H4: the other member's read position, for a participant only (messaging/repository.ts findOtherParticipantReadCursor). */
+  otherReadCursor: (viewerId: string, conversationId: string) => Promise<{ lastReadMessageId: string | null; lastReadAt: string | null } | null>
   recruiterLine: (conversationId: string, viewerId: string) => Promise<string | null>
   service: {
     startDirectConversation: (actorId: string, targetProfileId: string) => Promise<string>
@@ -272,9 +280,10 @@ export function createMobileMessages(deps: MobileMessagesDependencies) {
         const newest = newestToken(page.messages, null)
 
         // First page: who the conversation is with, and the recruiter reason line if a recruiter opened it that way.
-        const [peer, recruiterLine] = await Promise.all([
+        const [peer, recruiterLine, readCursor] = await Promise.all([
           deps.peerFor(user, conversationId).catch(() => null),
           deps.recruiterLine(conversationId, user.id).catch(() => null),
+          deps.otherReadCursor(user.id, conversationId).catch(() => null),
         ])
         return mobileJson({
           conversation: {
@@ -287,6 +296,8 @@ export function createMobileMessages(deps: MobileMessagesDependencies) {
               avatarUrl: peer?.otherAvatarUrl ?? null,
             },
             recruiterLine,
+            otherReadUpTo: readCursor?.lastReadMessageId ?? null,
+            otherReadAt: readCursor?.lastReadAt ?? null,
           },
           messages,
           older: page.nextCursor ? encodeCursor(page.nextCursor) : null,

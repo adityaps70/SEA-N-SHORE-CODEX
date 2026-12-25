@@ -106,8 +106,11 @@ export function scoreFeedCandidate(candidate: FeedCandidate, context: FeedScoreC
 
   const score = parts.relationship * (0.6 + parts.relevance) * parts.engagement * parts.freshness * parts.penalty
 
-  // Reasons: plain, and only what the viewer can already see.
-  switch (rel.code) {
+  // Reasons: plain, and only what the viewer can already see. A post published as an organization shows only the
+  // organization, so its line never names the person who posted it ("<name> is your connection" would tell them):
+  // it takes the next reason that applies (a followed organization, a community, a connection's comment, popular).
+  const reasonRel = candidate.companyName ? relationship({ ...candidate, isConnection: false, isFollowedPerson: false }) : rel
+  switch (reasonRel.code) {
     case 'connection':
       reasons.push({ code: 'connection', text: `${candidate.authorName} is your connection` })
       break

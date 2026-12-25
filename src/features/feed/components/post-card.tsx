@@ -131,7 +131,7 @@ function RepostSourceCard({ source, expanded = false }: { source: FeedRepostSour
         defaultExpanded={expanded}
         className="mt-4 break-words whitespace-pre-wrap [overflow-wrap:anywhere] text-[15px] leading-7 text-ink"
       />
-      {media.some((item) => item.signedUrl) ? <PostMedia media={media} authorName={source.author.fullName} postId={source.id} photoTags={source.photoTags} /> : null}
+      {media.some((item) => item.signedUrl) ? <PostMedia media={media} authorName={publishedAsName(source)} postId={source.id} photoTags={source.photoTags} /> : null}
       {source.photoTags?.length ? <PhotoTagsLine tags={source.photoTags} /> : null}
       <RepostSourcePoll source={source} />
       <Link href={`/posts/${source.id}`} className="mt-4 inline-flex text-sm font-semibold text-ocean-700 hover:text-ocean-800">

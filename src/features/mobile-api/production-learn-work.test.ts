@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => {
     getLearnerCourse: vi.fn(async () => ({ sections: [{ lessons: [{ id: LESSON, isAvailable: true, assignment: { instructions: 'Log the exchange.', acceptedExtensions: [], maxUploadBytes: 1 } }] }] })),
     getAttachmentForViewer: vi.fn(async () => ({ storagePath: 'learning-submissions/x/a.pdf', fileName: 'a.pdf', contentType: 'application/pdf' })),
     createAssignmentAttachmentDownloadUrl: vi.fn(async () => 'https://media.example/a.pdf?signed'),
+    saveReview: vi.fn(async () => ({ id: 'review-1', rating: 4, body: 'Clear.', status: 'pending', updatedAt: '2026-12-24T08:00:00.000Z' })),
   }
 })
 const LESSON = '11111111-1111-4111-8111-111111111111'
@@ -35,6 +36,7 @@ vi.mock('@/features/learning/learner-quiz-repository', () => ({
 vi.mock('@/features/learning/learner-assignment-repository', () => ({
   learnerAssignmentRepository: { getState: mocks.getState, getAttachmentForViewer: mocks.getAttachmentForViewer, getSubmissionTarget: vi.fn(), submit: vi.fn() },
 }))
+vi.mock('@/features/learning/course-rating-repository', () => ({ REVIEW_BODY_MAX_LENGTH: 2000, courseRatingRepository: { saveReview: mocks.saveReview } }))
 vi.mock('@/features/learning/learner-course-repository', () => ({ learnerCourseRepository: { getLearnerCourse: mocks.getLearnerCourse } }))
 vi.mock('@/features/learning/assignment-attachments', () => ({
   AssignmentAttachmentError: class extends Error {},
@@ -88,6 +90,19 @@ describe('production quizzes and assignments (bearer sign-in, no cookie session)
     }), undefined)
     expect(response.status).toBe(200)
     expect(mocks.submitQuizAttempt).toHaveBeenCalledWith(USER.id, 'ballast', LESSON, answers, KEY)
+    expect(mocks.noCookie).not.toHaveBeenCalled()
+  })
+
+  it('POST /learn/answers { action: review } saves the rating for the member behind the bearer token (parity F2)', async () => {
+    const route = await import('@/app/api/mobile/v1/learn/answers/route') as unknown as Record<string, Route>
+    const response = await route.POST!(new Request('https://seanshore.example/api/mobile/v1/learn/answers', {
+      method: 'POST',
+      headers: { authorization: 'Bearer t', 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'review', slug: 'ballast', rating: 4, body: 'Clear.' }),
+    }), undefined)
+    expect(response.status).toBe(200)
+    expect((await response.json()).review.status).toBe('pending')
+    expect(mocks.saveReview).toHaveBeenCalledWith(USER.id, 'course-1', { rating: 4, body: 'Clear.' })
     expect(mocks.noCookie).not.toHaveBeenCalled()
   })
 

@@ -132,6 +132,16 @@ describe('another member’s network lists', () => {
     expect(body.message).toBeNull()
   })
 
+  it('says only the member can see the list when they chose "Only me"', async () => {
+    const { routes } = setup({
+      getNetworkListIds: vi.fn(async () => null),
+      getNetworkSummary: vi.fn(async () => ({ counts: { connections: 2, followers: 5, following: 1 }, isOwner: false, canViewLists: false, visibility: 'only_me' as const })),
+    })
+    const body = await (await routes.networkList(viewer, 'asha-rao', url('profiles/asha-rao/network?list=connections'))).json()
+    expect(body).toMatchObject({ canViewLists: false, people: null, message: 'Only Asha can see this list.' })
+    expect(body.detail).not.toContain('Connect with')
+  })
+
   it('reads followers and following, and refuses any other list', async () => {
     const { routes, deps } = setup()
     await routes.networkList(viewer, 'asha-rao', url('profiles/asha-rao/network?list=followers'))
@@ -144,7 +154,10 @@ describe('another member’s network lists', () => {
   it('keeps the list hidden when the member’s choice hides it from this viewer, with the website’s words', async () => {
     const { routes, deps } = setup({ getNetworkListIds: vi.fn(async () => null) })
     const body = await (await routes.networkList(viewer, 'asha-rao', url('profiles/asha-rao/network?list=followers'))).json()
-    expect(body).toMatchObject({ canViewLists: false, people: null, message: 'Only Asha’s connections can see this list.' })
+    expect(body).toMatchObject({
+      canViewLists: false, people: null, message: 'Only Asha’s connections can see this list.',
+      detail: 'Signed-in members can see how many connections and followers someone has. Connect with Asha to see who is in their network.',
+    })
     expect(body.counts).toEqual({ connections: 2, followers: 5, following: 1 })
     expect(deps.getProfilesByIds).not.toHaveBeenCalled()
   })

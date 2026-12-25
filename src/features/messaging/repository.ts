@@ -20,6 +20,7 @@ type AdvancedRow = QueryResultRow & { advanced?: boolean }
 type CountRow = QueryResultRow & { count?: number | string }
 type ParticipantRow = QueryResultRow & { profile_id: string }
 type OtherParticipantRow = QueryResultRow & { other_profile_id: string }
+type OtherReadCursorRow = QueryResultRow & { last_read_message_id: string | null; last_read_at: string | Date | null }
 type ConversationRow = QueryResultRow & MessagingConversationRow
 type MessageRow = QueryResultRow & MessagingMessageRow
 type InboxRow = QueryResultRow & MessagingInboxRow
@@ -146,6 +147,29 @@ export function createMessagingRepository(input: { query?: MessagingQuery } = {}
       [conversationId, actorId],
     ) as OtherParticipantRow[]
     return rows[0]?.other_profile_id ?? null
+  }
+
+  /**
+   * H4 ("Seen"): how far the other member has read, for a participant only (no row for anyone else). The same
+   * position the inbox reads (listInboxRows other.last_read_*); read-only.
+   */
+  async function findOtherParticipantReadCursor(conversationId: string, viewerProfileId: string) {
+    const rows = await queryRows(
+      `select other.last_read_message_id, other.last_read_at
+       from public.conversation_participants mine
+       join public.conversation_participants other
+         on other.conversation_id = mine.conversation_id
+        and other.profile_id <> mine.profile_id
+       where mine.conversation_id = $1
+         and mine.profile_id = $2
+       order by other.profile_id asc
+       limit 1`,
+      [conversationId, viewerProfileId],
+    ) as OtherReadCursorRow[]
+    const row = rows[0]
+    if (!row) return null
+    const at = row.last_read_at instanceof Date ? row.last_read_at.toISOString() : row.last_read_at
+    return { lastReadMessageId: row.last_read_message_id, lastReadAt: at ? new Date(at).toISOString() : null }
   }
 
   async function listParticipantIds(conversationId: string) {
@@ -600,6 +624,7 @@ export function createMessagingRepository(input: { query?: MessagingQuery } = {}
     listDirectConversationsWithPeers,
     isParticipant,
     findOtherParticipantId,
+    findOtherParticipantReadCursor,
     listParticipantIds,
     findMessageByClientId,
     insertMessage,

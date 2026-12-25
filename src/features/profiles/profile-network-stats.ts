@@ -125,11 +125,13 @@ export function createProfileNetworkStatsService(repository: Pick<ProfileNetwork
 
   async function getSummary(viewerId: string | null, profileId: string): Promise<ProfileNetworkSummary | null> {
     if (!viewerId) return null
-    const [counts, listsVisible] = await Promise.all([
+    const isOwner = viewerId === profileId
+    const [counts, visibility, connected] = await Promise.all([
       repository.getCounts(profileId),
-      canViewLists(viewerId, profileId),
+      repository.getConnectionsVisibility(profileId),
+      isOwner ? false : repository.areConnected(viewerId, profileId),
     ])
-    return { counts, isOwner: viewerId === profileId, canViewLists: listsVisible }
+    return { counts, isOwner, canViewLists: canSeeConnections({ visibility, isOwner, connected }), visibility }
   }
 
   async function getListIds(viewerId: string, profileId: string, list: ProfileNetworkList) {

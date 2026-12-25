@@ -15,7 +15,11 @@ import { isRankingEnabled } from './switches'
  * Returns null when the switch is off for this member, so pages keep their v1 lists.
  */
 export async function getDiscoverOrganizationsForYou(limit = 6) {
-  const user = await requireAwsUser()
+  return getDiscoverOrganizationsForYouFor(await requireAwsUser(), limit)
+}
+
+/** getDiscoverOrganizationsForYou for a member already known (the app's bearer member): the same rule and switch. */
+export async function getDiscoverOrganizationsForYouFor(user: Pick<AwsVerifiedUser, 'id'>, limit = 6) {
   if (!await isRankingEnabled('suggestions', user.id)) return null
   const profile = await jobsRepository.getCandidateProfile(user.id).catch(() => null)
   const pool = jobPoolOptions(user.id, profile)

@@ -102,6 +102,16 @@ describe('feed scorer', () => {
     expect(rankPlural('master')).toBe('Masters')
     expect(rankPlural('second_engineer')).toBe('Second Engineers')
   })
+
+  it('never names the person behind an organization post, even when they are the viewer’s connection or followed', () => {
+    const connection = score({ isConnection: true, companyName: 'Placeholder Lines' })
+    expect(connection.reasons.map((reason) => reason.text).join(' ')).not.toContain('Placeholder Author')
+    expect(score({ isFollowedPerson: true, companyName: 'Placeholder Lines' }).reasons.map((reason) => reason.text).join(' ')).not.toContain('Placeholder Author')
+    // The next reason that applies takes its place.
+    expect(score({ isConnection: true, isFollowedOrg: true, companyName: 'Placeholder Lines' }).reasons[0]!.text).toBe('From Placeholder Lines, which you follow')
+    // The ranking itself is unchanged: only the line differs.
+    expect(connection.score).toBeCloseTo(score({ isConnection: true }).score, 5)
+  })
 })
 
 describe('repost collapse, diversity and pinning', () => {
