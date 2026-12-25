@@ -32,9 +32,10 @@ describe('the Opportunities menu entry', () => {
   })
 
   it('leads to signed-in pages, whose detail pages carry their own phone bar', () => {
-    for (const path of ['/opportunities', '/opportunities/placeholder', '/opportunities/requests']) expect(isCognitoProtectedRoute(path)).toBe(true)
+    for (const path of ['/opportunities', '/opportunities/placeholder', '/opportunities/requests', '/opportunities/list-your-business']) expect(isCognitoProtectedRoute(path)).toBe(true)
     expect(isPhoneDetailRoute('/opportunities')).toBe(false)
     expect(isPhoneDetailRoute('/opportunities/placeholder')).toBe(true)
     expect(isPhoneDetailRoute('/opportunities/requests')).toBe(true)
+    expect(isPhoneDetailRoute('/opportunities/list-your-business')).toBe(true)
   })
 })

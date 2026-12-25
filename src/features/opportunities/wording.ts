@@ -87,6 +87,24 @@ export const BROWSE_COPY = {
   featured: 'Featured',
 } as const
 
+/** "List your business" on the Opportunities page: for every active member, with or without a paid plan. */
+export const LIST_BUSINESS_COPY = {
+  button: 'List your business',
+  chooseTitle: 'Which organization is it for?',
+  chooseText: 'Choose the organization that offers the opportunity.',
+  verified: 'Verified',
+  notVerified: 'Not verified yet',
+  registerAnother: 'Register another organization',
+  noneTitle: 'Register your organization first',
+  noneText: 'Any registered business can list a franchise, partnership or dealership opportunity here, not only marine businesses.',
+  steps: [
+    'Register your organization. Registering is free.',
+    'Sea N Shore verifies your organization first.',
+    'Then write your listing. Sea N Shore checks it before members see it.',
+  ],
+  register: 'Register your organization',
+} as const
+
 /** What a member without a paid plan sees instead of the listings. It never names or counts a listing. */
 export const FREE_MEMBER_COPY = {
   title: 'Opportunities are part of the paid plans',

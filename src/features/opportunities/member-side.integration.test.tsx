@@ -13,6 +13,7 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 
 import BrowsePage from '@/app/(app)/opportunities/page'
 import ListingPage, { metadata as listingMetadata } from '@/app/(app)/opportunities/[slug]/page'
+import ListYourBusinessPage from '@/app/(app)/opportunities/list-your-business/page'
 import RequestsPage from '@/app/(app)/opportunities/requests/page'
 import { GET as openDocument } from '@/app/api/opportunities/documents/[documentId]/route'
 import type { DatabaseQueryClient } from '@/lib/db/client'
@@ -25,7 +26,7 @@ import { reportOpportunityAction, sendInterestAction, withdrawInterestAction } f
 import { testApp } from './test-app'
 import { FAKE_CIN, FAKE_GSTIN, opportunitiesWorld } from './test-fixtures'
 import { pageHtml } from './test-render'
-import { CONVERSATION_LINE, ERROR_COPY, FREE_MEMBER_COPY, HELP_COPY, INTEREST_COPY, NOTIFICATION_COPY, OPPORTUNITY_NOTICE, OPPORTUNITY_NOTICE_VERSION } from './wording'
+import { CONVERSATION_LINE, ERROR_COPY, FREE_MEMBER_COPY, HELP_COPY, INTEREST_COPY, LIST_BUSINESS_COPY, NOTIFICATION_COPY, OPPORTUNITY_NOTICE, OPPORTUNITY_NOTICE_VERSION } from './wording'
 
 let db: TestDatabase
 let world: ReturnType<typeof opportunitiesWorld>
@@ -201,6 +202,70 @@ describe('who can browse', () => {
 
   it('keeps search engines out and the listing’s name out of the page title', () => {
     expect(listingMetadata).toMatchObject({ title: 'Opportunities', robots: { index: false, follow: false } })
+  })
+})
+
+describe('“List your business”', () => {
+  const start = () => pageHtml(() => ListYourBusinessPage())
+  const BUTTON = 'href="/opportunities/list-your-business"'
+
+  it('is on the page for every active member, free ones too, and only while the section is open', async () => {
+    for (const viewer of [free, paid, org.owner]) {
+      testApp.signIn(viewer)
+      expect(await browse()).toContain(BUTTON)
+    }
+    const restricted = await world.profile('Restricted business', 'restricted')
+    testApp.signIn(restricted)
+    expect(await browse()).not.toContain(BUTTON)
+    expect(await start()).toBe('[NOT_FOUND]')
+    testApp.signIn(null)
+    expect(await start()).toBe('[Authentication required.]')
+    for (const mode of ['off', 'admins'] as const) {
+      await world.setMode(mode)
+      testApp.signIn(free)
+      expect(await start()).toBe('[NOT_FOUND]')
+    }
+  })
+
+  it('goes straight to New listing for one verified organization, for its owner and administrators', async () => {
+    const administrator = await world.profile('Organization administrator')
+    await world.join(org.id, administrator, 'administrator')
+    for (const viewer of [org.owner, administrator]) {
+      testApp.signIn(viewer)
+      expect(await start()).toBe(`[REDIRECT /organizations/${org.slug}/opportunities/new]`)
+    }
+  })
+
+  it('goes to the Opportunities page of the only organization while it is not verified', async () => {
+    const waiting = await world.organization({ verified: false })
+    testApp.signIn(waiting.owner)
+    expect(await start()).toBe(`[REDIRECT /organizations/${waiting.slug}/opportunities]`)
+  })
+
+  it('lets a member with several choose, and says which one is not verified yet', async () => {
+    const [first, waiting, closed, foreign] = [await world.organization(), await world.organization({ verified: false }), await world.organization(), await world.organization()]
+    for (const other of [waiting, closed]) await world.join(other.id, first.owner, 'administrator')
+    await world.join(foreign.id, first.owner, 'member')
+    await world.query(`update public.companies set closed_at = now(), closed_reason = 'Placeholder reason' where id = $1`, [closed.id])
+    testApp.signIn(first.owner)
+    const html = await start()
+    expect(html).toContain(LIST_BUSINESS_COPY.chooseTitle)
+    expect(html).toContain(`href="/organizations/${first.slug}/opportunities/new"`)
+    expect(html).toContain(`href="/organizations/${waiting.slug}/opportunities"`)
+    expect(html).toContain(LIST_BUSINESS_COPY.notVerified)
+    for (const other of [closed, foreign]) expect(html).not.toContain(other.slug)
+    expect(html).toContain('href="/organizations/register"')
+    expect(html).toContain(LIST_BUSINESS_COPY.registerAnother)
+  })
+
+  it('explains how to start to a member who manages none, an ordinary team member too', async () => {
+    for (const viewer of [free, teamMember]) {
+      testApp.signIn(viewer)
+      const html = await start()
+      for (const text of [LIST_BUSINESS_COPY.noneText, ...LIST_BUSINESS_COPY.steps, 'href="/organizations/register"']) expect(html).toContain(text)
+      expect(html).not.toContain(LIST_BUSINESS_COPY.chooseTitle)
+      expectNoListingData(html)
+    }
   })
 })
 

@@ -1,15 +1,17 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
-import { Handshake } from 'lucide-react'
+import { Handshake, Plus } from 'lucide-react'
 import { buttonClass, secondaryButtonClass, textLinkClass } from '@/components/ui/interactive-styles'
+import { getAccessContext } from '@/features/access/server'
+import { canBrowseOpportunities } from '@/features/opportunities/access'
 import { browseRepository, type BrowseFilters } from '@/features/opportunities/browse-repository'
 import { FreeMemberPanel } from '@/features/opportunities/components/free-member-panel'
 import { OpportunityCard } from '@/features/opportunities/components/opportunity-card'
 import { cardClass, fieldClass } from '@/features/opportunities/components/styles'
 import { MONEY_FILTERS, OPPORTUNITY_TYPE_LABELS, OPPORTUNITY_TYPES, shortRupees } from '@/features/opportunities/options'
-import { MY_REQUESTS_PATH, OPPORTUNITIES_PATH } from '@/features/opportunities/paths'
-import { memberCanBrowse, requireOpportunitiesPage } from '@/features/opportunities/server'
-import { BROWSE_COPY, OPPORTUNITIES_NAME, REQUESTS_COPY } from '@/features/opportunities/wording'
+import { LIST_YOUR_BUSINESS_PATH, MY_REQUESTS_PATH, OPPORTUNITIES_PATH } from '@/features/opportunities/paths'
+import { requireOpportunitiesPage } from '@/features/opportunities/server'
+import { BROWSE_COPY, LIST_BUSINESS_COPY, OPPORTUNITIES_NAME, REQUESTS_COPY } from '@/features/opportunities/wording'
 
 export const metadata: Metadata = { title: OPPORTUNITIES_NAME, robots: { index: false, follow: false } }
 export const dynamic = 'force-dynamic'
@@ -41,7 +43,8 @@ function pageHref(filters: BrowseFilters, page: number) {
 
 export default async function OpportunitiesPage({ searchParams }: { searchParams: Promise<Params> }) {
   const user = await requireOpportunitiesPage()
-  const canBrowse = await memberCanBrowse(user.id)
+  const access = await getAccessContext(user.id)
+  const canBrowse = canBrowseOpportunities(access)
   return (
     <div className="mx-auto w-full max-w-page-wide space-y-4">
       <header className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
@@ -50,7 +53,10 @@ export default async function OpportunitiesPage({ searchParams }: { searchParams
           <h1 className="mt-1 text-2xl font-bold tracking-tight text-navy-950">{OPPORTUNITIES_NAME}</h1>
           <p className="mt-1 max-w-2xl text-sm leading-6 text-muted">{BROWSE_COPY.intro}</p>
         </div>
-        {canBrowse ? <Link href={MY_REQUESTS_PATH} className={secondaryButtonClass}>{REQUESTS_COPY.title}</Link> : null}
+        <div className="flex flex-wrap gap-2">
+          {access.accountActive ? <Link href={LIST_YOUR_BUSINESS_PATH} className={secondaryButtonClass}><Plus aria-hidden="true" className="size-4" /> {LIST_BUSINESS_COPY.button}</Link> : null}
+          {canBrowse ? <Link href={MY_REQUESTS_PATH} className={secondaryButtonClass}>{REQUESTS_COPY.title}</Link> : null}
+        </div>
       </header>
       {canBrowse ? await Listings({ viewerId: user.id, params: await searchParams }) : <FreeMemberPanel />}
     </div>
