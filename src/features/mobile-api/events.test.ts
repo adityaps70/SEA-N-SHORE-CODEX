@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AwsVerifiedUser } from '@/features/auth/aws-queries'
 import type { CalendarEvent } from '@/features/events/calendar-types'
-import { createMobileEvents } from './events'
+import { createMobileEvents, mobileEventFrom } from './events'
 
 const member: AwsVerifiedUser = { id: '00000000-0000-4000-8000-000000000001', cognitoSub: 'sub', email: 'member@example.org' }
 const EVENT_ID = '00000000-0000-4000-8000-0000000000e1'
@@ -27,6 +27,7 @@ function setup(options: { found?: CalendarEvent | null; canAttend?: boolean; att
       listPastEvents: vi.fn(async () => [event({ isPast: true })]),
       listMyEvents: vi.fn(async () => [event({ viewerIsAttending: true })]),
       listMyPastEvents: vi.fn(async () => []),
+      listHostedEvents: vi.fn(async (): Promise<CalendarEvent[]> => []),
       getEvent: vi.fn(async () => options.found === undefined ? event() : options.found),
       attendEvent: vi.fn(options.attend ?? (async () => undefined)),
       withdrawAttendance: vi.fn(options.withdraw ?? (async () => undefined)),
@@ -79,6 +80,38 @@ describe('mobile events lists', () => {
     expect(body.past).toEqual([])
   })
 
+  it('adds the first 6 events the member hosts, in the website’s order, drafts and cancelled ones included (D1)', async () => {
+    const { api, deps } = setup()
+    const hosted = Array.from({ length: 8 }, (_, n) => event({
+      id: `00000000-0000-4000-8000-0000000001${String(n).padStart(2, '0')}`,
+      viewerIsHost: true,
+      status: n === 0 ? 'draft' : n === 1 ? 'cancelled' : 'published',
+    } as Partial<CalendarEvent>))
+    deps.repository.listHostedEvents.mockResolvedValue(hosted)
+    const { body } = await read(await api.mine(member))
+    expect(deps.repository.listHostedEvents).toHaveBeenCalledWith(member.id)
+    const hosting = body.hosting as Array<{ id: string; status: string; registration: string; viewer: { host: boolean } }>
+    expect(hosting.map((entry) => entry.id)).toEqual(hosted.slice(0, 6).map((entry) => entry.id))
+    expect(hosting.slice(0, 2).map((entry) => [entry.status, entry.registration])).toEqual([['draft', 'closed'], ['cancelled', 'closed']])
+    expect(hosting[2]!.viewer.host).toBe(true)
+  })
+
+  it('keeps every field old builds read on /events/my, and only adds `hosting`', async () => {
+    const { api } = setup()
+    const { body } = await read(await api.mine(member))
+    expect(Object.keys(body).sort()).toEqual(['hosting', 'past', 'upcoming'])
+    expect(body.hosting).toEqual([])
+    expect(body.past).toEqual([])
+    expect(body.upcoming).toEqual([{
+      id: EVENT_ID, title: 'Ballast water webinar', summary: 'One hour.', category: 'technical', eventType: 'webinar', format: 'online',
+      status: 'published', startAt: '2027-01-10T10:00:00.000Z', endAt: '2027-01-10T11:00:00.000Z', timezone: 'Asia/Kolkata',
+      location: { name: null, address: null, city: null, country: null }, bannerUrl: null,
+      publisher: { type: 'personal', name: 'Placeholder Host', slug: 'placeholder.host', verified: false },
+      pricing: 'free', priceLabel: 'Free', capacity: 50, attendeeCount: 10, seatsLeft: 40, registration: 'open',
+      viewer: { attending: true, paid: false, host: false }, webUrl: `https://seanshore.example/events/${EVENT_ID}`,
+    }])
+  })
+
   it('shows the website’s registration badge', async () => {
     const { api, deps } = setup()
     deps.repository.listDiscoverEvents.mockResolvedValue([
@@ -101,15 +134,37 @@ describe('mobile event detail', () => {
     expect((await read(await ended.api.detail(member, EVENT_ID))).body.event?.meetingUrl).toBeNull()
   })
 
-  it('points a paid event at the website and never offers a free seat for it', async () => {
-    const { api } = setup({ found: event({ pricing: 'paid', priceMinor: 49900, currency: 'INR' }) })
+  it('points a paid in-person event at the website and never offers a free seat for it', async () => {
+    const { api } = setup({ found: event({ format: 'in_person', pricing: 'paid', priceMinor: 49900, currency: 'INR' }) })
     const detail = (await read(await api.detail(member, EVENT_ID))).body.event
-    expect(detail).toMatchObject({ pricing: 'paid', actions: { canAttend: false, canWithdraw: false, buyOnWebsite: true }, webUrl: `https://seanshore.example/events/${EVENT_ID}` })
+    expect(detail).toMatchObject({ pricing: 'paid', actions: { canAttend: false, canWithdraw: false, buyOnWebsite: true, ticketsUnavailable: false }, webUrl: `https://seanshore.example/events/${EVENT_ID}` })
     expect(detail?.priceLabel).not.toBe('Free')
   })
 
+  it('never points a paid online or hybrid event at the website, but still says it is paid', async () => {
+    for (const format of ['online', 'hybrid'] as const) {
+      const { api } = setup({ found: event({ format, pricing: 'paid', priceMinor: 49900, currency: 'INR' }) })
+      const detail = (await read(await api.detail(member, EVENT_ID))).body.event
+      expect(detail).toMatchObject({ pricing: 'paid', webUrl: '', actions: { canAttend: false, canWithdraw: false, buyOnWebsite: false, ticketsUnavailable: true } })
+      expect(detail?.priceLabel).not.toBe('Free')
+      expect(JSON.stringify(detail)).not.toContain('seanshore.example/events')
+    }
+    const list = setup()
+    list.deps.repository.listDiscoverEvents.mockResolvedValueOnce([event({ format: 'hybrid', pricing: 'paid' }), event({ format: 'in_person', pricing: 'paid' }), event({ format: 'online' })])
+    const events = (await read(await list.api.list(member, get('events')))).body.events ?? []
+    expect(events.map((item) => item.webUrl)).toEqual(['', `https://seanshore.example/events/${EVENT_ID}`, `https://seanshore.example/events/${EVENT_ID}`])
+  })
+
+  it('gives a member who already holds a paid online ticket the joining link', async () => {
+    const { api } = setup({ found: event({ format: 'online', pricing: 'paid', viewerIsAttending: true, viewerHasPaid: true, meetingUrl: 'https://meet.example/paid' }) })
+    expect((await read(await api.detail(member, EVENT_ID))).body.event).toMatchObject({
+      meetingUrl: 'https://meet.example/paid', viewer: { attending: true, paid: true }, webUrl: '',
+      actions: { canAttend: false, canWithdraw: false, buyOnWebsite: false, ticketsUnavailable: false },
+    })
+  })
+
   it('keeps a paid seat on the website', async () => {
-    const { api } = setup({ found: event({ pricing: 'paid', viewerIsAttending: true, viewerHasPaid: true }) })
+    const { api } = setup({ found: event({ format: 'in_person', pricing: 'paid', viewerIsAttending: true, viewerHasPaid: true }) })
     expect((await read(await api.detail(member, EVENT_ID))).body.event).toMatchObject({ actions: { canAttend: false, canWithdraw: false, buyOnWebsite: false } })
   })
 
@@ -144,11 +199,20 @@ describe('mobile event attend and withdraw', () => {
     expect(deps.repository.attendEvent).not.toHaveBeenCalled()
   })
 
-  it('sends a paid event to the website with 409 payment_required and takes no payment', async () => {
-    const { api } = setup({ attend: failing('event_requires_payment') })
+  it('sends a paid in-person event to the website with 409 payment_required and takes no payment', async () => {
+    const { api } = setup({ found: event({ format: 'in_person', pricing: 'paid' }), attend: failing('event_requires_payment') })
     const { status, body } = await read(await api.attend(member, EVENT_ID))
     expect(status).toBe(409)
     expect(body.error).toEqual({ code: 'payment_required', message: 'This is a paid event. Buy your ticket on the Sea N Shore website.', webUrl: `https://seanshore.example/events/${EVENT_ID}` })
+  })
+
+  it('answers a paid online or hybrid event with 409 conflict and no link, and an unreadable event the same way', async () => {
+    for (const found of [event({ format: 'online', pricing: 'paid' }), event({ format: 'hybrid', pricing: 'paid' }), null]) {
+      const { api } = setup({ found, attend: failing('event_requires_payment') })
+      const { status, body } = await read(await api.attend(member, EVENT_ID))
+      expect(status).toBe(409)
+      expect(body.error).toEqual({ code: 'conflict', message: 'Tickets for this event aren\'t available in the app.' })
+    }
   })
 
   it('answers closed, full and host with the website’s words (409), and a missing event with 404', async () => {
@@ -180,5 +244,15 @@ describe('mobile event attend and withdraw', () => {
     expect((await read(await setup({ found: null }).api.withdraw(member, EVENT_ID))).body).toEqual({ event: null })
     expect((await setup().api.withdraw(member, 'x')).status).toBe(404)
     expect((await setup().api.attend(member, 'x')).status).toBe(404)
+  })
+})
+
+describe('mobileEventFrom (lists, organisation Events tab, hosting)', () => {
+  it('drops the website link for paid online and hybrid events only', () => {
+    const web = (path: string) => `https://seanshore.example${path}`
+    expect(mobileEventFrom(event({ format: 'online', pricing: 'paid' }), web).webUrl).toBe('')
+    expect(mobileEventFrom(event({ format: 'hybrid', pricing: 'paid' }), web).webUrl).toBe('')
+    expect(mobileEventFrom(event({ format: 'in_person', pricing: 'paid' }), web).webUrl).toBe(`https://seanshore.example/events/${EVENT_ID}`)
+    expect(mobileEventFrom(event({ format: 'online' }), web).webUrl).toBe(`https://seanshore.example/events/${EVENT_ID}`)
   })
 })

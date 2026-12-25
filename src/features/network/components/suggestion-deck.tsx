@@ -3,12 +3,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from 'react'
 import { dismissSuggestionAction } from '@/features/signals/actions'
 import { sendConnectionRequest } from '../actions'
+import { isPersonSuggestion } from '../person-suggestion'
 import type { NetworkProfile } from '../types'
 
-/** Organisation pages never belong in People you may know, whatever the server returned. */
-export function isPersonSuggestion(profile: NetworkProfile) {
-  return profile.identityRoot !== 'organisation' && profile.profileType !== 'company'
-}
+/** Organisation pages never belong in People you may know (moved to ../person-suggestion so the app's server shares it). */
+export { isPersonSuggestion }
 
 export type SuggestionDeck = {
   /** People still to show, in the server's order: removed cards are gone and spares move up. */

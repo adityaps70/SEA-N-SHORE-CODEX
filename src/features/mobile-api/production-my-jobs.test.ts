@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => {
       createJobAlert: vi.fn(async () => undefined),
       deleteJobAlert: vi.fn(async () => undefined),
     },
+    loadViewerGraphWith: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => ({ followedIds: new Set<string>(), connections: [] as unknown[] })),
   }
 })
 
@@ -34,6 +35,7 @@ vi.mock('@/features/auth/aws-queries', () => ({
 }))
 vi.mock('@/features/mobile-api/production-auth', () => ({ verifyMobileRequest: mocks.verifyMobileRequest }))
 vi.mock('@/features/jobs/repository', () => ({ jobsRepository: mocks.repository }))
+vi.mock('@/features/network/repository', () => ({ networkRepository: { loadViewerGraphWith: mocks.loadViewerGraphWith } }))
 
 const USER = { id: '11111111-1111-4111-8111-111111111111', cognitoSub: 'sub-1', email: 'member@example.com' }
 const JOB_ID = '00000000-0000-4000-8000-000000000001'
@@ -94,6 +96,32 @@ describe('production My jobs (bearer sign-in, no cookie session)', () => {
     expect((await alerts.POST(post('jobs/alerts', { action: 'delete', alertId: ALERT_ID }), undefined)).status).toBe(200)
     expect(mocks.repository.deleteJobAlert).toHaveBeenCalledWith(ALERT_ID, USER.id)
     expect(mocks.repository.listJobAlerts).toHaveBeenCalledWith(USER.id)
+    expect(mocks.noCookie).not.toHaveBeenCalled()
+  })
+
+  it('GET /jobs/applications says whether the member may message each recruiter, read for the bearer member (parity A3)', async () => {
+    const RECRUITER = '22222222-2222-4222-8222-222222222222'
+    const OTHER = '33333333-3333-4333-8333-333333333333'
+    const application = (recruiterProfileId: string, appId: string) => ({
+      id: appId, status: 'applied', appliedAt: '2026-12-11T08:00:00.000Z', updatedAt: '2026-12-11T08:00:00.000Z', events: [],
+      job: { id: JOB_ID, title: 'Chief Officer', companyName: 'Placeholder Shipping', location: null, state: 'open', recruiterProfileId },
+    })
+    mocks.repository.listApplications.mockResolvedValueOnce([application(RECRUITER, APPLICATION_ID), application(OTHER, ALERT_ID)] as never)
+    mocks.loadViewerGraphWith.mockImplementation(async (_viewerId: unknown, ids: unknown) => ({
+      followedIds: new Set<string>(),
+      // Accepted with the first recruiter; only a pending request with the second.
+      connections: (ids as string[])[0] === RECRUITER
+        ? [{ id: 'c1', user_low_id: USER.id, user_high_id: RECRUITER, requested_by: USER.id, status: 'accepted', created_at: '', updated_at: '' }]
+        : [{ id: 'c2', user_low_id: USER.id, user_high_id: OTHER, requested_by: USER.id, status: 'pending', created_at: '', updated_at: '' }],
+    }))
+    const list = await import('@/app/api/mobile/v1/jobs/applications/route') as unknown as { GET: Route }
+    const result = await (await list.GET(get('jobs/applications'), undefined)).json() as { applications: Array<{ recruiter: unknown }> }
+    expect(result.applications.map((item) => item.recruiter)).toEqual([
+      { profileId: RECRUITER, canMessage: true },
+      { profileId: OTHER, canMessage: false },
+    ])
+    expect(mocks.loadViewerGraphWith).toHaveBeenCalledWith(USER.id, [RECRUITER])
+    expect(mocks.loadViewerGraphWith).toHaveBeenCalledWith(USER.id, [OTHER])
     expect(mocks.noCookie).not.toHaveBeenCalled()
   })
 })

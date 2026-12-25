@@ -3,6 +3,8 @@ import type { AwsVerifiedUser } from '@/features/auth/aws-queries'
 import type { LearnerCourseEnrollment } from '@/features/learning/enrollment-repository'
 import type { LearnerCourse, LearnerLesson } from '@/features/learning/learner-course-repository'
 import type { MarketplaceCourse } from '@/features/learning/marketplace-repository'
+import { createCourseRatingRepository } from '@/features/learning/course-rating-repository'
+import { createNetworkRepository } from '@/features/network/repository'
 import { articleBlocks, createMobileLearn, type MobileLearnDependencies } from './learn'
 
 const viewer: AwsVerifiedUser = { id: '0a1b2c3d-0000-4000-8000-000000000001', cognitoSub: 'sub', email: 'viewer@example.org' }
@@ -62,6 +64,15 @@ function setup(overrides: Partial<MobileLearnDependencies> = {}) {
     readUrl: vi.fn(async (path: string) => `https://media.example/${path}`),
     siteOrigin: () => 'https://seanshore.example',
     now: () => new Date('2026-12-17T10:00:00Z'),
+    getRecommendedCourses: vi.fn(async () => null),
+    getLearnersAlsoTook: vi.fn(async () => null),
+    getPublicReviews: vi.fn(async () => ({ averageRating: null, reviewCount: 0, reviews: [] })),
+    getReviewEligibility: vi.fn(async () => ({ canReview: false, reason: 'not_enrolled' as const, progressPercent: 0, review: null })),
+    blockedAmong: vi.fn(async () => new Set<string>()),
+    getResumeCourse: vi.fn(async () => null),
+    listAnnouncements: vi.fn(async () => []),
+    getDiscussion: vi.fn(async () => null),
+    openDiscussion: vi.fn(async () => ({ slug: 'ballast-learners', granted: false })),
     ...overrides,
   }
   return { learn: createMobileLearn(deps), deps }
@@ -166,5 +177,272 @@ describe('article blocks', () => {
     expect(await articleBlocks('First part.\n\nSecond part.', 'plain', async () => null)).toEqual([
       { kind: 'paragraph', text: 'First part.' }, { kind: 'paragraph', text: 'Second part.' },
     ])
+  })
+})
+
+const TODAY_SUMMARY = {
+  id: 'id-ballast', slug: 'ballast', title: 'Course ballast', subtitle: null, category: 'Safety', level: 'beginner', language: 'English',
+  publisherName: 'Ocean Academy', thumbnailUrl: 'https://media.example/learning/u/ballast/course_thumbnail/t.jpg', certificate: true,
+}
+const NEW_LIST_FIELDS = ['categories', 'recommended', 'resume']
+const NEW_COURSE_FIELDS = ['trailer', 'publisher', 'alsoTook', 'rating', 'discussion']
+const without = (value: Record<string, unknown>, keys: string[]) => Object.fromEntries(Object.entries(value).filter(([key]) => !keys.includes(key)))
+
+describe('mobile learn: parity F1 and F3 on the course list', () => {
+  it('answers exactly as before when neither q nor category is sent, plus only the new fields', async () => {
+    const { learn } = setup()
+    const body = await (await learn.list(viewer, get('learn/courses'))).json()
+    expect(Object.keys(body).sort()).toEqual(['categories', 'courses', 'myCourses', 'recommended', 'resume'])
+    // Today's answer, field for field.
+    expect(without(body, NEW_LIST_FIELDS)).toEqual({
+      courses: [TODAY_SUMMARY],
+      myCourses: [{ ...TODAY_SUMMARY, thumbnailUrl: null, status: 'active', completedLessons: 1, totalLessons: 3, progressPercent: 33, group: 'in_progress' }],
+    })
+    expect(body.myCourses.map((item: Record<string, unknown>) => without(item, ['group']))).toEqual([
+      { ...TODAY_SUMMARY, thumbnailUrl: null, status: 'active', completedLessons: 1, totalLessons: 3, progressPercent: 33 },
+    ])
+    expect(body.categories).toEqual(['Deck', 'Engine', 'Tankers', 'LNG/LPG', 'Offshore', 'SIRE 2.0', 'Safety', 'Maritime Law', 'Leadership', 'Human Factors', 'Shore Careers', 'Mental Health', 'Exams & Assessments'])
+    expect(body.recommended).toBeNull()
+    expect(body.resume).toBeNull()
+    const q = await (await setup().learn.list(viewer, get('learn/courses?q=ballast'))).json()
+    expect(without(q, NEW_LIST_FIELDS)).toEqual({ courses: [TODAY_SUMMARY], myCourses: [] })
+  })
+
+  it('filters by category like the website: no My courses, no recommendations, no Continue card', async () => {
+    const { learn, deps } = setup()
+    const body = await (await learn.list(viewer, get('learn/courses?category=%20Safety%20'))).json()
+    expect(deps.listPublishedCourses).toHaveBeenCalledWith({ search: null, category: 'Safety' })
+    expect(body.myCourses).toEqual([])
+    expect(body.recommended).toBeNull()
+    expect(body.resume).toBeNull()
+    expect(deps.listEnrollments).not.toHaveBeenCalled()
+    expect(deps.getRecommendedCourses).not.toHaveBeenCalled()
+    expect(deps.getResumeCourse).not.toHaveBeenCalled()
+    // An old category the website still keeps selectable is added to the chips.
+    const old = await (await learn.list(viewer, get('learn/courses?category=Navigation'))).json()
+    expect(old.categories.at(-1)).toBe('Navigation')
+    const tooLong = await learn.list(viewer, get(`learn/courses?category=${'x'.repeat(81)}`))
+    expect(tooLong.status).toBe(400)
+    expect((await tooLong.json()).error.message).toBe('No published courses match these filters yet.')
+    // Without a category the repository is called exactly as before.
+    await learn.list(viewer, get('learn/courses'))
+    expect(deps.listPublishedCourses).toHaveBeenLastCalledWith({ search: null })
+  })
+
+  it('recommends only courses the app shows, with the website’s reason line', async () => {
+    const recommendations = [
+      { course: course('paid', { accessType: 'paid', priceMinor: 99900 }), score: 9, reason: 'For your department' },
+      { course: course('ballast'), score: 5, reason: 'Popular with members in your rank' },
+      { course: course('live', { courseFormat: 'live_cohort' }), score: 3, reason: 'For your department' },
+    ]
+    const { learn, deps } = setup({ getRecommendedCourses: vi.fn(async () => recommendations) })
+    const body = await (await learn.list(viewer, get('learn/courses'))).json()
+    expect(deps.getRecommendedCourses).toHaveBeenCalledWith(viewer.id)
+    expect(body.recommended).toEqual([{ ...TODAY_SUMMARY, reason: 'Popular with members in your rank' }])
+    expect(JSON.stringify(body.recommended)).not.toMatch(/price|99900/i)
+    const failing = setup({ getRecommendedCourses: vi.fn(async () => { throw new Error('down') }) })
+    expect((await (await failing.learn.list(viewer, get('learn/courses'))).json()).recommended).toBeNull()
+  })
+
+  it('gives the website’s Continue card for an app course, and groups My courses', async () => {
+    const next = { enrollmentId: 'e1', slug: 'ballast', title: 'Course ballast', point: { kind: 'next' as const, lesson: lesson(L2, { title: 'Port and starboard' }), position: 2, total: 3 } }
+    const { learn, deps } = setup({ getResumeCourse: vi.fn(async () => next) })
+    expect((await (await learn.list(viewer, get('learn/courses'))).json()).resume).toEqual({
+      slug: 'ballast', title: 'Course ballast', kind: 'next', lesson: { id: L2, title: 'Port and starboard', typeLabel: 'Video' }, position: 2, total: 3, opensAt: null,
+    })
+    expect(deps.getResumeCourse).toHaveBeenCalledWith(viewer.id)
+
+    const waiting = setup({ getResumeCourse: vi.fn(async () => ({ ...next, point: { kind: 'waiting' as const, opensAt: new Date('2027-01-05T00:00:00Z'), total: 3 } })) })
+    expect((await (await waiting.learn.list(viewer, get('learn/courses'))).json()).resume).toEqual({
+      slug: 'ballast', title: 'Course ballast', kind: 'waiting', lesson: null, position: null, total: 3, opensAt: '2027-01-05T00:00:00.000Z',
+    })
+    const done = setup({ getResumeCourse: vi.fn(async () => ({ ...next, point: { kind: 'all_done' as const, total: 3 } })) })
+    expect((await (await done.learn.list(viewer, get('learn/courses'))).json()).resume).toMatchObject({ kind: 'all_done', lesson: null, total: 3 })
+
+    // A paid or live course, a course without lessons or a failure: no card (the website shows paid courses there).
+    for (const resume of [{ ...next, slug: 'paid' }, { ...next, slug: 'live' }, { ...next, point: { kind: 'empty' as const } }]) {
+      const other = setup({ getResumeCourse: vi.fn(async () => resume) })
+      expect((await (await other.learn.list(viewer, get('learn/courses'))).json()).resume).toBeNull()
+    }
+    const failing = setup({ getResumeCourse: vi.fn(async () => { throw new Error('down') }) })
+    expect((await (await failing.learn.list(viewer, get('learn/courses'))).json()).resume).toBeNull()
+
+    const completed = setup({ listEnrollments: vi.fn(async () => [{ enrollmentId: 'e1', enrollmentStatus: 'completed', courseId: 'id-ballast', slug: 'ballast', title: 'Course ballast', subtitle: null, category: 'Safety', level: 'beginner', language: 'English', thumbnailPath: null, courseFormat: 'recorded', certificateEnabled: true, mentorName: 'Ocean Academy', totalLessons: 3, completedLessons: 3, progressPercent: 100 }] as unknown as LearnerCourseEnrollment[]) })
+    expect((await (await completed.learn.list(viewer, get('learn/courses'))).json()).myCourses[0].group).toBe('completed')
+  })
+})
+
+describe('mobile learn: parity F1 and F3 on the course page', () => {
+  it('answers exactly as before, plus only the new fields', async () => {
+    const { learn } = setup()
+    const { course: result } = await (await learn.course(viewer, 'ballast')).json()
+    expect(without(result, NEW_COURSE_FIELDS)).toEqual({
+      ...TODAY_SUMMARY,
+      description: 'Basics of ballast water management.', learningOutcomes: ['Know the convention'], requirements: [], targetAudience: ['Deck officers'],
+      lessonCount: 3, durationSeconds: 900, learnerCount: 12, outline: [{ title: 'Introduction', lessonCount: 3 }],
+      enrollment: { status: 'active', completedLessons: 1, totalLessons: 3, progressPercent: 33, accessEnded: false },
+      curriculum: [{ id: 's1', title: 'Introduction', lessons: [
+        { id: L1, title: 'Lesson b1', typeLabel: 'Video', type: 'video', durationSeconds: 300, completed: false, available: true, lockMessage: null },
+        { id: L2, title: 'Lesson b2', typeLabel: 'Quiz', type: 'website', durationSeconds: 300, completed: false, available: true, lockMessage: null },
+        { id: L3, title: 'Lesson b3', typeLabel: 'Article', type: 'article', durationSeconds: 300, completed: false, available: false, lockMessage: 'Complete the earlier lesson it needs first.' },
+      ] }],
+      url: 'https://seanshore.example/learn/courses/ballast',
+    })
+    expect(result).toMatchObject({ trailer: null, publisher: null, alsoTook: null, rating: null, discussion: null })
+  })
+
+  it('adds the signed trailer, the publisher, “Learners also took” (app courses only), the rating and the discussion', async () => {
+    const withTrailer = [course('ballast', { trailerPath: 'learning/u/ballast/trailer/t.mp4' })]
+    const { learn, deps } = setup({
+      getPublishedCourseBySlug: vi.fn(async (slug: string) => withTrailer.find((item) => item.slug === slug) ?? null),
+      getOverview: vi.fn(async () => ({ sections: [], lessonCount: 3, durationSeconds: 900, learnerCount: 12, publisher: { kind: 'organization' as const, slug: 'ocean-academy' } })),
+      getLearnersAlsoTook: vi.fn(async () => [course('paid', { accessType: 'paid', priceMinor: 99900 }), course('ballast')]),
+      getPublicReviews: vi.fn(async () => ({ averageRating: 4.5, reviewCount: 2, reviews: [] })),
+      getDiscussion: vi.fn(async () => ({ groupId: 'g1', name: 'Ballast learners', visibility: 'private' as const })),
+    })
+    const { course: result } = await (await learn.course(viewer, 'ballast')).json()
+    expect(deps.videoSource).toHaveBeenCalledWith('learning/u/ballast/trailer/t.mp4', 'trailer')
+    expect(result.trailer).toEqual({ url: 'https://media.example/v.mp4', hlsUrl: 'https://media.example/v.m3u8', expiresAt: '2026-12-17T10:20:00Z' })
+    expect(result.publisher).toEqual({ kind: 'organization', slug: 'ocean-academy', name: 'Ocean Academy', label: 'Verified organization' })
+    expect(result.alsoTook).toEqual([TODAY_SUMMARY])
+    expect(deps.getLearnersAlsoTook).toHaveBeenCalledWith('id-ballast', viewer.id)
+    expect(result.rating).toEqual({ average: 4.5, count: 2 })
+    expect(result.discussion).toEqual({ name: 'Ballast learners' })
+    expect(JSON.stringify(result)).not.toMatch(/price|99900|groupId|visibility/i)
+
+    const trainer = setup({ getOverview: vi.fn(async () => ({ sections: [], lessonCount: 0, durationSeconds: 0, learnerCount: 0, publisher: { kind: 'person' as const, slug: 'capt-rao' } })) })
+    expect((await (await trainer.learn.course(viewer, 'ballast')).json()).course.publisher).toEqual({ kind: 'trainer', slug: 'capt-rao', name: 'Ocean Academy', label: 'Verified trainer' })
+  })
+
+  it('shows the discussion only to enrolled members, and leaves out what cannot be loaded', async () => {
+    const stranger = setup({ getLearnerCourse: vi.fn(async () => null), getDiscussion: vi.fn(async () => ({ groupId: 'g1', name: 'Ballast learners', visibility: 'public' as const })) })
+    expect((await (await stranger.learn.course(viewer, 'ballast')).json()).course.discussion).toBeNull()
+    expect(stranger.deps.getDiscussion).not.toHaveBeenCalled()
+    const down = vi.fn(async () => { throw new Error('down') })
+    const failing = setup({ getPublicReviews: down, getLearnersAlsoTook: down, getDiscussion: down })
+    const response = await failing.learn.course(viewer, 'ballast')
+    expect(response.status).toBe(200)
+    expect((await response.json()).course).toMatchObject({ rating: null, alsoTook: null, discussion: null })
+  })
+})
+
+describe('mobile learn: parity F2 reviews', () => {
+  const REVIEWS = {
+    averageRating: 4.5, reviewCount: 2,
+    reviews: [
+      { id: 'r1', rating: 5, body: 'Clear.', reviewedAt: '2026-12-20T00:00:00.000Z', reviewer: { id: 'p1', name: 'Asha Menon', slug: 'asha-menon' }, reply: { body: 'Thank you.', repliedAt: '2026-12-21T00:00:00.000Z' } },
+      { id: 'r2', rating: 4, body: '', reviewedAt: '2026-12-19T00:00:00.000Z', reviewer: { id: 'p2', name: 'Ravi K', slug: null }, reply: null },
+    ],
+  }
+
+  it('lists the approved reviews and the member’s own rating state, never a reviewer’s id', async () => {
+    const own = { id: 'r9', rating: 3, body: 'Okay.', status: 'pending' as const, updatedAt: '2026-12-22T00:00:00.000Z' }
+    const { learn, deps } = setup({
+      getPublicReviews: vi.fn(async () => REVIEWS),
+      getReviewEligibility: vi.fn(async () => ({ canReview: true, reason: null, progressPercent: 40, review: own })),
+    })
+    const response = await learn.reviews(viewer, 'ballast')
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      averageRating: 4.5, reviewCount: 2,
+      reviews: [
+        { id: 'r1', rating: 5, body: 'Clear.', reviewedAt: '2026-12-20T00:00:00.000Z', reviewer: { slug: 'asha-menon', name: 'Asha Menon' }, reply: { body: 'Thank you.', repliedAt: '2026-12-21T00:00:00.000Z' } },
+        { id: 'r2', rating: 4, body: '', reviewedAt: '2026-12-19T00:00:00.000Z', reviewer: { slug: null, name: 'Ravi K' }, reply: null },
+      ],
+      eligibility: { canReview: true, reason: null, progressPercent: 40, review: own },
+    })
+    expect(deps.getPublicReviews).toHaveBeenCalledWith('id-ballast')
+    expect(deps.getReviewEligibility).toHaveBeenCalledWith(viewer.id, 'id-ballast')
+    for (const slug of ['paid', 'live', 'Bad Slug']) expect((await learn.reviews(viewer, slug)).status).toBe(404)
+  })
+
+  it('hides the written reviews of people a block stands between with the member; the average and count stay', async () => {
+    const own = { id: 'r9', rating: 3, body: 'Okay.', status: 'pending' as const, updatedAt: '2026-12-22T00:00:00.000Z' }
+    const { learn, deps } = setup({
+      getPublicReviews: vi.fn(async () => REVIEWS),
+      getReviewEligibility: vi.fn(async () => ({ canReview: true, reason: null, progressPercent: 40, review: own })),
+      blockedAmong: vi.fn(async () => new Set(['p1'])),
+    })
+    const body = await (await learn.reviews(viewer, 'ballast')).json()
+    expect(deps.blockedAmong).toHaveBeenCalledWith(viewer.id, ['p1', 'p2'])
+    expect(body).toEqual({
+      averageRating: 4.5, reviewCount: 2,
+      reviews: [{ id: 'r2', rating: 4, body: '', reviewedAt: '2026-12-19T00:00:00.000Z', reviewer: { slug: null, name: 'Ravi K' }, reply: null }],
+      eligibility: { canReview: true, reason: null, progressPercent: 40, review: own },
+    })
+    expect(JSON.stringify(body)).not.toMatch(/Asha|"p1"|"p2"/)
+  })
+
+  it('shows no written review when the block lookup fails, keeping the average, count and the member’s own state', async () => {
+    const { learn } = setup({
+      getPublicReviews: vi.fn(async () => REVIEWS),
+      getReviewEligibility: vi.fn(async () => ({ canReview: true, reason: null, progressPercent: 40, review: null })),
+      blockedAmong: vi.fn(async () => { throw new Error('down') }),
+    })
+    const response = await learn.reviews(viewer, 'ballast')
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      averageRating: 4.5, reviewCount: 2, reviews: [],
+      eligibility: { canReview: true, reason: null, progressPercent: 40, review: null },
+    })
+  })
+
+  it('skips the block lookup when there are no reviews', async () => {
+    const { learn, deps } = setup()
+    expect((await (await learn.reviews(viewer, 'ballast')).json()).reviews).toEqual([])
+    expect(deps.blockedAmong).not.toHaveBeenCalled()
+  })
+
+  it('checks blocks in both directions (the network repository’s read-only lookup)', async () => {
+    const texts: string[] = []
+    const repository = createNetworkRepository({ query: async (text) => { texts.push(text); return [] } })
+    await repository.loadMessageAccess(viewer.id, ['p1'])
+    expect(texts).toHaveLength(1)
+    expect(texts[0]).toMatch(/^\s*select/)
+    expect(texts[0]).toContain('(blocker_id = $1 and blocked_id = target.id)')
+    expect(texts[0]).toContain('(blocker_id = target.id and blocked_id = $1)')
+  })
+
+  it('leaves out reviews of suspended members and members deleting their account (the website’s query)', async () => {
+    const texts: string[] = []
+    const repository = createCourseRatingRepository({ query: async (text) => { texts.push(text); return [] } })
+    expect(await repository.getPublicReviews('id-ballast')).toEqual({ reviewCount: 0, averageRating: null, reviews: [] })
+    expect(texts).toHaveLength(2)
+    for (const text of texts) expect(text).toContain("reviewer.account_status::text not in ('suspended', 'deletion_requested')")
+  })
+})
+
+describe('mobile learn: parity F3 announcements and discussion', () => {
+  it('lists announcements for enrolled members only', async () => {
+    const { learn, deps } = setup({ listAnnouncements: vi.fn(async () => [{ id: 'a1', courseId: 'id-ballast', title: 'New module', body: 'Lesson 4 is up.', createdAt: '2026-12-23T00:00:00.000Z', recipientCount: 40 }]) })
+    expect(await (await learn.announcements(viewer, 'ballast')).json()).toEqual({ announcements: [{ id: 'a1', title: 'New module', body: 'Lesson 4 is up.', createdAt: '2026-12-23T00:00:00.000Z' }] })
+    expect(deps.listAnnouncements).toHaveBeenCalledWith(viewer.id, 'id-ballast')
+    const stranger = setup({ listAnnouncements: vi.fn(async () => null) })
+    const refused = await stranger.learn.announcements(viewer, 'ballast')
+    expect(refused.status).toBe(403)
+    expect((await refused.json()).error).toEqual({ code: 'not_permitted', message: 'Start this course to open its lessons.' })
+    expect((await learn.announcements(viewer, 'paid')).status).toBe(404)
+  })
+
+  it('opens the course discussion with the website’s check, and its words when it cannot', async () => {
+    const { learn, deps } = setup()
+    expect(await (await learn.openDiscussion(viewer, 'ballast')).json()).toEqual({ community: { slug: 'ballast-learners' } })
+    expect(deps.openDiscussion).toHaveBeenCalledWith(viewer.id, 'id-ballast')
+    expect((await learn.openDiscussion(viewer, 'paid')).status).toBe(404)
+    expect(deps.openDiscussion).toHaveBeenCalledTimes(1)
+    const cases: [string, number, string, string][] = [
+      ['discussion_not_enrolled', 403, 'not_permitted', 'The course discussion is for learners enrolled in this course.'],
+      ['discussion_removed', 403, 'not_permitted', 'A community admin removed you from this course’s community, so it can’t add you back. Contact the trainer if you think this is a mistake.'],
+      ['discussion_unavailable', 404, 'not_found', 'This course doesn’t have a discussion community at the moment.'],
+      ['database_down', 500, 'server_error', 'We could not open the discussion. Please try again.'],
+    ]
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    for (const [thrown, status, code, message] of cases) {
+      const failing = setup({ openDiscussion: vi.fn(async () => { throw new Error(thrown) }) })
+      const response = await failing.learn.openDiscussion(viewer, 'ballast')
+      expect(response.status).toBe(status)
+      expect((await response.json()).error).toEqual({ code, message })
+    }
+    log.mockRestore()
   })
 })

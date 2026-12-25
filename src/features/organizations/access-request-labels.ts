@@ -1,5 +1,5 @@
 import type { OrganizationAccessRole } from '@/features/access/policy'
-import type { CompanyAccessRequestRole } from './types'
+import type { CompanyAccessRequestRole, CompanyAccessRequestSummary } from './types'
 
 export const ACCESS_ROLE_LABELS: Record<OrganizationAccessRole, string> = {
   owner: 'Owner',
@@ -25,6 +25,18 @@ export const REQUESTABLE_ROLE_DESCRIPTIONS: Record<CompanyAccessRequestRole, str
 export function accessRoleLabel(role: string | null | undefined) {
   if (!role) return 'Member / employee'
   return ACCESS_ROLE_LABELS[role as OrganizationAccessRole] ?? role.replaceAll('_', ' ')
+}
+
+/**
+ * The status chip the requester sees on their own request (Organizations › Your requests). Shared by the website's
+ * panel (components/organization-access-panel.tsx requesterStatus) and the app (features/mobile-api).
+ */
+export function requesterStatusLabel(request: Pick<CompanyAccessRequestSummary, 'status' | 'grantedRole' | 'requestedRole' | 'escalatedAt'>) {
+  if (request.status === 'approved') return `Approved as ${accessRoleLabel(request.grantedRole ?? request.requestedRole)}`
+  if (request.status === 'rejected') return 'Not approved'
+  if (request.status === 'cancelled') return 'Withdrawn'
+  if (request.escalatedAt) return 'With Sea N Shore'
+  return 'Waiting for the organization'
 }
 
 /** "today", "yesterday" or "5 days ago", relative to a fixed server time so markup matches on hydration. */

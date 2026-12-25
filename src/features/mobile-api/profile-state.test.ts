@@ -53,7 +53,7 @@ describe('GET /api/mobile/v1/profiles/:slug: connection state and counts (batch 
     const { api, deps } = setup({ summary: summary({ canViewLists: true }) })
     const body = await read(await api.bySlug(viewer, 'placeholder.member'))
     expect(deps.networkSummary).toHaveBeenCalledWith(viewer.id, MEMBER)
-    expect(body.network).toEqual({ connections: 12, followers: 30, following: 4, isOwner: false, canViewLists: true })
+    expect(body.network).toEqual({ connections: 12, followers: 30, following: 4, isOwner: false, canViewLists: true, visibility: null, note: 'You can see these lists because you are connected.' })
   })
 
   it('has no relationship on the viewer’s own profile, as the website shows no buttons there', async () => {
@@ -62,6 +62,20 @@ describe('GET /api/mobile/v1/profiles/:slug: connection state and counts (batch 
     expect(deps.relationshipFor).not.toHaveBeenCalled()
     expect(body.relationship).toBeNull()
     expect(body.network).toMatchObject({ isOwner: true, canViewLists: true })
+    // The owner's own choice, and the website's note for it.
+    expect(body.network).toMatchObject({ visibility: 'connections', note: 'Your connections can see who is in these lists. Other members see only the numbers.' })
+  })
+
+  it('sends the owner their own "Who can see my connections" choice, and visitors only the note it gives them', async () => {
+    const own = setup({ profile: profile(viewer.id), summary: summary({ isOwner: true, canViewLists: true, visibility: 'only_me' }) })
+    expect((await read(await own.api.bySlug(viewer, 'me'))).network).toMatchObject({ visibility: 'only_me', note: 'Only you can see who is in these lists. Other members see only the numbers.' })
+    const everyone = setup({ profile: profile(viewer.id), summary: summary({ isOwner: true, canViewLists: true, visibility: 'everyone' }) })
+    expect((await read(await everyone.api.bySlug(viewer, 'me'))).network).toMatchObject({ visibility: 'everyone', note: 'All Sea N Shore members can see who is in these lists.' })
+    const visitor = setup({ summary: summary({ canViewLists: true, visibility: 'everyone' }) })
+    const network = (await read(await visitor.api.bySlug(viewer, 'asha'))).network as Record<string, unknown>
+    expect(network.visibility).toBeNull()
+    expect(network.note).toMatch(/lets all Sea N Shore members see who is in these lists\.$/)
+    expect(network.note).not.toContain('because you are connected')
   })
 
   it('shows no counts when they can’t be read, as the website does, and keeps the profile', async () => {
@@ -83,7 +97,8 @@ describe('GET /api/mobile/v1/profiles/:slug: connection state and counts (batch 
   it('sends only the listed fields', async () => {
     const { api } = setup({ relationship: { following: true, connection: { kind: 'connected', connectionId: CONNECTION } } })
     const body = await read(await api.bySlug(viewer, 'placeholder.member'))
-    expect(Object.keys(body).sort()).toEqual(['network', 'profile', 'relationship'])
-    expect(Object.keys(body.network as object).sort()).toEqual(['canViewLists', 'connections', 'followers', 'following', 'isOwner'])
+    // Part B5 added organizations and similarPeople.
+    expect(Object.keys(body).sort()).toEqual(['network', 'organizations', 'profile', 'relationship', 'similarPeople'])
+    expect(Object.keys(body.network as object).sort()).toEqual(['canViewLists', 'connections', 'followers', 'following', 'isOwner', 'note', 'visibility'])
   })
 })

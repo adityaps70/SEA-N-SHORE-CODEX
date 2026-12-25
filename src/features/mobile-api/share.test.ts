@@ -169,6 +169,13 @@ describe('mobile send a post to a connection', () => {
     })
   })
 
+  it('names the organization, not the person who posted for it, as the website now does', async () => {
+    const { api, deps, getPostById } = setup()
+    getPostById.mockResolvedValueOnce({ ...feedPost(ORIGINAL), organization: { id: 'org-1', slug: 'placeholder-shipping', name: 'Placeholder Shipping', logoUrl: null } })
+    await api.sendPost(member, json('messages', { action: 'send_post', postId: ORIGINAL, recipientId: CONNECTION }))
+    expect(deps.messaging.sendMessage).toHaveBeenCalledWith(member.id, expect.objectContaining({ body: `Placeholder Shipping's post on Sea N Shore:\nhttps://seanshore.example/posts/${ORIGINAL}` }))
+  })
+
   it('sends just the link without a note', async () => {
     const { api, deps } = setup()
     await api.sendPost(member, json('messages', { action: 'send_post', postId: ORIGINAL, recipientId: CONNECTION }))

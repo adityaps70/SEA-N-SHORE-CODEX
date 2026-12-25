@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => {
     listRecent: vi.fn(),
     markReadMany: vi.fn(async () => 1),
     markAllRead: vi.fn(async () => undefined),
+    deleteMany: vi.fn(async (_recipientId: string, ids: string[]) => ids.length),
     query: vi.fn(async () => [{ unread_count: '1' }]),
   }
 })
@@ -32,6 +33,7 @@ vi.mock('@/features/notifications/repository', () => ({
   createNotificationRepository: () => ({ listRecent: mocks.listRecent, countUnread: vi.fn(async () => 0) }),
   markNotificationsReadInAurora: mocks.markReadMany,
   markAllNotificationsReadInAurora: mocks.markAllRead,
+  deleteNotificationsInAurora: mocks.deleteMany,
 }))
 vi.mock('@/lib/db/client', () => ({ query: mocks.query }))
 vi.mock('@/features/ranking/switches', () => ({ isRankingEnabled: vi.fn(async () => false) }))
@@ -81,6 +83,19 @@ describe('production app notifications (bearer sign-in, no cookie session)', () 
     const all = await mobileNotifications.markRead(USER, read({ all: true }))
     expect(all.status).toBe(200)
     expect(mocks.markAllRead).toHaveBeenCalledWith(USER.id)
+    expect(mocks.cookieProfiles).not.toHaveBeenCalled()
+  })
+
+  it('deletes notifications without a cookie session (POST /notifications/delete, H3)', async () => {
+    const { mobileNotifications } = await import('./production-notifications')
+    const response = await mobileNotifications.remove(USER, new Request('https://seanshore.example/api/mobile/v1/notifications/delete', {
+      method: 'POST',
+      headers: { authorization: 'Bearer t', 'content-type': 'application/json' },
+      body: JSON.stringify({ ids: [row.id] }),
+    }))
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ deleted: 1, unreadCount: 1 })
+    expect(mocks.deleteMany).toHaveBeenCalledWith(USER.id, [row.id])
     expect(mocks.cookieProfiles).not.toHaveBeenCalled()
   })
 })

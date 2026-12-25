@@ -1,20 +1,22 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import type { AwsVerifiedUser } from '@/features/auth/aws-queries'
-import { VESSEL_TYPES } from '@/features/jobs/catalog'
-import { jobClosedReason, todayIsoDate } from '@/features/jobs/job-lifecycle'
+import { JOB_DISCOVERY_MODES, MARITIME_CERTIFICATES, VESSEL_TYPES } from '@/features/jobs/catalog'
+import { JOB_JOINING_WINDOWS, JOB_SORT_OPTIONS } from '@/features/jobs/filter-state'
+import { jobClosedReason, todayIsoDate, type JobClosedReason } from '@/features/jobs/job-lifecycle'
 import { isJobId, jobPath } from '@/features/jobs/job-seo'
 import type { JobsRepository } from '@/features/jobs/repository'
 import { matchCheckItems } from '@/features/jobs/match-checks'
 import { jobMatchDisplay, type JobMatchDisplay } from '@/features/jobs/match-display'
 import { memberJobMatch } from '@/features/jobs/member-match'
 import { formatSalaryRange } from '@/features/jobs/salary'
+import type { createJobsQueries, JobDiscoveryItem } from '@/features/jobs/queries'
 import { parseJobSearchParams } from '@/features/jobs/search'
 import type { JobCandidateProfile, JobListing, JobMatchBand, JobMatchResult, JobSearchFilters } from '@/features/jobs/types'
 import { jobVisaNote } from '@/features/jobs/visa-display'
 import { organizationLogoUrl } from '@/features/organizations/organization-page-profile'
 import { jobDepartments, rolesFor } from '@/features/roles/taxonomy'
-import { mobileError, mobileJson } from './http'
+import { mobileError, mobileJson, readMobileJsonBody } from './http'
 
 /**
  * Mobile app (API v1): the Jobs tab. The app lists open jobs and shows one; applying is job-apply.ts (in the app with
@@ -22,8 +24,10 @@ import { mobileError, mobileJson } from './http'
  *
  * GET /jobs[?q=<search>][&rank=<key>][&vesselType=<name>][&cursor=<token>]
  *                                          { jobs: MobileJobSummary[], nextCursor: string | null }
- * GET /jobs/:id                            { job: MobileJobDetail }
+ * GET /jobs?mode=…&sort=…&department=…     MobileJobsDiscovery (parity part A1: the website's own Jobs list)
+ * GET /jobs/:id[?includeClosed=1]          { job: MobileJobPage }
  * GET /jobs/filters                        MobileJobFilters
+ * POST /jobs/:id/not-interested { dismissed: boolean }   { jobId, dismissed }
  *
  * Jobs are read with the website's own repository (features/jobs/repository): published, not deleted (a job removed
  * by moderation is closed), the owner's plan still showing it, the organization not closed, and still taking
@@ -42,6 +46,13 @@ import { mobileError, mobileJson } from './http'
  * none without a Maritime Passport). A summary carries `match` only where the website's list shows a badge (from
  * Partial match up, or "Not eligible: …"); the detail carries it whenever the job page shows one, with `matchDetail`
  * (What matches, Check before applying, the quiet notice).
+ *
+ * Parity part A1 (owner's finish plan, 24 Dec 2026): when any of the website's other Jobs query names is sent (mode, sort,
+ * department, region, joining, certificate, experience, salaryMin, salaryMax, verified, easyApply, urgent,
+ * postedWithin), the answer is the website's signed-in Jobs list for this member (features/jobs/queries.ts
+ * getJobsDiscovery, through jobsQueriesFor(user)): its order, its For You eligibility hiding, closed jobs labelled, the
+ * ranked pool with "Applied (n)" on page 1 when the jobs ranking switch is on, and 60 unpaged jobs when it is off.
+ * Without those names the answer stays exactly the one above, for app builds that predate them.
  *
  * Only the fields listed here leave the server: no applicant counts, the employer's minimum match to apply (also left
  * out of the "Not eligible: below this job's minimum match" text), poster ids, addresses or contact details.
@@ -144,12 +155,54 @@ export type MobileJobDetail = Omit<MobileJobSummary, 'match'> & {
   applyUrl: string
 }
 
-/** GET /jobs/filters: the website's own Rank and Vessel type choices (its jobs filter panel). */
+/** GET /jobs/:id's `job`: the detail with the job page's extras (parity part A1, A3). */
+export type MobileJobPage = MobileJobDetail & {
+  /** "Similar jobs": up to 4 live jobs, without a match; empty when they cannot be read. */
+  similarJobs: MobileJobSummary[]
+  /** Only with ?includeClosed=1: why the job no longer takes applications, or null while open. */
+  closedReason?: JobClosedReason | null
+}
+
+/** A row of the website's signed-in Jobs list (parity part A1/A2). */
+export type MobileJobListItem = MobileJobSummary & {
+  viewer: { saved: boolean; applied: boolean }
+  /** The website's "Easy Apply" label. */
+  easyApply: boolean
+  /** The website lists closed jobs labelled ("Applications closed" / "Joining date passed"); null while open. */
+  closedReason: JobClosedReason | null
+}
+
+/** GET /jobs with any of the website's other Jobs query names: its Jobs list for this member. */
+export type MobileJobsDiscovery = {
+  jobs: MobileJobListItem[]
+  /** "Applied (n)": page 1 of a ranked list only, else empty. */
+  applied: MobileJobListItem[]
+  /** The website's "{n} matching opportunities": the jobs on this page, not a total. */
+  count: number
+  mode: JobSearchFilters['mode']
+  sort: JobSearchFilters['sort']
+  sortLabel: string
+  /** The website shows "Not interested" on this list (ranked lists only). */
+  canDismiss: boolean
+  /** False: the website shows "Complete your Maritime Passport for smarter recommendations." */
+  profileReady: boolean
+  nextCursor: string | null
+}
+
+/** GET /jobs/filters: the website's own filter choices (its jobs filter panel and phone filter sheet). */
 export type MobileJobFilters = {
   /** Every department's ranks, in the website's department then ladder order ("Other" left out). */
-  ranks: { value: string; label: string; department: string }[]
+  ranks: { value: string; label: string; department: string; departmentKey: string }[]
   vesselTypes: { value: string; label: string }[]
+  departments: { value: string; label: string; domain: 'sea' | 'shore' }[]
+  certificates: string[]
+  sortOptions: { value: string; label: string }[]
+  joiningWindows: number[]
+  modes: { value: string; label: string }[]
 }
+
+type JobsDiscovery = Awaited<ReturnType<ReturnType<typeof createJobsQueries>['getJobsDiscovery']>>
+type RawJobSearchParams = Record<string, string | string[] | undefined>
 
 const PAGE_SIZE = 20
 /** The website's search box allows 120 characters. */
@@ -157,7 +210,21 @@ const QUERY_MAX = 120
 /** A filter value longer than any rank key or vessel type name is refused before parsing. */
 const FILTER_VALUE_MAX = 100
 
-type Repository = Pick<JobsRepository, 'searchJobs' | 'getPublishedJob' | 'getCandidateProfile'>
+type Repository = Pick<JobsRepository, 'searchJobs' | 'getPublishedJob' | 'getCandidateProfile' | 'listSimilarJobs'>
+
+/** The website's Jobs query names the first app builds did not send (features/jobs/search.ts parseJobSearchParams). */
+export const JOBS_DISCOVERY_PARAMS = [
+  'mode', 'sort', 'department', 'region', 'joining', 'certificate', 'experience', 'salaryMin', 'salaryMax',
+  'verified', 'easyApply', 'urgent', 'postedWithin',
+] as const
+/** Names whose values may repeat or be comma-separated (the website's lists). */
+const LIST_PARAMS = new Set(['rank', 'vesselType', 'certificate', 'region'])
+/** The website's region box allows 120 characters. */
+const REGION_MAX = 120
+/** The website's similar jobs under a job page. */
+const SIMILAR_JOBS = 4
+/** The website pages its member list up to page 50 (features/jobs/queries.ts pageNumber). */
+const DISCOVERY_PAGE_MAX = 50
 
 function absolute(origin: string, path: string) {
   return new URL(path, origin).toString()
@@ -263,8 +330,14 @@ export function mobileJobFilters(): MobileJobFilters {
   return {
     ranks: jobDepartments().flatMap((department) => rolesFor(department.key)
       .filter((role) => !role.other)
-      .map((role) => ({ value: role.key, label: role.label, department: department.label }))),
+      .map((role) => ({ value: role.key, label: role.label, department: department.label, departmentKey: department.key }))),
     vesselTypes: VESSEL_TYPES.map((vessel) => ({ value: vessel, label: vessel })),
+    // Parity part A1: the rest of the website's filter panel (department, certificate, sort, joining, tabs).
+    departments: jobDepartments().map((department) => ({ value: department.key, label: department.label, domain: department.domain })),
+    certificates: [...MARITIME_CERTIFICATES],
+    sortOptions: JOB_SORT_OPTIONS.map((option) => ({ value: option.value, label: option.label })),
+    joiningWindows: [...JOB_JOINING_WINDOWS],
+    modes: JOB_DISCOVERY_MODES.map((mode) => ({ value: mode.value, label: mode.label })),
   }
 }
 
@@ -292,7 +365,48 @@ export function decodeJobsCursor(value: string): CursorToken | null {
   }
 }
 
+/** Every filter of the website's Jobs list, canonical, for the discovery cursor (parity part A1). */
+export function jobsDiscoveryFingerprint(filters: JobSearchFilters): string {
+  const sorted = (values: readonly string[]) => [...values].sort()
+  const canonical = JSON.stringify([
+    filters.query, filters.mode, filters.sort, filters.department, sorted(filters.ranks), sorted(filters.vesselTypes),
+    sorted(filters.regions), sorted(filters.certificates), filters.minExperienceYears, filters.joiningWithinDays,
+    filters.salaryMin, filters.salaryMax, filters.verifiedOnly, filters.urgentOnly, filters.easyApplyOnly,
+    filters.postedWithinDays,
+  ])
+  return createHash('sha256').update(canonical).digest('base64url').slice(0, 16)
+}
+
+/** The discovery list's cursor: the website's page number and the filters it was made for (v1 stays as it was). */
+const discoveryCursorToken = z.object({
+  v: z.literal(2),
+  page: z.number().int().min(2).max(DISCOVERY_PAGE_MAX),
+  f: z.string().regex(/^[A-Za-z0-9_-]{16}$/),
+}).strict()
+type DiscoveryCursorToken = z.infer<typeof discoveryCursorToken>
+
+export function encodeJobsDiscoveryCursor(token: DiscoveryCursorToken) {
+  return Buffer.from(JSON.stringify(token)).toString('base64url')
+}
+
+export function decodeJobsDiscoveryCursor(value: string): DiscoveryCursorToken | null {
+  if (!value || value.length > 200) return null
+  try {
+    const parsed = discoveryCursorToken.safeParse(JSON.parse(Buffer.from(value, 'base64url').toString('utf8')))
+    return parsed.success ? parsed.data : null
+  } catch {
+    return null
+  }
+}
+
 const NOT_FOUND = 'This job isn’t available any more.'
+const EXPIRED = 'This page of jobs has expired. Pull to refresh.'
+const FILTERS_CHANGED = 'The filters changed. Pull to refresh.'
+const CLEAR_FILTERS = 'Clear the filters and try again.'
+/** The website's "Not interested" words (features/signals/actions.ts). */
+const INVALID_SUGGESTION = 'Invalid suggestion.'
+const notInterestedBody = z.object({ dismissed: z.boolean() }).strict()
+const uuid = z.string().uuid()
 
 export function createMobileJobs(dependencies: {
   repository: Repository
@@ -302,6 +416,13 @@ export function createMobileJobs(dependencies: {
   matchingV2: (profileId: string) => Promise<boolean>
   /** Loads the ranks administrators added, as every website page does, before ranks are parsed or listed. */
   ensureRoleCatalog?: () => Promise<void>
+  /** The website's Jobs list for this member: jobsQueriesFor(user).getJobsDiscovery (parity part A1). */
+  discover: (user: AwsVerifiedUser, params: RawJobSearchParams) => Promise<JobsDiscovery>
+  /** "Not interested" and its Undo: the website's suggestion dismissal, kind 'job' (features/signals/repository). */
+  dismissJob: (viewerId: string, jobId: string) => Promise<void>
+  undoDismissJob: (viewerId: string, jobId: string) => Promise<void>
+  /** Fire-and-forget metric the website counts after "Not interested" ('jobs.not_interested'). */
+  countNotInterested: () => void
   now?: () => Date
 }) {
   const today = () => todayIsoDate(dependencies.now?.() ?? new Date())
@@ -316,10 +437,69 @@ export function createMobileJobs(dependencies: {
     return { profile, v2 }
   }
 
+  function toListItem(item: JobDiscoveryItem, origin: string, day: string): MobileJobListItem {
+    return {
+      ...toMobileJobSummary(item.job, origin, item.match),
+      viewer: { saved: item.isSaved, applied: item.alreadyApplied },
+      easyApply: item.job.easyApply,
+      closedReason: jobClosedReason(item.job, day),
+    }
+  }
+
+  /** GET /jobs with the website's other Jobs query names: its signed-in Jobs list for this member (parity part A1). */
+  async function discovery(user: AwsVerifiedUser, params: URLSearchParams) {
+    const q = (params.get('q') ?? '').trim()
+    if (q.length > QUERY_MAX) return mobileError(400, 'invalid_request', 'Shorten your search and try again.')
+    const raw: RawJobSearchParams = { q }
+    for (const name of ['rank', 'vesselType', ...JOBS_DISCOVERY_PARAMS]) {
+      const values = params.getAll(name)
+      if (!values.length) continue
+      const max = name === 'region' ? REGION_MAX : FILTER_VALUE_MAX
+      const parts = LIST_PARAMS.has(name) ? values.flatMap((value) => value.split(',')) : values
+      if (parts.some((value) => value.trim().length > max)) return mobileError(400, 'invalid_request', CLEAR_FILTERS)
+      // The app's `vesselType` is the website's `vessel`.
+      raw[name === 'vesselType' ? 'vessel' : name] = LIST_PARAMS.has(name) ? values : values[0]
+    }
+    const cursorParam = params.get('cursor')
+    const token = cursorParam === null ? null : decodeJobsDiscoveryCursor(cursorParam)
+    if (cursorParam !== null && !token) {
+      // A cursor from the newest-first list (v1) was made for other filters; anything else has expired.
+      return mobileError(400, 'invalid_request', decodeJobsCursor(cursorParam) ? FILTERS_CHANGED : EXPIRED)
+    }
+
+    await ensureRoleCatalog()
+    const fingerprint = jobsDiscoveryFingerprint(parseJobSearchParams(raw))
+    if (token && token.f !== fingerprint) return mobileError(400, 'invalid_request', FILTERS_CHANGED)
+    if (token) raw.page = String(token.page)
+
+    const result = await dependencies.discover(user, raw)
+    const { filters, version } = result
+    const origin = dependencies.siteOrigin()
+    const day = today()
+    const items = result.items.map((item) => toListItem(item, origin, day))
+    // As the website's page: "Not interested" and the "Applied" section belong to the ranked list (switch on).
+    const ranked = version === 2 && (filters.sort === 'recommended' || filters.sort === 'best' || filters.mode === 'for-you')
+    const body: MobileJobsDiscovery = {
+      jobs: items,
+      applied: result.applied.map((item) => toListItem(item, origin, day)),
+      count: items.length,
+      mode: filters.mode,
+      sort: filters.sort,
+      sortLabel: JOB_SORT_OPTIONS.find((option) => option.value === filters.sort)?.label ?? 'Recommended',
+      canDismiss: ranked,
+      profileReady: result.profileReady,
+      nextCursor: result.hasMore && result.page < DISCOVERY_PAGE_MAX
+        ? encodeJobsDiscoveryCursor({ v: 2, page: result.page + 1, f: fingerprint })
+        : null,
+    }
+    return mobileJson(body)
+  }
+
   return {
     /** GET /api/mobile/v1/jobs[?q=<search>][&rank=…][&vesselType=…][&cursor=<token>]: open jobs, newest first. */
     async list(user: AwsVerifiedUser, request: Request) {
       const params = new URL(request.url).searchParams
+      if (JOBS_DISCOVERY_PARAMS.some((name) => params.has(name))) return discovery(user, params)
       const q = (params.get('q') ?? '').trim()
       if (q.length > QUERY_MAX) return mobileError(400, 'invalid_request', 'Shorten your search and try again.')
       const rank = params.getAll('rank')
@@ -356,16 +536,50 @@ export function createMobileJobs(dependencies: {
       })
     },
 
-    /** GET /api/mobile/v1/jobs/:id: one open job, with the member's Maritime Match. */
-    async byId(user: AwsVerifiedUser, id: string) {
+    /**
+     * GET /api/mobile/v1/jobs/:id[?includeClosed=1]: one open job, with the member's Maritime Match and up to 4 similar
+     * live jobs (the website's job page). With includeClosed=1 a job past its apply-by date or joining window opens too,
+     * as the website's list links it, with `closedReason` set; without it, such a job is not found, as before.
+     */
+    async byId(user: AwsVerifiedUser, id: string, request?: Request) {
       if (!isJobId(id)) return mobileError(404, 'not_found', NOT_FOUND)
+      const includeClosed = request ? new URL(request.url).searchParams.get('includeClosed') === '1' : false
       const job = await dependencies.repository.getPublishedJob(id)
-      // The list shows open jobs only; a job past its apply-by date or joining window is not found here either.
-      if (!job || jobClosedReason(job, today()) !== null) return mobileError(404, 'not_found', NOT_FOUND)
+      if (!job) return mobileError(404, 'not_found', NOT_FOUND)
+      const closedReason = jobClosedReason(job, today())
+      if (closedReason !== null && !includeClosed) return mobileError(404, 'not_found', NOT_FOUND)
       await ensureRoleCatalog()
-      const matching = await matchingFor(user)
+      const [matching, similar] = await Promise.all([
+        matchingFor(user),
+        // The website hides the section when similar jobs cannot be read (features/jobs/queries.ts getJobPageExtras).
+        dependencies.repository.listSimilarJobs(job, SIMILAR_JOBS).catch(() => [] as JobListing[]),
+      ])
       const match = memberJobMatch(job, matching.profile, matching.v2).match
-      return mobileJson({ job: toMobileJobDetail(job, dependencies.siteOrigin(), match) })
+      const origin = dependencies.siteOrigin()
+      const page: MobileJobPage = {
+        ...toMobileJobDetail(job, origin, match),
+        similarJobs: similar.slice(0, SIMILAR_JOBS).map((item) => toMobileJobSummary(item, origin)),
+        ...(includeClosed ? { closedReason } : {}),
+      }
+      return mobileJson({ job: page })
+    },
+
+    /** POST /api/mobile/v1/jobs/:id/not-interested { dismissed }: the website's "Not interested" on Jobs for you, and Undo. */
+    async notInterested(user: AwsVerifiedUser, jobId: string, request: Request) {
+      if (!uuid.safeParse(jobId).success) return mobileError(400, 'invalid_request', INVALID_SUGGESTION)
+      const body = await readMobileJsonBody(request)
+      if (!body.ok) return body.response
+      const parsed = notInterestedBody.safeParse(body.body)
+      if (!parsed.success) return mobileError(400, 'invalid_request', INVALID_SUGGESTION)
+      const { dismissed } = parsed.data
+      try {
+        if (dismissed) await dependencies.dismissJob(user.id, jobId)
+        else await dependencies.undoDismissJob(user.id, jobId)
+      } catch {
+        return mobileError(500, 'server_error', dismissed ? 'We could not hide this suggestion. Please try again.' : 'We could not undo that. Please try again.')
+      }
+      if (dismissed) dependencies.countNotInterested()
+      return mobileJson({ jobId, dismissed })
     },
 
     /** GET /api/mobile/v1/jobs/filters: the Rank and Vessel type choices. */

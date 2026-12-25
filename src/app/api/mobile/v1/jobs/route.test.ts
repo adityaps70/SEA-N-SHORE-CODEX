@@ -16,7 +16,11 @@ vi.mock('@/features/jobs/repository', () => ({
 vi.mock('@/features/ranking/switches', () => ({ rankingSwitches: { isEnabled: mocks.isEnabled } }))
 vi.mock('@/features/roles/catalog-runtime', () => ({ ensureRoleCatalog: mocks.ensureRoleCatalog }))
 vi.mock('@/lib/site-url', () => ({ siteOrigin: () => 'https://seanshore.example' }))
-vi.mock('@/features/auth/aws-queries', () => ({ AwsAuthenticationRequiredError: class extends Error {} }))
+// The website's cookie session is never read by the app's routes (production-jobs imports jobsQueriesFor, beside it).
+vi.mock('@/features/auth/aws-queries', () => ({
+  AwsAuthenticationRequiredError: class extends Error {},
+  requireAwsUser: async () => { throw new Error('no cookie session in the app') },
+}))
 
 const USER = { id: 'profile-1', cognitoSub: 'sub-1', email: 'member@example.com' }
 const JOB_ID = '00000000-0000-4000-8000-000000000001'

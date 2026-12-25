@@ -81,6 +81,17 @@ describe('member network list page', () => {
     expect(mocks.getPublicProfilesByIds).not.toHaveBeenCalled()
   })
 
+  it('says only the member can see the list when they chose "Only me", without asking the viewer to connect', async () => {
+    mocks.getProfileNetworkListIds.mockResolvedValueOnce(null)
+    mocks.getProfileNetworkSummary.mockResolvedValueOnce({ counts: { connections: 2, followers: 0, following: 0 }, isOwner: false, canViewLists: false, visibility: 'only_me' })
+
+    render(await open('connections'))
+
+    expect(screen.getByText('Only Captain can see this list.')).toBeInTheDocument()
+    expect(screen.queryByText(/Connect with Captain/)).not.toBeInTheDocument()
+    expect(screen.queryByText("Only Captain's connections can see this list.")).not.toBeInTheDocument()
+  })
+
   it('sends the owner to their own network hub', async () => {
     mocks.requireUser.mockResolvedValueOnce({ id: ownerId })
     await expect(open('followers')).rejects.toThrow('NEXT_REDIRECT:/network?tab=following&view=followers')
