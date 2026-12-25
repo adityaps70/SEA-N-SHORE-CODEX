@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createTestDatabase, type TestDatabase } from '@/lib/db/test-database'
 import { createMessagingRepository } from '@/features/messaging/repository'
+import { exportOpportunityData } from './account-data'
 import { createOpportunityConversationRepository } from './conversation-repository'
 import { REVIEW_CHECKS } from './options'
 import { opportunitiesModeCache, opportunitiesOpenFor, opportunitiesOpenNow, readOpportunitiesMode } from './switch'
-import { FAKE_CIN, FAKE_GSTIN, listingContent, opportunitiesWorld } from './test-fixtures'
+import { FAKE_CIN, FAKE_GSTIN, FAKE_LLPIN, FAKE_UDYAM, listingContent, opportunitiesWorld } from './test-fixtures'
 import { CERTIFICATE_MISSING, OPPORTUNITY_NOTICE, OPPORTUNITY_NOTICE_VERSION } from './wording'
 
 /** What pages read through (switch.ts): counted, and made to fail, by the switch tests. */
@@ -127,7 +128,7 @@ describe('draft to live', () => {
     const org = await world.organization()
     const id = await world.listings.createDraft(org.owner, org.id, listingContent({ title: '', cin: null, notAnOfferConfirmed: false }))
     await expect(world.listings.submit(org.owner, id)).rejects.toMatchObject({
-      code: 'incomplete', fieldErrors: { title: expect.any(Array), contactProfileId: expect.any(Array), cin: expect.any(Array), certificate: [CERTIFICATE_MISSING], notAnOfferConfirmed: expect.any(Array) },
+      code: 'incomplete', fieldErrors: { title: expect.any(Array), contactProfileId: expect.any(Array), registrationKind: expect.any(Array), certificate: [CERTIFICATE_MISSING], notAnOfferConfirmed: expect.any(Array) },
     })
   })
 
@@ -358,6 +359,49 @@ describe('documents', () => {
     expect(edit.documents.map((entry) => entry.fileName)).toEqual(['shown.pdf', 'hidden.pdf'])
     expect(await world.listings.removeDocument(org.owner, id, edit.documents[0]!.id)).toEqual([])
     expect(await world.browse.documentForViewer(member, shown!.id, reader)).not.toBeNull()
+  })
+})
+
+describe('the registration a business chooses', () => {
+  const OTHER = { cin: null, registrationType: 'Placeholder firm registration', registrationNumber: FAKE_UDYAM }
+
+  it('goes live with an LLPIN or another registration, kept in an edit, and no member ever receives it', async () => {
+    const admin = await world.administrator()
+    for (const given of [{ cin: null, llpin: FAKE_LLPIN }, OTHER]) {
+      const org = await world.organization()
+      const live = await world.liveListing(admin, org, given)
+      expect((await world.listings.getForManager(org.owner, org.id, live.id))!.live!.content).toMatchObject(given)
+      expect((await world.reviews.get(admin, live.id))!.listing.live!.content).toMatchObject(given)
+      await world.listings.startEdit(org.owner, live.id)
+      expect((await world.listings.getForManager(org.owner, org.id, live.id))!.working!.content).toMatchObject(given)
+
+      const viewer = await world.profile('Registration viewer')
+      const seen = JSON.stringify(await world.browse.getBySlug(viewer, live.slug))
+      expect(seen).toContain('Placeholder Harbour Cafe')
+      expect(seen).not.toMatch(new RegExp(`${FAKE_LLPIN}|${FAKE_UDYAM}|firm registration`))
+      const exported = JSON.stringify(await exportOpportunityData(world.query, org.owner))
+      expect(exported).toContain('Placeholder Harbour Cafe')
+      expect(exported).not.toMatch(new RegExp(`${FAKE_LLPIN}|${FAKE_UDYAM}|firm registration|registration_(type|number)|llpin`))
+      await expect(world.listings.getForManager(viewer, org.id, live.id)).rejects.toMatchObject({ code: 'not_allowed' })
+    }
+  })
+
+  it('still needs the certificate and a whole registration', async () => {
+    const org = await world.organization()
+    const id = await world.listings.createDraft(org.owner, org.id, listingContent({ ...OTHER, contactProfileId: org.owner }))
+    await expect(world.listings.submit(org.owner, id)).rejects.toMatchObject({ code: 'incomplete', fieldErrors: { certificate: [CERTIFICATE_MISSING] } })
+    await world.addCertificate(org.owner, org.id, id)
+    await world.listings.saveDraft(org.owner, id, listingContent({ ...OTHER, registrationNumber: null, contactProfileId: org.owner }))
+    await expect(world.listings.submit(org.owner, id)).rejects.toMatchObject({ code: 'incomplete', fieldErrors: { registrationNumber: [expect.any(String)] } })
+    await expect(world.query(`update public.opportunity_versions set state = 'submitted', submitted_at = now() where opportunity_id = $1`, [id])).rejects.toThrow(/opportunity_versions_complete_check/)
+  })
+
+  it('refuses an Aadhaar number or a PAN in the database too', async () => {
+    const org = await world.organization()
+    const id = await world.listings.createDraft(org.owner, org.id, listingContent())
+    const store = (number: string) => world.query(`update public.opportunity_versions set registration_number = $2 where opportunity_id = $1`, [id, number])
+    for (const number of ['234567890123', '2345 6789 0123', '2345-6789-0123-4567', 'AAAPA0000A', 'AAAPA 0000 A']) await expect(store(number), number).rejects.toThrow(/registration_number_check/)
+    for (const number of [FAKE_UDYAM, '123/2020', '2019/12345678', '000012345678']) await store(number)
   })
 })
 

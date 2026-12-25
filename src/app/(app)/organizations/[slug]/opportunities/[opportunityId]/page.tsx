@@ -110,6 +110,7 @@ export default async function ManagedOpportunityPage({ params }: { params: Promi
           key={editing.id}
           action={saveListingAction.bind(null, listing.id)}
           content={editing.content}
+          everyRegistration={await listingRepository.acceptsEveryRegistration()}
           contacts={await listingRepository.listContactOptions(user.id, workspace.id)}
           certificate={<ListingCertificateUpload opportunityId={listing.id} certificate={editing.certificate} />}
           hasCertificate={editing.certificate !== null}
@@ -123,7 +124,7 @@ export default async function ManagedOpportunityPage({ params }: { params: Promi
           <ListingFields
             content={shown.content}
             contact={<p>{shown.contactName ?? 'No longer a member'}</p>}
-            registration={{ cin: shown.content.cin, gstin: shown.content.gstin, certificate: shown.certificate }}
+            registration={{ given: shown.content, certificate: shown.certificate }}
             documents={shown.documents}
           />
         </section>

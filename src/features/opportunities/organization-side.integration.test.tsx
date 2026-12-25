@@ -27,9 +27,9 @@ import {
   prepareListingDocumentAction, removeListingDocumentAction, saveListingAction, showListingDocumentAction,
 } from './listing-actions'
 import { testApp } from './test-app'
-import { FAKE_CIN, opportunitiesWorld } from './test-fixtures'
+import { FAKE_CIN, FAKE_UDYAM, opportunitiesWorld } from './test-fixtures'
 import { pageHtml } from './test-render'
-import { CERTIFICATE_MISSING, ERROR_COPY, HELP_COPY } from './wording'
+import { CERTIFICATE_MISSING, REGISTRATION_ERRORS, ERROR_COPY, HELP_COPY } from './wording'
 
 let db: TestDatabase
 let world: ReturnType<typeof opportunitiesWorld>
@@ -194,7 +194,18 @@ describe('writing a listing', () => {
 
     // Everything but a registration number is there: the draft is kept, the review refused.
     const refused = await saveListingAction(id, { status: 'idle' }, listingForm({ title: 'Placeholder second', cin: '', intent: 'submit' }))
-    expect(refused).toMatchObject({ result: { ok: false, code: 'incomplete', fieldErrors: { cin: expect.any(Array) } } })
+    expect(refused).toMatchObject({ result: { ok: false, code: 'incomplete', fieldErrors: { registrationKind: expect.any(Array) } } })
+    // Aadhaar and PAN are refused before anything is stored.
+    for (const number of ['2345 6789 0123', 'AAAPA0000A']) {
+      expect(await saveListingAction(id, { status: 'idle' }, listingForm({ title: 'Placeholder second', cin: '', registrationType: 'Udyam', registrationNumber: number })))
+        .toMatchObject({ result: { ok: false, fieldErrors: { registrationNumber: [REGISTRATION_ERRORS.identity] } } })
+    }
+    // The form opens with the registration that was chosen, and only its boxes are sent.
+    await saveListingAction(id, { status: 'idle' }, listingForm({ title: 'Placeholder second', cin: '', registrationType: 'Udyam', registrationNumber: FAKE_UDYAM }))
+    const chosen = await listingPage(id)
+    expect(chosen).toMatch(/<option value="other" selected="">/)
+    expect(chosen).toContain(`value="${FAKE_UDYAM}"`)
+    expect(chosen.match(/<fieldset hidden="" disabled=""/g)).toHaveLength(3)
     expect(await saveListingAction(id, { status: 'idle' }, listingForm({ title: 'Placeholder second', intent: 'submit' }))).toMatchObject({ result: { ok: true } })
     expect((await listingPage(id))).toContain('Waiting for review')
 
