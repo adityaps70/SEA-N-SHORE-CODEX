@@ -21,11 +21,14 @@ export function ContactForm({
   defaultEmail = '',
   signedIn = false,
   initialTopic = '',
+  initialMessage = '',
 }: {
   defaultName?: string
   defaultEmail?: string
   signedIn?: boolean
   initialTopic?: string
+  /** Text the message starts with, for example the listing it is about. The sender can change it. */
+  initialMessage?: string
 }) {
   const [state, formAction, pending] = useActionState<ContactFormState, FormData>(submitContactForm, { status: 'idle' })
   const [another, setAnother] = useState(false)
@@ -159,7 +162,7 @@ export function ContactForm({
           required
           rows={6}
           maxLength={SUPPORT_MESSAGE_MAX}
-          defaultValue={values.message ?? ''}
+          defaultValue={values.message ?? initialMessage}
           aria-invalid={Boolean(errors.message)}
           aria-describedby={describedBy('message', `${id}-message-hint`)}
           className={`${inputClass} min-h-36 py-2.5 leading-6`}

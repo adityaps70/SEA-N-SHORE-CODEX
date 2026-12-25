@@ -230,6 +230,14 @@ export function createJobsQueries(input: { requireUser: RequireUser; repository:
 
 const productionQueries = createJobsQueries({ requireUser: requireAwsUser, repository: jobsRepository })
 
+/**
+ * Mobile API: the same Jobs reads (filters, order, eligibility hiding, saved and applied state, the ranked pool and its
+ * "Not interested" exclusions) for a member resolved from a bearer token instead of cookies.
+ */
+export function jobsQueriesFor(user: AwsVerifiedUser) {
+  return createJobsQueries({ requireUser: async () => user, repository: jobsRepository })
+}
+
 export const getPublishedJobs = productionQueries.getPublishedJobs
 export const getPublishedJob = productionQueries.getPublishedJob
 export const getJobsDiscovery = productionQueries.getJobsDiscovery

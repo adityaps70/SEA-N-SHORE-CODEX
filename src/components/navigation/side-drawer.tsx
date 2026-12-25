@@ -10,6 +10,7 @@ import {
   CircleHelp,
   Crown,
   GraduationCap,
+  Handshake,
   MessagesSquare,
   Plus,
   Settings,
@@ -19,6 +20,8 @@ import {
 } from 'lucide-react'
 import { useEffect, useId, useRef, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { useSheetScrollLock } from '@/components/ui/mobile-sheet'
+import { OPPORTUNITIES_PATH } from '@/features/opportunities/paths'
+import { OPPORTUNITIES_NAME } from '@/features/opportunities/wording'
 import { OrganizationLogo } from '@/features/profiles/components/organization-logo'
 import { AccountMenuSignOut, adminMenuLink, type HeaderOrganization } from './account-menu'
 import { FooterSocialIcons, footerBottomLine, footerLinks } from './app-footer'
@@ -77,6 +80,8 @@ export type SideDrawerProps = {
   canAccessAdmin?: boolean
   /** Round GP: a country admin's countries; their Admin row opens the organization review queue. */
   adminCountries?: readonly string[] | null
+  /** Site setting "opportunities", for this member. */
+  showOpportunities?: boolean
 }
 
 /**
@@ -93,6 +98,7 @@ export function SideDrawer({
   organizationCount = organizations.length,
   canAccessAdmin = false,
   adminCountries = null,
+  showOpportunities = false,
 }: SideDrawerProps) {
   const titleId = useId()
   const adminLink = adminMenuLink({ canAccessAdmin, adminCountries })
@@ -208,6 +214,7 @@ export function SideDrawer({
             />
             <DrawerRow href="/events" icon={CalendarDays} label="Events" />
             <DrawerRow href="/community" icon={MessagesSquare} label="Community" />
+            {showOpportunities ? <DrawerRow href={OPPORTUNITIES_PATH} icon={Handshake} label={OPPORTUNITIES_NAME} /> : null}
             <DrawerRow href="/saved" icon={Bookmark} label="Saved posts" />
             <DrawerRow href="/activities" icon={Activity} label="My Activities" />
           </ul>

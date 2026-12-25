@@ -16,13 +16,15 @@ import { createPostInputSchema } from '@/features/feed/schemas'
 import type { FeedPost, PostAudience, PostCategory } from '@/features/feed/types'
 import { toMobilePosts, type MobilePost, type MobileVideoUrls } from './feed'
 import { mobileError, mobileJson, readMobileJsonBody } from './http'
+import { mentionFields, mentionIssueMessage } from './mention-ids'
 
 /**
  * Mobile app (API v1): writing a post from the app, with the website's own feed code (features/feed): the website's
  * input rules (createPostInputSchema: 1–5,000 characters, a category, 2–6 distinct poll options of up to 120
  * characters, up to 10 photos), its safety filter on the text, poll options and photo descriptions, its media checks
  * (the photo must be the member's own pending upload, really stored, of the declared type and size), its per-member
- * posting quota and its post service. The app posts as the member (not as an organization). Batch 4: with `groupId`
+ * posting quota and its post service. The app posts as the member, or (C1) with `companyId` as an organization the
+ * member may post for (GET /posts/publishers; the service checks canPostAsOrganization). Batch 4: with `groupId`
  * the post goes into that community, with the website's rule that only its active members post there; a community post
  * is always for the community's members, whatever `audience` says (features/feed/service.ts audienceFor).
  *
@@ -41,9 +43,16 @@ import { mobileError, mobileJson, readMobileJsonBody } from './http'
  * POST /posts { category, body, audience?, poll?: { options }, photos?: { postId, items: [{ storagePath, mimeType,
  *      size, altText? }] }, groupId? }   a poll has no photos; `audience` is 'members' (default) or 'anyone'
  *      → 201 { post }  (the new post as the feed shows it)
+ *      C1: `companyId?` publishes as that organization (with or without `groupId`), as the website's "Post as" does:
+ *      400 "Choose who this post is from again." for an id that is not one; 403 not_permitted with the website's words
+ *      when the member may no longer post for it. The 201 answer's `post.organization` is the organization.
+ *      Batch 6: `mentionProfileIds?`, `organizationMentionIds?`: the members and organization pages tagged with "@"
+ *      (ids from GET /mentions; the text carries "@Name"), checked and notified as on the website (mention-ids.ts).
  *      Batch 6: `media: { postId, items: [{ storagePath, mimeType, size, altText?, fileName?, pageCount? }] }` instead
  *      of `photos`, for a video or a PDF (or photos): every item goes through the website's check that the stored
  *      bytes really are the declared photo, video or PDF (and a PDF's page count), as the website does before posting.
+ *      Batch 6: `taggedProfileIds?` on a photo (in `photos` or `media` items): up to 20 people tagged in it, ids from
+ *      GET /posts/photo-tag-candidates; kept on photos only, and only people the member may tag (photo-tags.ts).
  *
  * Errors: 400 invalid_request (the website's words for what is wrong, or photos that did not upload), 403
  * content_blocked (the safety filter), 403 onboarding_required (a member who can't post yet), 429 rate_limited (the
@@ -71,9 +80,24 @@ export type MobileCreatePostDependencies = {
     body: string
     audience: PostAudience
     groupId?: string
+    /** C1: publish as this organization (the service refuses with feed_organization_post_forbidden). */
+    companyId?: string
     media?: Array<{ storagePath: string; mimeType: string; altText: string | null; position: number; fileName: string; pageCount: number | null }>
+    mentionProfileIds?: string[]
+    organizationMentionIds?: string[]
+    /** Batch 6: the people tagged in each photo (the website's insertPhotoTags keeps only those who may be tagged). */
+    photoTags?: Array<{ storagePath: string; profileIds: string[] }>
   }) => Promise<string>
-  createPollPost: (actorId: string, post: { category: PostCategory; body: string; audience: PostAudience; groupId?: string; pollOptions: string[] }) => Promise<string>
+  createPollPost: (actorId: string, post: {
+    category: PostCategory
+    body: string
+    audience: PostAudience
+    groupId?: string
+    companyId?: string
+    pollOptions: string[]
+    mentionProfileIds?: string[]
+    organizationMentionIds?: string[]
+  }) => Promise<string>
   assessText: (texts: string[]) => AutomatedModerationAssessment
   moderationBlockMessage: () => string
   flagForReview: (targetType: 'post', targetId: string, assessment: AutomatedModerationAssessment) => Promise<void>
@@ -92,6 +116,9 @@ const MEDIA_LABEL: Record<PostMediaMime, string> = {
   'image/jpeg': 'photo', 'image/png': 'photo', 'image/webp': 'photo', 'video/mp4': 'video', 'video/webm': 'video', 'application/pdf': 'document',
 }
 const QUOTA_CODES = new Set(['feed_post_rate_limited'])
+/** The website's words (features/feed/actions.ts ORGANIZATION_POST_FORBIDDEN_MESSAGE and schemas.ts postAsCompanySchema). */
+export const ORGANIZATION_POST_FORBIDDEN = 'You can no longer post for this organization. Choose "Yourself" under "Post as", or ask an organization admin for a content role.'
+const CHOOSE_PUBLISHER_AGAIN = 'Choose who this post is from again.'
 
 const uploadsBody = z.object({
   photos: z.array(z.object({
@@ -117,6 +144,7 @@ const mediaItems = z.array(z.object({
   altText: z.string().max(300).optional(),
   fileName: z.string().trim().min(1).max(255).optional(),
   pageCount: z.number().int().positive().nullable().optional(),
+  taggedProfileIds: z.unknown().optional(),
 })).min(1).max(POST_IMAGE_MAX_COUNT)
 
 const postBody = z.object({
@@ -124,6 +152,7 @@ const postBody = z.object({
   body: z.unknown(),
   audience: z.unknown().optional(),
   groupId: z.unknown().optional(),
+  companyId: z.unknown().optional(),
   poll: z.object({ options: z.array(z.unknown()).max(20) }).optional(),
   photos: z.object({
     postId: z.string().uuid(),
@@ -132,10 +161,28 @@ const postBody = z.object({
       mimeType: z.enum(PHOTO_TYPES),
       size: z.number().int().positive(),
       altText: z.string().max(300).optional(),
+      taggedProfileIds: z.unknown().optional(),
     })).min(1).max(POST_IMAGE_MAX_COUNT),
   }).optional(),
   media: z.object({ postId: z.string().uuid(), items: mediaItems }).optional(),
+  mentionProfileIds: z.unknown().optional(),
+  organizationMentionIds: z.unknown().optional(),
 })
+
+/** The website's words for too many people in a photo; anything else wrong with the tags asks for them again. */
+function photoTagIssueMessage(issues: z.ZodError['issues']): string | null {
+  const issue = issues.find((item) => item.path.includes('taggedProfileIds'))
+  if (!issue) return null
+  return issue.code === 'too_big' ? issue.message : 'Tag the people in your photos again.'
+}
+
+/** As the website's createPost: tags only on photos, and only photos someone is tagged in. */
+function photoTagFields(media: Array<{ storagePath: string; mimeType: string; taggedProfileIds: string[] }>) {
+  const photoTags = media.flatMap((item) => item.taggedProfileIds.length && item.mimeType.startsWith('image/')
+    ? [{ storagePath: item.storagePath, profileIds: item.taggedProfileIds }]
+    : [])
+  return photoTags.length ? { photoTags } : {}
+}
 
 function errorCode(error: unknown) {
   return error instanceof Error ? error.message : ''
@@ -150,6 +197,7 @@ export function createMobileCreatePost(deps: MobileCreatePostDependencies) {
     }
     if (code === 'feed_group_unavailable') return mobileError(404, 'not_found', 'This community isn’t available.')
     if (code === 'feed_group_post_forbidden') return mobileError(403, 'not_permitted', 'Join this community to post in it.')
+    if (code === 'feed_organization_post_forbidden') return mobileError(403, 'not_permitted', ORGANIZATION_POST_FORBIDDEN)
     return null
   }
 
@@ -243,6 +291,7 @@ export function createMobileCreatePost(deps: MobileCreatePostDependencies) {
         body: shape.data.body,
         audience: shape.data.audience,
         groupId: shape.data.groupId,
+        companyId: shape.data.companyId,
         pollOptions: poll?.options ?? [],
         media: attached?.items.map((item, position) => ({
           postId: attached.postId,
@@ -253,18 +302,27 @@ export function createMobileCreatePost(deps: MobileCreatePostDependencies) {
           position,
           fileName: item.fileName ?? `${MEDIA_LABEL[item.mimeType]}-${position + 1}.${POST_MEDIA_MIME_EXTENSION[item.mimeType]}`,
           pageCount: item.pageCount ?? null,
+          taggedProfileIds: item.taggedProfileIds,
         })),
-        mentionProfileIds: [],
-        organizationMentionIds: [],
+        mentionProfileIds: shape.data.mentionProfileIds,
+        organizationMentionIds: shape.data.organizationMentionIds,
       })
       if (!parsed.success) {
         const issue = parsed.error.issues[0]
         const field = issue?.path[0]
-        const message = field === 'category' ? 'Choose a topic for your post.' : issue?.message ?? 'Write something before posting.'
+        const message = field === 'category'
+          ? 'Choose a topic for your post.'
+          : parsed.error.issues.some((item) => item.path[0] === 'companyId') ? CHOOSE_PUBLISHER_AGAIN
+          : mentionIssueMessage(parsed.error.issues) ?? photoTagIssueMessage(parsed.error.issues) ?? issue?.message ?? 'Write something before posting.'
         return mobileError(400, 'invalid_request', message)
       }
       const data = parsed.data
-      const group = data.groupId ? { groupId: data.groupId } : {}
+      // Where the post goes and who it is from: a community and/or an organization, as on the website.
+      const placement = {
+        ...(data.groupId ? { groupId: data.groupId } : {}),
+        ...(data.companyId ? { companyId: data.companyId } : {}),
+      }
+      const mentions = mentionFields(data)
 
       // The website checks the text before anything else, and stores nothing it refuses.
       const moderation = deps.assessText([
@@ -277,7 +335,7 @@ export function createMobileCreatePost(deps: MobileCreatePostDependencies) {
       let postId: string
       try {
         if (data.mode === 'poll') {
-          postId = await deps.createPollPost(user.id, { category: data.category, body: data.body, audience: data.audience, ...group, pollOptions: data.pollOptions })
+          postId = await deps.createPollPost(user.id, { category: data.category, body: data.body, audience: data.audience, ...placement, pollOptions: data.pollOptions, ...mentions })
         } else if (data.media?.length) {
           const id = data.media[0]!.postId
           try {
@@ -293,7 +351,7 @@ export function createMobileCreatePost(deps: MobileCreatePostDependencies) {
             category: data.category,
             body: data.body,
             audience: data.audience,
-            ...group,
+            ...placement,
             media: data.media.map((media) => ({
               storagePath: media.storagePath,
               mimeType: media.mimeType,
@@ -302,9 +360,11 @@ export function createMobileCreatePost(deps: MobileCreatePostDependencies) {
               fileName: media.fileName,
               pageCount: media.pageCount,
             })),
+            ...mentions,
+            ...photoTagFields(data.media),
           })
         } else {
-          postId = await deps.createStandardPost(user.id, { category: data.category, body: data.body, audience: data.audience, ...group })
+          postId = await deps.createStandardPost(user.id, { category: data.category, body: data.body, audience: data.audience, ...placement, ...mentions })
         }
       } catch (error) {
         const failure = serviceFailure(error)

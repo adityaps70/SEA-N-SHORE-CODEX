@@ -130,6 +130,24 @@ describe('learning marketplace repository', () => {
     expect(seen[0]?.text).not.toContain('course.price_minor = 0')
   })
 
+  it('reads published courses by id with the course page’s visibility, paid ones included (the caller filters)', async () => {
+    const seen: Array<{ text: string; values?: readonly unknown[] }> = []
+    const repository = createMarketplaceRepository({
+      query: async (text: string, values?: readonly unknown[]) => {
+        seen.push({ text, values })
+        return [publishedRow]
+      },
+    })
+    await expect(repository.listPublishedCoursesByIds([courseId, courseId])).resolves.toEqual([expect.objectContaining({ id: courseId, accessType: 'paid' })])
+    expect(seen[0]?.values).toEqual([[courseId]])
+    expect(seen[0]?.text).toContain('course.id = any($1::uuid[])')
+    expect(seen[0]?.text).toContain("course.status = 'published'")
+    expect(seen[0]?.text).toContain('course.removed_at is null')
+    expect(seen[0]?.text).toContain('course.hidden_for_plan_at is null')
+    expect(seen[0]?.text).not.toMatch(/\b(insert|update|delete)\b/i)
+    await expect(createMarketplaceRepository({ query: async () => { throw new Error('not called') } }).listPublishedCoursesByIds([])).resolves.toEqual([])
+  })
+
   it('returns null when the published slug is not visible', async () => {
     const repository = createMarketplaceRepository({ query: async () => [] })
 

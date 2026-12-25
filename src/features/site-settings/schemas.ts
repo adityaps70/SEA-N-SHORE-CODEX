@@ -8,7 +8,7 @@ import { DEFAULT_BLOCKED_EMAIL_DOMAINS, DEFAULT_RESERVED_WORDS, nameWords, norma
  * content). Pure, safe to import from client and server code.
  */
 
-export const SITE_SETTING_KEYS = ['grievance_officer', 'about_page', 'social_handles', 'signup_protection', 'partial_discount_coupons', 'plan_trials_2027'] as const
+export const SITE_SETTING_KEYS = ['grievance_officer', 'about_page', 'social_handles', 'signup_protection', 'partial_discount_coupons', 'plan_trials_2027', 'opportunities'] as const
 export type SiteSettingKey = (typeof SITE_SETTING_KEYS)[number]
 
 const optionalText = (max: number, message: string) => z.string().trim().max(max, { error: message })
@@ -167,6 +167,15 @@ export type SignupProtection = z.infer<typeof signupProtectionSchema>
 export const partialDiscountCouponsSchema = z.object({ enabledForMembers: z.boolean() })
 export type PartialDiscountCoupons = z.infer<typeof partialDiscountCouponsSchema>
 
+/**
+ * Opportunities, phase 1 (Dec 2026): who can use the section. off: nobody (no menu entry, its pages answer not found,
+ * its actions refuse). admins: platform administrators only, for testing. on: everyone the access rule allows.
+ */
+export const OPPORTUNITIES_MODES = ['off', 'admins', 'on'] as const
+export type OpportunitiesMode = (typeof OPPORTUNITIES_MODES)[number]
+export const opportunitiesSettingSchema = z.object({ mode: z.enum(OPPORTUNITIES_MODES, { error: 'Choose off, administrators only or on.' }) })
+export type OpportunitiesSetting = z.infer<typeof opportunitiesSettingSchema>
+
 /** The shortest and longest test trial (days). A mandate's first charge must be at least ~26 hours after setup. */
 export const TEST_TRIAL_DAYS_MIN = 2
 export const TEST_TRIAL_DAYS_MAX = 31
@@ -208,6 +217,7 @@ export const SITE_SETTING_SCHEMAS = {
   signup_protection: signupProtectionSchema,
   partial_discount_coupons: partialDiscountCouponsSchema,
   plan_trials_2027: planTrials2027Schema,
+  opportunities: opportunitiesSettingSchema,
 } as const satisfies Record<SiteSettingKey, z.ZodType>
 
 export type SiteSettingValue<K extends SiteSettingKey> = z.infer<(typeof SITE_SETTING_SCHEMAS)[K]>
@@ -227,6 +237,8 @@ export const SITE_SETTING_DEFAULTS: { [K in SiteSettingKey]: SiteSettingValue<K>
   partial_discount_coupons: { enabledForMembers: false },
   // Nobody early, no test length, no refund exception, nobody outside India: the owner turns each on.
   plan_trials_2027: { earlyAccessProfileIds: [], earlyAccessCompanyIds: [], testTrialDays: null, refundWindow48h: false, trialsOutsideIndia: false },
+  // Off until the owner switches it on, after the lawyer's review of its words.
+  opportunities: { mode: 'off' },
 }
 
 /** A stored value read through its schema; anything that no longer validates reads as the default. */

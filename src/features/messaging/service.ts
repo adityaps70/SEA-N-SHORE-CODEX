@@ -23,12 +23,15 @@ import {
   createRecruiterContactRepositoryForClient,
   type RecruiterContactRepository,
 } from './recruiter-contact-repository'
+import { createOpportunityConversationRepositoryForClient, type OpportunityConversationRepository } from '@/features/opportunities/conversation-repository'
 
 type MessagingTransactionContext = {
   messaging: MessagingRepository
   network: NetworkRepository
   outbox: OutboxRepository
   recruiters: RecruiterContactRepository
+  /** Conversations opened by accepting an Opportunities request (migration 0129). */
+  opportunities?: OpportunityConversationRepository
 }
 
 type MessagingTransaction = <T>(
@@ -158,7 +161,7 @@ export function createMessagingService(input: {
       const assessment = assessPlatformText([data.body])
       if (assessment.decision === 'block') error('messaging_content_blocked')
 
-      const sent = await input.withTransaction(async ({ messaging, network, outbox, recruiters }) => {
+      const sent = await input.withTransaction(async ({ messaging, network, outbox, recruiters, opportunities }) => {
         if (!await messaging.isParticipant(actorId, data.conversationId)) {
           error('messaging_not_participant')
         }
@@ -178,12 +181,21 @@ export function createMessagingService(input: {
           // Recruiter exception: in a conversation a verified recruiter started that way, both sides may keep writing,
           // unless one blocked the other or the member chose "Nobody".
           if (blocked) error('messaging_not_allowed')
+          const mayWrite = async (memberId: string, otherSideMayWrite: () => Promise<boolean>) => {
+            const memberIsActor = memberId === actorId
+            const memberPermission = memberIsActor ? await messaging.getMessagePermission(actorId) : permission
+            return memberPermission !== 'nobody' && (memberIsActor || await otherSideMayWrite())
+          }
           const recruiterConversation = await recruiters.findByConversation(data.conversationId)
-          if (!recruiterConversation) error('messaging_not_allowed')
-          const memberIsActor = recruiterConversation.member_profile_id === actorId
-          const memberPermission = memberIsActor ? await messaging.getMessagePermission(actorId) : permission
-          if (memberPermission === 'nobody') error('messaging_not_allowed')
-          if (!memberIsActor && !await recruiters.isVerifiedRecruiter(actorId)) error('messaging_not_allowed')
+          const allowedByRecruiter = recruiterConversation
+            ? await mayWrite(recruiterConversation.member_profile_id, () => recruiters.isVerifiedRecruiter(actorId))
+            : false
+          if (!allowedByRecruiter) {
+            // The same exception, with the same limits, where a business accepted this member's Opportunities request.
+            const opportunityConversation = await opportunities?.findByConversation(data.conversationId)
+            if (!opportunities || !opportunityConversation) error('messaging_not_allowed')
+            if (!await mayWrite(opportunityConversation.memberProfileId, () => opportunities.businessMayWrite(data.conversationId, actorId))) error('messaging_not_allowed')
+          }
         }
 
         if (data.replyToMessageId) {
@@ -397,6 +409,7 @@ export function createProductionMessagingService() {
       network: createNetworkRepositoryForClient(client),
       outbox: createOutboxRepositoryForClient(client),
       recruiters: createRecruiterContactRepositoryForClient(client),
+      opportunities: createOpportunityConversationRepositoryForClient(client),
     })),
   })
 }

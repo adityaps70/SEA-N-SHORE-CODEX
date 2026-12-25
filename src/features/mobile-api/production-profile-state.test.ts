@@ -69,7 +69,7 @@ describe('production profile connection state and counts (bearer sign-in, no coo
     const body = await response.json()
     expect(body.relationship).toEqual({ following: true, connection: { kind: 'outgoing_pending', connectionId: CONNECTION } })
     // Not connected, and the member lets only connections see the lists: the numbers only.
-    expect(body.network).toEqual({ connections: 12, followers: 30, following: 4, isOwner: false, canViewLists: false })
+    expect(body.network).toEqual({ connections: 12, followers: 30, following: 4, isOwner: false, canViewLists: false, visibility: null, note: expect.stringMatching(/connections can see who is in these lists\.$/) })
     expect(mocks.profileQueriesFor).toHaveBeenCalledWith(USER)
     expect(mocks.loadViewerGraphWith).toHaveBeenCalledWith(USER.id, [MEMBER])
     expect(mocks.noCookie).not.toHaveBeenCalled()
@@ -80,7 +80,7 @@ describe('production profile connection state and counts (bearer sign-in, no coo
     const { GET } = await import('@/app/api/mobile/v1/profiles/[slug]/route') as unknown as { GET: Route }
     const body = await (await GET(get('me'), { params: Promise.resolve({ slug: 'me' }) })).json()
     expect(body.relationship).toBeNull()
-    expect(body.network).toMatchObject({ isOwner: true, canViewLists: true })
+    expect(body.network).toMatchObject({ isOwner: true, canViewLists: true, visibility: 'connections', note: 'Your connections can see who is in these lists. Other members see only the numbers.' })
     expect(mocks.loadViewerGraphWith).not.toHaveBeenCalled()
     expect(mocks.noCookie).not.toHaveBeenCalled()
   })

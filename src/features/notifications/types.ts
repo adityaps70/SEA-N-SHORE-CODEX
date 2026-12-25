@@ -45,6 +45,14 @@ export type NetworkNotificationType =
   | 'job_alert_match'
   /** Round GP (Part C): Sea N Shore approved, rejected or asked for changes to the recipient's organization verification. */
   | 'organization_review_decided'
+  /** Opportunities: a member asked about a listing; the business answered; Sea N Shore decided on a listing. */
+  | 'opportunity_interest_received'
+  | 'opportunity_interest_accepted'
+  | 'opportunity_interest_declined'
+  | 'opportunity_listing_approved'
+  | 'opportunity_changes_requested'
+  | 'opportunity_listing_rejected'
+  | 'opportunity_listing_taken_down'
 
 export type NotificationActor = {
   id: string

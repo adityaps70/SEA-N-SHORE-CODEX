@@ -44,6 +44,7 @@ function setup(overrides: Partial<MobileMessagesDependencies> = {}) {
     queriesFor: vi.fn(() => queries),
     peerFor: vi.fn(async () => ({ otherProfileId: otherId, otherName: 'Anna Rao', otherHeadline: 'Chief Officer', otherAvatarUrl: null, otherSlug: 'anna' })),
     recruiterLine: vi.fn(async () => null),
+    otherReadCursor: vi.fn(async () => ({ lastReadMessageId: messageId, lastReadAt: '2026-12-14T08:00:00.000Z' })),
     service,
     hydrate: vi.fn(async () => dto({ senderProfileId: viewer.id, body: 'On my way' })),
     countUnread: vi.fn(async () => 2),
@@ -80,6 +81,7 @@ describe('mobile messages: inbox and start', () => {
         lastMessage: { id: messageId, body: 'See you aboard', fromViewer: true, at: '2026-12-14T08:00:00.000Z' },
         unread: true,
         otherReadUpTo: messageId,
+        otherReadAt: '2026-12-14T08:01:00.000Z',
       }],
       unreadCount: 3,
     })
@@ -113,10 +115,33 @@ describe('mobile messages: thread', () => {
       id: conversationId,
       other: { id: otherId, slug: 'anna', fullName: 'Anna Rao', headline: 'Chief Officer', avatarUrl: null },
       recruiterLine: 'Contacted because you applied to Second Officer',
+      otherReadUpTo: messageId,
+      otherReadAt: '2026-12-14T08:00:00.000Z',
     })
+    expect(deps.otherReadCursor).toHaveBeenCalledWith(viewer.id, conversationId)
     expect(body.messages[0]).toMatchObject({ id: messageId, fromViewer: false, body: 'Fair winds' })
     expect(decodeCursor(body.older)).toEqual(older)
     expect(decodeCursor(body.newest)).toEqual({ createdAt: '2026-12-14T08:00:00.000Z', id: messageId })
+  })
+
+  it('answers no read position when the other member has read nothing or it can’t be read (H4)', async () => {
+    for (const cursor of [async () => null, async () => ({ lastReadMessageId: null, lastReadAt: null }), async () => { throw new Error('db down') }]) {
+      const { messages } = setup({ otherReadCursor: vi.fn(cursor) })
+      const response = await messages.thread(viewer, conversationId, new Request(url(`/${conversationId}`)))
+      expect(response.status).toBe(200)
+      expect((await response.json()).conversation).toMatchObject({ otherReadUpTo: null, otherReadAt: null })
+    }
+  })
+
+  it('adds the read position only to the first page, never to older or newer pages (H4)', async () => {
+    const { messages, deps } = setup()
+    const token = encodeCursor({ createdAt: '2026-12-13T08:00:00.000Z', id: otherId })
+    for (const query of [`?before=${token}`, `?after=${token}`]) {
+      const body = await (await messages.thread(viewer, conversationId, new Request(url(`/${conversationId}${query}`)))).json()
+      expect(body).not.toHaveProperty('conversation')
+      expect(JSON.stringify(body)).not.toContain('otherRead')
+    }
+    expect(deps.otherReadCursor).not.toHaveBeenCalled()
   })
 
   it('pages older with before= and polls newer with after=', async () => {

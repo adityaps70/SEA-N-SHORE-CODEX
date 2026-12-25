@@ -129,7 +129,7 @@ describe('mobile repost', () => {
 
   it('refuses unknown fields (the app sends exactly what the route takes)', async () => {
     const { api, deps } = setup()
-    const { status } = await read(await api.repost(member, json('posts', { action: 'repost', postId: ORIGINAL, mentionProfileIds: [CONNECTION] })))
+    const { status } = await read(await api.repost(member, json('posts', { action: 'repost', postId: ORIGINAL, groupId: CONNECTION })))
     expect(status).toBe(400)
     expect(deps.repostPost).not.toHaveBeenCalled()
   })
@@ -167,6 +167,13 @@ describe('mobile send a post to a connection', () => {
       clientMessageId: MESSAGE_ID,
       body: `Have a look\n\nPlaceholder Author's post on Sea N Shore:\nhttps://seanshore.example/posts/${ORIGINAL}`,
     })
+  })
+
+  it('names the organization, not the person who posted for it, as the website now does', async () => {
+    const { api, deps, getPostById } = setup()
+    getPostById.mockResolvedValueOnce({ ...feedPost(ORIGINAL), organization: { id: 'org-1', slug: 'placeholder-shipping', name: 'Placeholder Shipping', logoUrl: null } })
+    await api.sendPost(member, json('messages', { action: 'send_post', postId: ORIGINAL, recipientId: CONNECTION }))
+    expect(deps.messaging.sendMessage).toHaveBeenCalledWith(member.id, expect.objectContaining({ body: `Placeholder Shipping's post on Sea N Shore:\nhttps://seanshore.example/posts/${ORIGINAL}` }))
   })
 
   it('sends just the link without a note', async () => {

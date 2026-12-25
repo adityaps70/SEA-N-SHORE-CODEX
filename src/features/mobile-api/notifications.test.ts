@@ -22,7 +22,7 @@ function notification(overrides: Partial<NetworkNotification> = {}): NetworkNoti
 
 function setup(list: NetworkNotification[] = [notification()]) {
   const queries = { getNotifications: vi.fn(async () => list), getUnreadNotificationCount: vi.fn(async () => 3) }
-  const deps = { queriesFor: vi.fn(() => queries), markRead: vi.fn(async () => 1), markAllRead: vi.fn(async () => undefined), siteOrigin: () => ORIGIN }
+  const deps = { queriesFor: vi.fn(() => queries), markRead: vi.fn(async () => 1), markAllRead: vi.fn(async () => undefined), deleteMany: vi.fn(async (_recipientId: string, ids: string[]) => ids.length), siteOrigin: () => ORIGIN }
   return { deps, queries, api: createMobileNotifications(deps) }
 }
 
@@ -105,6 +105,53 @@ describe('POST /api/mobile/v1/notifications/read', () => {
     }
     expect(deps.markRead).not.toHaveBeenCalled()
     expect(deps.markAllRead).not.toHaveBeenCalled()
+  })
+})
+
+describe('POST /api/mobile/v1/notifications/delete (H3)', () => {
+  const remove = (body: unknown, raw?: string) => new Request('https://seanshore.net/api/mobile/v1/notifications/delete', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: raw ?? JSON.stringify(body),
+  })
+
+  it('deletes a grouped row’s ids (once each) for this member only, and returns how many and the new count', async () => {
+    const { api, deps, queries } = setup()
+    const response = await api.remove(member, remove({ ids: [id(2), id(3), id(2)] }))
+    expect(response.status).toBe(200)
+    expect(response.headers.get('cache-control')).toBe('private, no-store')
+    expect(await response.json()).toEqual({ deleted: 2, unreadCount: 3 })
+    expect(deps.deleteMany).toHaveBeenCalledWith(member.id, [id(2), id(3)])
+    expect(queries.getUnreadNotificationCount).toHaveBeenCalled()
+  })
+
+  it('takes 50 ids at most, the website’s limit, and refuses anything else with its words', async () => {
+    const { api, deps } = setup()
+    expect((await api.remove(member, remove({ ids: Array.from({ length: 50 }, (_, n) => id(n + 1)) }))).status).toBe(200)
+    deps.deleteMany.mockClear()
+    for (const body of [{}, { ids: [] }, { ids: ['x'] }, { ids: [id(1)], all: true }, { all: true }, { ids: Array.from({ length: 51 }, (_, n) => id(n + 1)) }]) {
+      const response = await api.remove(member, remove(body))
+      expect(response.status).toBe(400)
+      expect(await response.json()).toEqual({ error: { code: 'invalid_request', message: 'Invalid notification.' } })
+    }
+    expect((await api.remove(member, remove(null, '{nope'))).status).toBe(400)
+    expect(deps.deleteMany).not.toHaveBeenCalled()
+  })
+
+  it('answers 404 with the website’s words when some were already gone (or were never the member’s)', async () => {
+    const { api, deps } = setup()
+    deps.deleteMany.mockResolvedValueOnce(1)
+    const response = await api.remove(member, remove({ ids: [id(2), id(3)] }))
+    expect(response.status).toBe(404)
+    expect(await response.json()).toEqual({
+      error: { code: 'not_found', message: 'This notification is no longer available. Refresh the page to see your latest notifications.' },
+    })
+  })
+
+  it('answers the website’s failure words (500, never 401) when the delete fails', async () => {
+    const { api, deps } = setup()
+    deps.deleteMany.mockRejectedValueOnce(new Error('db down'))
+    const response = await api.remove(member, remove({ ids: [id(2)] }))
+    expect(response.status).toBe(500)
+    expect(await response.json()).toEqual({ error: { code: 'server_error', message: 'We could not delete this notification. Please try again.' } })
   })
 })
 

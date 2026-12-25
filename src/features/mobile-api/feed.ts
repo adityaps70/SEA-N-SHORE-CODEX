@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { AwsVerifiedUser } from '@/features/auth/aws-queries'
 import type { createFeedQueries } from '@/features/feed/queries'
 import { feedCursorSchema } from '@/features/feed/schemas'
-import { EMPTY_REACTION_SUMMARY, type FeedAuthor, type FeedCursor, type FeedMedia, type FeedMode, type FeedMention, type FeedOrganizationMention, type FeedPage, type FeedPost, type FeedRepostSource, type ReactionSummary } from '@/features/feed/types'
+import { EMPTY_REACTION_SUMMARY, type FeedAuthor, type FeedCursor, type FeedMedia, type FeedMode, type FeedMention, type FeedOrganization, type FeedOrganizationMention, type FeedPage, type FeedPost, type PostAudience, type FeedRepostSource, type ReactionSummary } from '@/features/feed/types'
 import type { createAwsProfileQueries } from '@/features/profiles/aws-queries'
 import { mobileError, mobileJson } from './http'
 
@@ -46,6 +46,8 @@ export type MobileAuthor = {
   currentOrganization: string | null
 }
 export type MobileMedia = {
+  /** Batch 6: the photo's id, which its `photoTags` name (`mediaId`); null on old posts. */
+  id: string | null
   kind: 'image' | 'video' | 'document'
   url: string
   mimeType: string
@@ -70,10 +72,21 @@ export type MobilePostCore = {
   mentions: MobileMention[]
   /** Organization pages tagged with "@" in the body ("@<name>"). */
   organizationMentions: MobileOrganizationMention[]
+  /**
+   * Batch 6: people tagged in the photos, as the website shows them ("with <name> and 2 others", and on each photo):
+   * `mediaId` is the photo's `id` in `media`. Removing one: DELETE /posts/:id/photo-tags/:mediaId (photo-tags.ts).
+   */
+  photoTags: MobilePhotoTag[]
 }
+export type MobilePhotoTag = { mediaId: string; profileId: string; slug: string; fullName: string; avatarUrl: string | null }
 export type MobileMention = { slug: string; fullName: string }
 export type MobileOrganizationMention = { slug: string; name: string }
 export type MobilePost = MobilePostCore & {
+  /**
+   * C4: who can see the post, as the website's icon by the time: 'anyone' (the globe: it opens from a shared link
+   * without an account) or 'members' (Sea N Shore members only). The website shows no icon on community posts.
+   */
+  audience: PostAudience
   repostOf: MobilePostCore | null
   /** `byReaction`: how many of each reaction (like, support, respect, on_point), for the icons by the count. */
   counts: { reactions: number; comments: number; byReaction: ReactionSummary }
@@ -153,7 +166,7 @@ function media(items: FeedMedia[] | undefined, single: FeedMedia | null, context
       : kind === 'document' && context.documents ? context.documents.get(item.storagePath) ?? null : item.signedUrl
     if (!url) return []
     const posterUrl = kind === 'video' ? context.posters.get(item.storagePath) ?? null : null
-    return [{ kind, url, mimeType: item.mimeType, altText: item.altText, fileName: item.fileName ?? null, posterUrl }]
+    return [{ id: item.id ?? null, kind, url, mimeType: item.mimeType, altText: item.altText, fileName: item.fileName ?? null, posterUrl }]
   })
 }
 
@@ -208,6 +221,9 @@ function core(post: FeedPost | FeedRepostSource, context: MobileMediaContext): M
     } : null,
     mentions: toMobileMentions(post.mentions),
     organizationMentions: toMobileOrganizationMentions(post.organizationMentions),
+    photoTags: (post.photoTags ?? []).map((tag) => ({
+      mediaId: tag.mediaId, profileId: tag.profileId, slug: tag.slug, fullName: tag.fullName, avatarUrl: tag.avatarUrl ?? null,
+    })),
   }
 }
 
@@ -219,10 +235,39 @@ export function toMobileOrganizationMentions(mentions: FeedOrganizationMention[]
   return (mentions ?? []).map((mention) => ({ slug: mention.slug, name: mention.name }))
 }
 
-export function toMobilePost(post: FeedPost, context: MobileMediaContext = NO_VIDEOS): MobilePost {
+/**
+ * C4: who posted for an organization. The website names the person ("Organization · Posted by <name>") only to
+ * people who may edit or delete the post, and to the poster ("Posted by you"); everyone else sees only the
+ * organization. Old app builds read `author` on every post, so it is never null: for everyone else it carries the
+ * organization (its name, slug and logo, with no headline, rank or organization line; `id` is the organization's
+ * slug, as the app's answers never carry an organization's internal id). The original inside a repost carries no
+ * viewer rights in the answer, so it always carries the organization.
+ */
+export function organizationAsAuthor(organization: FeedOrganization): MobileAuthor {
   return {
-    ...core(post, context),
-    repostOf: post.repostOf ? core(post.repostOf, context) : null,
+    id: organization.slug,
+    slug: organization.slug,
+    fullName: organization.name,
+    avatarUrl: organization.logoUrl,
+    headline: null,
+    rank: null,
+    currentOrganization: null,
+  }
+}
+
+function withPublicAuthor(post: MobilePostCore, organization: FeedOrganization | null | undefined): MobilePostCore {
+  return organization ? { ...post, author: organizationAsAuthor(organization) } : post
+}
+
+export function toMobilePost(post: FeedPost, context: MobileMediaContext = NO_VIDEOS): MobilePost {
+  const owns = post.viewerOwns ?? false
+  const canEdit = post.viewerCanEdit ?? post.viewerOwns ?? false
+  const canDelete = post.viewerCanDelete ?? post.viewerOwns ?? false
+  const own = core(post, context)
+  return {
+    ...(owns || canEdit || canDelete ? own : withPublicAuthor(own, post.organization)),
+    audience: post.audience ?? 'members',
+    repostOf: post.repostOf ? withPublicAuthor(core(post.repostOf, context), post.repostOf.organization) : null,
     counts: {
       reactions: post.reactionCount ?? post.likeCount,
       comments: post.commentCount,
@@ -231,10 +276,10 @@ export function toMobilePost(post: FeedPost, context: MobileMediaContext = NO_VI
     viewer: {
       reaction: post.viewerReaction ?? (post.viewerLiked ? 'like' : null),
       saved: post.viewerSaved,
-      owns: post.viewerOwns ?? false,
+      owns,
       // The website's menu: Edit and Delete default to the author when the post does not say.
-      canEdit: post.viewerCanEdit ?? post.viewerOwns ?? false,
-      canDelete: post.viewerCanDelete ?? post.viewerOwns ?? false,
+      canEdit,
+      canDelete,
       followsAuthor: post.viewerFollowsAuthor ?? null,
     },
     reasons: post.rank?.reasons ?? [],

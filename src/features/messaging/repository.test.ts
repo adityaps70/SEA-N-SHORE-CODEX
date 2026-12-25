@@ -36,6 +36,25 @@ describe('Aurora messaging repository', () => {
     )
   })
 
+  it('reads the other member’s read position for a participant only, read-only (H4)', async () => {
+    const query = vi.fn()
+      .mockResolvedValueOnce([{ last_read_message_id: MESSAGE_ID, last_read_at: new Date('2026-12-14T08:00:00.123Z') }])
+      .mockResolvedValueOnce([{ last_read_message_id: null, last_read_at: null }])
+      .mockResolvedValueOnce([])
+    const { createMessagingRepository } = await import('./repository')
+    const repository = createMessagingRepository({ query })
+
+    await expect(repository.findOtherParticipantReadCursor(CONVERSATION_ID, VIEWER_ID)).resolves.toEqual({ lastReadMessageId: MESSAGE_ID, lastReadAt: '2026-12-14T08:00:00.123Z' })
+    await expect(repository.findOtherParticipantReadCursor(CONVERSATION_ID, VIEWER_ID)).resolves.toEqual({ lastReadMessageId: null, lastReadAt: null })
+    // Not a participant: no row, nothing to show.
+    await expect(repository.findOtherParticipantReadCursor(CONVERSATION_ID, TARGET_ID)).resolves.toBeNull()
+    const [text, values] = callsOf(query)[0]!
+    expect(text).toMatch(/where mine\.conversation_id = \$1\s+and mine\.profile_id = \$2/)
+    expect(text).toMatch(/other\.profile_id <> mine\.profile_id/)
+    expect(text).not.toMatch(/\b(insert|update|delete)\b/i)
+    expect(values).toEqual([CONVERSATION_ID, VIEWER_ID])
+  })
+
   it('checks conversation membership with a parameterized participant query', async () => {
     const query = vi.fn(async () => [{ allowed: true }])
     const { createMessagingRepository } = await import('./repository')

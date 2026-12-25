@@ -21,21 +21,28 @@ import { mobileError, mobileJson } from './http'
  * managers), the same joining-link rule (only hosts and registered attendees get it), capacity, registration window
  * and closed-registration rules. Hosting (create, edit, attendees) stays on the website.
  *
- * Payments are not in the app. A paid event shows its price and `webUrl`; attending one answers 409 payment_required
- * with the same `webUrl`, and a paid seat can't be withdrawn here (the website's words: the organiser and the Sea N
- * Shore team handle refunds).
+ * Payments are not in the app. A paid in-person event shows its price and `webUrl`; attending one answers 409
+ * payment_required with the same `webUrl`. A paid online or hybrid event never points at the website (app stores
+ * object to sending members to buy digital access elsewhere): `webUrl` is '', `actions.buyOnWebsite` is false,
+ * `actions.ticketsUnavailable` is true while tickets are on sale, and attending answers 409 conflict "Tickets for
+ * this event aren't available in the app." `pricing: 'paid'` and `priceLabel` still say it is paid. A member who
+ * already holds a ticket gets the joining link as before. A paid seat can't be withdrawn here (the website's words:
+ * the organiser and the Sea N Shore team handle refunds).
  *
  * GET  /events[?view=upcoming|for-you|past][&q=][&category=][&eventType=][&format=]
  *      → { view, events: MobileEvent[] }   upcoming (default, up to 100) and past (up to 30) take the filters;
  *        for-you is the website's "For you" tab (no filters): { view: 'for-you', available: false, events: [] } when the
  *        website has it switched off for this member
- * GET  /events/my                → { upcoming: MobileEvent[], past: MobileEvent[] }  events the member is attending
+ * GET  /events/my                → { upcoming: MobileEvent[], past: MobileEvent[], hosting: MobileEvent[] }  events the
+ *      member is attending; `hosting` (parity D1) is My Activities › Events › Hosting: the first 6 events the member
+ *      hosts or manages, in the website's order (upcoming first), drafts and cancelled events included as the website
+ *      lists them ("Manage hosted events" stays on the website)
  * GET  /events/:id               → { event: MobileEventDetail }
  * POST /events/:id/attend        → { event: MobileEventDetail }  free events only
  * POST /events/:id/withdraw      → { event: MobileEventDetail | null }  unpaid seats only
  *
  * Errors: 404 not_found (no such event, or not visible to this member), 403 not_permitted (the account can't attend
- * events), 409 conflict (registration closed, full, the host, a paid seat), 409 payment_required (paid event). Never
+ * events), 409 conflict (registration closed, full, the host, a paid seat), 409 payment_required (paid in-person event; paid online or hybrid is 409 conflict, no link). Never
  * 401 for these: the app signs out on 401.
  */
 export type MobileEventRegistration = 'open' | 'full' | 'closed' | 'ended'
@@ -65,7 +72,7 @@ export type MobileEvent = {
   /** The website's registration badge (app/(public)/events/[eventId]/signed-in-page.tsx). */
   registration: MobileEventRegistration
   viewer: { attending: boolean; paid: boolean; host: boolean }
-  /** The event on the website: paid tickets are bought there. */
+  /** The event on the website: paid in-person tickets are bought there. '' for a paid online or hybrid event. */
   webUrl: string
 }
 
@@ -85,13 +92,15 @@ export type MobileEventDetail = MobileEvent & {
     canAttend: boolean
     /** The member has a free seat they can give up. */
     canWithdraw: boolean
-    /** A paid ticket is on sale: send the member to `webUrl`. */
+    /** A paid in-person ticket is on sale: send the member to `webUrl`. */
     buyOnWebsite: boolean
+    /** A paid online or hybrid ticket is on sale but not in the app: show TICKETS_NOT_IN_APP, no link. */
+    ticketsUnavailable: boolean
   }
 }
 
 type Repository = Pick<typeof calendarEventRepository,
-  'listDiscoverEvents' | 'listPastEvents' | 'listMyEvents' | 'listMyPastEvents' | 'getEvent' | 'attendEvent' | 'withdrawAttendance'>
+  'listDiscoverEvents' | 'listPastEvents' | 'listMyEvents' | 'listMyPastEvents' | 'listHostedEvents' | 'getEvent' | 'attendEvent' | 'withdrawAttendance'>
 
 export type MobileEventsDependencies = {
   repository: Repository
@@ -104,6 +113,8 @@ export type MobileEventsDependencies = {
 }
 
 const NOT_FOUND = 'This event is no longer available.'
+/** My Activities › Events shows this many hosted events (app/(app)/activities/page.tsx). */
+export const HOSTED_EVENTS_SHOWN = 6
 /** The website's words (features/events/calendar-actions.ts safeError), with the payment step pointing at the website. */
 const CONFLICTS: Record<string, string> = {
   event_host_cannot_attend: 'Hosts are already part of their own event.',
@@ -112,6 +123,12 @@ const CONFLICTS: Record<string, string> = {
   event_paid_registration: 'Paid registrations can\'t be withdrawn here. Contact the organiser — refunds are handled by the Sea N Shore team.',
 }
 const PAID_EVENT = 'This is a paid event. Buy your ticket on the Sea N Shore website.'
+export const TICKETS_NOT_IN_APP = 'Tickets for this event aren\'t available in the app.'
+
+/** Paid online and hybrid events never send the member to the website; only in-person tickets are bought there. */
+function ticketsOnWebsite(event: Pick<CalendarEvent, 'pricing' | 'format'>) {
+  return event.pricing === 'paid' && event.format === 'in_person'
+}
 
 const eventId = z.string().uuid()
 
@@ -131,31 +148,37 @@ function errorCode(error: unknown) {
   return error instanceof Error ? error.message : ''
 }
 
+/** One event as the app's lists show it (also an organisation's Events tab: organization-pages.ts). */
+export function mobileEventFrom(event: CalendarEvent, webUrl: (path: string) => string): MobileEvent {
+  return {
+    id: event.id,
+    title: event.title,
+    summary: event.summary,
+    category: event.category,
+    eventType: event.eventType,
+    format: event.format,
+    status: event.status,
+    startAt: event.startAt,
+    endAt: event.endAt,
+    timezone: event.timezone,
+    location: { name: event.locationName, address: event.locationAddress, city: event.city, country: event.country },
+    bannerUrl: event.bannerUrl,
+    publisher: { type: event.publisherType, name: event.publisherName, slug: event.publisherSlug, verified: event.publisherVerified },
+    pricing: event.pricing,
+    priceLabel: eventPriceLabel(event),
+    capacity: event.capacity,
+    attendeeCount: event.attendeeCount,
+    seatsLeft: event.capacity === null ? null : Math.max(event.capacity - event.attendeeCount, 0),
+    registration: registration(event),
+    viewer: { attending: event.viewerIsAttending, paid: event.viewerHasPaid, host: event.viewerIsHost },
+    // Paid online and hybrid events never point at the website (#855); in-person and free events keep the link.
+    webUrl: event.pricing === 'paid' && !ticketsOnWebsite(event) ? '' : webUrl(`/events/${event.id}`),
+  }
+}
+
 export function createMobileEvents(deps: MobileEventsDependencies) {
   function toMobileEvent(event: CalendarEvent): MobileEvent {
-    return {
-      id: event.id,
-      title: event.title,
-      summary: event.summary,
-      category: event.category,
-      eventType: event.eventType,
-      format: event.format,
-      status: event.status,
-      startAt: event.startAt,
-      endAt: event.endAt,
-      timezone: event.timezone,
-      location: { name: event.locationName, address: event.locationAddress, city: event.city, country: event.country },
-      bannerUrl: event.bannerUrl,
-      publisher: { type: event.publisherType, name: event.publisherName, slug: event.publisherSlug, verified: event.publisherVerified },
-      pricing: event.pricing,
-      priceLabel: eventPriceLabel(event),
-      capacity: event.capacity,
-      attendeeCount: event.attendeeCount,
-      seatsLeft: event.capacity === null ? null : Math.max(event.capacity - event.attendeeCount, 0),
-      registration: registration(event),
-      viewer: { attending: event.viewerIsAttending, paid: event.viewerHasPaid, host: event.viewerIsHost },
-      webUrl: deps.webUrl(`/events/${event.id}`),
-    }
+    return mobileEventFrom(event, deps.webUrl)
   }
 
   function toMobileEventDetail(event: CalendarEvent): MobileEventDetail {
@@ -175,7 +198,8 @@ export function createMobileEvents(deps: MobileEventsDependencies) {
       actions: {
         canAttend: canRegister && event.pricing !== 'paid',
         canWithdraw: event.viewerIsAttending && !event.viewerHasPaid && !event.isPast,
-        buyOnWebsite: canRegister && event.pricing === 'paid',
+        buyOnWebsite: canRegister && ticketsOnWebsite(event),
+        ticketsUnavailable: canRegister && event.pricing === 'paid' && !ticketsOnWebsite(event),
       },
     }
   }
@@ -210,11 +234,16 @@ export function createMobileEvents(deps: MobileEventsDependencies) {
 
     /** GET /api/mobile/v1/events/my */
     async mine(user: AwsVerifiedUser) {
-      const [upcoming, past] = await Promise.all([
+      const [upcoming, past, hosted] = await Promise.all([
         deps.repository.listMyEvents(user.id),
         deps.repository.listMyPastEvents(user.id),
+        deps.repository.listHostedEvents(user.id),
       ])
-      return mobileJson({ upcoming: upcoming.map(toMobileEvent), past: past.map(toMobileEvent) })
+      return mobileJson({
+        upcoming: upcoming.map(toMobileEvent),
+        past: past.map(toMobileEvent),
+        hosting: hosted.slice(0, HOSTED_EVENTS_SHOWN).map(toMobileEvent),
+      })
     },
 
     /** GET /api/mobile/v1/events/:id */
@@ -234,6 +263,9 @@ export function createMobileEvents(deps: MobileEventsDependencies) {
         const code = errorCode(error)
         if (code === 'event_not_found') return mobileError(404, 'not_found', NOT_FOUND)
         if (code === 'event_requires_payment') {
+          const event = await deps.repository.getEvent(id, user.id).catch(() => null)
+          // Only an in-person ticket points at the website; anything else (or an unreadable event) gets no link.
+          if (!event || !ticketsOnWebsite(event)) return mobileError(409, 'conflict', TICKETS_NOT_IN_APP)
           return mobileJson({ error: { code: 'payment_required', message: PAID_EVENT, webUrl: deps.webUrl(`/events/${id}`) } }, { status: 409 })
         }
         const message = CONFLICTS[code]

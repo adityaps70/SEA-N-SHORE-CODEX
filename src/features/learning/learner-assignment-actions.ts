@@ -4,24 +4,12 @@ import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { requireAwsUser } from '@/features/auth/aws-queries'
 import { learnerAssignmentRepository, type LearnerAssignmentState, type VerifiedAssignmentAttachment } from './learner-assignment-repository'
-import { AssignmentAttachmentError, createPendingAssignmentUpload, verifyAssignmentUpload } from './assignment-attachments'
-import { ASSIGNMENT_ATTACHMENT_LIMITS } from './assignment-policy'
+import { createPendingAssignmentUpload, verifyAssignmentUpload } from './assignment-attachments'
+import { assignmentErrorMessage as message, assignmentFileSchema as fileSchema, assignmentSubmissionSchema as submissionSchema } from './learner-assignment-rules'
 import { firstPlainIssue } from '@/lib/validation/plain-messages'
 
 const slugSchema = z.string().min(1).max(120).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
 const uuidSchema = z.string().uuid()
-const responseSchema = z.string().trim().max(50000)
-const fileSchema = z.object({
-  name: z.string().min(1).max(255),
-  mimeType: z.string().max(255),
-  size: z.number().int().positive().max(ASSIGNMENT_ATTACHMENT_LIMITS.maxUploadBytes),
-})
-const attachmentSchema = fileSchema.extend({ storagePath: z.string().min(1).max(1024) })
-const submissionSchema = z.object({
-  responseText: responseSchema,
-  submissionId: uuidSchema.nullable(),
-  attachments: z.array(attachmentSchema).max(ASSIGNMENT_ATTACHMENT_LIMITS.maxFiles, `Attach at most ${ASSIGNMENT_ATTACHMENT_LIMITS.maxFiles} files.`),
-})
 
 export type AssignmentSubmissionInput = z.input<typeof submissionSchema>
 
@@ -36,20 +24,6 @@ type SubmitResult =
 type StateResult =
   | { ok: true; state: LearnerAssignmentState }
   | { ok: false; error: string }
-
-function message(error: unknown) {
-  if (error instanceof Error) {
-    if (error.message === 'assignment_not_accessible') return 'This assignment is not available yet.'
-    if (error.message === 'assignment_already_completed') return 'This assignment is already complete.'
-    if (error.message === 'assignment_review_pending') return 'Your latest submission is awaiting mentor review.'
-    if (error.message === 'learning_attempt_limit_reached') return 'You have used all attempts allowed for this assignment.'
-    if (error.message === 'assignment_submission_empty') return 'Write a response or attach a file before submitting.'
-    if (error.message === 'assignment_too_many_files') return 'This assignment accepts fewer files. Remove some and submit again.'
-    if (error.message === 'assignment_attachment_invalid') return 'One of the files was not uploaded for this submission. Remove it and attach it again.'
-  }
-  if (error instanceof AssignmentAttachmentError) return error.learnerMessage
-  return 'We could not submit this assignment. Please try again.'
-}
 
 export async function getLearningAssignmentState(slug: string, lessonId: string): Promise<StateResult> {
   const parsedSlug = slugSchema.safeParse(slug)

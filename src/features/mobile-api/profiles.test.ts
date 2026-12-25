@@ -3,7 +3,10 @@ import type { AwsVerifiedUser } from '@/features/auth/aws-queries'
 import type { ProfileLearningCertificate } from '@/features/learning/certificate-repository'
 import type { ProfileCredentialRecord, ProfileExperienceRecord, ProfilePortfolio } from '@/features/profiles/profile-portfolio-types'
 import type { PublicProfile } from '@/features/profiles/types'
-import { createMobileProfiles, toMobileProfile } from './profiles'
+import type { NetworkProfile } from '@/features/network/types'
+import type { ProfileOrganization } from '@/features/profiles/organization-link-repository'
+import { readFileSync } from 'node:fs'
+import { createMobileProfiles, isSeafarerProfile, toMobileProfile } from './profiles'
 
 const viewer: AwsVerifiedUser = { id: '00000000-0000-4000-8000-000000000001', cognitoSub: 'sub', email: 'viewer@example.org' }
 const MEMBER_ID = '00000000-0000-4000-8000-000000000002'
@@ -151,10 +154,140 @@ describe('GET /api/mobile/v1/profiles/:slug sections', () => {
   it('keeps the existing fields, and empty sections when the member has none', async () => {
     const { profiles } = setup({ portfolio: { experiences: [], credentials: [], learningCertificates: [] } })
     const result = await body<{ profile: Record<string, unknown> }>(await profiles.bySlug(viewer, 'placeholder.member'))
+    // Part B5 added availableFrom and openToShoreCareer; every other field is as before.
     expect(Object.keys(result.profile).sort()).toEqual([
-      'avatarUrl', 'certificates', 'coverUrl', 'currentCompany', 'currentVessel', 'experience', 'fullName', 'headline', 'id',
-      'isViewer', 'location', 'rank', 'sailingExperienceYears', 'skills', 'slug', 'summary', 'tradingAreas', 'vesselTypes',
+      'availableFrom', 'avatarUrl', 'certificates', 'coverUrl', 'currentCompany', 'currentVessel', 'experience', 'fullName', 'headline', 'id',
+      'isViewer', 'location', 'openToShoreCareer', 'rank', 'sailingExperienceYears', 'skills', 'slug', 'summary', 'tradingAreas', 'vesselTypes',
     ])
     expect(result.profile).toMatchObject({ experience: [], certificates: [], skills: ['ECDIS'] })
+  })
+})
+
+describe('GET /api/mobile/v1/profiles/:slug: availability, Organizations and People similar to (part B5)', () => {
+  const ORG = '00000000-0000-4000-8000-0000000000b1'
+  const organization = (overrides: Partial<ProfileOrganization> = {}): ProfileOrganization => ({
+    id: ORG, slug: 'placeholder-shipping', name: 'Placeholder Shipping', logoUrl: `/api/public/company-logo/${ORG}`, verified: true,
+    type: 'Ship manager', location: 'Mumbai', role: 'owner', relation: 'manages',
+    ...overrides,
+  })
+  const person = (id: string): NetworkProfile => ({
+    id, slug: `member-${id.slice(-1)}`, fullName: `Member ${id.slice(-1)}`, headline: null, rank: null, location: null, avatarUrl: null,
+    relationship: { following: false, connection: { kind: 'none', connectionId: null } },
+  } as unknown as NetworkProfile)
+
+  type PartsBody = { profile: Record<string, unknown>; organizations: unknown[]; similarPeople: unknown[] }
+
+  function withParts(options: { profile?: PublicProfile; organizations?: () => Promise<ProfileOrganization[]>; similar?: () => Promise<NetworkProfile[]> } = {}) {
+    const organizationsFor = vi.fn(options.organizations ?? (async () => [
+      organization(),
+      organization({ id: 'o2', slug: 'unverified-lines', name: 'Unverified Lines', logoUrl: '/api/company-logo/o2', verified: false, role: 'member', relation: 'works_at' }),
+    ]))
+    const similarPeopleFor = vi.fn(options.similar ?? (async () => ['1', '2', '3', '4', '5', '6'].map((n) => person(`00000000-0000-4000-8000-00000000000${n}`))))
+    const profiles = createMobileProfiles({
+      profileQueriesFor: () => ({ getAwsPublicProfileBySlug: vi.fn(async () => options.profile ?? profile({ availableFrom: '2027-02-01', shoreCareerPreference: true })) }),
+      relationshipFor: vi.fn(async () => ({ following: false, connection: { kind: 'none' as const, connectionId: null } })),
+      networkSummary: vi.fn(async () => null),
+      organizationsFor,
+      similarPeopleFor,
+      siteOrigin: () => 'https://seanshore.example',
+    })
+    return { profiles, organizationsFor, similarPeopleFor }
+  }
+
+  it('adds availability, the Organizations section and five similar people', async () => {
+    const { profiles, organizationsFor, similarPeopleFor } = withParts()
+    const result = await body<PartsBody>(await profiles.bySlug(viewer, 'placeholder.member'))
+    expect(result.profile).toMatchObject({ availableFrom: '2027-02-01', openToShoreCareer: true })
+    expect(result.organizations).toEqual([
+      { slug: 'placeholder-shipping', name: 'Placeholder Shipping', logoUrl: `https://seanshore.example/api/public/company-logo/${ORG}`, verified: true, roleLabel: 'Owner', relation: 'manages' },
+      // The signed-in logo route needs the website's cookie: the app shows the initials instead.
+      { slug: 'unverified-lines', name: 'Unverified Lines', logoUrl: null, verified: false, roleLabel: 'Member / employee', relation: 'works_at' },
+    ])
+    expect(result.similarPeople).toHaveLength(5)
+    expect(result.similarPeople[0]).toEqual({
+      id: '00000000-0000-4000-8000-000000000001', slug: 'member-1', fullName: 'Member 1', headline: null, rank: null, location: null, avatarUrl: null,
+      relationship: { following: false, connection: { kind: 'none', connectionId: null } }, since: null, reason: null, canMessage: null,
+    })
+    expect(organizationsFor).toHaveBeenCalledWith(MEMBER_ID)
+    expect(similarPeopleFor).toHaveBeenCalledWith(viewer, MEMBER_ID)
+  })
+
+  it('has no similar people on the viewer’s own profile, and empty lists when they cannot be read', async () => {
+    const own = withParts({ profile: profile({ id: viewer.id }) })
+    const mine = await body<PartsBody>(await own.profiles.bySlug(viewer, 'placeholder.member'))
+    expect(mine.similarPeople).toEqual([])
+    expect(own.similarPeopleFor).not.toHaveBeenCalled()
+    expect(mine.organizations).toHaveLength(2)
+
+    const failing = withParts({ organizations: async () => { throw new Error('db') }, similar: async () => { throw new Error('db') } })
+    const response = await failing.profiles.bySlug(viewer, 'placeholder.member')
+    expect(response.status).toBe(200)
+    expect(await body(response)).toMatchObject({ organizations: [], similarPeople: [] })
+  })
+
+  it('reads neither for a profile the viewer may not see (blocked, hidden, suspended: the website’s 404)', async () => {
+    const organizationsFor = vi.fn(async () => [])
+    const similarPeopleFor = vi.fn(async () => [])
+    const profiles = createMobileProfiles({
+      profileQueriesFor: () => ({ getAwsPublicProfileBySlug: vi.fn(async () => null) }),
+      relationshipFor: vi.fn(),
+      networkSummary: vi.fn(),
+      organizationsFor,
+      similarPeopleFor,
+      siteOrigin: () => 'https://seanshore.example',
+    })
+    expect((await profiles.bySlug(viewer, 'blocked.member')).status).toBe(404)
+    expect(organizationsFor).not.toHaveBeenCalled()
+    expect(similarPeopleFor).not.toHaveBeenCalled()
+  })
+})
+
+describe('GET /api/mobile/v1/profiles/:slug: the professional record only for Seafarer profiles (owner, 24 Dec)', () => {
+  const RECORD = {
+    rank: 'Marine Superintendent', currentVessel: 'MV Placeholder', sailingExperienceYears: 12, vesselTypes: ['bulk_carrier'],
+    tradingAreas: ['asia'], availableFrom: '2027-02-01', shoreCareerPreference: true,
+  } satisfies Partial<PublicProfile>
+  const SENT = {
+    rank: 'Marine Superintendent', currentVessel: 'MV Placeholder', sailingExperienceYears: 12, vesselTypes: ['bulk_carrier'],
+    tradingAreas: ['asia'], availableFrom: '2027-02-01', openToShoreCareer: true,
+  }
+  const EMPTY = { rank: null, currentVessel: null, sailingExperienceYears: null, vesselTypes: [], tradingAreas: [], availableFrom: null, openToShoreCareer: false }
+  const answer = async (member: PublicProfile) => {
+    const { profiles } = setup({ profile: member, portfolio: { experiences: [], credentials: [], learningCertificates: [] } })
+    return (await body<{ profile: Record<string, unknown> }>(await profiles.bySlug(viewer, member.slug))).profile
+  }
+
+  it('sends someone else’s non-Seafarer profile with the same keys, the professional record empty', async () => {
+    const seafarerKeys = Object.keys(await answer(profile(RECORD))).sort()
+    for (const member of [
+      profile({ ...RECORD, profileType: 'maritime_professional' }),
+      profile({ ...RECORD, profileType: 'seafarer', persona: 'shore_professional' }),
+      profile({ ...RECORD, profileType: 'trainer', persona: null }),
+    ]) {
+      const result = await answer(member)
+      expect(result).toMatchObject(EMPTY)
+      expect(Object.keys(result).sort()).toEqual(seafarerKeys)
+      // The rest of the profile is unchanged.
+      expect(result).toMatchObject({ fullName: 'Placeholder Member', headline: 'Second Officer', summary: 'Ten years at sea.', skills: ['ECDIS'], isViewer: false })
+    }
+  })
+
+  it('sends a Seafarer profile’s professional record unchanged', async () => {
+    expect(await answer(profile(RECORD))).toMatchObject(SENT)
+    expect(await answer(profile({ ...RECORD, profileType: 'maritime_professional', persona: 'seafarer' }))).toMatchObject(SENT)
+  })
+
+  it('always sends the viewer their own professional record', async () => {
+    const own = await answer(profile({ ...RECORD, id: viewer.id, profileType: 'trainer', persona: null }))
+    expect(own).toMatchObject({ ...SENT, isViewer: true })
+  })
+
+  it('follows the website’s Maritime Experience card rule', () => {
+    const card = readFileSync('src/features/profiles/components/maritime-profile-card.tsx', 'utf8')
+    expect(card).toContain("const isSeafarer = profile.persona === 'seafarer' || (!profile.persona && profile.profileType === 'seafarer')")
+    expect(card).toContain('if (!isSeafarer) return null')
+    expect(isSeafarerProfile({ persona: null, profileType: 'seafarer' })).toBe(true)
+    expect(isSeafarerProfile({ persona: 'seafarer', profileType: 'company' })).toBe(true)
+    expect(isSeafarerProfile({ persona: undefined, profileType: 'recruiter' })).toBe(false)
   })
 })

@@ -10,6 +10,7 @@ import {
   Film,
   Globe2,
   GraduationCap,
+  Handshake,
   KeyRound,
   LayoutDashboard,
   LifeBuoy,
@@ -39,6 +40,10 @@ import {
   type CountryAdminPermissions,
   type CountryAdminSection,
 } from '@/features/country-admins/sections'
+import { ADMIN_OPPORTUNITIES_PATH } from '@/features/opportunities/paths'
+import { reviewRepository } from '@/features/opportunities/review-repository'
+import { opportunitiesOpenFor } from '@/features/opportunities/switch'
+import { OPPORTUNITIES_NAME } from '@/features/opportunities/wording'
 
 type Section = {
   href: string
@@ -109,6 +114,14 @@ function countryAdminSections(permissions: CountryAdminPermissions): Section[] {
     })
 }
 
+/** Franchise and partnership listings: only while that section's switch is on for this administrator. */
+async function withOpportunities(all: Section[], userId: string): Promise<Section[]> {
+  if (!await opportunitiesOpenFor(userId)) return all
+  const counts = await reviewRepository.counts(userId).catch(() => null)
+  const link: Section = { href: ADMIN_OPPORTUNITIES_PATH, label: OPPORTUNITIES_NAME, icon: Handshake, count: () => (counts ? counts.waiting + counts.reported : 0) }
+  return all.flatMap((section) => (section.href === '/admin/access' ? [section, link] : [section]))
+}
+
 // Phones (round 8): the section nav is a scrolling chip row, selected = navy-950 filled.
 const linkClass = 'group flex min-h-10 shrink-0 items-center gap-2.5 rounded-lg px-3 text-sm font-semibold text-navy-900 transition hover:bg-mist-50 max-md:min-h-9 max-md:gap-1.5 max-md:rounded-full max-md:border max-md:border-mist-300 max-md:bg-white max-md:px-3.5 max-md:focus-visible:outline max-md:focus-visible:outline-2 max-md:focus-visible:outline-offset-2 max-md:focus-visible:outline-ocean-500'
 const activeLinkClass = 'bg-ocean-50 text-ocean-800 hover:bg-ocean-50 max-md:!border-navy-950 max-md:!bg-navy-950 max-md:!text-white'
@@ -128,7 +141,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   const metrics = access.kind === 'platform'
     ? await adminRepository.getAdminDashboardMetrics(access.user.id).catch(() => null)
     : null
-  const visibleSections = access.kind === 'platform' ? sections : countryAdminSections(access.permissions)
+  const visibleSections = access.kind === 'platform' ? await withOpportunities(sections, access.user.id) : countryAdminSections(access.permissions)
   // Admin two-step (owner, 21 Nov): a reminder for admins with no unused backup codes.
   const remindBackupCodes = await needsBackupCodes(access.user.id)
 

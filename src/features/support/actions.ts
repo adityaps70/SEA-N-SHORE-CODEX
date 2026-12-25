@@ -5,6 +5,14 @@ import { revalidatePath } from 'next/cache'
 import { requireAwsUser } from '@/features/auth/aws-queries'
 import { getNewsletterConfig } from '@/features/newsletter/config'
 import { firstPlainIssue, plainFieldErrors } from '@/lib/validation/plain-messages'
+import {
+  SUPPORT_MEMBER_REPLY_MESSAGES,
+  SUPPORT_RATE_LIMITED,
+  SUPPORT_REPLY_FAILED,
+  SUPPORT_REPLY_SENT,
+  SUPPORT_SAVE_FAILED,
+  supportRequestSentMessage,
+} from './messages'
 import { supportRepository } from './repository'
 import { supportIpHashFromHeaders } from './request-context'
 import { contactFormSchema, supportTicketReference, ticketReplySchema } from './topics'
@@ -28,8 +36,8 @@ export type ContactFormState = {
 }
 
 const FIELD_LABELS: Record<ContactFormField, string> = { name: 'Name', email: 'Email address', topic: 'Topic', message: 'Message' }
-const RATE_LIMITED = 'You have sent several messages in a short time. Please wait an hour and try again, or email us directly.'
-const SAVE_FAILED = 'Your message could not be sent just now. It is still here; please try again in a minute.'
+const RATE_LIMITED = SUPPORT_RATE_LIMITED
+const SAVE_FAILED = SUPPORT_SAVE_FAILED
 
 function errorCode(error: unknown) {
   return (error as { code?: string } | null)?.code ?? (error instanceof Error ? error.name : 'unknown')
@@ -74,7 +82,7 @@ export async function submitContactForm(_previous: ContactFormState, formData: F
       revalidatePath('/help/requests')
       return {
         status: 'success',
-        message: `Thanks, your message has been sent (reference ${reference}). We reply by email and you can follow it under Help › My requests.`,
+        message: supportRequestSentMessage(reference),
         ticketId: result.ticketId,
         reference,
       }
@@ -93,11 +101,7 @@ export type TicketReplyState = {
   body?: string
 }
 
-const MEMBER_REPLY_MESSAGES = {
-  not_found: 'This request could not be found. Open it again from Help › My requests.',
-  closed: 'This request is closed. Send a new message from the Contact page if you still need help.',
-  rate_limited: 'You have sent many replies in a short time. Please wait an hour and try again.',
-} as const
+const MEMBER_REPLY_MESSAGES = SUPPORT_MEMBER_REPLY_MESSAGES
 
 /** A signed-in member answers their own open or answered ticket. */
 export async function replyToMyTicket(ticketId: string, _previous: TicketReplyState, formData: FormData): Promise<TicketReplyState> {
@@ -115,9 +119,9 @@ export async function replyToMyTicket(ticketId: string, _previous: TicketReplySt
     if (!result.ok) return { status: 'error', message: MEMBER_REPLY_MESSAGES[result.reason], body }
     revalidatePath('/help/requests')
     revalidatePath(`/help/requests/${ticketId}`)
-    return { status: 'success', message: 'Your reply has been sent. We will answer by email and here.' }
+    return { status: 'success', message: SUPPORT_REPLY_SENT }
   } catch (error) {
     console.error('[support_ticket_reply_failed]', { code: errorCode(error) })
-    return { status: 'error', message: 'Your reply could not be sent just now. It is still here; please try again in a minute.', body }
+    return { status: 'error', message: SUPPORT_REPLY_FAILED, body }
   }
 }
