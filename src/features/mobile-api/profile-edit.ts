@@ -93,6 +93,12 @@ export type MobileEditableProfile = {
    * "Saved as “…”" hint, and "Remove “…” from next to my name" (clearRank) for profile types without a rank list.
    */
   legacyRank: string | null
+  /**
+   * 25 Dec: whether "Profile type & goals" asks the department and role questions: false on an organisation account,
+   * where the website shows no rank or role (profile-persona-fields.tsx), true otherwise. `goals` ignores role fields
+   * sent from an organisation account.
+   */
+  showsRole: boolean
   /** Part B3: About, Maritime experience and Profile type & goals. */
   skills: string[]
   currentVessel: string | null
@@ -384,6 +390,7 @@ export function createMobileProfileEdit(deps: MobileProfileEditDependencies) {
       targetRoleKey: profile.targetRoleKey ?? null,
       occupationText: profile.occupationText ?? null,
       legacyRank: legacyRankOf(profile),
+      showsRole: profile.identityRoot !== 'organisation',
       skills: [...(profile.skills ?? [])],
       currentVessel: profile.currentVessel ?? null,
       sailingExperienceYears: profile.sailingExperienceYears ?? null,

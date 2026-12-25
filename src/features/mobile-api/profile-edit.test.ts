@@ -639,6 +639,16 @@ describe('mobile edit profile (25 Dec): the role pickers on goals and profession
   })
 })
 
+describe('mobile edit profile (25 Dec): showsRole', () => {
+  it('GET /profile sends showsRole: false on an organisation account and true otherwise', async () => {
+    const member = setup({ ownProfile: vi.fn(async () => fuller) })
+    expect((await (await member.edit.get(viewer)).json()).profile.showsRole).toBe(true)
+    const organisation = { ...fuller, identityRoot: 'organisation' } as unknown as OwnProfile
+    const account = setup({ ownProfile: vi.fn(async () => organisation) })
+    expect((await (await account.edit.get(viewer)).json()).profile.showsRole).toBe(false)
+  })
+})
+
 describe('mobile edit profile (25 Dec): the role, organization type and country lists', () => {
   const taxonomy = (kind: string) => new Request(`https://example.test/api/mobile/v1/taxonomy?kind=${kind}`)
 
