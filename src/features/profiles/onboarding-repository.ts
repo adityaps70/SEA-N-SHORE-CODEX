@@ -3,6 +3,7 @@ import { countrySchemaReady, createCountrySchemaProbe } from '@/features/countri
 import { query as databaseQuery, type DatabaseQueryClient } from '@/lib/db/client'
 import { UPDATE_PROFILE_ROLE_SQL, profileRoleValues, type ProfileRoleSelection } from '@/features/roles/profile-role-input'
 import type { OnboardingActivationInput, OnboardingInput } from './schemas'
+import { followRankInHeadline, readRankHeadlineState, type RankHeadlineState } from './headline-follows-rank'
 import type { ProfileType } from './types'
 
 type OnboardingQuery = (text: string, values?: readonly unknown[]) => Promise<QueryResultRow[]>
@@ -275,6 +276,16 @@ export function createOnboardingRepository(input: { query: OnboardingQuery; coun
     await query(UPDATE_PROFILE_ROLE_SQL, profileRoleValues(profileId, role))
   }
 
+  /** Owner 26 Dec: what a headline set from the rank needs, read (and the row locked) at the start of a save. */
+  async function readRankHeadline(profileId: string) {
+    return readRankHeadlineState(query, profileId)
+  }
+
+  /** After the save's writes: a headline set from the old rank follows the new one (headline-follows-rank.ts). */
+  async function followRankHeadline(profileId: string, before: RankHeadlineState | null) {
+    await followRankInHeadline(query, profileId, before)
+  }
+
   async function deleteMaritimeProfile(profileId: string) {
     await query(`delete from public.maritime_profiles where user_id = $1`, [profileId])
   }
@@ -306,6 +317,8 @@ export function createOnboardingRepository(input: { query: OnboardingQuery; coun
     upsertCurrentOrganization,
     updateRank,
     updateProfileRole,
+    readRankHeadline,
+    followRankHeadline,
     deleteMaritimeProfile,
     replaceSkills,
     finalizeOnboarding,
