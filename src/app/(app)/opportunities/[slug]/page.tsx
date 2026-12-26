@@ -5,10 +5,11 @@ import { ArrowLeft } from 'lucide-react'
 import { MobilePageBar } from '@/components/navigation/mobile-page-bar'
 import { backLinkClass, buttonClass } from '@/components/ui/interactive-styles'
 import { OrganizationLogo } from '@/features/organizations/components/organization-logo'
+import { loadApplyStep, YEARLY_PLAN_HREF, type ApplyStep } from '@/features/opportunities/apply-step'
 import { signedAvatarUrls } from '@/features/opportunities/avatars'
 import { browseRepository } from '@/features/opportunities/browse-repository'
+import { ApplyNeedsPlanButton } from '@/features/opportunities/components/apply-needs-plan-button'
 import { CheckedBadge, FeaturedBadge } from '@/features/opportunities/components/checked-badge'
-import { FreeMemberPanel } from '@/features/opportunities/components/free-member-panel'
 import { InterestButton } from '@/features/opportunities/components/interest-button'
 import { ListingFields } from '@/features/opportunities/components/listing-fields'
 import { PersonAvatar } from '@/features/opportunities/components/person-avatar'
@@ -16,9 +17,9 @@ import { ReportOpportunityButton } from '@/features/opportunities/components/rep
 import { cardClass, shortDate } from '@/features/opportunities/components/styles'
 import { WithdrawButton } from '@/features/opportunities/components/withdraw-button'
 import { OPPORTUNITIES_PATH } from '@/features/opportunities/paths'
-import { memberCanBrowse, requireOpportunitiesPage } from '@/features/opportunities/server'
+import { memberCanApply, memberCanBrowse, requireOpportunitiesPage } from '@/features/opportunities/server'
 import type { OpportunityDetail } from '@/features/opportunities/types'
-import { BROWSE_COPY, CHECKED_BADGE_NOTE, INTEREST_COPY, OPPORTUNITIES_NAME, OPPORTUNITY_NOTICE } from '@/features/opportunities/wording'
+import { APPLY_COPY, BROWSE_COPY, CHECKED_BADGE_NOTE, INTEREST_COPY, OPPORTUNITIES_NAME, OPPORTUNITY_NOTICE } from '@/features/opportunities/wording'
 
 // The title never names the listing: it would reach members who may not read it.
 export const metadata: Metadata = { title: OPPORTUNITIES_NAME, robots: { index: false, follow: false } }
@@ -26,21 +27,25 @@ export const dynamic = 'force-dynamic'
 
 export default async function OpportunityPage({ params }: { params: Promise<{ slug: string }> }) {
   const user = await requireOpportunitiesPage()
-  // The same answer for every address, so a free member cannot tell which listings exist.
+  // The same answer for every address, so a restricted account cannot tell which listings exist.
   if (!await memberCanBrowse(user.id)) {
     return (
       <div className="mx-auto w-full max-w-page-wide space-y-4">
         <MobilePageBar backHref={OPPORTUNITIES_PATH} title={OPPORTUNITIES_NAME} />
         <h1 className="text-2xl font-bold tracking-tight text-navy-950 max-md:sr-only">{OPPORTUNITIES_NAME}</h1>
-        <FreeMemberPanel />
+        <p className={`${cardClass} text-sm font-semibold text-navy-950`}>{BROWSE_COPY.accountLimited}</p>
       </div>
     )
   }
 
-  const listing = await browseRepository.getBySlug(user.id, (await params).slug)
+  const canApply = await memberCanApply(user.id)
+  const listing = await browseRepository.getBySlug(user.id, (await params).slug, { canApply })
   if (!listing) notFound()
-  const [avatars] = await Promise.all([
+  // The billing state is read only for a member who will see the button and cannot use it yet.
+  const asksFirst = !listing.ownOrganization && !listing.interest && !listing.askAgainAfter
+  const [avatars, applyStep] = await Promise.all([
     signedAvatarUrls([{ key: 'contact', avatarPath: listing.contact.avatarPath }]),
+    asksFirst && !canApply ? loadApplyStep(user.id) : null,
     // A view count that could not be saved never keeps the page from opening.
     browseRepository.recordView(user.id, listing.id).catch(() => undefined),
   ])
@@ -66,6 +71,7 @@ export default async function OpportunityPage({ params }: { params: Promise<{ sl
           <ListingFields
             content={listing}
             documents={listing.documents}
+            documentsNote={listing.documentCount && !listing.documents.length ? APPLY_COPY.documents(listing.documentCount) : null}
             contact={(
               <div className="flex items-center gap-3">
                 <PersonAvatar name={listing.contact.name} url={avatars.get('contact') ?? null} />
@@ -82,7 +88,7 @@ export default async function OpportunityPage({ params }: { params: Promise<{ sl
         <aside className="space-y-4 lg:sticky lg:top-24">
           <section aria-label={INTEREST_COPY.button} className={cardClass}>
             <p className="mb-4 text-sm leading-6 text-ink">{OPPORTUNITY_NOTICE}</p>
-            <Interest listing={listing} />
+            <Interest listing={listing} applyStep={applyStep} />
           </section>
           {listing.ownOrganization ? null : <ReportOpportunityButton opportunityId={listing.id} reported={listing.reported} />}
         </aside>
@@ -91,10 +97,11 @@ export default async function OpportunityPage({ params }: { params: Promise<{ sl
   )
 }
 
-function Interest({ listing }: { listing: OpportunityDetail }) {
+function Interest({ listing, applyStep }: { listing: OpportunityDetail; applyStep: ApplyStep | null }) {
   if (listing.ownOrganization) return <p className="text-sm font-semibold text-muted">{INTEREST_COPY.ownOrganization}</p>
   const { interest } = listing
   if (!interest && listing.askAgainAfter) return <p role="status" className="text-sm font-semibold text-navy-950">{INTEREST_COPY.askAgain(shortDate(listing.askAgainAfter))}</p>
+  if (!interest && applyStep) return <ApplyNeedsPlanButton {...applyStep} href={YEARLY_PLAN_HREF} />
   if (!interest) return <InterestButton opportunityId={listing.id} />
   if (interest.status === 'accepted') {
     return (

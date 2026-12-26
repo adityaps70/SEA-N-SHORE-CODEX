@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AccessContext } from '@/features/access/policy'
-import { canBrowseOpportunities, canListOpportunities, managesOrganization } from './access'
+import { canApplyToOpportunities, canBrowseOpportunities, canListOpportunities, managesOrganization } from './access'
 import { rupeeRange, shortRupees } from './options'
 import { publicOfferWarnings } from './public-offer-warnings'
 import { missingForReview, parseListing, readListingForm, readRegions } from './schemas'
@@ -11,14 +11,26 @@ const membership = (overrides: Partial<AccessContext['organizationMemberships'][
   ({ companyId: 'org', plan: 'free', role: 'member', verified: true, unclaimed: false, ...overrides }) as AccessContext['organizationMemberships'][number]
 const access = (overrides: Partial<AccessContext> = {}) => ({ accountActive: true, personalPlan: 'free', organizationMemberships: [], ...overrides }) as Pick<AccessContext, 'accountActive' | 'personalPlan' | 'organizationMemberships'>
 
-describe('who can browse', () => {
+describe('who can browse and who can apply', () => {
+  const NONE = { paid: false, approvedFromMonthly: false }
+  const PAID = { ...NONE, paid: true }
+  const APPROVED = { ...NONE, approvedFromMonthly: true }
+  const everyOrganizationPro = (['owner', 'administrator', 'member'] as const).map((role) => membership({ role, plan: 'organization_pro' }))
+
+  it('lets every active account browse, on any plan, and no restricted one', () => {
+    expect(canBrowseOpportunities(access())).toBe(true)
+    expect(canBrowseOpportunities(access({ accountActive: false, personalPlan: 'creator_pro' }))).toBe(false)
+  })
+
   it.each([
-    ['a free member', access(), false],
-    ['a member with the paid personal plan, or its trial', access({ personalPlan: 'creator_pro' }), true],
-    ['an ordinary member of an organization on Organization Pro', access({ organizationMemberships: [membership({ plan: 'organization_pro' })] }), true],
-    ['the owner of an organization on the free plan', access({ organizationMemberships: [membership({ role: 'owner' })] }), false],
-    ['a restricted or suspended account with a paid plan', access({ accountActive: false, personalPlan: 'creator_pro' }), false],
-  ])('%s', (_name, context, allowed) => expect(canBrowseOpportunities(context)).toBe(allowed))
+    ['a free member', access(), NONE, false],
+    ['Creator Pro that is monthly, a trial or not paid yet', access({ personalPlan: 'creator_pro' }), NONE, false],
+    ['Organization Pro, for owners, administrators and members', access({ organizationMemberships: everyOrganizationPro }), NONE, false],
+    ['a paid yearly Creator Pro plan', access({ personalPlan: 'creator_pro' }), PAID, true],
+    ['a paying monthly member whose yearly auto-pay is approved', access({ personalPlan: 'creator_pro' }), APPROVED, true],
+    ['a restricted account with a paid yearly plan', access({ accountActive: false, personalPlan: 'creator_pro' }), PAID, false],
+    ['a restricted account with an approved yearly plan', access({ accountActive: false, personalPlan: 'creator_pro' }), APPROVED, false],
+  ])('applying: %s', (_name, context, yearly, allowed) => expect(canApplyToOpportunities(context, yearly)).toBe(allowed))
 })
 
 describe('who can list', () => {

@@ -24,18 +24,21 @@ import { createNotificationRepository } from '@/features/notifications/repositor
 import { getOpportunityContact } from './conversation-repository'
 import { reportOpportunityAction, sendInterestAction, withdrawInterestAction } from './member-actions'
 import { testApp } from './test-app'
+import { billingWorld } from './test-billing'
 import { FAKE_CIN, FAKE_GSTIN, opportunitiesWorld } from './test-fixtures'
 import { pageHtml } from './test-render'
-import { CONVERSATION_LINE, ERROR_COPY, FREE_MEMBER_COPY, HELP_COPY, INTEREST_COPY, LIST_BUSINESS_COPY, NOTIFICATION_COPY, OPPORTUNITY_NOTICE, OPPORTUNITY_NOTICE_VERSION } from './wording'
+import { APPLY_COPY, BROWSE_COPY, CONVERSATION_LINE, ERROR_COPY, HELP_COPY, INTEREST_COPY, LIST_BUSINESS_COPY, NOTIFICATION_COPY, OPPORTUNITY_NOTICE, OPPORTUNITY_NOTICE_VERSION, REQUESTS_COPY } from './wording'
 
 let db: TestDatabase
 let world: ReturnType<typeof opportunitiesWorld>
+let billing: ReturnType<typeof billingWorld>
 let org: Awaited<ReturnType<ReturnType<typeof opportunitiesWorld>['organization']>>
 let admin: string
 let contact: string
 let paid: string
+let monthly: string
 let trial: string
-let teamMember: string
+let proOwner: string
 let free: string
 let listing: { id: string; slug: string }
 let shownDocument: string
@@ -44,12 +47,10 @@ let certificate: string
 
 const TITLE = 'Placeholder Harbour listing'
 
-async function subscribe(profileId: string, status = 'active') {
-  await world.query(`insert into public.account_subscriptions (profile_id, plan_code, status, billing_provider, current_period_ends_at) values ($1, 'creator_pro', $2, 'manual', now() + interval '10 days')`, [profileId, status])
-}
+/** On a paid yearly plan: the members who can apply. */
 async function paidMember(name: string) {
   const id = await world.profile(name)
-  await subscribe(id)
+  await billing.pay(id, 'year')
   return id
 }
 
@@ -57,17 +58,19 @@ beforeAll(async () => {
   db = await createTestDatabase()
   testApp.use(db)
   world = opportunitiesWorld(db)
+  billing = billingWorld(db)
   admin = await world.administrator()
   org = await world.organization()
   contact = await world.profile('Contact')
   await world.join(org.id, contact)
   paid = await paidMember('Paid')
   trial = await world.profile('Trial')
-  await subscribe(trial, 'trialing')
+  await billing.freeTrial(trial)
+  monthly = await world.profile('Monthly')
+  await billing.pay(monthly, 'month')
   const proOrg = await world.organization()
-  await world.query(`insert into public.account_subscriptions (company_id, plan_code, status, billing_provider) values ($1, 'organization_pro', 'active', 'manual')`, [proOrg.id])
-  teamMember = await world.profile('Team member')
-  await world.join(proOrg.id, teamMember)
+  await billing.charge(await billing.approve({ kind: 'company', companyId: proOrg.id }, 'year'))
+  proOwner = proOrg.owner
   free = await world.profile('Free')
 
   const id = await world.listings.createDraft(org.owner, org.id, (await import('./test-fixtures')).listingContent({ title: TITLE, contactProfileId: contact, gstin: FAKE_GSTIN }))
@@ -108,8 +111,10 @@ function expectNoListingData(html: string) {
 }
 
 describe('who can browse', () => {
-  it.each(['paid', 'trial', 'teamMember'] as const)('shows the list and the listing to a %s member, never the registration numbers or a hidden document', async (kind) => {
-    testApp.signIn({ paid, trial, teamMember }[kind])
+  const BLOCKED_BUTTON = `>${INTEREST_COPY.button}</button>`
+
+  it('shows a member on a paid yearly plan everything, never the registration numbers or a hidden document', async () => {
+    testApp.signIn(paid)
     const list = await browse()
     expect(list).toContain(TITLE)
     const html = await page()
@@ -123,22 +128,41 @@ describe('who can browse', () => {
     expect((await open(certificate)).status).toBe(404)
   })
 
-  it('tells a free member what the section is and reads no listing at all', async () => {
-    testApp.signIn(free)
-    for (const show of [browse, page, () => page('no-such-listing')]) {
-      let html = ''
-      const statements = await testApp.statementsOf(async () => { html = await show() })
-      expect(html).toContain(FREE_MEMBER_COPY.title)
-      expect(html).toContain('href="/plans"')
-      expectNoListingData(html)
-      expect(statements.filter((sql) => /public\.opportunit/.test(sql) && !/to_regclass/.test(sql))).toEqual([])
-    }
-    expect(await page()).toBe(await page('no-such-listing'))
-    for (const result of [await sendInterestAction(interest()), await report()]) {
-      expect(result).toMatchObject({ ok: false, code: 'plan_needed' })
-      expectNoListingData(JSON.stringify(result))
-    }
+  it.each(['free', 'monthly', 'trial', 'proOwner'] as const)('shows the list and the listing to a member who cannot apply (%s), without its documents, and refuses the request on the server', async (kind) => {
+    testApp.signIn({ free, monthly, trial, proOwner }[kind])
+    expect(await browse()).toContain(TITLE)
+    const html = await page()
+    for (const expected of [TITLE, 'Placeholder Contact', BLOCKED_BUTTON, APPLY_COPY.documents(1), 'Report']) expect(html).toContain(expected)
+    for (const hidden of [FAKE_CIN, FAKE_GSTIN, 'shown-placeholder.pdf', shownDocument, 'hidden-placeholder.pdf', hiddenDocument, certificate]) expect(html).not.toContain(hidden)
     for (const document of [shownDocument, hiddenDocument, certificate]) expect((await open(document)).status).toBe(404)
+    expect(await sendInterestAction(interest())).toMatchObject({ ok: false, code: 'yearly_needed', error: ERROR_COPY.yearly_needed })
+    expect(await world.query(`select 1 from public.opportunity_interests`)).toEqual([])
+    expect(await report()).toEqual({ ok: true })
+  })
+
+  it('lets a monthly member send a request and open the documents once the yearly auto-pay is approved, and stops when they cancel it', async () => {
+    const switching = await world.profile('Switching')
+    await billing.pay(switching, 'month')
+    testApp.signIn(switching)
+    expect(await sendInterestAction(interest())).toMatchObject({ ok: false, code: 'yearly_needed' })
+    const yearly = await billing.approve({ kind: 'profile', profileId: switching }, 'year', { startsAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) })
+    expect((await open(shownDocument)).status).toBe(302)
+    await billing.cancel(yearly)
+    expect((await open(shownDocument)).status).toBe(404)
+    expect(await sendInterestAction(interest())).toMatchObject({ ok: false, code: 'yearly_needed' })
+    await billing.status(await billing.approve({ kind: 'profile', profileId: switching }, 'year', { startsAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) }), 'ACTIVE')
+    expect(await sendInterestAction(interest())).toEqual({ ok: true })
+    await world.query(`delete from public.opportunity_interests where member_profile_id = $1`, [switching])
+  })
+
+  it('does not read the billing state for a member who can apply, or has nothing left to press', async () => {
+    const billingReads = async () => (await testApp.statementsOf(page)).filter((sql) => /plan_trials|status in \('created'/.test(sql)).length
+    testApp.signIn(paid)
+    expect(await billingReads()).toBe(0)
+    testApp.signIn(org.owner)
+    expect(await billingReads()).toBe(0)
+    testApp.signIn(free)
+    expect(await billingReads()).toBeGreaterThan(0)
   })
 
   it('answers not found and refuses everything while the section is off, or on for administrators only', async () => {
@@ -151,13 +175,14 @@ describe('who can browse', () => {
         expect((await open(shownDocument)).status).toBe(404)
       }
     }
-    // An administrator tests in "admins", under the same plan rule as everyone.
+    // An administrator tests in "admins", under the same rule for applying as everyone.
     testApp.signIn(admin)
-    expect(await browse()).toContain(FREE_MEMBER_COPY.title)
-    const tester = await world.administrator('Paid tester')
-    await subscribe(tester)
-    testApp.signIn(tester)
     expect(await browse()).toContain(TITLE)
+    expect(await sendInterestAction(interest())).toMatchObject({ ok: false, code: 'yearly_needed' })
+    const tester = await world.administrator('Paid tester')
+    await billing.pay(tester, 'year')
+    testApp.signIn(tester)
+    expect(await sendInterestAction(interest())).toEqual({ ok: true })
   })
 
   it('gives suspended accounts and visitors nothing', async () => {
@@ -175,8 +200,16 @@ describe('who can browse', () => {
     const restricted = await paidMember('Restricted')
     await world.query(`update public.profiles set account_status = 'restricted' where id = $1`, [restricted])
     testApp.signIn(restricted)
-    expectNoListingData(await browse())
-    expect(await sendInterestAction(interest())).toMatchObject({ ok: false, code: 'plan_needed' })
+    for (const show of [browse, page, () => page('no-such-listing')]) {
+      let html = ''
+      const statements = await testApp.statementsOf(async () => { html = await show() })
+      expect(html).toContain(BROWSE_COPY.accountLimited)
+      expectNoListingData(html)
+      expect(statements.filter((sql) => /public\.opportunit/.test(sql) && !/to_regclass/.test(sql))).toEqual([])
+    }
+    expect(await page()).toBe(await page('no-such-listing'))
+    for (const result of [await sendInterestAction(interest()), await report()]) expect(result).toMatchObject({ ok: false, code: 'account_limited' })
+    expect((await open(shownDocument)).status).toBe(404)
   })
 
   it('hides the listing when the member and its contact person or owner blocked one another, either way', async () => {
@@ -259,6 +292,8 @@ describe('“List your business”', () => {
   })
 
   it('explains how to start to a member who manages none, an ordinary team member too', async () => {
+    const teamMember = await world.profile('Team member')
+    await world.join(org.id, teamMember)
     for (const viewer of [free, teamMember]) {
       testApp.signIn(viewer)
       const html = await start()
@@ -320,15 +355,20 @@ describe('“I’m interested”', () => {
     expect(await withdrawInterestAction(String(row!.id))).toMatchObject({ ok: false, code: 'request_answered' })
   })
 
-  it('shows a member whose plan ended their request without the listing', async () => {
+  it('still shows a member whose plan ended their request and its listing, and lets them withdraw it', async () => {
     const lapsed = await paidMember('Lapsed')
     testApp.signIn(lapsed)
     await sendInterestAction(interest())
     await world.query(`update public.account_subscriptions set status = 'expired' where profile_id = $1`, [lapsed])
     const html = await requests()
     expect(html).toContain('Waiting')
-    expect(html).toContain('/contact?topic=other#contact-form')
-    expectNoListingData(html)
+    expect(html).toContain(TITLE)
+    expect(await page()).toContain(INTEREST_COPY.waiting)
+    await world.query(`update public.profiles set account_status = 'restricted' where id = $1`, [lapsed])
+    const restricted = await requests()
+    expect(restricted).toContain(REQUESTS_COPY.hiddenListing)
+    expect(restricted).toContain('/contact?topic=other#contact-form')
+    expectNoListingData(restricted)
     const [row] = await world.query(`select id from public.opportunity_interests where member_profile_id = $1`, [lapsed])
     expect(await withdrawInterestAction(String(row!.id))).toEqual({ ok: true })
   })

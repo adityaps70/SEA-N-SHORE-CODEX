@@ -2,9 +2,10 @@ import { notFound } from 'next/navigation'
 import type { AccessContext } from '@/features/access/policy'
 import { getAccessContext } from '@/features/access/server'
 import { requireAwsUser, type AwsVerifiedUser } from '@/features/auth/aws-queries'
-import { canBrowseOpportunities, managesOrganization } from './access'
+import { canApplyToOpportunities, canBrowseOpportunities, managesOrganization } from './access'
 import { refuse } from './errors'
 import { opportunitiesOpenFor, opportunitiesOpenNow } from './switch'
+import { loadYearlyPlan } from './yearly-plan'
 
 /** Pages: the signed-in member, or not found while the section is off for them. */
 export async function requireOpportunitiesPage(): Promise<AwsVerifiedUser> {
@@ -20,15 +21,26 @@ export async function requireOpportunitiesAction(): Promise<AwsVerifiedUser> {
   return user
 }
 
-/** The access rule for one member, read fresh. An account that is not active may do nothing here. */
+/** The access rules for one member, read fresh. An account that is not active may do nothing here. */
 export async function memberCanBrowse(profileId: string): Promise<boolean> {
   return canBrowseOpportunities(await getAccessContext(profileId))
 }
+export async function memberCanApply(profileId: string): Promise<boolean> {
+  const [access, yearly] = await Promise.all([getAccessContext(profileId), loadYearlyPlan(profileId)])
+  return canApplyToOpportunities(access, yearly)
+}
 
-/** Actions on a listing as a reader: section open, and allowed to browse. */
+/** Actions on a listing as a reader: section open, and an active account. */
 export async function requireBrowsingMember(): Promise<AwsVerifiedUser> {
   const user = await requireOpportunitiesAction()
-  if (!await memberCanBrowse(user.id)) refuse('plan_needed')
+  if (!await memberCanBrowse(user.id)) refuse('account_limited')
+  return user
+}
+
+/** Applying: also the plan that applying needs. */
+export async function requireApplyingMember(): Promise<AwsVerifiedUser> {
+  const user = await requireBrowsingMember()
+  if (!await memberCanApply(user.id)) refuse('yearly_needed')
   return user
 }
 

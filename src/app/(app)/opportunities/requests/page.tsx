@@ -2,7 +2,7 @@ import type { Metadata } from 'next'
 import Link from 'next/link'
 import { ArrowLeft, Handshake } from 'lucide-react'
 import { MobilePageBar } from '@/components/navigation/mobile-page-bar'
-import { backLinkClass, primaryButtonClass, textLinkClass } from '@/components/ui/interactive-styles'
+import { backLinkClass, primaryButtonClass } from '@/components/ui/interactive-styles'
 import { cardClass, shortDate } from '@/features/opportunities/components/styles'
 import { HelpLink } from '@/features/opportunities/components/help-link'
 import { WithdrawButton } from '@/features/opportunities/components/withdraw-button'
@@ -10,7 +10,7 @@ import { interestRepository } from '@/features/opportunities/interest-repository
 import type { InterestStatus } from '@/features/opportunities/options'
 import { OPPORTUNITIES_PATH, opportunityHref } from '@/features/opportunities/paths'
 import { memberCanBrowse, requireOpportunitiesPage } from '@/features/opportunities/server'
-import { FREE_MEMBER_COPY, HELP_COPY, INTEREST_COPY, REQUESTS_COPY } from '@/features/opportunities/wording'
+import { HELP_COPY, INTEREST_COPY, REQUESTS_COPY } from '@/features/opportunities/wording'
 
 export const metadata: Metadata = { title: REQUESTS_COPY.title, robots: { index: false, follow: false } }
 export const dynamic = 'force-dynamic'
@@ -22,7 +22,7 @@ const TONES: Record<InterestStatus, string> = {
   withdrawn: 'bg-mist-100 text-navy-900',
 }
 
-/** The member's own requests. A member whose plan ended still sees them, without any listing data. */
+/** The member's own requests. They need no plan: a member whose yearly plan ended still sees them. A restricted account sees no listing data. */
 export default async function MyRequestsPage() {
   const user = await requireOpportunitiesPage()
   const canBrowse = await memberCanBrowse(user.id)
@@ -37,7 +37,7 @@ export default async function MyRequestsPage() {
       </header>
       <p className="text-sm leading-6 text-muted">{REQUESTS_COPY.intro}</p>
       {!canBrowse && requests.length ? (
-        <p className="rounded-xl bg-mist-100 px-4 py-3 text-sm text-navy-950">{REQUESTS_COPY.hiddenListing} <Link href="/plans" className={textLinkClass}>{FREE_MEMBER_COPY.link}</Link></p>
+        <p className="rounded-xl bg-mist-100 px-4 py-3 text-sm text-navy-950">{REQUESTS_COPY.hiddenListing}</p>
       ) : null}
       {requests.length ? <p className="text-sm leading-6 text-muted">{HELP_COPY.text}</p> : null}
       {requests.length ? (
