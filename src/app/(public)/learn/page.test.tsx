@@ -9,10 +9,11 @@ const mocks = vi.hoisted(() => ({
   listUserOrganizations: vi.fn(),
   listPublishedCourses: vi.fn(),
   listRecentListPriceSales: vi.fn(async () => [] as unknown[]),
+  listCourseVideoFacts: vi.fn(async () => new Map<string, unknown>()),
 }))
 
 vi.mock('@/features/learning/course-page-repository', () => ({
-  coursePageRepository: { listRecentListPriceSales: mocks.listRecentListPriceSales },
+  coursePageRepository: { listRecentListPriceSales: mocks.listRecentListPriceSales, listCourseVideoFacts: mocks.listCourseVideoFacts },
 }))
 
 vi.mock('@/features/auth/queries', () => ({ getVerifiedUser: mocks.requireAwsUser }))
@@ -197,10 +198,10 @@ describe('/learn marketplace', () => {
     expect(screen.getByRole('option', { name: 'All categories' })).toBeInTheDocument()
     expect(screen.getByRole('option', { name: 'Leadership' })).toBeInTheDocument()
 
-    // Phones: the 13 categories as chips (plus "All"), keeping the current search.
+    // Phones: the 14 categories as chips (plus "All"), keeping the current search.
     const chips = screen.getByRole('navigation', { name: 'Course categories' })
     expect(chips).toHaveClass('md:hidden')
-    expect(within(chips).getAllByRole('link')).toHaveLength(14)
+    expect(within(chips).getAllByRole('link')).toHaveLength(15)
     expect(within(chips).getByRole('link', { name: 'Leadership' })).toHaveAttribute('href', '/learn?search=leadership&category=Leadership')
     expect(within(chips).getByRole('link', { name: 'All' })).toHaveAttribute('aria-current', 'page')
   })
@@ -283,5 +284,42 @@ describe('/learn marketplace', () => {
     mocks.listRecentListPriceSales.mockResolvedValueOnce([{ courseId: course.id, planId: 'plan-a', listPriceMinor: 2_000_000, currency: 'INR' }])
     await renderLearnPage({ search: 'sire' })
     expect(screen.getByText('₹20,000').closest('.line-through')).not.toBeNull()
+  })
+
+  describe('Incident Investigation row', () => {
+    const incident = (n: number) => ({ ...course, id: `incident-${n}`, slug: `incident-${n}`, title: `Example incident ${n}`, category: 'Incident Investigation' })
+
+    it('shows the newest three with See all, and their number of videos and minutes', async () => {
+      mocks.listPublishedCourses.mockResolvedValue([incident(5), course, incident(4), incident(3), incident(2)])
+      mocks.listCourseVideoFacts.mockResolvedValue(new Map([['incident-5', { videoCount: 2, durationSeconds: 24 * 60 }], ['incident-4', { videoCount: 1, durationSeconds: null }]]))
+      await renderLearnPage()
+
+      const row = screen.getByRole('region', { name: 'Incident Investigation' })
+      expect(within(row).getAllByRole('article').map((card) => within(card).getAllByRole('link')[0]!.textContent)).toEqual(['Example incident 5', 'Example incident 4', 'Example incident 3'])
+      expect(within(row).getByRole('link', { name: 'See all Incident Investigation courses' })).toHaveAttribute('href', '/learn/incident-investigation')
+      expect(within(row).getByText('2 videos · 24 min')).toBeInTheDocument()
+      expect(within(row).getByText('1 video')).toBeInTheDocument()
+      expect(mocks.listCourseVideoFacts).toHaveBeenCalledWith(['incident-5', 'incident-4', 'incident-3', 'incident-2'])
+      // They stay in the full list like any other course.
+      expect(screen.getAllByText('Example incident 5')).toHaveLength(2)
+    })
+
+    it('is hidden when there are none, and while searching or filtering', async () => {
+      await renderLearnPage()
+      expect(screen.queryByRole('region', { name: 'Incident Investigation' })).not.toBeInTheDocument()
+      expect(mocks.listCourseVideoFacts).not.toHaveBeenCalled()
+      cleanup()
+      mocks.listPublishedCourses.mockResolvedValue([incident(1)])
+      await renderLearnPage({ category: 'Incident Investigation' })
+      expect(screen.queryByRole('region', { name: 'Incident Investigation' })).not.toBeInTheDocument()
+      expect(screen.getByRole('link', { name: 'Example incident 1' })).toBeInTheDocument()
+    })
+
+    it('still shows the cards when the video facts cannot be read', async () => {
+      mocks.listPublishedCourses.mockResolvedValue([incident(1)])
+      mocks.listCourseVideoFacts.mockRejectedValueOnce(new Error('down'))
+      await renderLearnPage()
+      expect(within(screen.getByRole('region', { name: 'Incident Investigation' })).getByRole('article')).toBeInTheDocument()
+    })
   })
 })

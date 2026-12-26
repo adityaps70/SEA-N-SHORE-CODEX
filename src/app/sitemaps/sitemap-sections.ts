@@ -6,6 +6,7 @@ import { eventPath } from '@/features/events/event-seo'
 import { guidePath } from '@/features/guides/guide-policy'
 import { guidesRepository } from '@/features/guides/repository'
 import { listSitemapJobs } from '@/features/jobs/repository'
+import { INCIDENT_INVESTIGATION_PATH } from '@/features/learning/course-categories'
 import { siteOrigin } from '@/features/learning/course-seo'
 import { publicCourseRepository } from '@/features/learning/public-course-repository'
 import { organizationPath } from '@/features/organizations/organization-seo'
@@ -17,6 +18,7 @@ import { SITEMAP_MAX_URLS } from './sitemap-urls'
 const PUBLIC_PAGES: Array<{ path: string; changeFrequency: 'daily' | 'weekly' | 'monthly' | 'yearly'; priority: number }> = [
   { path: '/', changeFrequency: 'weekly', priority: 1 },
   { path: '/learn', changeFrequency: 'daily', priority: 0.9 },
+  { path: INCIDENT_INVESTIGATION_PATH, changeFrequency: 'weekly', priority: 0.8 },
   // Round H (H5): the jobs list opens for signed-out visitors (each live job is in the jobs sitemap).
   { path: '/jobs', changeFrequency: 'daily', priority: 0.9 },
   // SEO round 1 (8): the guides list (each published guide is in the guides sitemap).

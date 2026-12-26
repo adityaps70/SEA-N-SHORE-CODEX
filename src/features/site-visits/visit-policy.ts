@@ -13,7 +13,7 @@ const SLUG = '[a-z0-9][a-z0-9-]{0,119}'
 
 /** Public pages counted by their own address. */
 const EXACT_PATHS = new Set([
-  '/', '/jobs', '/learn', '/guides', '/events', '/pricing', '/about', '/help', '/contact', '/newsletter', '/accessibility',
+  '/', '/jobs', '/learn', '/learn/incident-investigation', '/guides', '/events', '/pricing', '/about', '/help', '/contact', '/newsletter', '/accessibility',
   '/privacy', '/terms', '/refunds', '/shipping', '/copyright', '/auth/sign-in', '/auth/sign-up',
 ])
 

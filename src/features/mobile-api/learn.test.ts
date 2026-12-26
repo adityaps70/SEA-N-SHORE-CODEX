@@ -201,7 +201,7 @@ describe('mobile learn: parity F1 and F3 on the course list', () => {
     expect(body.myCourses.map((item: Record<string, unknown>) => without(item, ['group']))).toEqual([
       { ...TODAY_SUMMARY, thumbnailUrl: null, status: 'active', completedLessons: 1, totalLessons: 3, progressPercent: 33 },
     ])
-    expect(body.categories).toEqual(['Deck', 'Engine', 'Tankers', 'LNG/LPG', 'Offshore', 'SIRE 2.0', 'Safety', 'Maritime Law', 'Leadership', 'Human Factors', 'Shore Careers', 'Mental Health', 'Exams & Assessments'])
+    expect(body.categories).toEqual(['Deck', 'Engine', 'Tankers', 'LNG/LPG', 'Offshore', 'SIRE 2.0', 'Safety', 'Incident Investigation', 'Maritime Law', 'Leadership', 'Human Factors', 'Shore Careers', 'Mental Health', 'Exams & Assessments'])
     expect(body.recommended).toBeNull()
     expect(body.resume).toBeNull()
     const q = await (await setup().learn.list(viewer, get('learn/courses?q=ballast'))).json()
