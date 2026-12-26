@@ -55,7 +55,7 @@ export type IncidentCardData = {
   /** The short intro (the description). */
   intro: string
   thumbnailPath: string | null
-  /** Total video minutes, rounded up; null when not known. */
+  /** Total video minutes, to the nearest minute (at least 1); null when not known. */
   minutes: number | null
   facts: IncidentFacts
   publishedAt: string
@@ -98,10 +98,13 @@ function isPlayableVideo(row: LessonRow) {
   return row.lesson_type === 'external_embed' && (row.embed_kind === 'youtube' || row.embed_kind === 'vimeo') && Boolean(row.external_url)
 }
 
-/** Total video minutes for a card, rounded up; null when any video's length is unknown or there are none. */
+/**
+ * Total video minutes for a card, to the nearest minute and at least 1 (owner, 26 Dec: a 10:02 video reads "10 min",
+ * not 11); null when any video's length is unknown or there are none.
+ */
 export function incidentMinutes(facts: CourseVideoFacts | null | undefined) {
   if (!facts?.videoCount || !facts.durationSeconds) return null
-  return Math.max(1, Math.ceil(facts.durationSeconds / 60))
+  return Math.max(1, Math.round(facts.durationSeconds / 60))
 }
 
 export function createIncidentRepository(input: {
