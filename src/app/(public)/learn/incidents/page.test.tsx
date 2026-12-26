@@ -22,8 +22,8 @@ describe('/learn/incidents (26 Dec)', () => {
   it('lists every incident newest first as small cards in a grid, with an ItemList for search engines', async () => {
     mocks.listIncidentCards.mockResolvedValue([card(3), card(2), card(1, { facts: {}, minutes: null })])
     const { container } = render(await IncidentsPage())
-    expect(screen.getByRole('heading', { level: 1, name: 'Incidents' })).toBeInTheDocument()
-    const list = screen.getByRole('list', { name: 'Incidents' })
+    expect(screen.getByRole('heading', { level: 1, name: 'Incident Investigation' })).toBeInTheDocument()
+    const list = screen.getByRole('list', { name: 'Incident Investigation' })
     expect(list).toHaveClass('grid')
     const links = within(list).getAllByRole('link')
     expect(links.map((link) => link.getAttribute('href'))).toEqual(['/learn/incidents/incident-3', '/learn/incidents/incident-2', '/learn/incidents/incident-1'])
@@ -40,7 +40,7 @@ describe('/learn/incidents (26 Dec)', () => {
   it('is indexed once an incident is published, with its own title, description and canonical address', async () => {
     mocks.listIncidentCards.mockResolvedValue([card(1)])
     const metadata = await generateMetadata()
-    expect(metadata).toMatchObject({ title: 'Maritime incidents', alternates: { canonical: '/learn/incidents' }, openGraph: { url: '/learn/incidents' } })
+    expect(metadata).toMatchObject({ title: 'Incident Investigation', alternates: { canonical: '/learn/incidents' }, openGraph: { url: '/learn/incidents' } })
     expect(metadata.robots).toBeUndefined()
     expect(JSON.stringify(metadata)).not.toMatch(FORBIDDEN)
     mocks.listIncidentCards.mockResolvedValue([])

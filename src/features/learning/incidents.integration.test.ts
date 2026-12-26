@@ -112,9 +112,18 @@ describe('Incidents (26 Dec) on the real schema', () => {
     expect(incident?.facts).toMatchObject({ incidentType: 'Engine room fire', place: 'Mobile, USA', result: 'No injuries' })
     expect(await repository.getPublishedIncident('made-up-real-course')).toBeNull()
 
-    // Captions: anyone for an incident's video; a real course's video with Free preview off stays closed.
+    // Captions (owner, 26 Dec evening: members only): any signed-in member for an incident's video, nobody signed out,
+    // even when the incident's video is marked Free preview. A real course's Free preview stays open to anyone.
     const captions = createCaptionRepository({ query })
-    expect(await captions.captionPathForViewer(newer.lessons.video, null)).toBe('learning/made-up/captions.vtt')
+    const member = await createProfile(db.query, 'Member Not Enrolled')
+    expect(await captions.captionPathForViewer(newer.lessons.video, null)).toBeNull()
+    expect(await captions.captionPathForViewer(newer.lessons.video, member)).toBe('learning/made-up/captions.vtt')
+    await db.query(`update public.learning_lessons set is_preview = true where id = $1`, [newer.lessons.video])
+    expect(await captions.captionPathForViewer(newer.lessons.video, null)).toBeNull()
+    expect(await captions.captionPathForViewer(newer.lessons.video, member)).toBe('learning/made-up/captions.vtt')
+    await db.query(`update public.learning_lessons set is_preview = false where id = $1`, [newer.lessons.video])
+    await db.query(`update public.learning_lessons set caption_path = 'learning/made-up/course.vtt', is_preview = true where id = $1`, [course.lessons.video])
+    expect(await captions.captionPathForViewer(course.lessons.video, null)).toBe('learning/made-up/course.vtt')
     await db.query(`update public.learning_lessons set caption_path = 'learning/made-up/course.vtt', is_preview = false where id = $1`, [course.lessons.video])
     expect(await captions.captionPathForViewer(course.lessons.video, null)).toBeNull()
 
@@ -122,6 +131,7 @@ describe('Incidents (26 Dec) on the real schema', () => {
     await db.query(`update public.learning_courses set status = 'draft' where id = $1`, [older.courseId])
     expect(await repository.getPublishedIncident('made-up-older-incident')).toBeNull()
     expect(await captions.captionPathForViewer(older.lessons.video, null)).toBeNull()
+    expect(await captions.captionPathForViewer(older.lessons.video, member)).toBeNull()
     await db.query(`update public.learning_courses set status = 'published' where id = $1`, [older.courseId])
   }, 60_000)
 

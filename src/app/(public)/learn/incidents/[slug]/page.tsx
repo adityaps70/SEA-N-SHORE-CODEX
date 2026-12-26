@@ -118,7 +118,7 @@ export default async function IncidentPage({ params }: IncidentPageProps) {
     <MainLandmark className="mx-auto w-full max-w-page-narrow">
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLdScript(incidentJsonLd(incident)) }} />
       <Link href={INCIDENTS_PATH} className="inline-flex min-h-11 items-center gap-2 text-sm font-bold text-ocean-700 hover:underline">
-        <ArrowLeft aria-hidden="true" className="size-4" /> All incidents
+        <ArrowLeft aria-hidden="true" className="size-4" /> Incident Investigation
       </Link>
 
       <article className="mt-1 space-y-6">

@@ -155,7 +155,7 @@ export default async function LearnPage({ searchParams }: LearnPageProps) {
 
       <nav aria-label="Learning sections" className="-mx-4 mt-4 flex gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none] max-md:mt-3 md:mx-0 md:px-0 [&::-webkit-scrollbar]:hidden">
         <Link href={tabHref('all')} aria-current={tab === 'all' ? 'page' : undefined} className={`${TAB_CLASS} ${tab === 'all' ? TAB_ACTIVE_CLASS : ''}`}>All</Link>
-        <Link href={tabHref('incidents')} aria-current={tab === 'incidents' ? 'page' : undefined} className={`${TAB_CLASS} ${tab === 'incidents' ? TAB_ACTIVE_CLASS : ''}`}>Incidents</Link>
+        <Link href={tabHref('incidents')} aria-current={tab === 'incidents' ? 'page' : undefined} className={`${TAB_CLASS} ${tab === 'incidents' ? TAB_ACTIVE_CLASS : ''}`}>Incident Investigation</Link>
         <Link href={tabHref('courses')} aria-current={tab === 'courses' ? 'page' : undefined} className={`${TAB_CLASS} ${tab === 'courses' ? TAB_ACTIVE_CLASS : ''}`}>Courses</Link>
         <Link href={myLearningHref} className={TAB_CLASS}>
           <GraduationCap aria-hidden="true" className="mr-1.5 size-4" /> My learning
@@ -219,7 +219,7 @@ export default async function LearnPage({ searchParams }: LearnPageProps) {
         <section aria-labelledby="incidents-heading" className="mt-7 max-md:mt-4">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <h2 id="incidents-heading" className="text-section-title font-bold text-navy-950 max-md:text-card-title">Incidents</h2>
+              <h2 id="incidents-heading" className="text-section-title font-bold text-navy-950 max-md:text-card-title">Incident Investigation</h2>
               <p className="mt-1 text-sm text-muted">Real incidents at sea, told in a few minutes.</p>
             </div>
             {tab === 'all' ? (
@@ -230,7 +230,7 @@ export default async function LearnPage({ searchParams }: LearnPageProps) {
           </div>
           {shownIncidents.length ? (
             tab === 'incidents' ? (
-              <ul aria-label="Incidents" className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+              <ul aria-label="Incident Investigation" className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                 {shownIncidents.map((incident) => <li key={incident.id}><IncidentCard incident={incident} /></li>)}
               </ul>
             ) : (

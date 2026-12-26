@@ -194,6 +194,8 @@ describe('Cognito protected route proxy', () => {
     // The old page is a next.config.ts redirect (it runs before this proxy); the proxy itself no longer opens it.
     '/learn/incident-investigation',
     '/learn/incident-investigation/anything-new',
+    // Owner, 26 Dec evening: an incident's page is members only (signed out goes to sign-in and comes back).
+    '/learn/incidents/lem-verbena-engine-room-fire',
     '/learn/incidents/lem-verbena-engine-room-fire/quiz',
     '/learn/incidents/lem-verbena-engine-room-fire/anything-new',
     '/learn/incidents/Not_A_Slug',
@@ -295,10 +297,9 @@ describe('Cognito protected route proxy', () => {
   it.each([
     '/learn',
     '/learn/incidents',
-    '/learn/incidents/lem-verbena-engine-room-fire',
     '/learn/courses/sire-2-0-practical-vessel-inspection-readiness',
     '/learn/courses/sire-2-0/preview/33333333-3333-4333-8333-333333333333',
-  ])('%s is public (catalogue, Incidents, an incident page, course page and free previews)', async (path) => {
+  ])('%s is public (catalogue, the Incident Investigation list, course page and free previews)', async (path) => {
     const getVerifiedPrincipal = vi.fn(async () => null)
     const handler = createCognitoProxyHandler({ getVerifiedPrincipal, refreshSession: vi.fn(async () => false) })
 
