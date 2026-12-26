@@ -13,13 +13,14 @@ function paramsOf(url: string) {
 }
 
 describe('signed incident caption addresses (Incident Investigation, members only)', () => {
-  it('signs one lesson for an hour, on the site’s own captions route', () => {
+  it('signs one lesson for two hours (never shorter than the video address), as a full address on the site’s own captions route', () => {
     const url = signedIncidentCaptionUrl(lesson, origin, { now, environment })!
     const parsed = new URL(url)
+    expect(parsed.protocol).toBe('https:')
     expect(parsed.origin).toBe(origin)
     expect(parsed.pathname).toBe(`/api/learn/captions/${lesson}`)
     expect(Number(parsed.searchParams.get('exp'))).toBe(now / 1000 + INCIDENT_CAPTION_LINK_TTL_SECONDS)
-    expect(INCIDENT_CAPTION_LINK_TTL_SECONDS).toBe(3600)
+    expect(INCIDENT_CAPTION_LINK_TTL_SECONDS).toBe(7200)
     expect(verifyIncidentCaptionSignature(lesson, parsed.searchParams, { now, environment })).toEqual({ ok: true })
   })
 
@@ -41,8 +42,8 @@ describe('signed incident caption addresses (Incident Investigation, members onl
     expect(verifyIncidentCaptionSignature(lesson, params, { now, environment: { REALTIME_TICKET_SECRET: 'y'.repeat(48) } })).toEqual({ ok: false, reason: 'bad_signature' })
   })
 
-  it('refuses an address claiming to live longer than an hour, and malformed or missing parts', () => {
-    const future = paramsOf(signedIncidentCaptionUrl(lesson, origin, { now: now + 2 * 60 * 60 * 1000, environment })!)
+  it('refuses an address claiming to live longer than two hours, and malformed or missing parts', () => {
+    const future = paramsOf(signedIncidentCaptionUrl(lesson, origin, { now: now + 3 * 60 * 60 * 1000, environment })!)
     expect(verifyIncidentCaptionSignature(lesson, future, { now, environment })).toEqual({ ok: false, reason: 'expired' })
     expect(verifyIncidentCaptionSignature(lesson, new URLSearchParams(), { now, environment })).toEqual({ ok: false, reason: 'absent' })
     expect(verifyIncidentCaptionSignature(lesson, new URLSearchParams({ exp: '1' }), { now, environment })).toEqual({ ok: false, reason: 'malformed' })

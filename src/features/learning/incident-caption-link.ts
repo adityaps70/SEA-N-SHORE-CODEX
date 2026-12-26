@@ -2,7 +2,7 @@ import { createHmac, hkdfSync, timingSafeEqual } from 'node:crypto'
 
 /**
  * Incident Investigation, members only (owner, 26 Dec): the app's video player loads an incident's WebVTT captions
- * straight from a URL and cannot send its Bearer token with that request. So the signed-in mobile incident route hands
+ * straight from a URL and cannot send its Bearer token with that request (it downloads the file plainly). So the signed-in mobile incident route hands
  * out a short-lived signed caption address instead: /api/learn/captions/<lessonId>?exp=<unix seconds>&sig=<signature>.
  * The captions route accepts a valid signature for one thing only: the captions of a published video of a published
  * incident (caption-repository.ts, incidentCaptionPath). Real courses keep their own rules and never take a signature.
@@ -12,7 +12,11 @@ import { createHmac, hkdfSync, timingSafeEqual } from 'node:crypto'
  * captions route refuses every signature.
  */
 
-export const INCIDENT_CAPTION_LINK_TTL_SECONDS = 60 * 60
+/**
+ * Two hours: never shorter than the incident's video address (a lesson rendition's CDN signature or the S3 read URL,
+ * each good for one to two hours), as the app asked (26 Dec).
+ */
+export const INCIDENT_CAPTION_LINK_TTL_SECONDS = 2 * 60 * 60
 const KEY_INFO = 'sea-n-shore/incident-caption-link/v1'
 const SIGNATURE_LENGTH = 43
 const EXPIRES_PATTERN = /^\d{10}$/

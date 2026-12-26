@@ -13,7 +13,7 @@ learn") and a quiz. Nothing stored changed, and no migration was needed.
   short intro, key facts, Share and a "Sign up free to watch the full video" box.
 - **Captions.** `/api/learn/captions/<lessonId>` no longer opens incident captions to everyone: signed out it answers
   404. The video player cannot send the Bearer token with a captions track, so `captionsUrl` from
-  `GET /learn/incidents/:slug` is now a **signed address that works for one hour** without a session or header:
+  `GET /learn/incidents/:slug` is now a **signed address that works for two hours** (never shorter than the video address) without a session or header:
   `https://seanshore.net/api/learn/captions/<lessonId>?exp=<unix seconds>&sig=<signature>`. Use it exactly as given.
   An expired or altered address answers 404: fetch the incident again for a fresh one (as for the video URL).
 - **Title.** The section is called "Incident Investigation" everywhere (headings, tabs, list titles, back links,
@@ -26,7 +26,7 @@ learn") and a quiz. Nothing stored changed, and no migration was needed.
    ("Back to Incident Investigation") and any search or My learning label that says "Incident" or "Incidents".
 2. **Captions:** load `captionsUrl` as returned, with its query string, and never build the captions address from
    `lessonId` yourself (that unsigned address now answers 404 without a website session). If the player is kept
-   open for more than an hour and reloads the track, fetch the incident again for a fresh `captionsUrl` (the same as
+   open for more than two hours and reloads the track, fetch the incident again for a fresh `captionsUrl` (the same as
    when `expiresAt` passes for the video).
 3. Nothing else changes in the routes or fields. `captionsUrl` keeps its name and type (`string | null`).
 
@@ -88,7 +88,7 @@ Returns one published incident. A real course, an unpublished incident or an unk
       "lessonId": "uuid", "title": "…", "kind": "upload | youtube | vimeo",
       "url": "signed MP4, or the YouTube/Vimeo page", "hlsUrl": "… | null", "expiresAt": "… | null",
       "resumeAt": 0, "watermark": null,
-      "captionsUrl": "https://seanshore.net/api/learn/captions/<lessonId>?exp=…&sig=… (one hour) | null",
+      "captionsUrl": "https://seanshore.net/api/learn/captions/<lessonId>?exp=…&sig=… (two hours) | null",
       "durationSeconds": 600
     },
     "article": {
@@ -114,8 +114,8 @@ Returns one published incident. A real course, an unpublished incident or an unk
   empty.
 - `article.body` and `article.blocks` hold the full article, including the NTSB timeline and the correction to the
   Yangze 7 video. Render all of it, after the video.
-- `captionsUrl` is a signed address that works for one hour without a session or header. Load it as WebVTT, with
-  its query string. After an hour it answers 404: fetch the incident again for a fresh one.
+- `captionsUrl` is a signed address that works for two hours without a session or header. Load it as WebVTT, with
+  its query string. After that it answers 404: fetch the incident again and try the new address once.
 - `expiresAt` works as it does for course lessons. Fetch the incident again to get a fresh video URL.
 
 ## What the app session must add for its own Incident Investigation section
@@ -150,3 +150,9 @@ Returns one published incident. A real course, an unpublished incident or an unk
    certificate. Incidents issue no certificates.
 6. **Links.** A link to `/learn/courses/<incident-slug>` (or `/learn`, `/preview/…`) now returns a permanent redirect
    (308) to `/learn/incidents/<slug>`. Map those addresses to the incident screen.
+
+## Follow-up (later, not part of this change)
+
+- The app gets no captions address for normal course videos: the course lesson routes send no `captionsUrl`, so a
+  course video's separate caption file never shows in the app. A later change should add a signed, short-lived
+  `captionsUrl` to the course lesson routes in the same way (app session, 26 Dec).

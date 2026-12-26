@@ -19,7 +19,7 @@ import { articleBlocks, type ArticleBlock } from './learn'
  *
  * Incident Investigation is members only (owner, 26 Dec): these routes are Bearer only, and any signed-in member gets the
  * video, captions and article of a published incident with no enrolment (not by the lesson's "Free preview" flag). The
- * player cannot send the Bearer token for a captions track, so `captionsUrl` is a short-lived signed address (one hour,
+ * player cannot send the Bearer token for a captions track, so `captionsUrl` is a short-lived signed address (two hours, never shorter than the video address,
  * incident-caption-link.ts) that the captions route accepts for that incident video only. The quiz itself is the existing course quiz: the app starts
  * it with POST /learn/courses/:slug/enroll (silent for incidents: no notice or email) and then the existing
  * GET /learn/courses/:slug/lessons/:lessonId/quiz and POST /learn/answers (docs/mobile/incidents-for-app.md).
@@ -67,7 +67,7 @@ export type MobileIncident = Omit<MobileIncidentSummary, 'incidentType' | 'place
     resumeAt: number
     watermark: string | null
     /**
-     * WebVTT. A signed address that works without a session or header for one hour (load it with the video; fetch this
+     * WebVTT. A signed address that works without a session or header for two hours (load it with the video; fetch this
      * route again for a fresh one). Null without captions.
      */
     captionsUrl: string | null
