@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   loadPublicPlanPrices: vi.fn(),
   googleEnabled: false,
   cookies: new Map<string, string>(),
+  noVideos: false,
   redirect: vi.fn((href: string) => {
     throw new Error(`NEXT_REDIRECT ${href}`)
   }),
@@ -30,6 +31,12 @@ vi.mock('@/features/newsletter/components/newsletter-footer-signup', () => ({
   NewsletterFooterSignup: () => <form aria-label="Newsletter sign-up" />,
 }))
 
+vi.mock('@/features/help/how-to-videos', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/features/help/how-to-videos')>()
+  return { ...actual, get HELP_VIDEO_SLOTS() { return mocks.noVideos ? actual.HELP_VIDEO_SLOTS.map((slot) => ({ ...slot, videoKey: '' })) : actual.HELP_VIDEO_SLOTS } }
+})
+
+import { configuredHelpVideos } from '@/features/help/how-to-videos'
 import Home, { metadata } from './page'
 
 const SEEDED_PRICES = [
@@ -54,6 +61,7 @@ beforeEach(() => {
   mocks.getVerifiedUser.mockResolvedValue(null)
   mocks.loadPublicPlanPrices.mockResolvedValue({ prices: SEEDED_PRICES, available: true })
   mocks.googleEnabled = false
+  mocks.noVideos = false
 })
 
 afterEach(() => {
@@ -253,6 +261,26 @@ describe('public landing page', () => {
 
     const sections = [...container.querySelectorAll('main > section')].map((section) => section.id || section.className)
     expect(sections.indexOf('faq')).toBe(sections.indexOf('join') - 1)
+  })
+
+  it('links the how-to videos: one clear link by the FAQ, and "Watch" under each answer that has one', async () => {
+    const { container } = await renderHome()
+    const faq = container.querySelector('section#faq') as HTMLElement
+    expect(within(faq).getByRole('link', { name: 'Watch how-to videos' })).toHaveAttribute('href', '/help#how-to-videos')
+    const shown = [...faq.querySelectorAll('details')].map((item) => item.id.replace('landing-faq-', ''))
+    const expected = shown.flatMap((id) => configuredHelpVideos().filter((video) => video.faqIds.includes(id)).map((video) => [id, `/help#video-${video.slug}`]))
+    expect(expected.length).toBeGreaterThan(0)
+    const links = within(faq).getAllByRole('link', { name: /^Watch: / })
+    expect(links.map((link) => [link.closest('details')!.id.replace('landing-faq-', ''), link.getAttribute('href')])).toEqual(expected)
+    // The structured data stays questions and answers only.
+    for (const script of container.querySelectorAll('script[type="application/ld+json"]')) expect(script.textContent).not.toContain('#video-')
+  })
+
+  it('says nothing about videos when none is set up', async () => {
+    mocks.noVideos = true
+    const { container } = await renderHome()
+    expect(within(container).queryByRole('link', { name: /^Watch/ })).toBeNull()
+    expect(container.innerHTML).not.toContain('how-to-videos')
   })
 
   it('links every payment-gateway policy page and the FAQ from the footer', async () => {

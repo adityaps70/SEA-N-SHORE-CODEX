@@ -1,4 +1,4 @@
-import type { FaqGroup } from '@/components/marketing/faq/faq-data'
+import type { FaqGroup, FaqItem } from '@/components/marketing/faq/faq-data'
 
 /**
  * How-to videos in the Help centre (/help#how-to-videos): the owner's tutorial videos, self-hosted in the
@@ -188,6 +188,8 @@ export function findConfiguredHelpVideo(slug: string, slots: readonly HelpVideoS
 }
 
 export const HOW_TO_VIDEOS_SECTION_ID = 'how-to-videos'
+/** "Watch how-to videos", by the FAQ on the landing page and on /help. Shown only when a video is configured. */
+export const HOW_TO_VIDEOS_LINK = { href: `/help#${HOW_TO_VIDEOS_SECTION_ID}`, label: 'Watch how-to videos' } as const
 
 /** The id of a video's card on /help. */
 export function helpVideoAnchorId(slug: string): string {
@@ -209,11 +211,13 @@ export function helpVideoAssetPath(slug: string, asset: HelpVideoAsset): string 
 /** The FAQ with a "Watch: <title>" link on every answer a configured video lists. */
 export function withHelpVideoLinks(groups: FaqGroup[], videos: readonly HelpVideoSlot[]): FaqGroup[] {
   if (!videos.length) return groups
-  return groups.map((group) => ({
-    ...group,
-    items: group.items.map((item) => {
-      const linked = videos.filter((video) => video.faqIds.includes(item.id))
-      return linked.length ? { ...item, videos: linked.map((video) => ({ href: helpVideoHref(video.slug), title: video.title })) } : item
-    }),
-  }))
+  return groups.map((group) => ({ ...group, items: withHelpVideoLinksOn(group.items, videos) }))
+}
+
+/** The same links on a plain list of questions (the landing page's FAQ). */
+export function withHelpVideoLinksOn(items: FaqItem[], videos: readonly HelpVideoSlot[]): FaqItem[] {
+  return items.map((item) => {
+    const linked = videos.filter((video) => video.faqIds.includes(item.id))
+    return linked.length ? { ...item, videos: linked.map((video) => ({ href: helpVideoHref(video.slug), title: video.title })) } : item
+  })
 }

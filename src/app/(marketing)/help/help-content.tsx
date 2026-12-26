@@ -1,3 +1,4 @@
+import { CirclePlay } from 'lucide-react'
 import Link from '@/features/app-view/app-view-link'
 import { FaqSearch } from '@/components/marketing/faq/faq-search'
 import { JumpToChips } from '@/components/marketing/jump-to-chips'
@@ -6,7 +7,7 @@ import { buttonClass } from '@/components/ui/interactive-styles'
 import { cn } from '@/lib/cn'
 import { faqJsonLd, jsonLdScript, type FaqGroup } from '@/components/marketing/faq/faq-data'
 import { HowToVideosSection } from '@/features/help/components/how-to-videos-section'
-import { HOW_TO_VIDEOS_SECTION_ID, type HelpVideoSlot } from '@/features/help/how-to-videos'
+import { HOW_TO_VIDEOS_LINK, HOW_TO_VIDEOS_SECTION_ID, type HelpVideoSlot } from '@/features/help/how-to-videos'
 import { SUPPORT_EMAIL } from '@/components/navigation/social-links'
 import { BUSINESS, OPERATOR_LINE, telHref } from '@/config/business'
 import type { HelpTopic } from './help-data'
@@ -56,6 +57,12 @@ export function HelpContent({ groups, topics, videos = [] }: { groups: FaqGroup[
           <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLdScript(faqJsonLd(groups.flatMap((group) => group.items))) }} />
           <p className="text-xs font-bold uppercase tracking-[0.16em] text-ocean-700">FAQ</p>
           <h2 id="faq-title" className="mt-2 text-2xl font-bold tracking-tight text-navy-950">Frequently asked questions</h2>
+          {videos.length ? (
+            <a href={HOW_TO_VIDEOS_LINK.href} className="mt-3 inline-flex min-h-11 items-center gap-1.5 text-[15px] font-bold text-ocean-700 hover:text-navy-950 hover:underline">
+              <CirclePlay aria-hidden="true" className="size-5 shrink-0" />
+              {HOW_TO_VIDEOS_LINK.label}
+            </a>
+          ) : null}
           {/* Phones use the "Jump to" chips at the top of the page instead. */}
           <nav aria-label="FAQ topics" className="mt-4 max-md:hidden">
             <ul className="flex flex-wrap gap-2">
