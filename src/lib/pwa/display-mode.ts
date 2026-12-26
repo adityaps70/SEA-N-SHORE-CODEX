@@ -26,11 +26,15 @@ type DisplayModeWindow = {
   navigator?: { standalone?: boolean; userAgent?: string; maxTouchPoints?: number }
 }
 
-/** True when this page runs as a Home Screen (or installed) app. */
+/**
+ * True when this page runs as a Home Screen (or installed) app. Only "standalone": the manifest asks for nothing else,
+ * and "(display-mode: fullscreen)" also matches an ordinary browser tab in full screen (F11, or the green button on a
+ * Mac), which then opened the feed instead of the landing page.
+ */
 export function runningStandalone(view: DisplayModeWindow) {
   if (view.navigator?.standalone === true) return true
   try {
-    return Boolean(view.matchMedia?.('(display-mode: standalone)').matches || view.matchMedia?.('(display-mode: fullscreen)').matches)
+    return Boolean(view.matchMedia?.('(display-mode: standalone)').matches)
   } catch {
     return false
   }

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { summarizeUserAgent } from '@/features/account-security/user-agent'
 import { sessionRequestContext } from '@/features/account-security/request-context'
@@ -19,6 +20,18 @@ describe('Home Screen app marker (Round I, I3)', () => {
     expect(runningIosHomeScreenApp(view({ standalone: true }))).toBe(true)
     expect(runningIosHomeScreenApp(view({ displayMode: 'standalone', userAgent: ANDROID }))).toBe(false)
     expect(runningIosHomeScreenApp(view({ userAgent: IPHONE }))).toBe(false)
+  })
+
+  it('does not take a full-screen browser tab for the installed app', () => {
+    const MAC = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36'
+    expect(runningStandalone(view({ displayMode: 'fullscreen', userAgent: MAC }))).toBe(false)
+    expect(runningIosHomeScreenApp(view({ displayMode: 'fullscreen' }))).toBe(false)
+  })
+
+  it('looks for the one display mode the manifest asks for', () => {
+    // Another mode here (or a display_override) needs the same change in runningStandalone.
+    const manifest = JSON.parse(readFileSync('public/manifest.webmanifest', 'utf8')) as Record<string, unknown>
+    expect([manifest.display, manifest.display_override]).toEqual(['standalone', undefined])
   })
 
   it('writes a site-wide, SameSite=Lax marker for a year, and clears it in a browser tab', () => {
