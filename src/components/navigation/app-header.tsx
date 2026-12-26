@@ -80,7 +80,7 @@ export function AppHeader({
   return (
     <header data-app-header="" className="fixed inset-x-0 top-0 z-50 hidden border-b border-mist-100 bg-white md:block">
       <div className="mx-auto grid min-h-18 w-full max-w-page-wide grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 px-4 xl:gap-5">
-        <Wordmark compact />
+        <Wordmark compact signedIn />
         <nav aria-label="Main" className="flex min-w-0 items-center justify-self-center gap-0.5">
           {destinations.map(({ href, label, icon: Icon }) => (
             <ActiveNavLink
