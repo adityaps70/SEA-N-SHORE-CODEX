@@ -22,7 +22,7 @@ const LOGO = { name: 'Sea N Shore home' }
 /** The logo: a member goes to /home, a signed-out visitor to the landing page. */
 describe('the Sea N Shore logo link', () => {
   it('goes to /home everywhere in the signed-in shell, on desktop and phone, and nothing there links to "/"', () => {
-    const chrome = fallbackAppChromeData({ id: 'member-1' } as Parameters<typeof fallbackAppChromeData>[0])
+    const chrome = fallbackAppChromeData({ email: 'member@example.com' })
     const { container } = render(<MemberChrome viewerId="member-1" chrome={chrome}><p>Page</p></MemberChrome>)
     const logos = screen.getAllByRole('link', LOGO)
     expect(logos).toHaveLength(2)
