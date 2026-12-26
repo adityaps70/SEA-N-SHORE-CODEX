@@ -60,14 +60,15 @@ describe('sitemap.xml and robots.txt', () => {
     expect(urls.some((url) => /\/(auth|admin|api|home)\b|\/preview\//.test(url))).toBe(false)
   })
 
-  it('lists /learn/incidents and every published incident only once one is published, never the old Incident Investigation page', async () => {
+  it('lists /learn/incidents once an incident is published, but never an incident page (members only) or the old Incident Investigation page', async () => {
     const list = 'https://seanshore.in/learn/incidents'
     const pages = async () => (await sitemap({ id: Promise.resolve('pages') })).map((entry) => entry.url)
     expect(await pages()).not.toContain(list)
     mocks.listPublicIncidentUrls.mockResolvedValue([{ slug: 'lem-verbena-engine-room-fire', updatedAt: '2026-12-20T08:00:00.000Z' }])
     const entries = await sitemap({ id: Promise.resolve('pages') })
     expect(entries.map((entry) => entry.url)).toContain(list)
-    expect(entries).toContainEqual({ url: 'https://seanshore.in/learn/incidents/lem-verbena-engine-room-fire', lastModified: '2026-12-20T08:00:00.000Z', changeFrequency: 'monthly', priority: 0.7 })
+    // Owner, 26 Dec evening: incident pages are members only, so none is in the sitemap.
+    expect(entries.map((entry) => entry.url).some((url) => url.startsWith('https://seanshore.in/learn/incidents/'))).toBe(false)
     expect(entries.map((entry) => entry.url).some((url) => url.includes('incident-investigation') || url.includes('/learn/courses/lem-verbena'))).toBe(false)
     mocks.listPublicIncidentUrls.mockRejectedValue(new Error('db down'))
     expect(await pages()).toEqual(expect.arrayContaining(['https://seanshore.in/learn']))

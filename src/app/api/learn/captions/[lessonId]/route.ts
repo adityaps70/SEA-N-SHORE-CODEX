@@ -11,7 +11,8 @@ const MAX_CAPTION_BYTES = 2 * 1024 * 1024
 /**
  * A video's WebVTT captions, from this site's own address so the player's <track> and transcript
  * can read them (the media bucket allows cross-origin uploads only). Enrolled learners once the
- * video is released to them, and anyone for a free-preview video (learning round A, A7).
+ * video is released to them, and anyone for a free-preview video of a course (learning round A, A7). Incidents
+ * (owner, 26 Dec): signed-in members only, never by the Free preview flag (caption-repository.ts).
  */
 export async function GET(_request: Request, context: { params: Promise<{ lessonId: string }> }) {
   const { lessonId } = await context.params
