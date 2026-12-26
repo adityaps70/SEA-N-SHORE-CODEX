@@ -7,7 +7,11 @@ import { getAccessContext } from '@/features/access/server'
 import { getVerifiedUser } from '@/features/auth/queries'
 import { DismissibleSuggestion } from '@/features/ranking/components/dismissible-suggestion'
 import { getRecommendedCourses } from '@/features/ranking/course-suggestions'
-import { COURSE_CATEGORIES, INCIDENT_INVESTIGATION_CATEGORY, INCIDENT_INVESTIGATION_PATH, isIncidentInvestigation } from '@/features/learning/course-categories'
+import { permanentRedirect } from 'next/navigation'
+import { INCIDENTS_PATH, isIncidentInvestigation, PUBLIC_COURSE_CATEGORIES } from '@/features/learning/course-categories'
+import { IncidentCard } from '@/features/learning/components/incident-card'
+import { incidentRepository, type IncidentCardData } from '@/features/learning/incident-repository'
+import { authHrefWithReturn } from '@/lib/auth/return-path'
 import { loadCourseCardFacts } from '@/features/learning/course-card-facts'
 import { catalogueMetadata } from '@/features/learning/course-seo'
 import { marketplaceRepository } from '@/features/learning/marketplace-repository'
@@ -22,12 +26,21 @@ export const metadata: Metadata = catalogueMetadata()
 const PHONE_CHIP_CLASS = 'inline-flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-mist-300 bg-white px-3.5 text-sm font-semibold text-navy-900 transition hover:bg-mist-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ocean-500'
 const PHONE_CHIP_ACTIVE_CLASS = '!border-navy-950 !bg-navy-950 !text-white'
 
-/** The newest Incident Investigation courses shown in their own row. */
-const INCIDENT_ROW_SIZE = 3
+/** Incidents (owner's mockup, 26 Dec): the newest four on Learn, then "See all". */
+const INCIDENT_ROW_SIZE = 4
+
+/** Learn's tabs, kept in the address (?tab=). My learning is its own page. */
+const LEARN_TABS = ['all', 'incidents', 'courses'] as const
+type LearnTab = (typeof LEARN_TABS)[number]
+
+/** Owner's mockup: pill tabs, the active one navy with white text, the others outlined. */
+const TAB_CLASS = 'inline-flex min-h-10 shrink-0 items-center whitespace-nowrap rounded-full border border-mist-300 bg-white px-4 text-sm font-semibold text-navy-900 transition hover:bg-mist-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ocean-500'
+const TAB_ACTIVE_CLASS = '!border-navy-950 !bg-navy-950 !text-white'
 
 type LearnSearchParams = {
   category?: string | string[]
   search?: string | string[]
+  tab?: string | string[]
 }
 
 type LearnPageProps = {
@@ -43,16 +56,28 @@ export default async function LearnPage({ searchParams }: LearnPageProps) {
   const params = await searchParams
   const category = normalizeParam(params.category)
   const search = normalizeParam(params.search)
+  const requestedTab = normalizeParam(params.tab)
+  const tab: LearnTab = (LEARN_TABS as readonly string[]).includes(requestedTab ?? '') ? requestedTab as LearnTab : 'all'
+  // Incidents are no longer a course category: an old ?category=Incident Investigation link opens Incidents.
+  if (category && isIncidentInvestigation({ category })) permanentRedirect(INCIDENTS_PATH)
   const user = await getVerifiedUser()
-  const [courses, mentorState, access, organizations, recommended] = await Promise.all([
-    marketplaceRepository.listPublishedCourses({ category, search }),
+  const showCourses = tab !== 'incidents'
+  // A category is a course filter, so it hides Incidents; a search also looks through incidents.
+  const showIncidents = tab !== 'courses' && !category
+  const [listedCourses, mentorState, access, organizations, recommended, incidents] = await Promise.all([
+    showCourses ? marketplaceRepository.listPublishedCourses({ category, search }) : Promise.resolve([]),
     user ? learningRepository.getMentorApplicationState(user.id) : null,
     user ? getAccessContext(user.id) : null,
     user ? organizationRepository.listUserOrganizations(user.id) : [],
     // Round G (G5): a personal row for signed-in members when ranking_settings.suggestions is on.
-    !category && !search ? getRecommendedCourses(user?.id ?? null).catch(() => null) : Promise.resolve(null),
+    showCourses && !category && !search ? getRecommendedCourses(user?.id ?? null).catch(() => null) : Promise.resolve(null),
+    showIncidents ? incidentRepository.listIncidentCards({ search }).catch(() => [] as IncidentCardData[]) : Promise.resolve([] as IncidentCardData[]),
   ])
-  const { listPriceSales, videoFacts } = await loadCourseCardFacts([...courses, ...(recommended ?? []).map((entry) => entry.course)])
+  // Incidents (owner, 26 Dec) are never shown as courses: not in the list, its count or the suggestions. The queries
+  // leave them out already; this keeps it so whatever a query returns.
+  const courses = listedCourses.filter((course) => !isIncidentInvestigation(course))
+  const recommendedCourses = recommended?.filter((entry) => !isIncidentInvestigation(entry.course)) ?? null
+  const { listPriceSales, videoFacts } = await loadCourseCardFacts([...courses, ...(recommendedCourses ?? []).map((entry) => entry.course)])
   const isActiveTrainer = mentorState?.kind === 'mentor' && mentorState.mentorStatus === 'active'
   const hasOrganizationLmsAccess = organizations.some((organization) =>
     organization.role === 'owner'
@@ -61,39 +86,31 @@ export default async function LearnPage({ searchParams }: LearnPageProps) {
   const hasLearningStudio = isActiveTrainer || hasOrganizationLmsAccess
   const hasCreatorPro = access?.personalPlan === 'creator_pro'
   const hasFilters = Boolean(category || search)
-  // `courses` is newest first.
-  const incidentCourses = hasFilters ? [] : courses.filter(isIncidentInvestigation).slice(0, INCIDENT_ROW_SIZE)
+  // Newest first. All: the newest four, then See all. The Incidents tab: every one.
+  const shownIncidents = tab === 'incidents' ? incidents : incidents.slice(0, INCIDENT_ROW_SIZE)
   // Keep an old ?category= link selectable even if that label is no longer in the standard list.
-  const categoryOptions: readonly string[] = category && !(COURSE_CATEGORIES as readonly string[]).includes(category) ? [...COURSE_CATEGORIES, category] : COURSE_CATEGORIES
+  const publicCategories: readonly string[] = PUBLIC_COURSE_CATEGORIES
+  const categoryOptions: readonly string[] = category && !publicCategories.includes(category) ? [...publicCategories, category] : publicCategories
   const teachHref = hasLearningStudio ? '/learn/studio' : '/learn/teach'
   function categoryHref(value: string | null) {
     const next = new URLSearchParams()
     if (search) next.set('search', search)
     if (value) next.set('category', value)
+    if (tab === 'courses') next.set('tab', 'courses')
     const query = next.toString()
     return query ? `/learn?${query}` : '/learn'
   }
+  function tabHref(value: LearnTab) {
+    const next = new URLSearchParams()
+    if (search) next.set('search', search)
+    if (value !== 'all') next.set('tab', value)
+    const query = next.toString()
+    return query ? `/learn?${query}` : '/learn'
+  }
+  const myLearningHref = user ? '/learn/my-learning' : authHrefWithReturn('/auth/sign-in', '/learn/my-learning')
 
   return (
     <MainLandmark className="mx-auto w-full max-w-page-wide px-4 py-6 max-md:px-0 max-md:py-0 sm:px-6 lg:px-8">
-      <nav aria-label="Learning sections" className="-mx-4 mb-3 flex gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none] md:hidden [&::-webkit-scrollbar]:hidden">
-        {user ? (
-          <Link href="/learn/my-learning" className={PHONE_CHIP_CLASS}>
-            <GraduationCap aria-hidden="true" className="size-4" /> My learning
-          </Link>
-        ) : (
-          <Link href="/auth/sign-in" className={PHONE_CHIP_CLASS}>
-            <LogIn aria-hidden="true" className="size-4" /> Sign in
-          </Link>
-        )}
-        <Link href="/learn" aria-current="page" className={`${PHONE_CHIP_CLASS} ${PHONE_CHIP_ACTIVE_CLASS}`}>
-          All courses
-        </Link>
-        <Link href={teachHref} className={PHONE_CHIP_CLASS}>
-          {hasLearningStudio ? 'Studio' : 'Teach'}
-        </Link>
-      </nav>
-
       <section className="overflow-hidden rounded-2xl bg-navy-950 px-5 py-5 text-white shadow-md max-md:py-4 sm:px-6">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
           <div>
@@ -136,13 +153,28 @@ export default async function LearnPage({ searchParams }: LearnPageProps) {
         </div>
       </section>
 
+      <nav aria-label="Learning sections" className="-mx-4 mt-4 flex gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none] max-md:mt-3 md:mx-0 md:px-0 [&::-webkit-scrollbar]:hidden">
+        <Link href={tabHref('all')} aria-current={tab === 'all' ? 'page' : undefined} className={`${TAB_CLASS} ${tab === 'all' ? TAB_ACTIVE_CLASS : ''}`}>All</Link>
+        <Link href={tabHref('incidents')} aria-current={tab === 'incidents' ? 'page' : undefined} className={`${TAB_CLASS} ${tab === 'incidents' ? TAB_ACTIVE_CLASS : ''}`}>Incidents</Link>
+        <Link href={tabHref('courses')} aria-current={tab === 'courses' ? 'page' : undefined} className={`${TAB_CLASS} ${tab === 'courses' ? TAB_ACTIVE_CLASS : ''}`}>Courses</Link>
+        <Link href={myLearningHref} className={TAB_CLASS}>
+          <GraduationCap aria-hidden="true" className="mr-1.5 size-4" /> My learning
+        </Link>
+        {/* Phones: the hero's Teach / Learning Studio link is hidden there, so it follows the tabs. */}
+        <Link href={teachHref} className={`${TAB_CLASS} md:hidden`}>
+          {hasLearningStudio ? 'Studio' : 'Teach'}
+        </Link>
+      </nav>
+
       <section className="mt-4 rounded-xl border border-mist-100 bg-white p-4 max-md:mt-3 max-md:border-0 max-md:bg-transparent max-md:p-0">
         <form action="/learn" method="get" className="flex flex-col gap-3 sm:flex-row sm:items-center">
+          {tab !== 'all' ? <input type="hidden" name="tab" value={tab} /> : null}
           <div className="relative flex-1">
             <Search aria-hidden="true" className="absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-muted" />
-            <input aria-label="Search maritime courses" type="search" name="search" enterKeyHint="search" defaultValue={search ?? ''} placeholder="Search courses, skills, trainers or organizations" className="w-full rounded-xl border border-mist-200 bg-mist-50/60 py-3 pl-10 pr-4 text-sm font-semibold text-navy-950 outline-none transition placeholder:font-normal placeholder:text-muted focus:border-teal-400 focus:bg-white max-md:min-h-11 max-md:rounded-full max-md:bg-white max-md:py-2.5 max-md:text-[15px]" />
+            <input aria-label={showCourses ? 'Search maritime courses' : 'Search incidents'} type="search" name="search" enterKeyHint="search" defaultValue={search ?? ''} placeholder={showCourses ? 'Search courses, skills, trainers or organizations' : 'Search incidents'} className="w-full rounded-xl border border-mist-200 bg-mist-50/60 py-3 pl-10 pr-4 text-sm font-semibold text-navy-950 outline-none transition placeholder:font-normal placeholder:text-muted focus:border-teal-400 focus:bg-white max-md:min-h-11 max-md:rounded-full max-md:bg-white max-md:py-2.5 max-md:text-[15px]" />
           </div>
           {/* Phones pick a category from the chip row below; the (hidden) select still carries it when searching. */}
+          {showCourses ? (
           <label className="relative max-md:hidden sm:w-52">
             <span className="sr-only">Category</span>
             <select name="category" defaultValue={category ?? ''} className="w-full cursor-pointer appearance-none rounded-xl border border-mist-200 bg-mist-50/60 py-3 pl-4 pr-10 text-sm font-semibold text-navy-950 outline-none transition hover:border-mist-300 focus:border-teal-400 focus:bg-white">
@@ -151,9 +183,11 @@ export default async function LearnPage({ searchParams }: LearnPageProps) {
             </select>
             <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-3.5 top-1/2 size-4 -translate-y-1/2 text-muted" />
           </label>
-          <button type="submit" className="cursor-pointer rounded-xl bg-navy-950 px-5 py-3 text-sm font-bold text-white transition hover:bg-navy-900 max-md:sr-only">Search courses</button>
-          {hasFilters ? <Link href="/learn" className="px-2 py-2 text-center text-sm font-bold text-ocean-700 hover:underline max-md:hidden">Clear filters</Link> : null}
+          ) : null}
+          <button type="submit" className="cursor-pointer rounded-xl bg-navy-950 px-5 py-3 text-sm font-bold text-white transition hover:bg-navy-900 max-md:sr-only">{showCourses ? 'Search courses' : 'Search incidents'}</button>
+          {hasFilters ? <Link href={tab === 'all' ? '/learn' : `/learn?tab=${tab}`} className="px-2 py-2 text-center text-sm font-bold text-ocean-700 hover:underline max-md:hidden">Clear filters</Link> : null}
         </form>
+        {showCourses ? (
         <nav aria-label="Course categories" className="-mx-4 mt-3 flex gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none] md:hidden [&::-webkit-scrollbar]:hidden">
           <Link href={categoryHref(null)} aria-current={category ? undefined : 'page'} className={`${PHONE_CHIP_CLASS} ${category ? '' : PHONE_CHIP_ACTIVE_CLASS}`}>
             All
@@ -164,14 +198,15 @@ export default async function LearnPage({ searchParams }: LearnPageProps) {
             </Link>
           ))}
         </nav>
+        ) : null}
       </section>
 
-      {recommended?.length ? (
+      {recommendedCourses?.length ? (
         <section aria-labelledby="recommended-courses-heading" className="mt-7 max-md:mt-4">
           <h2 id="recommended-courses-heading" className="text-section-title font-bold text-navy-950 max-md:text-card-title">Recommended for you</h2>
           <p className="mt-1 text-sm text-muted">From your certificates, rank and what members in your rank are taking.</p>
           <div className="mt-4 grid gap-5 md:grid-cols-2 xl:grid-cols-3">
-            {recommended.map(({ course, reason }) => (
+            {recommendedCourses.map(({ course, reason }) => (
               <DismissibleSuggestion key={course.id} kind="course" targetId={course.id} name={course.title}>
                 <CourseCard course={course} reason={reason} listPriceSales={listPriceSales} videos={videoFacts.get(course.id)} />
               </DismissibleSuggestion>
@@ -180,28 +215,41 @@ export default async function LearnPage({ searchParams }: LearnPageProps) {
         </section>
       ) : null}
 
-      {incidentCourses.length ? (
-        <section aria-labelledby="incident-courses-heading" className="mt-7 max-md:mt-4">
-          <div className="flex items-end justify-between gap-3">
+      {showIncidents && (shownIncidents.length || tab === 'incidents') ? (
+        <section aria-labelledby="incidents-heading" className="mt-7 max-md:mt-4">
+          <div className="flex items-start justify-between gap-3">
             <div>
-              <h2 id="incident-courses-heading" className="text-section-title font-bold text-navy-950 max-md:text-card-title">{INCIDENT_INVESTIGATION_CATEGORY}</h2>
-              <p className="mt-1 text-sm text-muted">Short video courses on what happened, why, and what to learn from it.</p>
+              <h2 id="incidents-heading" className="text-section-title font-bold text-navy-950 max-md:text-card-title">Incidents</h2>
+              <p className="mt-1 text-sm text-muted">Real incidents at sea, told in a few minutes.</p>
             </div>
-            <Link href={INCIDENT_INVESTIGATION_PATH} aria-label="See all Incident Investigation courses" className="inline-flex min-h-11 shrink-0 items-center gap-1 text-sm font-bold text-ocean-700 hover:underline">
-              See all <ArrowRight aria-hidden="true" className="size-4" />
-            </Link>
+            {tab === 'all' ? (
+              <Link href={INCIDENTS_PATH} aria-label="See all incidents" className="inline-flex min-h-11 shrink-0 items-center gap-1 text-sm font-bold text-ocean-700 hover:underline">
+                See all <ArrowRight aria-hidden="true" className="size-4" />
+              </Link>
+            ) : null}
           </div>
-          {/* One row that scrolls sideways until three cards fit next to each other. */}
-          <ul className="-mx-4 mt-4 flex snap-x scroll-px-4 gap-4 overflow-x-auto px-4 pb-2 xl:mx-0 xl:grid xl:grid-cols-3 xl:gap-5 xl:overflow-visible xl:px-0 xl:pb-0">
-            {incidentCourses.map((course) => (
-              <li key={course.id} className="w-[82%] shrink-0 snap-start sm:w-[22rem] xl:w-auto [&>article]:h-full">
-                <CourseCard course={course} listPriceSales={listPriceSales} videos={videoFacts.get(course.id)} />
-              </li>
-            ))}
-          </ul>
+          {shownIncidents.length ? (
+            tab === 'incidents' ? (
+              <ul aria-label="Incidents" className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                {shownIncidents.map((incident) => <li key={incident.id}><IncidentCard incident={incident} /></li>)}
+              </ul>
+            ) : (
+              /* Phones: one row that swipes sideways, the next card peeking in; tablets two or three; computers four. */
+              <ul aria-label="Newest incidents" className="-mx-4 mt-4 flex snap-x snap-mandatory scroll-px-4 gap-4 overflow-x-auto px-4 pb-2 [scrollbar-width:none] lg:mx-0 lg:grid lg:snap-none lg:grid-cols-4 lg:overflow-visible lg:px-0 lg:pb-0 [&::-webkit-scrollbar]:hidden">
+                {shownIncidents.map((incident) => (
+                  <li key={incident.id} className="w-[78%] shrink-0 snap-start sm:w-[45%] md:w-[31%] lg:w-auto">
+                    <IncidentCard incident={incident} />
+                  </li>
+                ))}
+              </ul>
+            )
+          ) : (
+            <p className="mt-4 rounded-2xl border border-mist-200 bg-white p-6 text-sm text-muted">{search ? 'No incidents match this search.' : 'No incidents published yet.'}</p>
+          )}
         </section>
       ) : null}
 
+      {showCourses ? (
       <section className="mt-7 max-md:mt-4">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
@@ -231,6 +279,7 @@ export default async function LearnPage({ searchParams }: LearnPageProps) {
           </div>
         )}
       </section>
+      ) : null}
     </MainLandmark>
   )
 }

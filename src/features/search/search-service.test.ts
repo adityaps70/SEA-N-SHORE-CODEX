@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { SearchTimeoutError, type SearchHit } from './search-repository'
-import { createSearchService } from './search-service'
+import { createSearchService, hrefFor } from './search-service'
 
 const hit = (kind: SearchHit['kind'], id: string, score = 300): SearchHit => ({
   kind, id, name: `Placeholder ${kind} ${id}`, subtitle: null, avatarPath: null, slug: `placeholder-${id}`, ownerId: null, score, createdAt: null,
@@ -17,6 +17,13 @@ describe('search service (round G)', () => {
     expect(result.items.map((item) => `${item.kind}:${item.id}`)).toEqual(['person:p1', 'person:p2', 'person:p3', 'org:o1', 'org:o2', 'community:c1', 'job:j1', 'job:j2', 'event:e1'])
     expect(result.items[0]!.href).toBe('/people/placeholder-p1')
     expect(result.items.at(-1)!.href).toBe('/events/e1')
+  })
+
+  it('opens an incident at /learn/incidents/<slug> and marks it, a real course at /learn/courses/<slug> (26 Dec)', async () => {
+    const service = createSearchService({ repository: { search: vi.fn(async () => []) }, sign: async (path) => path })
+    const incident = await service.toItem({ ...hit('course', 'k1'), slug: 'lem-verbena-engine-room-fire', subtitle: 'Incident', incident: true })
+    expect(incident).toMatchObject({ href: '/learn/incidents/lem-verbena-engine-room-fire', incident: true, subtitle: 'Incident' })
+    expect(hrefFor({ kind: 'course', id: 'k2', slug: 'placeholder-k2' })).toBe('/learn/courses/placeholder-k2')
   })
 
   it('caches organizations, communities and courses per query, never people', async () => {

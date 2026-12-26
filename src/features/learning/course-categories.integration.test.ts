@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createTestDatabase, type TestDatabase } from '@/lib/db/test-database'
 import { COURSE_CATEGORY_DEPARTMENTS } from '@/features/ranking/suggestion-weights'
 import { normaliseTaxonomyText } from '@/features/taxonomy/maritime-taxonomy'
-import { COURSE_CATEGORIES, INCIDENT_INVESTIGATION_CATEGORY } from './course-categories'
+import { COURSE_CATEGORIES, INCIDENT_INVESTIGATION_CATEGORY, PUBLIC_COURSE_CATEGORIES } from './course-categories'
 import { createCoursePageRepository } from './course-page-repository'
 import { courseVideoLabel } from './course-videos'
 import { createActiveMentor, createPublishedCourse } from './learning-test-fixtures'
@@ -14,13 +14,15 @@ beforeAll(async () => { db = await createTestDatabase() }, 60_000)
 afterAll(async () => { await db.close() })
 
 describe('Incident Investigation category', () => {
-  it('is in the shared list and suits departments in course suggestions', () => {
+  it('is in the shared (Learning Studio) list, not the public course filters, and suits departments in course suggestions', () => {
     expect(COURSE_CATEGORIES).toContain(INCIDENT_INVESTIGATION_CATEGORY)
+    expect(PUBLIC_COURSE_CATEGORIES).not.toContain(INCIDENT_INVESTIGATION_CATEGORY)
+    expect(PUBLIC_COURSE_CATEGORIES).toEqual(COURSE_CATEGORIES.filter((category) => category !== INCIDENT_INVESTIGATION_CATEGORY))
     expect(new Set(COURSE_CATEGORIES).size).toBe(COURSE_CATEGORIES.length)
     expect(COURSE_CATEGORY_DEPARTMENTS[normaliseTaxonomyText(INCIDENT_INVESTIGATION_CATEGORY)]).toContain('deck')
   })
 
-  it('can be saved without a migration, and lists newest first', async () => {
+  it('can be saved without a migration, and incidents list newest first in their own list, never as courses (26 Dec)', async () => {
     const mentor = await createActiveMentor(db.query)
     const ids: string[] = []
     for (const [index, slug] of ['older-incident', 'newer-incident', 'another-topic'].entries()) {
@@ -32,8 +34,10 @@ describe('Incident Investigation category', () => {
       )
     }
     await db.query(`update public.learning_mentor_applications set applicant_name = 'Placeholder Trainer'`)
-    const listed = await createMarketplaceRepository({ query }).listPublishedCourses({ category: INCIDENT_INVESTIGATION_CATEGORY })
-    expect(listed.map((course) => course.slug)).toEqual(['newer-incident', 'older-incident'])
+    const marketplace = createMarketplaceRepository({ query })
+    expect((await marketplace.listPublishedIncidents()).map((course) => course.slug)).toEqual(['newer-incident', 'older-incident'])
+    expect(await marketplace.listPublishedCourses({ category: INCIDENT_INVESTIGATION_CATEGORY })).toEqual([])
+    expect((await marketplace.listPublishedCourses({})).map((course) => course.slug)).toEqual(['another-topic'])
   })
 
   it('counts published videos only, and gives a length only when every video has one', async () => {

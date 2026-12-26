@@ -1,5 +1,6 @@
 import type { QueryResultRow } from 'pg'
 import { query as databaseQuery, withTransaction as databaseTransaction, type DatabaseQueryClient } from '@/lib/db/client'
+import { isIncidentInvestigation } from './course-categories'
 import { coursePublisherNameSql } from './course-publication'
 import { notifyCertificateIssued } from './learning-notifications'
 import { CERTIFICATE_TEMPLATES, type CertificateTemplate } from './certificate-settings'
@@ -233,6 +234,8 @@ const CERTIFICATE_SELECT = `
 ` as const
 
 type IssueContextRow = EligibleEnrollmentRow & {
+  /** Incidents (26 Dec) issue no certificate. */
+  course_category?: string | null
   certificate_template?: string | null
   certificate_logo_path?: string | null
   certificate_signature_path?: string | null
@@ -260,6 +263,7 @@ const ISSUE_CONTEXT_SELECT = `select
        course.certificate_serial_prefix,
        course.certificate_validity_months,
        course.certificate_issue_trigger,
+       course.category as course_category,
        ${certificateSelfIssuedSql()} as self_issued
      from public.learning_enrollments enrollment
      inner join public.learning_courses course
@@ -385,6 +389,8 @@ export async function issueCertificateForCompletedEnrollmentWithQuery(
 
   const eligible = eligibleRows[0]
   if (!eligible) return null
+  // Incidents (owner, 26 Dec) issue no certificate; one issued before stays as it is (never revoked).
+  if (isIncidentInvestigation({ category: eligible.course_category ?? '' })) return existingCertificate(query, enrollmentId)
   // A course that issues on its final quiz does not issue on completion (the quiz pass already did).
   if (eligible.certificate_issue_trigger === 'final_quiz') return existingCertificate(query, enrollmentId)
   return insertCertificate(query, eligible, eligible.completed_at, 'course_completion')
@@ -418,6 +424,7 @@ export async function issueCertificateForFinalQuizWithQuery(
   ) as IssueContextRow[]
   const eligible = eligibleRows[0]
   if (!eligible) return null
+  if (isIncidentInvestigation({ category: eligible.course_category ?? '' })) return existingCertificate(query, enrollmentId)
   return insertCertificate(query, eligible, new Date().toISOString(), 'final_quiz')
 }
 

@@ -16,6 +16,7 @@ import {
   type LearnerCourseEnrollment,
 } from '@/features/learning/enrollment-repository'
 import { learnerHomeRepository } from '@/features/learning/learner-home-repository'
+import { incidentPath, INCIDENTS_PATH, isIncidentInvestigation } from '@/features/learning/course-categories'
 import { sessionRepository } from '@/features/learning/sessions/session-repository'
 import { UpcomingSessionsCard } from '@/features/learning/sessions/components/learner-sessions-panel'
 import { CompanyTrainingCard } from '@/features/learning/company-training/components/company-training-card'
@@ -190,7 +191,7 @@ export default async function MyLearningPage({ searchParams }: MyLearningPagePro
   ])
   // Round C (C1): a course a trainer invited this email address to is enrolled before the list loads.
   await courseInvitationClaims.forProfile(user.id).catch(logLoadFailure('course_invitation_claim_failed'))
-  const [enrollments, purchases, certificates, resume, upcomingSessions, companyInvitations, companySharing] = await Promise.all([
+  const [allEnrollments, purchases, certificates, resume, upcomingSessions, companyInvitations, companySharing] = await Promise.all([
     enrollmentRepository.listLearnerEnrollments(user.id),
     coursePaymentRepository.listLearnerPurchases(user.id).catch(logLoadFailure('learner_purchases_load_failed')),
     certificateRepository.listForLearner(user.id).catch(logLoadFailure('learner_certificates_load_failed')),
@@ -203,9 +204,30 @@ export default async function MyLearningPage({ searchParams }: MyLearningPagePro
     crewRepository.sharingForMember(user.id).catch(logLoadFailure('company_sharing_load_failed')),
   ])
   const now = new Date()
+  // Incidents (owner, 26 Dec) are not courses: never in the course lists here, only in their own small list.
+  const enrollments = allEnrollments.filter((enrollment) => !isIncidentInvestigation(enrollment))
+  const incidentEnrollments = allEnrollments.filter((enrollment) => isIncidentInvestigation(enrollment))
+  const incidentsList = incidentEnrollments.length ? (
+    <section aria-labelledby="my-incidents-heading" className="mt-8 max-md:px-4 max-md:pb-6">
+      <div className="flex items-center justify-between gap-3">
+        <h2 id="my-incidents-heading" className="text-card-title font-bold text-navy-950">Incidents</h2>
+        <Link href={INCIDENTS_PATH} className="text-sm font-bold text-ocean-700 hover:underline">See all</Link>
+      </div>
+      <ul className="mt-3 grid gap-2 md:grid-cols-2">
+        {incidentEnrollments.map((enrollment) => (
+          <li key={enrollment.enrollmentId}>
+            <Link href={incidentPath(enrollment.slug)} className="flex min-h-11 items-center justify-between gap-3 rounded-xl border border-mist-200 bg-white px-4 py-3 text-sm font-bold text-navy-950 transition hover:border-teal-200">
+              <span className="line-clamp-2">{enrollment.title}</span>
+              <ArrowRight aria-hidden="true" className="size-4 shrink-0 text-ocean-700" />
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </section>
+  ) : null
 
   // Round E (E7): filter chips, newest activity first (the repository's order), archived courses kept apart.
-  const coursesPanel = enrollments.length ? (
+  const courseList = enrollments.length ? (
     <MyLearningCourseFilter
       items={enrollments.map((enrollment) => ({
         id: enrollment.enrollmentId,
@@ -230,6 +252,7 @@ export default async function MyLearningPage({ searchParams }: MyLearningPagePro
       </Link>
     </section>
   )
+  const coursesPanel = <>{courseList}{incidentsList}</>
 
   const purchasesPanel = (
     <div className="max-md:px-4 max-md:pb-6">

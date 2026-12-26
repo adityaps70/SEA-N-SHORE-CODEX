@@ -36,6 +36,7 @@ import { PHONE_RESULT_LIST_CLASS, SearchCourseRow, SearchGroupRow, SearchHashtag
 import { SearchPhoneBar } from './search-phone-bar'
 import { SearchV2, parseSearchTab } from './search-v2'
 import { isRankingEnabled } from '@/features/ranking/switches'
+import { incidentPath } from '@/features/learning/course-categories'
 
 export const metadata: Metadata = { title: 'Search' }
 
@@ -216,6 +217,10 @@ export default async function GlobalSearchPage({
     .then((items) => ({ items, failed: false }))
     .catch(() => ({ items: [], failed: true }))
   const groupFacet: Promise<CommunityCategoryChip[]> = communityRepository.countSearchGroupsByCategory(query).catch(() => [])
+  // Incidents (26 Dec) are not courses: they are listed apart, labelled "Incident" and opened on their own page.
+  const incidentSearch = chip === 'all' || chip === 'courses'
+    ? marketplaceRepository.listPublishedIncidents({ search: query }).catch(() => [])
+    : Promise.resolve([])
   // Each vertical loads independently: one failing source shows a notice in its
   // section instead of taking down the whole results page.
   const settled = await Promise.allSettled([
@@ -228,6 +233,7 @@ export default async function GlobalSearchPage({
   const hashtagResult = await hashtagSearch
   const groupResult = await groupSearch
   const groupCategoryChips = await groupFacet
+  const incidentResults = (await incidentSearch).slice(0, 6)
   const failed = {
     hashtags: hashtagResult.failed,
     groups: groupResult.failed,
@@ -403,6 +409,18 @@ export default async function GlobalSearchPage({
             </>
           ) : <EmptyVertical label="Courses" failed={failed.courses} />}
           <PhoneSeeAll chip={chip} vertical="courses" count={courses.length} query={query} />
+          {incidentResults.length ? (
+            <ul aria-label="Incident results" className="mt-4 grid gap-2 max-md:px-4 md:grid-cols-2 xl:grid-cols-3">
+              {incidentResults.map((incident) => (
+                <li key={incident.id}>
+                  <Link href={incidentPath(incident.slug)} className="flex min-h-11 flex-col rounded-2xl border border-mist-200 bg-white px-4 py-3 transition hover:border-teal-200">
+                    <span className="text-xs font-bold text-amber-800">Incident</span>
+                    <span className="mt-0.5 line-clamp-2 text-sm font-bold text-navy-950">{incident.title}</span>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          ) : null}
         </section>
 
         <section aria-labelledby="global-events-heading" className={`border-t border-mist-100 pt-7 ${PHONE_SECTION} ${sectionPhoneClass(chip, 'events')}`}>
