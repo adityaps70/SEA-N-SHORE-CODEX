@@ -9,13 +9,21 @@ import { INCIDENT_INVESTIGATION_CATEGORY } from '@/features/learning/course-cate
 import { courseListJsonLd, incidentInvestigationMetadata, INCIDENT_INVESTIGATION_TITLE } from '@/features/learning/course-seo'
 import { marketplaceRepository } from '@/features/learning/marketplace-repository'
 
-/** Public: every published Incident Investigation course, newest first. Open to everyone and indexable. */
-export const metadata: Metadata = incidentInvestigationMetadata()
+/** Public: every published Incident Investigation course, newest first. Open to everyone; indexable once it has a course. */
 // Courses are read on each visit, so a new one shows without a deploy.
 export const dynamic = 'force-dynamic'
 
+/** Newest first, from the shared catalogue cache (the page and its metadata read it once). */
+function listIncidentCourses() {
+  return marketplaceRepository.listPublishedCourses({ category: INCIDENT_INVESTIGATION_CATEGORY })
+}
+
+export async function generateMetadata(): Promise<Metadata> {
+  return incidentInvestigationMetadata((await listIncidentCourses()).length > 0)
+}
+
 export default async function IncidentInvestigationPage() {
-  const courses = await marketplaceRepository.listPublishedCourses({ category: INCIDENT_INVESTIGATION_CATEGORY })
+  const courses = await listIncidentCourses()
   const { listPriceSales, videoFacts } = await loadCourseCardFacts(courses)
 
   return (

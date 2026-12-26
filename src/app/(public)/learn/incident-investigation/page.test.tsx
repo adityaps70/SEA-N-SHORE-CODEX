@@ -5,7 +5,7 @@ const mocks = vi.hoisted(() => ({ listPublishedCourses: vi.fn(), listCourseVideo
 vi.mock('@/features/learning/marketplace-repository', () => ({ marketplaceRepository: { listPublishedCourses: mocks.listPublishedCourses } }))
 vi.mock('@/features/learning/course-page-repository', () => ({ coursePageRepository: { listCourseVideoFacts: mocks.listCourseVideoFacts, listRecentListPriceSales: mocks.listRecentListPriceSales } }))
 
-import IncidentInvestigationPage, { metadata } from './page'
+import IncidentInvestigationPage, { generateMetadata } from './page'
 
 const incident = (n: number) => ({
   id: `incident-${n}`, mentorId: 'm', mentorName: 'Placeholder Trainer', slug: `example-incident-${n}`, title: `Example incident ${n}`,
@@ -41,9 +41,18 @@ describe('/learn/incident-investigation', () => {
     expect(container.querySelector('script')).toBeNull()
   })
 
-  it('has its own title, description and address for search engines', () => {
+  it('has its own title, description and address for search engines', async () => {
+    mocks.listPublishedCourses.mockResolvedValue([incident(1)])
+    const metadata = await generateMetadata()
     expect(metadata).toMatchObject({ title: 'Maritime incident investigation courses', alternates: { canonical: '/learn/incident-investigation' }, openGraph: { url: '/learn/incident-investigation' } })
     expect(String(metadata.description).length).toBeLessThanOrEqual(160)
     expect(metadata.robots).toBeUndefined()
+  })
+
+  it('asks search engines to leave it out until the first course is published', async () => {
+    mocks.listPublishedCourses.mockResolvedValue([])
+    expect((await generateMetadata()).robots).toEqual({ index: false, follow: true })
+    mocks.listPublishedCourses.mockResolvedValue([incident(1)])
+    expect((await generateMetadata()).robots).toBeUndefined()
   })
 })

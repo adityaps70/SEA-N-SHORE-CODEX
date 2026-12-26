@@ -78,14 +78,15 @@ export function catalogueMetadata(): Metadata {
 export const INCIDENT_INVESTIGATION_TITLE = 'Maritime incident investigation courses'
 export const INCIDENT_INVESTIGATION_DESCRIPTION = 'Short video courses on real maritime incidents, based on published official reports: what happened, why it happened and what seafarers can learn.'
 
-/** The public Incident Investigation page. */
-export function incidentInvestigationMetadata(): Metadata {
+/** The public Incident Investigation page. Until its first course is published, search engines are asked to leave it out. */
+export function incidentInvestigationMetadata(hasCourses: boolean): Metadata {
   const title = INCIDENT_INVESTIGATION_TITLE
   const description = INCIDENT_INVESTIGATION_DESCRIPTION
   return {
     title,
     description,
     alternates: { canonical: INCIDENT_INVESTIGATION_PATH },
+    ...(hasCourses ? {} : { robots: { index: false, follow: true } }),
     openGraph: {
       type: 'website',
       siteName: 'Sea N Shore',

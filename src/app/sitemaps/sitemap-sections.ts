@@ -6,8 +6,9 @@ import { eventPath } from '@/features/events/event-seo'
 import { guidePath } from '@/features/guides/guide-policy'
 import { guidesRepository } from '@/features/guides/repository'
 import { listSitemapJobs } from '@/features/jobs/repository'
-import { INCIDENT_INVESTIGATION_PATH } from '@/features/learning/course-categories'
+import { INCIDENT_INVESTIGATION_CATEGORY, INCIDENT_INVESTIGATION_PATH } from '@/features/learning/course-categories'
 import { siteOrigin } from '@/features/learning/course-seo'
+import { marketplaceRepository } from '@/features/learning/marketplace-repository'
 import { publicCourseRepository } from '@/features/learning/public-course-repository'
 import { organizationPath } from '@/features/organizations/organization-seo'
 import { organizationWorkspaceRepository } from '@/features/organizations/workspace-repository'
@@ -43,12 +44,15 @@ const PUBLIC_PAGES: Array<{ path: string; changeFrequency: 'daily' | 'weekly' | 
 export async function sitemapSectionEntries(section: string): Promise<MetadataRoute.Sitemap> {
   const origin = siteOrigin()
   switch (section) {
-    case 'pages':
-      return PUBLIC_PAGES.map((page) => ({
+    case 'pages': {
+      // The Incident Investigation page is noindex until it has a course, so it is listed only then.
+      const incidentCourses = await marketplaceRepository.listPublishedCourses({ category: INCIDENT_INVESTIGATION_CATEGORY }).catch(() => [])
+      return PUBLIC_PAGES.filter((page) => page.path !== INCIDENT_INVESTIGATION_PATH || incidentCourses.length > 0).map((page) => ({
         url: `${origin}${page.path === '/' ? '' : page.path}`,
         changeFrequency: page.changeFrequency,
         priority: page.priority,
       }))
+    }
     case 'courses': {
       const courses = await publicCourseRepository.listPublicCourseUrls(SITEMAP_MAX_URLS).catch(() => [])
       return courses.slice(0, SITEMAP_MAX_URLS).map((course) => ({
