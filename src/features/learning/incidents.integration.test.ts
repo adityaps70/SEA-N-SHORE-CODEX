@@ -18,8 +18,9 @@ import { hrefFor } from '@/features/search/search-service'
 
 /**
  * Incidents (owner, 26 Dec) against the real schema (PGlite): two published incidents and one real course. Incidents
- * leave every course list and count, keep their detail routes, open their video, captions and article to everyone
- * with "Free preview" off (never the quiz), enrol silently and issue no certificate. Nothing stored is changed.
+ * leave every course list and count, keep their detail routes, give their video, captions and article to signed-in
+ * members with "Free preview" off and no enrolment step (members only: captions never signed out, even with Free
+ * preview ticked), enrol silently and issue no certificate. Nothing stored is changed.
  */
 
 let db: TestDatabase
@@ -102,7 +103,7 @@ describe('Incidents (26 Dec) on the real schema', () => {
     expect(createCoursePageRepository({ query })).toBeTruthy()
   })
 
-  it('give the video, captions and the WHOLE article of a published incident with Free preview off, and only the quiz name', async () => {
+  it('give members the video, captions and the WHOLE article of a published incident with Free preview off, and only the quiz name', async () => {
     const repository = createIncidentRepository({ query, getCourseBySlug: (slug) => createMarketplaceRepository({ query }).getPublishedCourseBySlug(slug) })
     const incident = await repository.getPublishedIncident('made-up-newer-incident')
     expect(incident?.video).toMatchObject({ id: newer.lessons.video, lessonType: 'video', assetPath: 'learning/fixture/video.mp4', captionPath: 'learning/made-up/captions.vtt' })
@@ -112,16 +113,32 @@ describe('Incidents (26 Dec) on the real schema', () => {
     expect(incident?.facts).toMatchObject({ incidentType: 'Engine room fire', place: 'Mobile, USA', result: 'No injuries' })
     expect(await repository.getPublishedIncident('made-up-real-course')).toBeNull()
 
-    // Captions: anyone for an incident's video; a real course's video with Free preview off stays closed.
+    // Captions, members only: any signed-in member (not enrolled) reads an incident's captions; signed out, never,
+    // not even with the lesson's "Free preview" ticked. A real course keeps its rules: closed to a non-enrolled member
+    // with Free preview off, open to anyone with it on.
     const captions = createCaptionRepository({ query })
-    expect(await captions.captionPathForViewer(newer.lessons.video, null)).toBe('learning/made-up/captions.vtt')
+    const member = await createProfile(db.query, 'Learner Member')
+    expect(await captions.captionPathForViewer(newer.lessons.video, null)).toBeNull()
+    expect(await captions.captionPathForViewer(newer.lessons.video, member)).toBe('learning/made-up/captions.vtt')
+    expect(await captions.incidentCaptionPath(newer.lessons.video)).toBe('learning/made-up/captions.vtt')
+    await db.query(`update public.learning_lessons set is_preview = true where id = $1`, [newer.lessons.video])
+    expect(await captions.captionPathForViewer(newer.lessons.video, null)).toBeNull()
+    await db.query(`update public.learning_lessons set is_preview = false where id = $1`, [newer.lessons.video])
     await db.query(`update public.learning_lessons set caption_path = 'learning/made-up/course.vtt', is_preview = false where id = $1`, [course.lessons.video])
     expect(await captions.captionPathForViewer(course.lessons.video, null)).toBeNull()
+    expect(await captions.captionPathForViewer(course.lessons.video, member)).toBeNull()
+    expect(await captions.incidentCaptionPath(course.lessons.video)).toBeNull()
+    await db.query(`update public.learning_lessons set is_preview = true where id = $1`, [course.lessons.video])
+    expect(await captions.captionPathForViewer(course.lessons.video, null)).toBe('learning/made-up/course.vtt')
+    await db.query(`update public.learning_lessons set is_preview = false where id = $1`, [course.lessons.video])
 
-    // An unpublished (draft) incident is not open.
+    // An unpublished (draft) incident is not open, not even to a member or a signed address.
     await db.query(`update public.learning_courses set status = 'draft' where id = $1`, [older.courseId])
     expect(await repository.getPublishedIncident('made-up-older-incident')).toBeNull()
+    expect(await repository.getPublishedIncidentSummary('made-up-older-incident')).toBeNull()
     expect(await captions.captionPathForViewer(older.lessons.video, null)).toBeNull()
+    expect(await captions.captionPathForViewer(older.lessons.video, member)).toBeNull()
+    expect(await captions.incidentCaptionPath(older.lessons.video)).toBeNull()
     await db.query(`update public.learning_courses set status = 'published' where id = $1`, [older.courseId])
   }, 60_000)
 
@@ -174,16 +191,53 @@ describe('Incidents (26 Dec) on the real schema', () => {
     expect(await kinds(onCourse.learnerId)).toEqual(['learning_lessons_released'])
   }, 60_000)
 
-  it('are labelled "Incident" in site search and open their own page; a real course stays a course', async () => {
+  it('are labelled "Incident Investigation" in site search and open their own page; a real course stays a course', async () => {
     const viewer = await createProfile(db.query, 'Search Viewer')
     const search = createSearchRepository({ transaction: (work) => work(query as never) })
     const incidents = await search.search({ viewerId: viewer, query: 'made-up incident', limits: { course: 5 } })
     const incident = incidents.find((hit) => hit.slug === 'made-up-newer-incident')
-    expect(incident).toMatchObject({ kind: 'course', incident: true, subtitle: 'Incident' })
+    expect(incident).toMatchObject({ kind: 'course', incident: true, subtitle: 'Incident Investigation' })
     expect(hrefFor(incident!)).toBe('/learn/incidents/made-up-newer-incident')
     const courses = await search.search({ viewerId: viewer, query: 'ballast', limits: { course: 5 } })
     const real = courses.find((hit) => hit.slug === 'made-up-real-course')
     expect(real?.incident).toBeUndefined()
     expect(hrefFor(real!)).toBe('/learn/courses/made-up-real-course')
+  }, 60_000)
+
+  it('ignore an incident lesson\'s "Free preview" mark everywhere signed out (members only), while a real course keeps its Free preview', async () => {
+    // The owner's case: the incident's video and its article both marked "Free preview".
+    await db.query(`update public.learning_lessons set is_preview = true where id = any($1::uuid[])`, [[newer.lessons.video, articleAfterVideo]])
+    const publicCourses = createPublicCourseRepository({ query })
+    const captions = createCaptionRepository({ query })
+    const repository = createIncidentRepository({ query, getCourseBySlug: (slug) => createMarketplaceRepository({ query }).getPublishedCourseBySlug(slug) })
+    try {
+      // The old preview page's read (/learn/courses/<slug>/preview/<id>): nothing for an incident's video or article.
+      expect(await publicCourses.getPreviewLesson('made-up-newer-incident', newer.lessons.video)).toBeNull()
+      expect(await publicCourses.getPreviewLesson('made-up-newer-incident', articleAfterVideo)).toBeNull()
+      // The public outline offers no preview of an incident's material.
+      const outline = (await publicCourses.getPublicCurriculum(newer.courseId)).flatMap((section) => section.lessons)
+      expect(outline.length).toBeGreaterThan(0)
+      expect(outline.filter((lesson) => lesson.preview)).toEqual([])
+      // Captions: signed out nothing.
+      expect(await captions.captionPathForViewer(newer.lessons.video, null)).toBeNull()
+      // What the signed-out incident page reads: the course row and key facts, no video address, caption or article.
+      const summary = JSON.stringify(await repository.getPublishedIncidentSummary('made-up-newer-incident'))
+      for (const secret of ['learning/fixture/video.mp4', 'learning/made-up/captions.vtt', 'Timeline: 0412', 'Correction: the video says', newer.lessons.video, articleAfterVideo]) {
+        expect(summary).not.toContain(secret)
+      }
+      // A signed-in member still gets everything.
+      const member = await repository.getPublishedIncident('made-up-newer-incident')
+      expect(member?.video?.assetPath).toBe('learning/fixture/video.mp4')
+      expect(member?.article?.articleBody).toBe(ARTICLE)
+
+      // A real course keeps its Free preview exactly as before: the preview, the outline mark and the captions.
+      await db.query(`update public.learning_lessons set is_preview = true, caption_path = 'learning/made-up/course.vtt' where id = $1`, [course.lessons.video])
+      expect((await publicCourses.getPreviewLesson('made-up-real-course', course.lessons.video))?.lesson).toMatchObject({ id: course.lessons.video, assetPath: 'learning/fixture/video.mp4' })
+      const realOutline = (await publicCourses.getPublicCurriculum(course.courseId)).flatMap((section) => section.lessons)
+      expect(realOutline.find((lesson) => lesson.id === course.lessons.video)?.preview).toBe(true)
+      expect(await captions.captionPathForViewer(course.lessons.video, null)).toBe('learning/made-up/course.vtt')
+    } finally {
+      await db.query(`update public.learning_lessons set is_preview = false where id = any($1::uuid[])`, [[newer.lessons.video, articleAfterVideo, course.lessons.video]])
+    }
   }, 60_000)
 })

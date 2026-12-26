@@ -37,6 +37,20 @@ const PUBLIC_PAGE_PATHS = [
   /^\/terms$/,
 ]
 
+/**
+ * Incident Investigation is members only (owner, 26 Dec): an incident's page differs for a signed-in member (the video,
+ * captions and article) and a signed-out visitor (the sign-up box), so no shared or CDN cache may ever keep a copy of it
+ * for anyone else. Never marked public here, and every response to it (pages, RSC and prefetch requests alike) carries
+ * PER_VISITOR_PAGE_CACHE_CONTROL, whatever else would set: only the visitor's own browser may keep it, and not even that.
+ */
+export const PER_VISITOR_PAGE_CACHE_CONTROL = 'private, no-cache, no-store, max-age=0, must-revalidate'
+const PER_VISITOR_PAGE_PATHS = [/^\/learn\/incidents\/[^/]+\/?$/]
+
+/** PER_VISITOR_PAGE_CACHE_CONTROL for a page that is rendered per visitor (an incident page); null for anything else. */
+export function perVisitorPageCacheControl(request: { nextUrl: { pathname: string } }): string | null {
+  return PER_VISITOR_PAGE_PATHS.some((pattern) => pattern.test(request.nextUrl.pathname)) ? PER_VISITOR_PAGE_CACHE_CONTROL : null
+}
+
 /** Our own cookies all start with this (sessions, sign-in challenges, return path, display mode). */
 const OWN_COOKIE_PREFIX = 'sns_'
 
@@ -50,6 +64,7 @@ export function publicPageCacheControl(request: PageRequest, response: { status:
   if (!wantsContentSecurityPolicy(request)) return null
   if (request.nextUrl.searchParams.has('_rsc')) return null
   const pathname = request.nextUrl.pathname
+  if (PER_VISITOR_PAGE_PATHS.some((pattern) => pattern.test(pathname))) return null
   const value = PUBLIC_PAGE_PATHS.some((pattern) => pattern.test(pathname))
     ? PUBLIC_PAGE_CACHE_CONTROL
     : PUBLIC_ORGANIZATION_PAGE_PATH.test(pathname) ? ORGANIZATION_PAGE_CACHE_CONTROL : null

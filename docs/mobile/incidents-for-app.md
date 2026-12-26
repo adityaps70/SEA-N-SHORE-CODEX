@@ -1,9 +1,34 @@
-# Incidents for the app (API v1)
+# Incident Investigation for the app (API v1)
 
-Owner decision, 26 Dec: Incidents are their own section of Learn, not a course category. On the website they live
-at `/learn/incidents` and `/learn/incidents/<slug>`. Underneath, an incident is still a course in the
+Owner decision, 26 Dec: Incident Investigation is its own section of Learn, not a course category. On the website it
+lives at `/learn/incidents` and `/learn/incidents/<slug>` (the addresses stay, because links are already shared). Underneath, an incident is still a course in the
 `Incident Investigation` category. It has a video lesson with captions, an article lesson ("What happened and what to
 learn") and a quiz. Nothing stored changed, and no migration was needed.
+
+## Round 2 (owner, 26 Dec): members only, and the new title
+
+- **Members only.** The video, captions, "What to learn", the full article and the quiz need a signed-in member. The
+  app's incident routes already need a Bearer token, so every signed-in app user still gets everything, with no extra
+  step and no enrolment to watch. On the website a signed-out visitor now sees only the cover, title, incident type,
+  short intro, key facts, Share and a "Sign up free to watch the full video" box.
+- **Captions.** `/api/learn/captions/<lessonId>` no longer opens incident captions to everyone: signed out it answers
+  404. The video player cannot send the Bearer token with a captions track, so `captionsUrl` from
+  `GET /learn/incidents/:slug` is now a **signed address that works for two hours** (never shorter than the video address) without a session or header:
+  `https://seanshore.net/api/learn/captions/<lessonId>?exp=<unix seconds>&sig=<signature>`. Use it exactly as given.
+  An expired or altered address answers 404: fetch the incident again for a fresh one (as for the video URL).
+- **Title.** The section is called "Incident Investigation" everywhere (headings, tabs, list titles, back links,
+  labels). It was "Incidents".
+
+### What the app session must change
+
+1. Rename the section and screens from "Incidents" to **"Incident Investigation"**: the Learn section heading, its
+   tab or chip, the list screen title (for example "See all" opens "Incident Investigation"), the back link
+   ("Back to Incident Investigation") and any search or My learning label that says "Incident" or "Incidents".
+2. **Captions:** load `captionsUrl` as returned, with its query string, and never build the captions address from
+   `lessonId` yourself (that unsigned address now answers 404 without a website session). If the player is kept
+   open for more than two hours and reloads the track, fetch the incident again for a fresh `captionsUrl` (the same as
+   when `expiresAt` passes for the video).
+3. Nothing else changes in the routes or fields. `captionsUrl` keeps its name and type (`string | null`).
 
 ## What changed in the existing app routes
 
@@ -16,9 +41,9 @@ These changes only add or remove list entries. No field was removed or renamed.
 - The detail, lesson, enrol, quiz and answer routes still work for an incident slug. The app uses them for the quiz
   (see below).
 
-## New routes
+## Routes
 
-Both new routes need a Bearer token, like every `/api/mobile/v1` route. They use no cookie session.
+Both routes need a Bearer token, like every `/api/mobile/v1` route. They use no cookie session.
 
 ### `GET /api/mobile/v1/learn/incidents`
 
@@ -63,7 +88,7 @@ Returns one published incident. A real course, an unpublished incident or an unk
       "lessonId": "uuid", "title": "…", "kind": "upload | youtube | vimeo",
       "url": "signed MP4, or the YouTube/Vimeo page", "hlsUrl": "… | null", "expiresAt": "… | null",
       "resumeAt": 0, "watermark": null,
-      "captionsUrl": "https://seanshore.net/api/learn/captions/<lessonId> | null",
+      "captionsUrl": "https://seanshore.net/api/learn/captions/<lessonId>?exp=…&sig=… (two hours) | null",
       "durationSeconds": 600
     },
     "article": {
@@ -89,12 +114,13 @@ Returns one published incident. A real course, an unpublished incident or an unk
   empty.
 - `article.body` and `article.blocks` hold the full article, including the NTSB timeline and the correction to the
   Yangze 7 video. Render all of it, after the video.
-- `captionsUrl` needs no session for a published incident. Load it as WebVTT.
+- `captionsUrl` is a signed address that works for two hours without a session or header. Load it as WebVTT, with
+  its query string. After that it answers 404: fetch the incident again and try the new address once.
 - `expiresAt` works as it does for course lessons. Fetch the incident again to get a fresh video URL.
 
-## What the app session must add for its own Incidents section
+## What the app session must add for its own Incident Investigation section
 
-1. **A Learn section above the courses.** Call `GET /learn/incidents` and show the newest four as small cards, then
+1. **A Learn section above the courses, headed "Incident Investigation".** Call `GET /learn/incidents` and show the newest four as small cards, then
    "See all". Hide the section when the list is empty.
    - Each card shows only:
      - the cover at 16:9, with a play icon and `"<minutes> min"`;
@@ -102,10 +128,10 @@ Returns one published incident. A real course, an unpublished incident or an unk
      - the title, two lines at most;
      - `placeAndMonth`.
    - Do not show a level, price, publisher, "You'll learn" or a View button. The whole card opens the incident.
-2. **An Incidents list screen** ("See all"), showing every incident with the same card.
+2. **An "Incident Investigation" list screen** ("See all"), showing every incident with the same card.
 3. **An incident screen** (`GET /learn/incidents/:slug`), in this order:
    1. title, then intro;
-   2. the video with captions (`captionsUrl`);
+   2. the video with captions (the signed `captionsUrl`);
    3. key facts (Date, Place, Ship type, Result), each only when present;
    4. "What to learn" (`whatToLearn`);
    5. the full article under "What happened and what to learn" (`article.blocks`);
@@ -124,3 +150,9 @@ Returns one published incident. A real course, an unpublished incident or an unk
    certificate. Incidents issue no certificates.
 6. **Links.** A link to `/learn/courses/<incident-slug>` (or `/learn`, `/preview/…`) now returns a permanent redirect
    (308) to `/learn/incidents/<slug>`. Map those addresses to the incident screen.
+
+## Follow-up (later, not part of this change)
+
+- The app gets no captions address for normal course videos: the course lesson routes send no `captionsUrl`, so a
+  course video's separate caption file never shows in the app. A later change should add a signed, short-lived
+  `captionsUrl` to the course lesson routes in the same way (app session, 26 Dec).

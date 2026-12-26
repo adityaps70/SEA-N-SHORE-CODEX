@@ -73,6 +73,19 @@ describe('Google callback failures', () => {
     expect(response.headers.get('set-cookie')).not.toContain('sns_cognito_access')
   })
 
+  it('sends a successful Google sign in to /auth/post-sign-in and leaves the remembered page (an incident) in place', async () => {
+    const { COGNITO_COOKIE_NAMES } = await import('@/lib/auth/cognito-cookies')
+    mocks.exchangeCode.mockResolvedValueOnce({ accessToken: 'access', idToken: 'id', refreshToken: 'refresh', expiresIn: 3600 })
+    const response = await callback('code=cognito-code&state=s', {
+      [COGNITO_COOKIE_NAMES.oauthState]: 's',
+      [COGNITO_COOKIE_NAMES.oauthVerifier]: 'v',
+      sns_return_to: '/learn/incidents/made-up-engine-room-fire',
+    })
+    // /auth/post-sign-in then reads the remembered incident (src/app/auth/post-sign-in/page.test.ts).
+    expect(response.headers.get('location')).toBe('https://seanshore.example/auth/post-sign-in')
+    expect(response.headers.get('set-cookie') ?? '').not.toContain('sns_return_to')
+  })
+
   it('keeps the verification error when the state belongs to no app handoff', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const response = await callback('code=cognito-code&state=unknown-state')

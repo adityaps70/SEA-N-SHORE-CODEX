@@ -2,13 +2,17 @@ import type { QueryResultRow } from 'pg'
 import { query as databaseQuery } from '@/lib/db/client'
 import { courseOpenToNewLearnersSql, learnerCourseAccessSql } from './course-publication'
 import { enrollmentAccessOpenSql, dripAnchorSql } from './course-access'
-import { incidentCourseSql } from './course-categories'
+import { incidentCourseSql, notIncidentCourseSql } from './course-categories'
 
 /**
  * Who may read a video's captions (learning round A, A7): a learner enrolled in the course once the
  * video is released to them, or anyone when the video is a free preview of a course open to new
- * learners. Incidents (owner, 26 Dec): anyone, too, for a published video of a published incident (the incident
- * rule, whatever its "Free preview" flag says). Checked in SQL; returns the caption file's storage path, or null.
+ * learners. Checked in SQL; returns the caption file's storage path, or null.
+ *
+ * Incident Investigation is members only (owner, 26 Dec): any signed-in member reads the captions of a published video
+ * of a published incident, with no enrolment step; signed out, never (not even with the lesson's "Free preview" flag
+ * ticked). incidentCaptionPath is that incident rule alone, also used for the app's short-lived signed caption address
+ * (incident-caption-link.ts). Real courses keep exactly their rules above.
  */
 
 type Query = (text: string, values?: readonly unknown[]) => Promise<QueryResultRow[]>
@@ -49,6 +53,8 @@ export function createCaptionRepository(input: { query?: Query } = {}) {
         [lessonId, viewerId],
       )
       if (rows[0]) return String(rows[0].caption_path)
+      const incident = await incidentCaptionPath(lessonId)
+      if (incident) return incident
     }
     const preview = await queryRows(
       `select lesson.caption_path
@@ -57,7 +63,8 @@ export function createCaptionRepository(input: { query?: Query } = {}) {
        where lesson.id = $1
          and lesson.lesson_type = 'video'
          and lesson.caption_path is not null
-         and (lesson.is_preview = true or ${incidentCourseSql('course')})
+         and lesson.is_preview = true
+         and ${notIncidentCourseSql('course')}
          and lesson.is_published = true
          and lesson.removed_at is null
          and course.revision_of_course_id is null
@@ -68,7 +75,30 @@ export function createCaptionRepository(input: { query?: Query } = {}) {
     return preview[0] ? String(preview[0].caption_path) : null
   }
 
-  return { captionPathForViewer }
+  /**
+   * The captions of a published video of a published incident (live, open to new learners), whoever asks: callers
+   * check first that the request comes from a signed-in member or carries a valid signed address.
+   */
+  async function incidentCaptionPath(lessonId: string): Promise<string | null> {
+    const rows = await queryRows(
+      `select lesson.caption_path
+       from public.learning_lessons lesson
+       ${COURSE_JOINS}
+       where lesson.id = $1
+         and lesson.lesson_type = 'video'
+         and lesson.caption_path is not null
+         and lesson.is_published = true
+         and lesson.removed_at is null
+         and course.revision_of_course_id is null
+         and ${courseOpenToNewLearnersSql()}
+         and ${incidentCourseSql('course')}
+       limit 1`,
+      [lessonId],
+    )
+    return rows[0] ? String(rows[0].caption_path) : null
+  }
+
+  return { captionPathForViewer, incidentCaptionPath }
 }
 
 export const captionRepository = createCaptionRepository()

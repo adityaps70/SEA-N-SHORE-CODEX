@@ -239,7 +239,7 @@ export function LiveSearchBox({
                   )}
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-navy-950"><Highlighted text={item.name} query={query} /></span>
-                    <span className="block truncate text-xs text-muted">{item.incident ? 'Incident' : `${KIND_LABEL[item.kind]}${item.subtitle ? ` · ${item.subtitle}` : ''}`}</span>
+                    <span className="block truncate text-xs text-muted">{item.incident ? 'Incident Investigation' : `${KIND_LABEL[item.kind]}${item.subtitle ? ` · ${item.subtitle}` : ''}`}</span>
                   </span>
                 </li>
               )

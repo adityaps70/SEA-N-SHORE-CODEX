@@ -155,7 +155,7 @@ export default async function LearnPage({ searchParams }: LearnPageProps) {
 
       <nav aria-label="Learning sections" className="-mx-4 mt-4 flex gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none] max-md:mt-3 md:mx-0 md:px-0 [&::-webkit-scrollbar]:hidden">
         <Link href={tabHref('all')} aria-current={tab === 'all' ? 'page' : undefined} className={`${TAB_CLASS} ${tab === 'all' ? TAB_ACTIVE_CLASS : ''}`}>All</Link>
-        <Link href={tabHref('incidents')} aria-current={tab === 'incidents' ? 'page' : undefined} className={`${TAB_CLASS} ${tab === 'incidents' ? TAB_ACTIVE_CLASS : ''}`}>Incidents</Link>
+        <Link href={tabHref('incidents')} aria-current={tab === 'incidents' ? 'page' : undefined} className={`${TAB_CLASS} ${tab === 'incidents' ? TAB_ACTIVE_CLASS : ''}`}>Incident Investigation</Link>
         <Link href={tabHref('courses')} aria-current={tab === 'courses' ? 'page' : undefined} className={`${TAB_CLASS} ${tab === 'courses' ? TAB_ACTIVE_CLASS : ''}`}>Courses</Link>
         <Link href={myLearningHref} className={TAB_CLASS}>
           <GraduationCap aria-hidden="true" className="mr-1.5 size-4" /> My learning
@@ -171,7 +171,7 @@ export default async function LearnPage({ searchParams }: LearnPageProps) {
           {tab !== 'all' ? <input type="hidden" name="tab" value={tab} /> : null}
           <div className="relative flex-1">
             <Search aria-hidden="true" className="absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-muted" />
-            <input aria-label={showCourses ? 'Search maritime courses' : 'Search incidents'} type="search" name="search" enterKeyHint="search" defaultValue={search ?? ''} placeholder={showCourses ? 'Search courses, skills, trainers or organizations' : 'Search incidents'} className="w-full rounded-xl border border-mist-200 bg-mist-50/60 py-3 pl-10 pr-4 text-sm font-semibold text-navy-950 outline-none transition placeholder:font-normal placeholder:text-muted focus:border-teal-400 focus:bg-white max-md:min-h-11 max-md:rounded-full max-md:bg-white max-md:py-2.5 max-md:text-[15px]" />
+            <input aria-label={showCourses ? 'Search maritime courses' : 'Search Incident Investigation'} type="search" name="search" enterKeyHint="search" defaultValue={search ?? ''} placeholder={showCourses ? 'Search courses, skills, trainers or organizations' : 'Search Incident Investigation'} className="w-full rounded-xl border border-mist-200 bg-mist-50/60 py-3 pl-10 pr-4 text-sm font-semibold text-navy-950 outline-none transition placeholder:font-normal placeholder:text-muted focus:border-teal-400 focus:bg-white max-md:min-h-11 max-md:rounded-full max-md:bg-white max-md:py-2.5 max-md:text-[15px]" />
           </div>
           {/* Phones pick a category from the chip row below; the (hidden) select still carries it when searching. */}
           {showCourses ? (
@@ -184,7 +184,7 @@ export default async function LearnPage({ searchParams }: LearnPageProps) {
             <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-3.5 top-1/2 size-4 -translate-y-1/2 text-muted" />
           </label>
           ) : null}
-          <button type="submit" className="cursor-pointer rounded-xl bg-navy-950 px-5 py-3 text-sm font-bold text-white transition hover:bg-navy-900 max-md:sr-only">{showCourses ? 'Search courses' : 'Search incidents'}</button>
+          <button type="submit" className="cursor-pointer rounded-xl bg-navy-950 px-5 py-3 text-sm font-bold text-white transition hover:bg-navy-900 max-md:sr-only">{showCourses ? 'Search courses' : 'Search'}</button>
           {hasFilters ? <Link href={tab === 'all' ? '/learn' : `/learn?tab=${tab}`} className="px-2 py-2 text-center text-sm font-bold text-ocean-700 hover:underline max-md:hidden">Clear filters</Link> : null}
         </form>
         {showCourses ? (
@@ -219,18 +219,18 @@ export default async function LearnPage({ searchParams }: LearnPageProps) {
         <section aria-labelledby="incidents-heading" className="mt-7 max-md:mt-4">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <h2 id="incidents-heading" className="text-section-title font-bold text-navy-950 max-md:text-card-title">Incidents</h2>
+              <h2 id="incidents-heading" className="text-section-title font-bold text-navy-950 max-md:text-card-title">Incident Investigation</h2>
               <p className="mt-1 text-sm text-muted">Real incidents at sea, told in a few minutes.</p>
             </div>
             {tab === 'all' ? (
-              <Link href={INCIDENTS_PATH} aria-label="See all incidents" className="inline-flex min-h-11 shrink-0 items-center gap-1 text-sm font-bold text-ocean-700 hover:underline">
+              <Link href={INCIDENTS_PATH} aria-label="See all of Incident Investigation" className="inline-flex min-h-11 shrink-0 items-center gap-1 text-sm font-bold text-ocean-700 hover:underline">
                 See all <ArrowRight aria-hidden="true" className="size-4" />
               </Link>
             ) : null}
           </div>
           {shownIncidents.length ? (
             tab === 'incidents' ? (
-              <ul aria-label="Incidents" className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+              <ul aria-label="Incident Investigation" className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                 {shownIncidents.map((incident) => <li key={incident.id}><IncidentCard incident={incident} /></li>)}
               </ul>
             ) : (
