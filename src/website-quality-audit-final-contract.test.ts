@@ -44,7 +44,8 @@ describe('remaining website quality audit contract', () => {
 
   it('keeps learning cards visual and distinguishes zero catalog from no-match', () => {
     const learn = source('src/app/(public)/learn/page.tsx')
-    expect(learn).toContain('thumbnailPath')
+    expect(learn).toContain('<CourseCard ')
+    expect(source('src/features/learning/components/course-card.tsx')).toContain('thumbnailPath')
     expect(learn).toContain('Browse all courses')
     expect(learn).toContain('No published courses yet')
     expect(learn).toContain('No published courses match these filters yet')

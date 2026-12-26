@@ -16,6 +16,7 @@ test('membership experience is reflected across profile, creator, activities, or
   const activities = read('src/app/(app)/activities/page.tsx')
   const settingsVerifications = read('src/app/(app)/settings/verifications/page.tsx')
   const learnPage = read('src/app/(public)/learn/page.tsx')
+  const courseCard = read('src/features/learning/components/course-card.tsx')
   const hiringOrganization = read('src/app/(app)/hiring/organization/page.tsx')
   const organizationsPage = read('src/app/(app)/organizations/page.tsx')
   const organizationWorkspace = read('src/app/(public)/organizations/[slug]/signed-in-page.tsx')
@@ -38,7 +39,8 @@ test('membership experience is reflected across profile, creator, activities, or
   assert.match(settingsVerifications, /Trainer verification/)
   assert.match(learnPage, /getAccessContext/)
   assert.match(learnPage, /listUserOrganizations/)
-  assert.match(learnPage, /Verified trainer/)
+  assert.match(learnPage, /<CourseCard /)
+  assert.match(courseCard, /Verified trainer/)
 
   assert.match(hiringOrganization, /redirect\('\/organizations'\)/)
   assert.match(organizationsPage, /Organization search results/)
