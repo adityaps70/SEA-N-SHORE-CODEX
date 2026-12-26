@@ -22,7 +22,7 @@ export async function queueOpportunityNotice(query: Query, input: {
   /** The other person, when there is one. Someone the recipient blocked, or who blocked them, sends nothing. */
   actorId: string | null
   companyId: string | null
-  /** Never the listing's text in a member's notice: listing details are for paid plans. */
+  /** Never the listing's text in a member's notice: it stays out of the notification list and its previews. */
   details: { opportunityId: string; title?: string | null }
   dedupeKey: string
 }): Promise<void> {

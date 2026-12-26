@@ -85,9 +85,10 @@ export const BROWSE_COPY = {
   noFigures: 'No figures given',
   moneyFilterHint: 'Counts the lowest joining fee plus the lowest set-up cost. Listings without figures are left out.',
   featured: 'Featured',
+  accountLimited: 'Your account is restricted right now, so opportunities can’t be shown.',
 } as const
 
-/** "List your business" on the Opportunities page: for every active member, with or without a paid plan. */
+/** "List your business" on the Opportunities page: for every active member. */
 export const LIST_BUSINESS_COPY = {
   button: 'List your business',
   chooseTitle: 'Which organization is it for?',
@@ -105,16 +106,21 @@ export const LIST_BUSINESS_COPY = {
   register: 'Register your organization',
 } as const
 
-/** What a member without a paid plan sees instead of the listings. It never names or counts a listing. */
-export const FREE_MEMBER_COPY = {
-  title: 'Opportunities are part of the paid plans',
-  text: 'Verified organizations list franchise, partnership and dealership opportunities here. With a paid plan you can read each listing and tell the business you’re interested. If it accepts, a conversation opens in Messages.',
-  points: [
-    'Sea N Shore checks the company’s registration and documents before a listing goes live.',
-    'You talk to the business directly. Any deal is made between you, outside Sea N Shore.',
-    'Members of an organization with Organization Pro can browse too.',
-  ],
-  link: 'See the plans',
+/** The rule for "I'm interested", in the member's words. Shown when a member who cannot apply yet presses the button. */
+export const APPLY_COPY = {
+  title: 'Applying needs the yearly plan',
+  rule: 'Everyone can read the listings. Sending a request to a business is part of the yearly Creator Pro plan. The monthly plan, a free trial and Organization Pro don’t include it.',
+  /** One step for each plan a member can be on, with the words of the button to the billing page. */
+  steps: {
+    choose: { text: 'Choose the yearly price on the next page. You can apply once the first yearly payment has been taken.', link: 'Get the yearly plan' },
+    /** From 1 January 2027 a new member's first plan starts with the free trial. */
+    trialFirst: { text: 'Choose the yearly price on the next page. It starts with your free trial, and you can apply once the first yearly payment has been taken.', link: 'Get the yearly plan' },
+    monthly: { text: 'You are on the monthly plan. Switch to yearly on the next page: the yearly plan starts when the month you paid for ends, and you can apply once its first payment has been taken.', link: 'Switch to yearly' },
+    yearlyApproved: { text: (date: string | null) => `Your yearly auto-pay is set up. You can apply once the first yearly payment has been taken${date ? `, due on ${date}` : ''}.`, link: 'See my plan' },
+    trialRunning: { text: (date: string | null) => `You are on the free trial. You can switch to yearly after its first payment${date ? ` on ${date}` : ''}.`, link: 'See my plan' },
+    other: { text: 'You can see your plan and what you can change on the next page.', link: 'See my plan' },
+  },
+  documents: (count: number) => `${count === 1 ? '1 document' : `${count} documents`}. Members on the yearly Creator Pro plan can open ${count === 1 ? 'it' : 'them'}.`,
 } as const
 
 export const INTEREST_COPY = {
@@ -138,8 +144,8 @@ export const REQUESTS_COPY = {
   intro: 'The opportunities you asked about, and what the business answered.',
   emptyTitle: 'You haven’t asked about an opportunity yet.',
   emptyText: 'Open a listing and tap “I’m interested” to send your first request.',
-  /** A member whose paid plan ended still sees the state of their requests, without the listing. */
-  hiddenListing: 'Listing details are part of the paid plans.',
+  /** A restricted account still sees the state of its requests, without the listing. */
+  hiddenListing: 'Your account is restricted right now, so listing details aren’t shown.',
   listingGone: 'This listing is no longer open.',
   status: { waiting: 'Waiting', accepted: 'Accepted', declined: 'Not taken forward', withdrawn: 'Withdrawn' },
   statusText: {
@@ -219,7 +225,7 @@ export const REVIEW_COPY = {
   needMore: 'Need more proof? Choose “Ask for changes” and say what is missing. Never ask for Aadhaar, PAN or passport copies.',
 } as const
 
-/** Notification texts. The member's ones never name the listing: listing details are for paid plans. */
+/** Notification texts. The member's ones never name the listing. */
 export const NOTIFICATION_COPY = {
   interestReceived: (title: string | null) => `A member is interested in ${title ? `“${title}”` : 'your listing'}. Accept or decline the request.`,
   interestAccepted: 'A business accepted your Opportunities request. You can now write to each other in Messages.',
@@ -243,7 +249,8 @@ export const ERROR_COPY = {
   failed: 'Something went wrong and nothing was changed. Please try again.',
   not_found: 'This listing is no longer available.',
   not_allowed: 'Only the owners and administrators of a verified organization can do this.',
-  plan_needed: 'Browsing opportunities is part of the paid plans.',
+  account_limited: 'Your account is restricted right now, so you can’t do this.',
+  yearly_needed: 'Applying needs the paid yearly Creator Pro plan. A free trial, the monthly plan and Organization Pro don’t include it.',
   not_editable: 'This listing can’t be edited while it is being reviewed. Take it back first.',
   listing_closed: 'This listing is closed, so it can’t be changed.',
   too_many_listings: 'Your organization has reached the number of listings it can have. Close or delete one first.',

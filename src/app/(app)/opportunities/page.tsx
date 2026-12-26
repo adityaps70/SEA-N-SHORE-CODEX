@@ -5,7 +5,6 @@ import { buttonClass, secondaryButtonClass, textLinkClass } from '@/components/u
 import { getAccessContext } from '@/features/access/server'
 import { canBrowseOpportunities } from '@/features/opportunities/access'
 import { browseRepository, type BrowseFilters } from '@/features/opportunities/browse-repository'
-import { FreeMemberPanel } from '@/features/opportunities/components/free-member-panel'
 import { OpportunityCard } from '@/features/opportunities/components/opportunity-card'
 import { cardClass, fieldClass } from '@/features/opportunities/components/styles'
 import { MONEY_FILTERS, OPPORTUNITY_TYPE_LABELS, OPPORTUNITY_TYPES, shortRupees } from '@/features/opportunities/options'
@@ -54,16 +53,16 @@ export default async function OpportunitiesPage({ searchParams }: { searchParams
           <p className="mt-1 max-w-2xl text-sm leading-6 text-muted">{BROWSE_COPY.intro}</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          {access.accountActive ? <Link href={LIST_YOUR_BUSINESS_PATH} className={secondaryButtonClass}><Plus aria-hidden="true" className="size-4" /> {LIST_BUSINESS_COPY.button}</Link> : null}
+          {canBrowse ? <Link href={LIST_YOUR_BUSINESS_PATH} className={secondaryButtonClass}><Plus aria-hidden="true" className="size-4" /> {LIST_BUSINESS_COPY.button}</Link> : null}
           {canBrowse ? <Link href={MY_REQUESTS_PATH} className={secondaryButtonClass}>{REQUESTS_COPY.title}</Link> : null}
         </div>
       </header>
-      {canBrowse ? await Listings({ viewerId: user.id, params: await searchParams }) : <FreeMemberPanel />}
+      {canBrowse ? await Listings({ viewerId: user.id, params: await searchParams }) : <p className={`${cardClass} text-sm font-semibold text-navy-950`}>{BROWSE_COPY.accountLimited}</p>}
     </div>
   )
 }
 
-/** Only for a member who may browse: nothing about a listing is read for anyone else. */
+/** Only for an active account: nothing about a listing is read for a restricted one. */
 async function Listings({ viewerId, params }: { viewerId: string; params: Params }) {
   const filters = readFilters(params)
   const page = Math.min(Math.max(1, Math.floor(Number(text(params, 'page')) || 1)), 1000)

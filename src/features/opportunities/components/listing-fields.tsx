@@ -30,13 +30,15 @@ function steps(value: string) {
 /**
  * Every field of a listing, in the order of the form. Members, the organization and the reviewers read the same
  * layout. `registration` (the number the business gave, and its certificate) is passed only where the viewer may see it, and
- * `openCertificate` only for a reviewer: the organization reads the certificate's name.
+ * `openCertificate` only for a reviewer: the organization reads the certificate's name. `documentsNote` stands in for documents
+ * the viewer may not open.
  */
-export function ListingFields({ content, contact, registration, documents }: {
+export function ListingFields({ content, contact, registration, documents, documentsNote }: {
   content: PublicListingContent
   contact: ReactNode
   registration?: { given: Registration; certificate: ListingCertificate | null; openCertificate?: boolean }
   documents: Array<{ id: string; fileName: string; sizeBytes: number; showToMembers?: boolean }>
+  documentsNote?: string | null
 }) {
   const money = [
     [MONEY_LABELS.joiningFee, rupeeRange(content.joiningFeeFrom, content.joiningFeeTo)],
@@ -109,7 +111,7 @@ export function ListingFields({ content, contact, registration, documents }: {
               </li>
             ))}
           </ul>
-        ) : <p className="text-muted">No documents.</p>}
+        ) : <p className="text-muted">{documentsNote ?? 'No documents.'}</p>}
       </Section>
     </div>
   )

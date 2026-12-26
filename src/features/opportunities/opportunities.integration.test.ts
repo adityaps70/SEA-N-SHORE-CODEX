@@ -340,16 +340,19 @@ describe('documents', () => {
     expect(await world.listings.removeDocument(org.owner, id, third!.id)).toHaveLength(1)
     await world.addCertificate(org.owner, org.id, id)
     await world.listings.submit(org.owner, id)
-    const reader = { canBrowse: true, administrator: false }
+    const reader = { canApply: true, administrator: false }
     expect(await world.browse.documentForViewer(member, shown!.id, reader)).toBeNull()
     await world.approve(reviewer, id)
     expect(await world.browse.documentForViewer(member, shown!.id, reader)).toMatchObject({ fileName: 'shown.pdf' })
     expect(await world.browse.documentForViewer(member, hidden!.id, reader)).toBeNull()
-    expect(await world.browse.documentForViewer(member, shown!.id, { canBrowse: false, administrator: false })).toBeNull()
-    expect(await world.browse.documentForViewer(org.owner, hidden!.id, { canBrowse: false, administrator: false })).not.toBeNull()
-    expect(await world.browse.documentForViewer(reviewer, hidden!.id, { canBrowse: false, administrator: true })).not.toBeNull()
+    expect(await world.browse.documentForViewer(member, shown!.id, { canApply: false, administrator: false })).toBeNull()
+    expect(await world.browse.documentForViewer(org.owner, hidden!.id, { canApply: false, administrator: false })).not.toBeNull()
+    expect(await world.browse.documentForViewer(reviewer, hidden!.id, { canApply: false, administrator: true })).not.toBeNull()
     const slug = (await world.query(`select slug from public.opportunities where id = $1`, [id]))[0]!.slug as string
-    const seen = await world.browse.getBySlug(member, slug)
+    // Someone who cannot apply learns how many there are, never a name or an address; the listing's managers still see them.
+    expect(await world.browse.getBySlug(member, slug)).toMatchObject({ documents: [], documentCount: 1 })
+    expect((await world.browse.getBySlug(org.owner, slug))!.documents).toHaveLength(1)
+    const seen = await world.browse.getBySlug(member, slug, { canApply: true })
     expect(seen!.documents.map((entry) => entry.fileName)).toEqual(['shown.pdf'])
     expect(JSON.stringify(seen)).not.toMatch(new RegExp(`hidden|${FAKE_GSTIN}|${FAKE_CIN}`))
 
@@ -427,9 +430,9 @@ describe('the registration certificate', () => {
     const slug = (await world.query(`select slug from public.opportunities where id = $1`, [id]))[0]!.slug as string
     expect(JSON.stringify(await world.browse.getBySlug(member, slug))).not.toContain('certificate')
     for (const viewer of [member, org.owner]) {
-      expect(await world.browse.documentForViewer(viewer, certificate!.id, { canBrowse: true, administrator: false })).toBeNull()
+      expect(await world.browse.documentForViewer(viewer, certificate!.id, { canApply: true, administrator: false })).toBeNull()
     }
-    expect(await world.browse.documentForViewer(reviewer, certificate!.id, { canBrowse: false, administrator: true })).toMatchObject({ fileName: 'secret-certificate.pdf' })
+    expect(await world.browse.documentForViewer(reviewer, certificate!.id, { canApply: false, administrator: true })).toMatchObject({ fileName: 'secret-certificate.pdf' })
 
     // An edit keeps it, so the business does not have to add it again.
     await world.listings.startEdit(org.owner, id)
