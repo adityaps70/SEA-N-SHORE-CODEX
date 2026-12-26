@@ -598,6 +598,25 @@ async function realtimeJourney() {
     console.log('REALTIME_E2E_UNREAD_BADGE_CLEARED=true')
     console.log('REALTIME_E2E_LIVE_INBOX_NO_RELOAD_VERIFIED=true')
 
+    // Owner, 26 Dec 2026 (#897): typing reaches the other side live, and a ping now gets {"pong":true} back.
+    await senderPage.getByLabel('Write a message').fill(`${messageBody} typing`)
+    await recipientPage.waitForFunction(({ conversationId }) => {
+      const signals = globalThis.__realtime_recipient_signals ?? []
+      return signals.some((signal) => signal?.eventType === 'conversation.typing' && signal?.payload?.conversationId === conversationId && signal?.payload?.isTyping === true)
+    }, { conversationId }, { timeout: 30_000 })
+    const typingSignal = await recipientPage.evaluate(({ conversationId }) => {
+      return (globalThis.__realtime_recipient_signals ?? []).find((signal) => signal?.eventType === 'conversation.typing' && signal?.payload?.conversationId === conversationId)
+    }, { conversationId })
+    assert.equal(JSON.stringify(typingSignal).includes(messageBody), false)
+    await senderPage.getByLabel('Write a message').fill('')
+    console.log('REALTIME_E2E_TYPING_SIGNAL_VERIFIED=true')
+
+    const pongCount = () => senderPage.evaluate(() => (globalThis.__realtime_sender_signals ?? []).filter((item) => item?.pong === true && Object.keys(item).length === 1).length)
+    const pongsBefore = await pongCount()
+    await senderPage.evaluate(() => globalThis.__realtime_sender_socket.send('{"action":"ping"}'))
+    await senderPage.waitForFunction((before) => (globalThis.__realtime_sender_signals ?? []).filter((item) => item?.pong === true && Object.keys(item).length === 1).length > before, pongsBefore, { timeout: 15_000 })
+    console.log('REALTIME_E2E_PING_ANSWERED=true')
+
     const followUpBody = `${messageBody} live follow-up`
     await senderPage.getByLabel('Write a message').fill(followUpBody)
     await senderPage.getByRole('button', { name: 'Send message' }).click()
