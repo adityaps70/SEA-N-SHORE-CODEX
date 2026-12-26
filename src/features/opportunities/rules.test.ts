@@ -12,6 +12,9 @@ const membership = (overrides: Partial<AccessContext['organizationMemberships'][
 const access = (overrides: Partial<AccessContext> = {}) => ({ accountActive: true, personalPlan: 'free', organizationMemberships: [], ...overrides }) as Pick<AccessContext, 'accountActive' | 'personalPlan' | 'organizationMemberships'>
 
 describe('who can browse and who can apply', () => {
+  const NONE = { paid: false, approvedFromMonthly: false }
+  const PAID = { ...NONE, paid: true }
+  const APPROVED = { ...NONE, approvedFromMonthly: true }
   const everyOrganizationPro = (['owner', 'administrator', 'member'] as const).map((role) => membership({ role, plan: 'organization_pro' }))
 
   it('lets every active account browse, on any plan, and no restricted one', () => {
@@ -20,12 +23,14 @@ describe('who can browse and who can apply', () => {
   })
 
   it.each([
-    ['a free member', access(), false, false],
-    ['Creator Pro that is monthly, a trial or not paid yet', access({ personalPlan: 'creator_pro' }), false, false],
-    ['Organization Pro, for owners, administrators and members', access({ organizationMemberships: everyOrganizationPro }), false, false],
-    ['a paid yearly Creator Pro plan', access({ personalPlan: 'creator_pro' }), true, true],
-    ['a restricted account with a paid yearly plan', access({ accountActive: false, personalPlan: 'creator_pro' }), true, false],
-  ])('applying: %s', (_name, context, paidYearly, allowed) => expect(canApplyToOpportunities(context, { paidYearly })).toBe(allowed))
+    ['a free member', access(), NONE, false],
+    ['Creator Pro that is monthly, a trial or not paid yet', access({ personalPlan: 'creator_pro' }), NONE, false],
+    ['Organization Pro, for owners, administrators and members', access({ organizationMemberships: everyOrganizationPro }), NONE, false],
+    ['a paid yearly Creator Pro plan', access({ personalPlan: 'creator_pro' }), PAID, true],
+    ['a paying monthly member whose yearly auto-pay is approved', access({ personalPlan: 'creator_pro' }), APPROVED, true],
+    ['a restricted account with a paid yearly plan', access({ accountActive: false, personalPlan: 'creator_pro' }), PAID, false],
+    ['a restricted account with an approved yearly plan', access({ accountActive: false, personalPlan: 'creator_pro' }), APPROVED, false],
+  ])('applying: %s', (_name, context, yearly, allowed) => expect(canApplyToOpportunities(context, yearly)).toBe(allowed))
 })
 
 describe('who can list', () => {

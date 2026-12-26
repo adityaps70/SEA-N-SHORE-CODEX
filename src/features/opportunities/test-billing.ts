@@ -44,12 +44,16 @@ export function billingWorld(db: TestDatabase) {
   const cancel = (checkoutId: string, options: { endNow?: boolean } = {}) =>
     inTx((tx) => applyCancellation(createSqlBillingStore(tx), checkoutId, { now: new Date(), actor, endNow: options.endNow, reason: 'test' }))
 
+  /** Any other status Cashfree reports for that auto-pay (paused, on hold, active again). */
+  const status = (checkoutId: string, providerStatus: string) =>
+    inTx((tx) => applyMandateUpdate(createSqlBillingStore(tx), checkoutId, { providerStatus, occurredAt: new Date(), fromApi: true }, new Date(), actor))
+
   const freeTrial = (profileId: string) => inTx((tx) => startTrial(createSqlBillingStore(tx), {
     subject: { kind: 'profile', profileId }, startedBy: profileId, actor, now: new Date(),
   } as Parameters<typeof startTrial>[1]))
 
   return {
-    approve, charge, cancel, freeTrial,
+    approve, charge, cancel, status, freeTrial,
     /** Approved and paid. */
     async pay(profileId: string, interval: BillingInterval, at?: Date) {
       const id = await approve({ kind: 'profile', profileId }, interval, { at })

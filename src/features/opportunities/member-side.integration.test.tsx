@@ -140,6 +140,21 @@ describe('who can browse', () => {
     expect(await report()).toEqual({ ok: true })
   })
 
+  it('lets a monthly member send a request and open the documents once the yearly auto-pay is approved, and stops when they cancel it', async () => {
+    const switching = await world.profile('Switching')
+    await billing.pay(switching, 'month')
+    testApp.signIn(switching)
+    expect(await sendInterestAction(interest())).toMatchObject({ ok: false, code: 'yearly_needed' })
+    const yearly = await billing.approve({ kind: 'profile', profileId: switching }, 'year', { startsAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) })
+    expect((await open(shownDocument)).status).toBe(302)
+    await billing.cancel(yearly)
+    expect((await open(shownDocument)).status).toBe(404)
+    expect(await sendInterestAction(interest())).toMatchObject({ ok: false, code: 'yearly_needed' })
+    await billing.status(await billing.approve({ kind: 'profile', profileId: switching }, 'year', { startsAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) }), 'ACTIVE')
+    expect(await sendInterestAction(interest())).toEqual({ ok: true })
+    await world.query(`delete from public.opportunity_interests where member_profile_id = $1`, [switching])
+  })
+
   it('does not read the billing state for a member who can apply, or has nothing left to press', async () => {
     const billingReads = async () => (await testApp.statementsOf(page)).filter((sql) => /plan_trials|status in \('created'/.test(sql)).length
     testApp.signIn(paid)

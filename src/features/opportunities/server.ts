@@ -5,7 +5,7 @@ import { requireAwsUser, type AwsVerifiedUser } from '@/features/auth/aws-querie
 import { canApplyToOpportunities, canBrowseOpportunities, managesOrganization } from './access'
 import { refuse } from './errors'
 import { opportunitiesOpenFor, opportunitiesOpenNow } from './switch'
-import { hasPaidYearlyPlan } from './yearly-plan'
+import { loadYearlyPlan } from './yearly-plan'
 
 /** Pages: the signed-in member, or not found while the section is off for them. */
 export async function requireOpportunitiesPage(): Promise<AwsVerifiedUser> {
@@ -26,8 +26,8 @@ export async function memberCanBrowse(profileId: string): Promise<boolean> {
   return canBrowseOpportunities(await getAccessContext(profileId))
 }
 export async function memberCanApply(profileId: string): Promise<boolean> {
-  const [access, paidYearly] = await Promise.all([getAccessContext(profileId), hasPaidYearlyPlan(profileId)])
-  return canApplyToOpportunities(access, { paidYearly })
+  const [access, yearly] = await Promise.all([getAccessContext(profileId), loadYearlyPlan(profileId)])
+  return canApplyToOpportunities(access, yearly)
 }
 
 /** Actions on a listing as a reader: section open, and an active account. */

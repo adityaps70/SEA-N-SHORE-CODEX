@@ -12,7 +12,7 @@ const view = (extra: object) => ({ state: 'free', current: null, actions: { ...a
 
 describe('“I’m interested” for a member who cannot apply yet', () => {
   it('opens an explanation with the button to the existing billing page', () => {
-    render(<ApplyNeedsPlanButton {...applyStepFor(view({ state: 'active', actions: { ...actions, switchToYearly: true } }))} href={YEARLY_PLAN_HREF} />)
+    render(<ApplyNeedsPlanButton {...applyStepFor(view({ state: 'active', current: { interval: 'month', paidUntil: '20 Jan 2027' }, actions: { ...actions, switchToYearly: true } }))} href={YEARLY_PLAN_HREF} />)
     fireEvent.click(screen.getByRole('button', { name: 'I’m interested' }))
     expect(screen.getByRole('dialog', { name: APPLY_COPY.title })).toBeInTheDocument()
     expect(screen.getByText(APPLY_COPY.rule)).toBeInTheDocument()
