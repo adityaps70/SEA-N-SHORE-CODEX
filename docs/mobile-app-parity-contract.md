@@ -14,7 +14,8 @@ Revised 25 Dec 2026 with the last app gaps from the mobile session (B3, B4, B5, 
 - **25 Dec (last app gaps)** Fields and routes only added; old builds get the same answers.
   - **B3** `goals` and `professional` take the role fields (`roleDepartmentKey`, `roleKey`, `roleOtherText`,
     `cadetStageKey`, `cadetCourseKey`, `targetDepartmentKey`, `targetRoleKey`, `occupationText`, `clearRank`);
-    `GET /profile` adds the saved values and `legacyRank`.
+    `GET /profile` adds the saved values and `legacyRank`, and `showsRole` (false on an organisation account: hide the
+    department and role questions in "Profile type & goals", as the website does).
   - **B4** `GET /taxonomy?kind=role|organization_type|country`.
   - **B5** `GET /profiles/:slug` adds `profile.memberType`, the label under the photo (own profile too).
   - **B6** New: Add your organization, `POST /profile { action: 'addOrganization', … }`.
@@ -283,6 +284,8 @@ its saved value; `''` or `null` clears it. In `identity` and `goals` a `rank` th
     with `legacyRank` set: "Saved as “{legacyRank}”. Pick it from the list so jobs can match you."
 - `GET /profile` adds `cadetStageKey`, `cadetCourseKey`, `targetDepartmentKey`, `targetRoleKey`, `occupationText`
   (all `string | null`) and `legacyRank: string | null` (the saved rank text when no rank was picked from the list).
+- `GET /profile` adds `showsRole: boolean`: false on an organisation account, true otherwise. When false, "Profile type &
+  goals" shows no department or role questions (the website shows none there), and `goals` ignores role fields sent.
 
 ### B4. Experience and certificate forms
 
