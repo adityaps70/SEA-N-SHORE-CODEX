@@ -63,7 +63,7 @@ Returns one published incident. A real course, an unpublished incident or an unk
       "lessonId": "uuid", "title": "…", "kind": "upload | youtube | vimeo",
       "url": "signed MP4, or the YouTube/Vimeo page", "hlsUrl": "… | null", "expiresAt": "… | null",
       "resumeAt": 0, "watermark": null,
-      "captionsUrl": "https://seanshore.in/api/learn/captions/<lessonId> | null",
+      "captionsUrl": "https://seanshore.net/api/learn/captions/<lessonId> | null",
       "durationSeconds": 600
     },
     "article": {
@@ -76,7 +76,7 @@ Returns one published incident. A real course, an unpublished incident or an unk
       "shipType": "…", "result": "…", "source": "NTSB MIR-26-24", "sourceUrl": "https://…"
     },
     "whatToLearn": ["…"],
-    "shareUrl": "https://seanshore.in/learn/incidents/<slug>",
+    "shareUrl": "https://seanshore.net/learn/incidents/<slug>",
     "quiz": { "lessonId": "uuid", "title": "…", "signedIn": true, "result": { "score": 4, "total": 5, "passed": true, "awaitingGrading": false } }
   }
 }
