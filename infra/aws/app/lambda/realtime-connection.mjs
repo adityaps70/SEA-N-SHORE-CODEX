@@ -28,7 +28,18 @@ export const TYPING_MIN_INTERVAL_MS = 2_000
 const TYPING_TOKEN_PATTERN = /^(\d{10})\.([A-Za-z0-9_-]{43})$/
 // Round ARCH (Phase 5): at most this many live connections per member; a further one is refused at $connect (that
 // tab keeps working on its 60-second checks). Expired rows found on the way are removed and not counted.
-export const MAX_CONNECTIONS_PER_MEMBER = 5
+// Owner, 26 Dec 2026: 10 (was 5), and a connection with no recent sign of life no longer counts (see below).
+export const MAX_CONNECTIONS_PER_MEMBER = 10
+// A connection counts toward the limit only while its last ping (or its connect, if it never pinged) is newer than
+// this: the website pings every 5 minutes and the app every 60 seconds, so 16 minutes allows at least two missed
+// website pings plus a minute. Such a connection is never closed or removed for it: it keeps its row (and its
+// messages) until it expires or a push finds it gone, so nothing reconnects in a loop.
+export const LIVE_CONNECTION_WINDOW_SECONDS = 16 * 60
+// A ping's time is written at most this often per connection (owner, 26 Dec 2026: keeps the cost near nothing when
+// the app pings every 60 seconds). Checked first in this Lambda's memory, then with a cheap read, before any write.
+export const PING_RECORD_INTERVAL_SECONDS = 120
+const recentPingRecords = new Map()
+const MAX_REMEMBERED_PING_RECORDS = 5_000
 let cachedTypingKey
 function managementClient(event) {
   const domainName = event.requestContext?.domainName
@@ -49,6 +60,7 @@ function response(statusCode, body) {
 }
 
 async function deleteConnection(connectionId) {
+  recentPingRecords.delete(connectionId)
   await dynamodb.send(new DeleteItemCommand({
     TableName: tableName,
     Key: {
@@ -150,9 +162,25 @@ async function claimTypingSlot(connectionId, nowMs = Date.now()) {
   }
 }
 
-/** Live connections of a member, removing expired rows on the way. */
+/** A connection's newest sign of life in seconds (its last recorded ping, else its connect), or null if the row is gone. */
+async function lastSignOfLife(connectionId) {
+  const result = await dynamodb.send(new GetItemCommand({
+    TableName: tableName,
+    Key: { connection_id: { S: connectionId } },
+    ProjectionExpression: 'connected_at, last_ping_at',
+  }))
+  if (!result.Item) return null
+  const times = [Number(result.Item.last_ping_at?.N), Number(result.Item.connected_at?.N)].filter(Number.isFinite)
+  return times.length ? Math.max(...times) : Number.POSITIVE_INFINITY
+}
+
+/**
+ * Live connections of a member, removing expired rows on the way. Only when the unexpired ones reach the limit are
+ * they read one by one, and then a connection without a sign of life in LIVE_CONNECTION_WINDOW_SECONDS is not counted
+ * (and not removed). So the usual connect costs no extra reads.
+ */
 async function liveConnectionCount(profileId, nowSeconds) {
-  let live = 0
+  const unexpired = []
   for (const item of await targetConnections(profileId)) {
     const connectionId = item.connection_id?.S
     const expiresAt = Number(item.expires_at?.N)
@@ -161,9 +189,61 @@ async function liveConnectionCount(profileId, nowSeconds) {
       await deleteConnection(connectionId)
       continue
     }
-    live += 1
+    unexpired.push(connectionId)
+  }
+  if (unexpired.length < MAX_CONNECTIONS_PER_MEMBER) return unexpired.length
+  let live = 0
+  for (const connectionId of unexpired) {
+    const seen = await lastSignOfLife(connectionId)
+    if (seen !== null && seen > nowSeconds - LIVE_CONNECTION_WINDOW_SECONDS) live += 1
   }
   return live
+}
+
+/**
+ * Records this connection's ping time, at most once per PING_RECORD_INTERVAL_SECONDS: skipped when this Lambda wrote
+ * it lately, or a cheap read shows a recent one; the write never creates a row (a closed connection stays closed).
+ * Best effort: a failure here never stops the pong.
+ */
+async function recordPing(connectionId, nowSeconds = Math.floor(Date.now() / 1000)) {
+  const cutoff = nowSeconds - PING_RECORD_INTERVAL_SECONDS
+  const remembered = recentPingRecords.get(connectionId)
+  if (remembered !== undefined && remembered > cutoff) return 'remembered'
+  const result = await dynamodb.send(new GetItemCommand({
+    TableName: tableName,
+    Key: { connection_id: { S: connectionId } },
+    ProjectionExpression: 'last_ping_at',
+  }))
+  if (!result.Item) return 'gone'
+  const recorded = Number(result.Item.last_ping_at?.N)
+  if (Number.isFinite(recorded) && recorded > cutoff) {
+    rememberPing(connectionId, recorded)
+    return 'recent'
+  }
+  try {
+    await dynamodb.send(new UpdateItemCommand({
+      TableName: tableName,
+      Key: { connection_id: { S: connectionId } },
+      UpdateExpression: 'SET last_ping_at = :now',
+      ConditionExpression: 'attribute_exists(connection_id)',
+      ExpressionAttributeValues: { ':now': { N: String(nowSeconds) } },
+    }))
+  } catch (error) {
+    if (error?.name === 'ConditionalCheckFailedException') return 'gone'
+    throw error
+  }
+  rememberPing(connectionId, nowSeconds)
+  return 'recorded'
+}
+
+function rememberPing(connectionId, atSeconds) {
+  if (recentPingRecords.size >= MAX_REMEMBERED_PING_RECORDS) recentPingRecords.clear()
+  recentPingRecords.set(connectionId, atSeconds)
+}
+
+/** For tests: forget what this Lambda remembers about recent ping writes. */
+export function forgetRecordedPings() {
+  recentPingRecords.clear()
 }
 
 async function handleClientMessage(connectionId, event) {
@@ -175,8 +255,17 @@ async function handleClientMessage(connectionId, event) {
   }
 
   // Round ARCH (Phase 5): the browser's 5-minute heartbeat keeps the socket inside API Gateway's 10-minute idle
-  // limit. Answered at once: no table, no secret, no push.
-  if (body?.action === 'ping') return response(200, { pong: true })
+  // limit. Owner, 26 Dec 2026: the answer now reaches the client (the $default route has a route response), so the
+  // app can tell a dead socket from a quiet one, and the ping's time is recorded (at most every 2 minutes) so a dead
+  // connection stops counting toward the limit. Never a secret or a push; a failed record still answers.
+  if (body?.action === 'ping') {
+    try {
+      await recordPing(connectionId)
+    } catch (error) {
+      console.error('[realtime_ping_record_error]', error?.name ?? 'unknown_error')
+    }
+    return response(200, { pong: true })
+  }
 
   if (body?.action !== 'typing') {
     return response(400, { error: 'client_messages_not_supported' })
