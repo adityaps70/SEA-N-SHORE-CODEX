@@ -34,11 +34,41 @@ async function conversation(a: string, b: string) {
 }
 
 async function message(conversationId: string, senderId: string, at: Date, minutesAgo: number) {
-  await db.query(
+  return messageSecondsAgo(conversationId, senderId, at, minutesAgo * 60)
+}
+
+/** A message sent `secondsAgo` seconds before `at`; keeps the conversation's last message time, as sending does. */
+async function messageSecondsAgo(conversationId: string, senderId: string, at: Date, secondsAgo: number) {
+  const [row] = await db.query(
     `insert into public.messages (conversation_id, sender_profile_id, client_message_id, body, created_at)
-     values ($1, $2, gen_random_uuid(), 'placeholder', $3::timestamptz - make_interval(mins => $4::int))`,
-    [conversationId, senderId, at.toISOString(), minutesAgo],
+     values ($1, $2, gen_random_uuid(), 'placeholder', $3::timestamptz - make_interval(secs => $4::int)) returning id, created_at`,
+    [conversationId, senderId, at.toISOString(), secondsAgo],
   )
+  await db.query(
+    `update public.conversations set last_message_id = $2, last_message_at = $3
+     where id = $1 and (last_message_at is null or last_message_at < $3::timestamptz)`,
+    [conversationId, row!.id, row!.created_at],
+  )
+  return String(row!.id)
+}
+
+/** A notification created `secondsAgo` seconds before `at`. */
+async function notificationSecondsAgo(recipientId: string, actorId: string, at: Date, secondsAgo: number) {
+  const [row] = await db.query(
+    `insert into public.notifications (recipient_id, actor_id, notification_type, created_at)
+     values ($1, $2, 'connection_request', $3::timestamptz - make_interval(secs => $4::int)) returning id`,
+    [recipientId, actorId, at.toISOString(), secondsAgo],
+  )
+  return String(row!.id)
+}
+
+async function queuedMessageIds(profileId: string) {
+  const rows = await db.query(
+    `select payload ->> 'messageId' as message_id from public.member_push_notifications
+     where recipient_id = $1 and kind = 'messages' order by created_at asc, id asc`,
+    [profileId],
+  )
+  return rows.map((row) => String(row.message_id))
 }
 
 /** Registers a phone and backdates its registration to `minutesAgo` minutes before `at`. */
@@ -115,5 +145,78 @@ describe('no push before the phone registers', () => {
     await repository.registerDevice({ profileId: second, sessionId: null, token, platform: 'android', appVersion: '1.0.1' })
     await repository.enqueueActivity(at)
     expect(await queuedFor(second)).toEqual([])
+  })
+})
+
+describe('chat-app speed (owner, 26 Dec 2026)', () => {
+  const seconds = (from: Date, value: number) => new Date(from.getTime() + value * 1000)
+
+  it('a message pushes 5 seconds after it is sent, not before', async () => {
+    const at = new Date()
+    const member = await profile('Placeholder Member D')
+    const actor = await profile('Placeholder Actor D')
+    await phone(member, 'ExponentPushToken[dddddddddddddddddddddd]', at, 30)
+    const chat = await conversation(member, actor)
+    const sent = await messageSecondsAgo(chat, actor, at, 3)
+    await repository.enqueueMessages(at)
+    expect(await queuedMessageIds(member)).toEqual([])
+    await repository.enqueueMessages(seconds(at, 3))
+    expect(await queuedMessageIds(member)).toEqual([sent])
+  })
+
+  it('every message pushes, at most one every 10 seconds per chat, always the newest and never losing the last one', async () => {
+    const at = new Date()
+    const member = await profile('Placeholder Member E')
+    const actor = await profile('Placeholder Actor E')
+    await phone(member, 'ExponentPushToken[eeeeeeeeeeeeeeeeeeeeee]', at, 30)
+    const chat = await conversation(member, actor)
+
+    const first = await messageSecondsAgo(chat, actor, at, 6)
+    await repository.enqueueMessages(at)
+    expect(await queuedMessageIds(member)).toEqual([first])
+
+    // A quick burst: two more messages; the 10 seconds since the first push hold them back...
+    await messageSecondsAgo(chat, actor, seconds(at, 3), 0)
+    const last = await messageSecondsAgo(chat, actor, seconds(at, 4), 0)
+    await repository.enqueueMessages(seconds(at, 9))
+    expect(await queuedMessageIds(member)).toEqual([first])
+
+    // ...then only the newest of the burst pushes, and the one in between never does.
+    await repository.enqueueMessages(seconds(at, 14))
+    expect(await queuedMessageIds(member)).toEqual([first, last])
+    await repository.enqueueMessages(seconds(at, 30))
+    expect(await queuedMessageIds(member)).toEqual([first, last])
+
+    // A later message in the same chat pushes too (no 5-minute window any more).
+    const later = await messageSecondsAgo(chat, actor, seconds(at, 60), 0)
+    await repository.enqueueMessages(seconds(at, 66))
+    expect(await queuedMessageIds(member)).toEqual([first, last, later])
+  })
+
+  it('a member\'s own messages and muted chats never push', async () => {
+    const at = new Date()
+    const member = await profile('Placeholder Member F')
+    const actor = await profile('Placeholder Actor F')
+    await phone(member, 'ExponentPushToken[ffffffffffffffffffffff]', at, 30)
+    const chat = await conversation(member, actor)
+    await messageSecondsAgo(chat, member, at, 8)
+    await repository.enqueueMessages(at)
+    expect(await queuedMessageIds(member)).toEqual([])
+    await db.query(`update public.conversation_participants set muted_at = now() where conversation_id = $1 and profile_id = $2`, [chat, member])
+    await messageSecondsAgo(chat, actor, at, 7)
+    await repository.enqueueMessages(at)
+    expect(await queuedMessageIds(member)).toEqual([])
+  })
+
+  it('other activity pushes 10 seconds after it happens, not before', async () => {
+    const at = new Date()
+    const member = await profile('Placeholder Member G')
+    const actor = await profile('Placeholder Actor G')
+    await phone(member, 'ExponentPushToken[gggggggggggggggggggggg]', at, 30)
+    const request = await notificationSecondsAgo(member, actor, at, 8)
+    await repository.enqueueActivity(at)
+    expect(await queuedFor(member)).toEqual([])
+    await repository.enqueueActivity(seconds(at, 3))
+    expect(await queuedFor(member)).toEqual([{ kind: 'connection_requests', notificationId: request }])
   })
 })

@@ -14,11 +14,12 @@ import { createMobilePushRepository, type MobilePushRepository, type PushDeliver
 
 /** At most this many pushes of one kind per member an hour (as the activity emails); the rest stay in the app. */
 export const PUSHES_PER_HOUR = 10
-export const MESSAGE_PUSHES_PER_HOUR = 20
+/** Chat-app speed (owner, 26 Dec 2026): every message can push, so up to 100 message pushes an hour. */
+export const MESSAGE_PUSHES_PER_HOUR = 100
 
 type Outcome = 'sent' | 'skipped' | 'failed' | 'retry'
 type SendResult = { outcome: Outcome; error?: string }
-type Rendered = { body: string; target: PushTarget; notificationId: string | null }
+type Rendered = { body: string; target: PushTarget; notificationId: string | null; replaceKey?: string }
 
 const ACTIVITY_TYPES = new Set(['connection_request', 'post_comment', 'comment_reply', 'post_mention', 'comment_mention', 'photo_tag'])
 
@@ -61,7 +62,8 @@ export function createMobilePushWorker(input: {
       if (details.muted) return 'muted'
       if (!details.senderActive) return 'actor_unavailable'
       if (details.blocked) return 'blocked'
-      return { body: pushBody('message', details.senderName)!, target: { kind: 'conversation', conversationId }, notificationId: null }
+      // The newest message's push replaces the older one from the same chat on the phone.
+      return { body: pushBody('message', details.senderName)!, target: { kind: 'conversation', conversationId }, notificationId: null, replaceKey: `conversation:${conversationId}` }
     }
     if (!delivery.notificationId) return 'notification_gone'
     const details = await activityDetails(delivery.recipientId, delivery.notificationId)
@@ -100,6 +102,7 @@ export function createMobilePushWorker(input: {
       sound: 'default',
       priority: 'high',
       channelId: pushChannel(delivery.kind),
+      ...(rendered.replaceKey ? { collapseId: rendered.replaceKey, tag: rendered.replaceKey } : {}),
     }))
     try {
       const tickets = await expo.send(messages)
@@ -129,7 +132,7 @@ export function createMobilePushWorker(input: {
   }
 
   return {
-    /** Every 20 seconds: queue new pushes, then send a batch of due ones. Counts only. */
+    /** Every 5 seconds: queue new pushes, then send a batch of due ones. Counts only. */
     async runSweep(limit = 25) {
       const empty = { queued: 0, claimed: 0, sent: 0, failed: 0, skipped: 0, retrying: 0 }
       if (!enabled()) return { ...empty, disabled: 'switch' as const }

@@ -16,6 +16,12 @@ export type ExpoPushMessage = {
   sound: 'default'
   priority: 'high'
   channelId: string
+  /**
+   * Replace, don't stack (owner, 26 Dec 2026): pushes with the same collapseId replace each other on iOS (shown and in
+   * transit) and in transit on Android; the same tag replaces a shown one on Android. Expo's message request format.
+   */
+  collapseId?: string
+  tag?: string
 }
 
 export type ExpoTicket =

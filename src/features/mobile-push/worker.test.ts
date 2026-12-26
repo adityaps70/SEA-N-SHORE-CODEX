@@ -6,7 +6,7 @@ import { ExpoPushError } from './expo-client'
 import { pushBody } from './kinds'
 import { mobilePushLogLine } from './log-line'
 import type { MobilePushRepository, PushDelivery } from './repository'
-import { createMobilePushWorker } from './worker'
+import { createMobilePushWorker, MESSAGE_PUSHES_PER_HOUR, PUSHES_PER_HOUR } from './worker'
 
 const RECIPIENT = '00000000-0000-4000-8000-000000000001'
 const TOKEN_A = 'ExponentPushToken[aaaaaaaaaaaaaaaaaaaaaa]'
@@ -85,6 +85,35 @@ describe('mobile push worker', () => {
     await worker.runSweep()
     expect(client.send).not.toHaveBeenCalled()
     expect(repository.markSkipped).toHaveBeenCalledWith('p1', 'already_read')
+  })
+
+  it('lets a chat\'s newest message push replace the older one on the phone; activity pushes never replace', async () => {
+    const message = delivery({ kind: 'messages', notificationId: null, payload: { conversationId: 'conv-1', messageId: 'm-2' } })
+    const { worker, client } = setup({ deliveries: [message] })
+    await worker.runSweep()
+    const sent = vi.mocked(client.send).mock.calls[0]![0]
+    expect(sent.map((push) => [push.collapseId, push.tag])).toEqual([['conversation:conv-1', 'conversation:conv-1'], ['conversation:conv-1', 'conversation:conv-1']])
+    expect(JSON.stringify(sent)).not.toContain('placeholder message text')
+
+    const activity = setup()
+    await activity.worker.runSweep()
+    for (const push of vi.mocked(activity.client.send).mock.calls[0]![0]) {
+      expect(push).not.toHaveProperty('collapseId')
+      expect(push).not.toHaveProperty('tag')
+    }
+  })
+
+  it('allows 100 message pushes an hour and keeps the other kinds at 10', async () => {
+    expect(MESSAGE_PUSHES_PER_HOUR).toBe(100)
+    expect(PUSHES_PER_HOUR).toBe(10)
+    const message = (sentLastHour: number) => delivery({ kind: 'messages', notificationId: null, payload: { conversationId: 'conv-1', messageId: 'm-1' }, sentLastHour })
+    const under = setup({ deliveries: [message(99)] })
+    expect(await under.worker.runSweep()).toMatchObject({ sent: 1, skipped: 0 })
+    const capped = setup({ deliveries: [message(100)] })
+    expect(await capped.worker.runSweep()).toMatchObject({ sent: 0, skipped: 1 })
+    expect(capped.repository.markSkipped).toHaveBeenCalledWith('p1', 'hourly_cap')
+    const activity = setup({ deliveries: [delivery({ sentLastHour: 10 })] })
+    expect(await activity.worker.runSweep()).toMatchObject({ sent: 0, skipped: 1 })
   })
 
   it('re-checks at the last moment, as the activity emails do', async () => {

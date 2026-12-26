@@ -12,11 +12,14 @@ type Transaction = <T>(work: (query: Query) => Promise<T>) => Promise<T>
 
 export const MAX_DEVICES_PER_MEMBER = 10
 /** Activity pushes follow the notification row after this delay (a quick unlike or delete never pushes). */
-export const ACTIVITY_PUSH_DELAY_SECONDS = 30
+export const ACTIVITY_PUSH_DELAY_SECONDS = 10
 export const ACTIVITY_PUSH_LOOKBACK_MINUTES = 60
-/** A message pushes after this delay unless read meanwhile; at most one push per conversation per window. */
-export const MESSAGE_PUSH_DELAY_SECONDS = 30
-export const MESSAGE_PUSH_WINDOW_SECONDS = 300
+/**
+ * Chat-app speed (owner, 26 Dec 2026): a message pushes 5 seconds after it is sent unless read meanwhile; every
+ * message can push, at most one push per recipient and conversation every 10 seconds, always for the newest message.
+ */
+export const MESSAGE_PUSH_DELAY_SECONDS = 5
+export const MESSAGE_PUSH_THROTTLE_SECONDS = 10
 export const MESSAGE_PUSH_LOOKBACK_MINUTES = 15
 const MAX_ATTEMPTS = 5
 const STALE_AFTER_MINUTES = 60
@@ -157,7 +160,9 @@ export function createMobilePushRepository(input: { query?: Query; transaction?:
 
     /**
      * One push per new, unread activity notification whose kind the recipient keeps on, for members whose phone was
-     * registered before the notification was created.
+     * registered before the notification was created. Read from members with a registered phone (their first
+     * registration time is the same test as REGISTERED_BEFORE_SQL), so each sweep is an index lookup per member with a
+     * phone, not a scan of every notification.
      */
     async enqueueActivity(now: Date, limit = 200) {
       const rows = await queryRows(
@@ -170,12 +175,19 @@ export function createMobilePushRepository(input: { query?: Query; transaction?:
                   else 'mentions'
                 end,
                 n.id
-         from public.notifications n
+         from (
+           select device.profile_id, min(device.created_at) as first_registered_at
+           from public.mobile_push_devices device
+           group by device.profile_id
+         ) phone
+         join public.notifications n
+           on n.recipient_id = phone.profile_id
+          and n.read_at is null
+          and n.created_at > $1::timestamptz - make_interval(mins => $2::int)
+          and n.created_at <= $1::timestamptz - make_interval(secs => $3::int)
+          and n.created_at >= phone.first_registered_at
          left join public.member_preferences preference on preference.profile_id = n.recipient_id
          where n.notification_type in ${ACTIVITY_TYPES_SQL}
-           and n.created_at > $1::timestamptz - make_interval(mins => $2::int)
-           and n.created_at <= $1::timestamptz - make_interval(secs => $3::int)
-           and n.read_at is null
            and n.actor_id is not null
            and n.actor_id <> n.recipient_id
            and case
@@ -183,7 +195,6 @@ export function createMobilePushRepository(input: { query?: Query; transaction?:
                  when n.notification_type in ('post_comment', 'comment_reply') then coalesce(preference.push_comments, true)
                  else coalesce(preference.push_mentions, true)
                end
-           and ${REGISTERED_BEFORE_SQL('n.recipient_id', 'n.created_at')}
          order by n.created_at asc
          limit $4
          on conflict (dedupe_key) do nothing
@@ -194,35 +205,52 @@ export function createMobilePushRepository(input: { query?: Query; transaction?:
     },
 
     /**
-     * One push per recipient and conversation per 5-minute window, for the newest incoming message: not muted, the
-     * messages switch on, a phone registered before the message was sent. Whether it is still unread is checked when
-     * it is sent.
+     * Chat-app speed (owner, 26 Dec 2026): the newest incoming message of each conversation, 5 seconds after it was
+     * sent, becomes one push for each other participant (not muted, the messages switch on, a phone registered before
+     * the message was sent), unless that participant had a message push for the conversation in the last 10 seconds.
+     * One push per message (dedupe key), so a message is never pushed twice; a message held back by the 10 seconds is
+     * still the newest at a later sweep and is pushed then, unless a newer message replaced it. So the last message of
+     * a burst always pushes, and an older one never pushes after a newer one. Whether it is still unread is checked
+     * when it is sent. Read from conversations with a recent message (index on last_message_at) and each
+     * conversation's newest messages (index on conversation_id, created_at), not a scan of every message.
      */
     async enqueueMessages(now: Date, limit = 200) {
       const rows = await queryRows(
         `insert into public.member_push_notifications (dedupe_key, recipient_id, kind, payload)
-         select distinct on (participant.profile_id, message.conversation_id)
-                'message:' || participant.profile_id::text || ':' || message.conversation_id::text || ':'
-                  || floor(extract(epoch from message.created_at) / $4::int)::bigint::text,
+         select 'message:' || participant.profile_id::text || ':' || latest.id::text,
                 participant.profile_id,
                 'messages',
-                jsonb_build_object('conversationId', message.conversation_id::text, 'messageId', message.id::text)
-         from public.messages message
-         join public.conversation_participants participant
-           on participant.conversation_id = message.conversation_id
-          and participant.profile_id <> message.sender_profile_id
+                jsonb_build_object('conversationId', conversation.id::text, 'messageId', latest.id::text)
+         from public.conversations conversation
+         join public.conversation_participants participant on participant.conversation_id = conversation.id
+         join lateral (
+           select message.id, message.created_at
+           from public.messages message
+           where message.conversation_id = conversation.id
+             and message.deleted_at is null
+             and message.sender_profile_id <> participant.profile_id
+             and message.created_at > $1::timestamptz - make_interval(mins => $2::int)
+             and message.created_at <= $1::timestamptz - make_interval(secs => $3::int)
+           order by message.created_at desc, message.id desc
+           limit 1
+         ) latest on true
          left join public.member_preferences preference on preference.profile_id = participant.profile_id
-         where message.deleted_at is null
-           and message.created_at > $1::timestamptz - make_interval(mins => $2::int)
-           and message.created_at <= $1::timestamptz - make_interval(secs => $3::int)
+         where conversation.last_message_at > $1::timestamptz - make_interval(mins => $2::int)
            and participant.muted_at is null
            and coalesce(preference.push_messages, true)
-           and ${REGISTERED_BEFORE_SQL('participant.profile_id', 'message.created_at')}
-         order by participant.profile_id, message.conversation_id, message.created_at desc
+           and ${REGISTERED_BEFORE_SQL('participant.profile_id', 'latest.created_at')}
+           and not exists (
+             select 1 from public.member_push_notifications recent
+             where recent.recipient_id = participant.profile_id
+               and recent.kind = 'messages'
+               and recent.created_at > $1::timestamptz - make_interval(secs => $4::int)
+               and recent.payload ->> 'conversationId' = conversation.id::text
+           )
+         order by latest.created_at asc
          limit $5
          on conflict (dedupe_key) do nothing
          returning id`,
-        [now.toISOString(), MESSAGE_PUSH_LOOKBACK_MINUTES, MESSAGE_PUSH_DELAY_SECONDS, MESSAGE_PUSH_WINDOW_SECONDS, Math.max(1, Math.min(500, Math.floor(limit)))],
+        [now.toISOString(), MESSAGE_PUSH_LOOKBACK_MINUTES, MESSAGE_PUSH_DELAY_SECONDS, MESSAGE_PUSH_THROTTLE_SECONDS, Math.max(1, Math.min(500, Math.floor(limit)))],
       )
       return rows.length
     },

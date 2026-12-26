@@ -128,10 +128,11 @@ let nextNotificationEmailSweepAt = 0
 let nextMessageDigestSweepAt = 0
 let notificationEmailDisabledLogged = false
 const notificationEmailWorker = createNotificationEmailWorker()
-// App push notifications (migration 0124; owner, 17 Dec 2026): every 20 seconds queue and send due pushes; every 15
-// minutes read Expo's receipts and remove tokens of uninstalled apps. Off unless MOBILE_PUSH_ENABLED=1 and an Expo
-// access token is configured. Idempotent; counts-only logs.
-const MOBILE_PUSH_SWEEP_MS = 20 * 1000
+// App push notifications (migration 0124; owner, 17 Dec 2026): every 5 seconds queue and send due pushes (chat-app
+// speed, owner 26 Dec 2026: its own loop beside the outbox loop, which idles up to 10 seconds); every 15 minutes read
+// Expo's receipts and remove tokens of uninstalled apps. Off unless MOBILE_PUSH_ENABLED=1 and an Expo access token is
+// configured (then a sweep makes no database call). Idempotent; counts-only logs.
+const MOBILE_PUSH_SWEEP_MS = 5 * 1000
 const MOBILE_PUSH_RECEIPT_SWEEP_MS = 15 * 60 * 1000
 let nextMobilePushSweepAt = 0
 let nextMobilePushReceiptSweepAt = 0
@@ -560,7 +561,23 @@ async function runSignupSpikeCheckIfDue() {
   }
 }
 
+/**
+ * App pushes in their own loop (owner, 26 Dec 2026: under 15 seconds from sending to the phone): a sweep every 5
+ * seconds, whatever the outbox loop is doing. One sweep at a time; runMobilePushSweepIfDue logs its own errors.
+ */
+async function mobilePushLoop() {
+  while (!stopping) {
+    try {
+      await runMobilePushSweepIfDue()
+    } catch (error) {
+      console.error(mobilePushLogLine('[mobile_push_sweep_error]', error instanceof Error ? error.message : 'unknown_error'))
+    }
+    await sleep(Math.min(MOBILE_PUSH_SWEEP_MS, Math.max(250, nextMobilePushSweepAt - Date.now())))
+  }
+}
+
 async function main() {
+  const pushLoop = mobilePushLoop()
   // Round 14 (3.10): loop straight on while batches claim work; when idle, back off from 5 s to
   // 10 s (outboxIdleDelayMs) and log only batches that claimed something.
   let consecutiveIdleBatches = 0
@@ -591,7 +608,6 @@ async function main() {
       await runSiteVisitCleanupIfDue()
       runSeoSyncCheckIfDue()
       await runNotificationEmailSweepIfDue()
-      await runMobilePushSweepIfDue()
       await runAccountSecurityEmailSweepIfDue()
       await runMediaTranscodeSweepIfDue()
       await runSignupSpikeCheckIfDue()
@@ -602,6 +618,7 @@ async function main() {
       await sleep(3000)
     }
   }
+  await pushLoop
 }
 
 main().catch((error) => {
