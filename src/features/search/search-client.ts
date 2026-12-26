@@ -15,6 +15,8 @@ export type SuggestItem = {
   subtitle: string | null
   avatarUrl: string | null
   href: string
+  /** Incidents (26 Dec): a course result that is an incident, labelled "Incident". */
+  incident?: true
 }
 export type SuggestResponse = { query: string; items: SuggestItem[]; partial?: boolean }
 

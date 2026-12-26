@@ -77,7 +77,12 @@ const nextConfig: NextConfig = {
   },
   async redirects() {
     // Round E (E7): people type /learn/my; the page is /learn/my-learning. A 301, as asked for.
-    return [{ source: '/learn/my', destination: '/learn/my-learning', statusCode: 301 }]
+    return [
+      { source: '/learn/my', destination: '/learn/my-learning', statusCode: 301 },
+      // Incidents (owner, 26 Dec): the Incident Investigation page became /learn/incidents. Permanent (308); these run
+      // before the proxy, so signed-out visitors reach it too. Old course addresses of incidents: src/proxy.ts.
+      { source: '/learn/incident-investigation', destination: '/learn/incidents', permanent: true },
+    ]
   },
   async headers() {
     // Round 14 (3.1): public brand and landing images are not content-hashed, so the browser and

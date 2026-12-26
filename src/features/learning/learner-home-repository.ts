@@ -4,6 +4,7 @@ import { learnerCourseAccessSql } from './course-publication'
 import { learnerCourseRepository, type LearnerCourse, type LearnerLesson } from './learner-course-repository'
 import { curriculumLessons, resumePoint, type ResumePoint } from './next-lesson'
 import { dripAnchorSql } from './course-access'
+import { notIncidentCourseSql } from './course-categories'
 
 type LearnerHomeQuery = (text: string, values?: readonly unknown[]) => Promise<QueryResultRow[]>
 
@@ -72,6 +73,8 @@ export function createLearnerHomeRepository(input: {
          and enrollment.status = 'active'
          and (enrollment.access_expires_at is null or enrollment.access_expires_at > $2::timestamptz)
          and ${learnerCourseAccessSql()}
+         -- Incidents (26 Dec) are not courses: never the "Continue" card.
+         and ${notIncidentCourseSql('course')}
        order by last_active_at desc, enrollment.enrolled_at desc, enrollment.id desc
        limit 1`,
       [learnerId, now().toISOString()],

@@ -201,7 +201,8 @@ describe('mobile learn: parity F1 and F3 on the course list', () => {
     expect(body.myCourses.map((item: Record<string, unknown>) => without(item, ['group']))).toEqual([
       { ...TODAY_SUMMARY, thumbnailUrl: null, status: 'active', completedLessons: 1, totalLessons: 3, progressPercent: 33 },
     ])
-    expect(body.categories).toEqual(['Deck', 'Engine', 'Tankers', 'LNG/LPG', 'Offshore', 'SIRE 2.0', 'Safety', 'Incident Investigation', 'Maritime Law', 'Leadership', 'Human Factors', 'Shore Careers', 'Mental Health', 'Exams & Assessments'])
+    // Incidents (26 Dec) are their own section in the app too, not a course category.
+    expect(body.categories).toEqual(['Deck', 'Engine', 'Tankers', 'LNG/LPG', 'Offshore', 'SIRE 2.0', 'Safety', 'Maritime Law', 'Leadership', 'Human Factors', 'Shore Careers', 'Mental Health', 'Exams & Assessments'])
     expect(body.recommended).toBeNull()
     expect(body.resume).toBeNull()
     const q = await (await setup().learn.list(viewer, get('learn/courses?q=ballast'))).json()
@@ -520,5 +521,26 @@ describe('mobile learn: About the trainer (25 Dec)', () => {
     })
     const { course: result } = await (await learn.course(viewer, 'ballast')).json()
     expect(result.aboutTrainer).toMatchObject({ name: 'Placeholder Trainer', photoUrl: null, otherCourses: [] })
+  })
+})
+
+describe('mobile learn: incidents are not courses (26 Dec)', () => {
+  it('leaves incidents out of courses, myCourses, categories and recommended, and keeps their detail route', async () => {
+    const incident = course('made-up-incident', { id: 'id-incident', category: 'Incident Investigation' })
+    const { learn } = setup({
+      listPublishedCourses: vi.fn(async () => [course('ballast'), incident]),
+      getPublishedCourseBySlug: vi.fn(async (slug: string) => (slug === 'made-up-incident' ? incident : slug === 'ballast' ? course('ballast') : null)),
+      listEnrollments: vi.fn(async () => [
+        { enrollmentId: 'e9', enrollmentStatus: 'active', courseId: 'id-incident', slug: 'made-up-incident', title: 'Incident', subtitle: null, category: 'Incident Investigation', level: 'all_levels', language: 'English', thumbnailPath: null, courseFormat: 'recorded', certificateEnabled: false, mentorName: 'Sea N Shore', totalLessons: 3, completedLessons: 3, progressPercent: 100 },
+      ] as unknown as LearnerCourseEnrollment[]),
+      getRecommendedCourses: vi.fn(async () => [{ course: incident, reason: 'For your rank' }]) as never,
+    })
+    const body = await (await learn.list(viewer, get('learn/courses'))).json()
+    expect(body.courses.map((item: { slug: string }) => item.slug)).toEqual(['ballast'])
+    expect(body.myCourses).toEqual([])
+    expect(body.categories).not.toContain('Incident Investigation')
+    expect(body.recommended).toEqual([])
+    // The quiz on the app's incident screen still uses the course routes.
+    expect((await learn.course(viewer, 'made-up-incident')).status).toBe(200)
   })
 })

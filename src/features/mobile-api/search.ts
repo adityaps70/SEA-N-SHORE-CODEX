@@ -6,7 +6,7 @@ import type { NetworkProfile, RelationshipState } from '@/features/network/types
 import type { SearchHit } from '@/features/search/search-repository'
 import type { SearchTab } from '@/features/search/search-service'
 import { mobileError, mobileJson } from './http'
-import { isAppCourse } from './learn'
+import { isListedAppCourse } from './learn'
 
 /**
  * Mobile app (API v1): search people, jobs, organisations, posts, communities, courses, events and hashtags, with the
@@ -97,12 +97,15 @@ export function createMobileSearch(deps: {
     })
   }
 
-  /** Courses the app may show (free and recorded); a failed lookup shows none rather than risk a paid one. */
+  /**
+   * Courses the app may show (free and recorded); a failed lookup shows none rather than risk a paid one.
+   * Incidents (26 Dec) are not courses: never in the app's course results (the app lists them from /learn/incidents).
+   */
   async function appCourses(hits: SearchHit[]) {
     if (!hits.length) return { hits, failed: false }
     const courses = await deps.coursesByIds(hits.map((hit) => hit.id)).catch(() => null)
     if (!courses) return { hits: [], failed: true }
-    const shown = new Set(courses.filter(isAppCourse).map((course) => course.id))
+    const shown = new Set(courses.filter(isListedAppCourse).map((course) => course.id))
     return { hits: hits.filter((hit) => shown.has(hit.id)), failed: false }
   }
 

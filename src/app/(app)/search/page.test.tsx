@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   searchCompanies: vi.fn(),
   getJobsDiscovery: vi.fn(),
   listPublishedCourses: vi.fn(),
+  listPublishedIncidents: vi.fn(),
   listDiscoverEvents: vi.fn(),
   searchHashtags: vi.fn(),
   searchGroups: vi.fn(),
@@ -31,7 +32,7 @@ vi.mock('@/features/auth/aws-queries', () => ({ requireAwsUser: vi.fn(async () =
 vi.mock('@/features/network/queries', () => ({ getNetworkHub: mocks.getNetworkHub }))
 vi.mock('@/features/organizations/repository', () => ({ organizationRepository: { searchCompanies: mocks.searchCompanies } }))
 vi.mock('@/features/jobs/queries', () => ({ getJobsDiscovery: mocks.getJobsDiscovery }))
-vi.mock('@/features/learning/marketplace-repository', () => ({ marketplaceRepository: { listPublishedCourses: mocks.listPublishedCourses } }))
+vi.mock('@/features/learning/marketplace-repository', () => ({ marketplaceRepository: { listPublishedCourses: mocks.listPublishedCourses, listPublishedIncidents: mocks.listPublishedIncidents } }))
 vi.mock('@/features/events/calendar-repository', () => ({ calendarEventRepository: { listDiscoverEvents: mocks.listDiscoverEvents } }))
 vi.mock('@/features/hashtags/repository', () => ({ hashtagRepository: { searchHashtags: mocks.searchHashtags } }))
 vi.mock('@/features/community/repository', () => ({ communityRepository: { searchGroups: mocks.searchGroups, countSearchGroupsByCategory: mocks.countSearchGroupsByCategory } }))
@@ -60,6 +61,7 @@ beforeEach(() => {
   mocks.searchCompanies.mockResolvedValue([{ id: 'org-1', slug: 'sire-marine', name: 'SIRE Marine', verified: false, companyType: null, website: null }])
   mocks.getJobsDiscovery.mockResolvedValue({ items: [] })
   mocks.listPublishedCourses.mockResolvedValue([{ id: 'course-1', slug: 'sire-2', title: 'SIRE 2.0 Readiness', category: 'Vetting', accessType: 'free', priceMinor: 0, subtitle: null, mentorName: 'Aditya' }])
+  mocks.listPublishedIncidents.mockResolvedValue([])
   mocks.listDiscoverEvents.mockResolvedValue([])
   mocks.searchHashtags.mockResolvedValue([{ tag: 'sire2', postCount: 3 }])
   mocks.searchGroups.mockResolvedValue([])
@@ -72,6 +74,17 @@ afterEach(() => {
 })
 
 describe('Global search on phones', () => {
+  it('labels an incident "Incident" and opens it on its own page, apart from the courses (26 Dec)', async () => {
+    mocks.listPublishedIncidents.mockResolvedValue([{ id: 'incident-1', slug: 'lem-verbena-engine-room-fire', title: 'Lem Verbena engine room fire', category: 'Incident Investigation' }])
+    render(await GlobalSearchPage({ searchParams: Promise.resolve({ q: 'fire' }) }))
+    const incidents = screen.getByRole('list', { name: 'Incident results' })
+    const link = within(incidents).getByRole('link', { name: /Lem Verbena engine room fire/ })
+    expect(link).toHaveAttribute('href', '/learn/incidents/lem-verbena-engine-room-fire')
+    expect(within(link).getByText('Incident')).toBeInTheDocument()
+    expect(mocks.listPublishedIncidents).toHaveBeenCalledWith({ search: 'fire' })
+    expect(screen.queryByRole('link', { name: /Lem Verbena/, description: /Course/ })).not.toBeInTheDocument()
+  })
+
   it('shows the chips (no Posts chip — posts are not searchable yet) and the result count', async () => {
     render(await GlobalSearchPage({ searchParams: Promise.resolve({ q: 'sire' }) }))
 

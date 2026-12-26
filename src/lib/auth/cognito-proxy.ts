@@ -38,13 +38,16 @@ const PROTECTED_PREFIXES = [
 ] as const
 
 /**
- * Learning pages anyone can read (learning round A): the course catalogue, the
- * Incident Investigation page, each course's page and its free-preview materials. Everything else
- * under /learn (the course player, My Learning, Learning Studio, trainer onboarding) stays signed-in only, and so does any /learn page added later.
+ * Learning pages anyone can read (learning round A): the course catalogue, each course's page and its free-preview
+ * materials, and (owner, 26 Dec) the Incidents list and each incident's page. Everything else under /learn (the
+ * course player, My Learning, Learning Studio, trainer onboarding, anything deeper under an incident) stays signed-in
+ * only, and so does any /learn page added later. The old /learn/incident-investigation page is a permanent redirect in
+ * next.config.ts, which runs before this proxy, so signed-out visitors still reach it.
  */
 const PUBLIC_LEARN_PATHS = [
   /^\/learn$/,
-  /^\/learn\/incident-investigation$/,
+  /^\/learn\/incidents$/,
+  /^\/learn\/incidents\/[a-z0-9]+(?:-[a-z0-9]+)*$/,
   /^\/learn\/courses\/[a-z0-9]+(?:-[a-z0-9]+)*$/,
   /^\/learn\/courses\/[a-z0-9]+(?:-[a-z0-9]+)*\/preview\/[0-9a-f-]{36}$/,
 ]

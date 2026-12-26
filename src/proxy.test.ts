@@ -148,3 +148,18 @@ describe('proxy: the renewed-in-this-request mark (owner 19 Nov)', () => {
     }
   })
 })
+
+describe('proxy incident redirects (owner, 26 Dec)', () => {
+  it('sends an old course or player address of a published incident to its own page for good, before the sign-in check', async () => {
+    const { query } = await import('@/lib/db/client')
+    vi.mocked(query).mockImplementation((async (_text: string, values?: readonly unknown[]) => ({ rows: values?.[0] === 'yangze-7-miss-peggy-collision' ? [{ found: 1 }] : [] })) as never)
+    const response = await proxy(new NextRequest('https://seanshore.in/learn/courses/yangze-7-miss-peggy-collision/learn?lesson=33333333-3333-4333-8333-333333333333'))
+    expect(response.status).toBe(308)
+    expect(response.headers.get('location')).toBe('https://seanshore.in/learn/incidents/yangze-7-miss-peggy-collision')
+    expect(mocks.updateCognitoRouteSession).not.toHaveBeenCalled()
+
+    const course = await proxy(new NextRequest('https://seanshore.in/learn/courses/sire-2-readiness'))
+    expect(course.status).not.toBe(308)
+    expect(mocks.updateCognitoRouteSession).toHaveBeenCalledTimes(1)
+  })
+})

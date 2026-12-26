@@ -2,11 +2,13 @@ import type { QueryResultRow } from 'pg'
 import { query as databaseQuery } from '@/lib/db/client'
 import { courseOpenToNewLearnersSql, learnerCourseAccessSql } from './course-publication'
 import { enrollmentAccessOpenSql, dripAnchorSql } from './course-access'
+import { incidentCourseSql } from './course-categories'
 
 /**
  * Who may read a video's captions (learning round A, A7): a learner enrolled in the course once the
  * video is released to them, or anyone when the video is a free preview of a course open to new
- * learners. Checked in SQL; returns the caption file's storage path, or null.
+ * learners. Incidents (owner, 26 Dec): anyone, too, for a published video of a published incident (the incident
+ * rule, whatever its "Free preview" flag says). Checked in SQL; returns the caption file's storage path, or null.
  */
 
 type Query = (text: string, values?: readonly unknown[]) => Promise<QueryResultRow[]>
@@ -55,7 +57,7 @@ export function createCaptionRepository(input: { query?: Query } = {}) {
        where lesson.id = $1
          and lesson.lesson_type = 'video'
          and lesson.caption_path is not null
-         and lesson.is_preview = true
+         and (lesson.is_preview = true or ${incidentCourseSql('course')})
          and lesson.is_published = true
          and lesson.removed_at is null
          and course.revision_of_course_id is null

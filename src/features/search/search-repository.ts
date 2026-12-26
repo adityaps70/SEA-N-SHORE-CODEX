@@ -7,6 +7,7 @@ import { SEARCH_KINDS, SEARCH_WEIGHTS, SEARCH_WEIGHTS_VERSION, normaliseSearchQu
 import { displayName } from '@/features/profiles/display-name'
 import { organizationIdOpenSql } from '@/features/organizations/organization-closure'
 import { discoverableProfileSql, testAccountFlagReady } from '@/features/profiles/test-account-flag'
+import { incidentCourseSql } from '@/features/learning/course-categories'
 
 /**
  * Round G (G4): one SQL statement per keystroke over public.search_documents.
@@ -35,7 +36,12 @@ export type SearchHit = {
   createdAt: string | null
   /** People: the viewer's connection, for the result row's button. */
   connected?: boolean
+  /** Incidents (26 Dec): a course hit that is an incident, shown as "Incident" and opened at /learn/incidents/<slug>. */
+  incident?: true
 }
+
+/** "Incident" is the subtitle of an incident hit, in place of the course's subtitle or category. */
+export const INCIDENT_SEARCH_LABEL = 'Incident'
 
 export type SearchRequest = {
   viewerId: string
@@ -250,7 +256,8 @@ ranked as (
   select s.*, row_number() over (partition by s.kind order by s.score desc, s.source_created_at desc nulls last, s.entity_id) as position
   from scored s
 )
-select r.kind, r.entity_id, r.display_name, r.subtitle, r.avatar_path, r.slug, r.owner_id, r.score, r.source_created_at, r.connected
+select r.kind, r.entity_id, r.display_name, r.subtitle, r.avatar_path, r.slug, r.owner_id, r.score, r.source_created_at, r.connected,
+  (r.kind = 'course' and exists (select 1 from public.learning_courses incident_course where incident_course.id = r.entity_id and ${incidentCourseSql('incident_course')})) as incident
 from ranked r
 join limits l on l.kind = r.kind
 where r.position > $8::int and r.position <= $8::int + l.n
@@ -310,6 +317,7 @@ export function createSearchRepository(input: { transaction?: Transaction; state
           score: Number(row.score),
           createdAt: row.source_created_at ? new Date(row.source_created_at as string).toISOString() : null,
           ...(row.kind === 'person' ? { connected: row.connected === true } : {}),
+          ...(row.kind === 'course' && row.incident === true ? { incident: true as const, subtitle: INCIDENT_SEARCH_LABEL } : {}),
         }))
       })
     } catch (error) {

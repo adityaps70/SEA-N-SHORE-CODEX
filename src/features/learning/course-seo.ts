@@ -2,7 +2,6 @@ import type { Metadata } from 'next'
 import { BRAND_ICONS } from '@/components/brand/brand-assets'
 import { metaDescription } from '@/lib/seo/meta'
 import { coursePrice, isPaidCourse } from './course-pricing'
-import { INCIDENT_INVESTIGATION_PATH } from './course-categories'
 import type { MarketplaceCourse } from './marketplace-repository'
 import { DEFAULT_PUBLIC_SITE_URL } from '@/config/public-site'
 
@@ -72,44 +71,6 @@ export function catalogueMetadata(): Metadata {
       images: [{ url: BRAND_ICONS.ogImage, width: 1200, height: 630, alt: 'Sea N Shore' }],
     },
     twitter: { card: 'summary_large_image', title: 'Maritime courses on Sea N Shore', description: CATALOGUE_DESCRIPTION, images: [BRAND_ICONS.ogImage] },
-  }
-}
-
-export const INCIDENT_INVESTIGATION_TITLE = 'Maritime incident investigation courses'
-export const INCIDENT_INVESTIGATION_DESCRIPTION = 'Short video courses on real maritime incidents, based on published official reports: what happened, why it happened and what seafarers can learn.'
-
-/** The public Incident Investigation page. Until its first course is published, search engines are asked to leave it out. */
-export function incidentInvestigationMetadata(hasCourses: boolean): Metadata {
-  const title = INCIDENT_INVESTIGATION_TITLE
-  const description = INCIDENT_INVESTIGATION_DESCRIPTION
-  return {
-    title,
-    description,
-    alternates: { canonical: INCIDENT_INVESTIGATION_PATH },
-    ...(hasCourses ? {} : { robots: { index: false, follow: true } }),
-    openGraph: {
-      type: 'website',
-      siteName: 'Sea N Shore',
-      title,
-      description,
-      url: INCIDENT_INVESTIGATION_PATH,
-      images: [{ url: BRAND_ICONS.ogImage, width: 1200, height: 630, alt: 'Sea N Shore' }],
-    },
-    twitter: { card: 'summary_large_image', title, description, images: [BRAND_ICONS.ogImage] },
-  }
-}
-
-/** schema.org ItemList of course pages, in the order shown (each course page has its own Course data). */
-export function courseListJsonLd(name: string, courses: readonly Pick<MarketplaceCourse, 'slug'>[]) {
-  return {
-    '@context': 'https://schema.org',
-    '@type': 'ItemList',
-    name,
-    itemListElement: courses.map((course, index) => ({
-      '@type': 'ListItem',
-      position: index + 1,
-      url: `${siteOrigin()}${coursePath(course.slug)}`,
-    })),
   }
 }
 

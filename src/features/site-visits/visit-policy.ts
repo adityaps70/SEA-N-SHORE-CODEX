@@ -13,13 +13,15 @@ const SLUG = '[a-z0-9][a-z0-9-]{0,119}'
 
 /** Public pages counted by their own address. */
 const EXACT_PATHS = new Set([
-  '/', '/jobs', '/learn', '/learn/incident-investigation', '/guides', '/events', '/pricing', '/about', '/help', '/contact', '/newsletter', '/accessibility',
+  '/', '/jobs', '/learn', '/learn/incidents', '/guides', '/events', '/pricing', '/about', '/help', '/contact', '/newsletter', '/accessibility',
   '/privacy', '/terms', '/refunds', '/shipping', '/copyright', '/auth/sign-in', '/auth/sign-up',
 ])
 
 const PUBLIC_PATTERNS = [
   new RegExp(`^/jobs/${UUID}$`),
   new RegExp(`^/learn/courses/${SLUG}$`),
+  // Incidents (26 Dec): each incident's page.
+  new RegExp(`^/learn/incidents/${SLUG}$`),
   new RegExp(`^/guides/${SLUG}$`),
   new RegExp(`^/events/${UUID}$`),
   new RegExp(`^/help/${SLUG}$`),

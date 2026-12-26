@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowLeft,
   ArrowRight,
@@ -42,6 +42,25 @@ type AnswerState = Record<string, LearnerSavedAnswer>
 
 const AUTOSAVE_DELAY_MS = 1200
 
+/**
+ * Incidents (26 Dec): the incident page shows this quiz without the words of a course (trainer, certificate). The page
+ * wraps the quiz in <IncidentQuizWording>; everywhere else the wording is unchanged.
+ */
+const QuizWordingContext = createContext<'course' | 'incident'>('course')
+
+export function IncidentQuizWording({ children }: { children: ReactNode }) {
+  return <QuizWordingContext.Provider value="incident">{children}</QuizWordingContext.Provider>
+}
+
+/** A server message in incident words ("your trainer" becomes "the reviewer"; no certificate is mentioned). */
+export function incidentQuizCopy(text: string) {
+  return text
+    .replace(/,? (?:and )?any certificate\b/gi, '')
+    .replace(/\byour trainer\b/gi, 'the reviewer')
+    .replace(/\btrainer\b/gi, 'reviewer')
+    .replace(/\bcourse\b/gi, 'incident')
+}
+
 /** "Attempts left: 2", or "Unlimited attempts" when the trainer set no limit (stored as blank). */
 export function attemptsLeftLabel(maxAttempts: number | null, attemptsUsed: number) {
   if (maxAttempts === null) return 'Unlimited attempts'
@@ -59,21 +78,25 @@ export function countdownLabel(milliseconds: number) {
 }
 
 function AttemptLimitNotice({ maxAttempts }: { maxAttempts: number }) {
+  const incident = useContext(QuizWordingContext) === 'incident'
   return (
     <div className="rounded-xl border border-slate-200 bg-white/80 p-4 text-sm leading-6 text-slate-800" role="status">
       <p className="font-semibold text-slate-950">You’ve used all {maxAttempts} {maxAttempts === 1 ? 'attempt' : 'attempts'} for this quiz.</p>
-      <p className="mt-1">Your results are saved below. If you think you need another try, contact your trainer.</p>
+      <p className="mt-1">Your results are saved below. If you think you need another try, {incident ? 'contact Sea N Shore support' : 'contact your trainer'}.</p>
     </div>
   )
 }
 
 function AwaitingGradingNotice() {
+  const incident = useContext(QuizWordingContext) === 'incident'
   return (
     <div className="flex items-start gap-3 rounded-xl border border-sky-200 bg-sky-50/80 p-4 text-sm leading-6 text-sky-950" role="status">
       <Hourglass className="mt-0.5 h-5 w-5 shrink-0 text-sky-700" aria-hidden="true" />
       <div>
         <p className="font-semibold">Awaiting grading</p>
-        <p className="mt-0.5">Your trainer grades the written answers. Your result, completion and any certificate follow their grade; we’ll let you know.</p>
+        <p className="mt-0.5">{incident
+          ? 'A reviewer grades the written answers. Your result follows their grade.'
+          : 'Your trainer grades the written answers. Your result, completion and any certificate follow their grade; we’ll let you know.'}</p>
       </div>
     </div>
   )
@@ -173,6 +196,8 @@ function QuestionField({
 }) {
   const type = question.type ?? 'single_choice'
   const marks = question.marks ?? 1
+  const incident = useContext(QuizWordingContext) === 'incident'
+  const hint = incident && type === 'subjective' ? 'A reviewer grades this answer.' : TYPE_HINTS[type]
   return (
     <fieldset className="rounded-2xl border border-slate-200 bg-white p-5">
       <legend className="sr-only">Question {index + 1} of {total}</legend>
@@ -192,7 +217,7 @@ function QuestionField({
         </div>
       </div>
       <p className="mt-2 text-card-title font-semibold text-slate-950">{question.prompt}</p>
-      {TYPE_HINTS[type] ? <p className="mt-1 text-meta font-medium text-muted">{TYPE_HINTS[type]}</p> : null}
+      {hint ? <p className="mt-1 text-meta font-medium text-muted">{hint}</p> : null}
       {type === 'fill_blank' ? (
         <input
           aria-label={`Answer to question ${index + 1}`}
@@ -285,6 +310,7 @@ export function QuizLessonActivity({
   const [attemptHistory, setAttemptHistory] = useState<LearnerQuizAttemptSummary[]>(quiz.attemptHistory ?? [])
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const incidentWording = useContext(QuizWordingContext) === 'incident'
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
   const [attemptsUsed, setAttemptsUsed] = useState(quiz.attemptsUsed)
   const [awaitingGrading, setAwaitingGrading] = useState(quiz.awaitingGrading ?? false)
@@ -632,7 +658,7 @@ export function QuizLessonActivity({
   const errorBox = error ? (
     <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900" role="status">
       <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-      <span>{error}</span>
+      <span>{incidentWording ? incidentQuizCopy(error) : error}</span>
     </div>
   ) : null
 

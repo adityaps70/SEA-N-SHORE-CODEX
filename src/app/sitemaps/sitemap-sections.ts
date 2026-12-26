@@ -6,9 +6,8 @@ import { eventPath } from '@/features/events/event-seo'
 import { guidePath } from '@/features/guides/guide-policy'
 import { guidesRepository } from '@/features/guides/repository'
 import { listSitemapJobs } from '@/features/jobs/repository'
-import { INCIDENT_INVESTIGATION_CATEGORY, INCIDENT_INVESTIGATION_PATH } from '@/features/learning/course-categories'
+import { incidentPath, INCIDENTS_PATH } from '@/features/learning/course-categories'
 import { siteOrigin } from '@/features/learning/course-seo'
-import { marketplaceRepository } from '@/features/learning/marketplace-repository'
 import { publicCourseRepository } from '@/features/learning/public-course-repository'
 import { organizationPath } from '@/features/organizations/organization-seo'
 import { organizationWorkspaceRepository } from '@/features/organizations/workspace-repository'
@@ -19,7 +18,8 @@ import { SITEMAP_MAX_URLS } from './sitemap-urls'
 const PUBLIC_PAGES: Array<{ path: string; changeFrequency: 'daily' | 'weekly' | 'monthly' | 'yearly'; priority: number }> = [
   { path: '/', changeFrequency: 'weekly', priority: 1 },
   { path: '/learn', changeFrequency: 'daily', priority: 0.9 },
-  { path: INCIDENT_INVESTIGATION_PATH, changeFrequency: 'weekly', priority: 0.8 },
+  // Incidents (owner, 26 Dec): listed (with each published incident) once one is published.
+  { path: INCIDENTS_PATH, changeFrequency: 'weekly', priority: 0.8 },
   // Round H (H5): the jobs list opens for signed-out visitors (each live job is in the jobs sitemap).
   { path: '/jobs', changeFrequency: 'daily', priority: 0.9 },
   // SEO round 1 (8): the guides list (each published guide is in the guides sitemap).
@@ -45,13 +45,22 @@ export async function sitemapSectionEntries(section: string): Promise<MetadataRo
   const origin = siteOrigin()
   switch (section) {
     case 'pages': {
-      // The Incident Investigation page is noindex until it has a course, so it is listed only then.
-      const incidentCourses = await marketplaceRepository.listPublishedCourses({ category: INCIDENT_INVESTIGATION_CATEGORY }).catch(() => [])
-      return PUBLIC_PAGES.filter((page) => page.path !== INCIDENT_INVESTIGATION_PATH || incidentCourses.length > 0).map((page) => ({
+      // Incidents: /learn/incidents is noindex until one is published, so it and the incident pages are listed only then.
+      const incidents = await publicCourseRepository.listPublicIncidentUrls(SITEMAP_MAX_URLS).catch(() => [])
+      const pages = PUBLIC_PAGES.filter((page) => page.path !== INCIDENTS_PATH || incidents.length > 0).map((page) => ({
         url: `${origin}${page.path === '/' ? '' : page.path}`,
         changeFrequency: page.changeFrequency,
         priority: page.priority,
       }))
+      return [
+        ...pages,
+        ...incidents.slice(0, SITEMAP_MAX_URLS - pages.length).map((incident) => ({
+          url: `${origin}${incidentPath(encodeURIComponent(incident.slug))}`,
+          lastModified: incident.updatedAt,
+          changeFrequency: 'monthly' as const,
+          priority: 0.7,
+        })),
+      ]
     }
     case 'courses': {
       const courses = await publicCourseRepository.listPublicCourseUrls(SITEMAP_MAX_URLS).catch(() => [])

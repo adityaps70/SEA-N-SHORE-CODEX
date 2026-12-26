@@ -2,6 +2,7 @@ import type { QueryResultRow } from 'pg'
 import { query as databaseQuery } from '@/lib/db/client'
 import { planVisibleSql } from '@/features/billing/plan-visibility'
 import { LIVE_JOB_SQL } from '@/features/jobs/repository'
+import { notIncidentCourseSql } from '@/features/learning/course-categories'
 
 /**
  * What the final legacy reminder says is on Sea N Shore right now, counted from the database when the email is built
@@ -37,7 +38,8 @@ export const LIVE_COUNT_SQL = {
         or (course.company_id is not null and company.is_verified = true)
       )
       and course.removed_at is null
-      and ${planVisibleSql('course', 'course')}`,
+      and ${planVisibleSql('course', 'course')}
+      and ${notIncidentCourseSql('course')}`,
   upcomingEvents: `
     select count(*) as count
     from public.events e

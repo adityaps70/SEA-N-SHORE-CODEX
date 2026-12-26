@@ -5,6 +5,7 @@ import { organizationLogoUrl, organizationTagline } from '@/features/organizatio
 import { certificateSettingsFromRow, type CourseCertificateSettings } from './certificate-settings'
 import { LIST_PRICE_EVIDENCE_DAYS, type ListPriceSale } from './course-pricing'
 import type { CourseVideoFacts } from './course-videos'
+import { notIncidentCourseSql } from './course-categories'
 
 /**
  * Round H (H7): read-only extras for the public course page and the catalogue: evidence that a list price was
@@ -143,6 +144,8 @@ export function createCoursePageRepository(input: { query?: Query } = {}) {
          and course.removed_at is null
          and course.is_discoverable = true
          and ${planVisibleSql('course', 'course')}
+         -- Incidents (26 Dec) are not courses: never in "More courses by".
+         and ${notIncidentCourseSql('course')}
          and (
            ($2::uuid is not null and course.company_id = $2::uuid and company.is_verified = true)
            or ($2::uuid is null and course.company_id is null and course.mentor_id = $3::uuid and mentor.status = 'active')

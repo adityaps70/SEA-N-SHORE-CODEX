@@ -4,6 +4,7 @@ import { planVisibleSql } from '@/features/billing/plan-visibility'
 import { query as databaseQuery } from '@/lib/db/client'
 import { isSyntheticDiscoveryText } from '@/lib/public-discovery'
 import { organizationLogoUrl } from '@/features/organizations/organization-page-profile'
+import { incidentCourseSql, notIncidentCourseSql } from './course-categories'
 
 type MarketplaceQuery = (text: string, values?: readonly unknown[]) => Promise<QueryResultRow[]>
 
@@ -151,6 +152,14 @@ const marketplaceVisibility = `course.status = 'published'
 const marketplaceDiscoveryVisibility = `${marketplaceVisibility}
   and course.is_discoverable = true`
 
+/**
+ * Incidents (owner, 26 Dec): an Incident Investigation course is an incident, listed on its own (listPublishedIncidents)
+ * and never in a course list, count, recommendation or an organization's courses. Its own page and the app's course
+ * detail routes still open it by slug (getPublishedCourseBySlug), so enrolled members keep their history.
+ */
+const courseDiscoveryVisibility = `${marketplaceDiscoveryVisibility}
+  and ${notIncidentCourseSql('course')}`
+
 function isoDateTime(value: string | Date) {
   return value instanceof Date ? value.toISOString() : value
 }
@@ -229,11 +238,34 @@ export function createMarketplaceRepository(input: { query?: MarketplaceQuery } 
     const discovery = discoveryClauses.length ? `\n  and ${discoveryClauses.join('\n  and ')}` : ''
     const rows = await queryRows(
       `${marketplaceSelect}
-where ${marketplaceDiscoveryVisibility}${discovery}
+where ${courseDiscoveryVisibility}${discovery}
 order by course.published_at desc, course.id desc`,
       values,
     ) as MarketplaceCourseRow[]
 
+    return rows.map(mapCourse).filter(isPublicMarketplaceCourse)
+  }
+
+  /**
+   * Incidents (owner, 26 Dec): every published incident anyone may open, newest first (by published date). With a
+   * search, those whose title or description matches (site search labels them "Incident").
+   */
+  async function listPublishedIncidents(filters: { search?: string | null } = {}): Promise<MarketplaceCourse[]> {
+    const normalizedSearch = filters.search?.trim().toLowerCase() || null
+    const values: unknown[] = []
+    let searchClause = ''
+    if (normalizedSearch) {
+      values.push(`%${normalizedSearch}%`)
+      searchClause = `\n  and (course.title ilike $1 or course.description ilike $1)`
+    }
+    const rows = await queryRows(
+      `${marketplaceSelect}
+where ${marketplaceDiscoveryVisibility}
+  and ${incidentCourseSql('course')}${searchClause}
+order by course.published_at desc, course.id desc
+limit 200`,
+      values,
+    ) as MarketplaceCourseRow[]
     return rows.map(mapCourse).filter(isPublicMarketplaceCourse)
   }
 
@@ -252,7 +284,7 @@ order by course.published_at desc, course.id desc`,
    where band_enrollment.course_id = course.id and band_enrollment.status <> 'revoked'
      and band_enrollment.enrolled_at > now() - make_interval(days => $3::int)
      and band_learner.role_key = any($2::text[]))::int as band_enrollments,`)}
-where ${marketplaceDiscoveryVisibility}
+where ${courseDiscoveryVisibility}
   and not exists (
     select 1 from public.learning_enrollments own
     where own.course_id = course.id and own.learner_id = $1 and own.status <> 'revoked'
@@ -286,7 +318,7 @@ limit $4`,
        )
        ${marketplaceSelect}
        join shared on shared.course_id = course.id
-       where ${marketplaceDiscoveryVisibility}
+       where ${courseDiscoveryVisibility}
          and ($2::uuid is null or not exists (
            select 1 from public.learning_enrollments own where own.course_id = course.id and own.learner_id = $2::uuid and own.status <> 'revoked'))
        order by shared.shared desc, course.published_at desc, course.id
@@ -300,7 +332,7 @@ limit $4`,
   async function listPublishedCoursesForCompany(companyId: string, limit = 30): Promise<MarketplaceCourse[]> {
     const rows = await queryRows(
       `${marketplaceSelect}
-where ${marketplaceDiscoveryVisibility}
+where ${courseDiscoveryVisibility}
   and course.company_id = $1
 order by course.published_at desc, course.id desc
 limit $2`,
@@ -393,6 +425,7 @@ limit 1`,
 
   return {
     listPublishedCourses,
+    listPublishedIncidents,
     listPublishedCoursesForCompany,
     listCourseCandidates,
     listLearnersAlsoTook,
@@ -405,10 +438,16 @@ limit 1`,
 const baseMarketplaceRepository = createMarketplaceRepository()
 // Round CAP (shared cache): the public course catalogue by category and search, the same for every viewer.
 const publishedCoursesCache = createSharedCache<MarketplaceCourse[]>({ name: 'published_courses', ttlMs: 30_000, maxEntries: 200 })
+// Incidents: the same for every viewer too (a separate cache, so a course key can never hold incidents).
+const publishedIncidentsCache = createSharedCache<MarketplaceCourse[]>({ name: 'published_incidents', ttlMs: 30_000, maxEntries: 100 })
 export const marketplaceRepository = {
   ...baseMarketplaceRepository,
   listPublishedCourses: async (filters: MarketplaceCourseFilters = {}) => {
     const key = `${filters.category?.trim() || ''}|${filters.search?.trim().toLowerCase() || ''}`
     return [...await publishedCoursesCache.get(key, () => baseMarketplaceRepository.listPublishedCourses(filters))]
+  },
+  listPublishedIncidents: async (filters: { search?: string | null } = {}) => {
+    const key = filters.search?.trim().toLowerCase() || ''
+    return [...await publishedIncidentsCache.get(key, () => baseMarketplaceRepository.listPublishedIncidents(filters))]
   },
 }
