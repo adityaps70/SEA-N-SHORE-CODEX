@@ -45,6 +45,9 @@ REMOVED_SID="BroadcastFeedInvalidations"
 RULE_ADDRESS="aws_cloudwatch_event_rule.realtime_events"
 RULE_ADDED_TYPES='["notification.created"]'
 RULE_NAME="sea-n-shore-staging-realtime-events"
+# Owner, 26 Dec 2026: the ping answer: the $default route's response selection and its route response.
+ROUTE_ADDRESS="aws_apigatewayv2_route.realtime_default"
+ROUTE_RESPONSE_ADDRESS="aws_apigatewayv2_route_response.realtime_default"
 EVENT_BUS="sea-n-shore-staging-social-events"
 [[ "${REALTIME_FANOUT_INFRA_EXPECTED_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || {
   echo "REALTIME_FANOUT_INFRA_EXPECTED_SHA must be an exact commit SHA." >&2
@@ -93,12 +96,14 @@ plan() {
   terraform_plan_bounded "$WORK_DIR/$1.log" -chdir="$APP_DIR" plan -input=false -no-color -lock-timeout=60s \
     -target="$LAMBDA_ADDRESS" -target="$CONNECTION_LAMBDA_ADDRESS" -target="$AUTHORIZER_LAMBDA_ADDRESS" \
     -target="$SIGN_UP_LAMBDA_ADDRESS" -target="$EMAIL_LAMBDA_ADDRESS" -target="$POLICY_ADDRESS" -target="$RULE_ADDRESS" \
+    -target="$ROUTE_ADDRESS" -target="$ROUTE_RESPONSE_ADDRESS" \
     -var-file="$WORK_DIR/variables.json" -out="$WORK_DIR/$1.tfplan"
   terraform -chdir="$APP_DIR" show -json "$WORK_DIR/$1.tfplan" > "$WORK_DIR/$1.json"
 }
 # Prints the classification; exits non-zero for anything but "no change" or the exact allowed update.
 classify() {
-  python3 scripts/aws/check-realtime-fanout-plan.py "$1" "$LAMBDA_ADDRESSES" "$POLICY_ADDRESS" "$ARCHIVE_ADDRESSES" "$REMOVED_SID" "$RULE_ADDRESS" "$RULE_ADDED_TYPES" "$RESERVED"
+  python3 scripts/aws/check-realtime-fanout-plan.py "$1" "$LAMBDA_ADDRESSES" "$POLICY_ADDRESS" "$ARCHIVE_ADDRESSES" "$REMOVED_SID" "$RULE_ADDRESS" "$RULE_ADDED_TYPES" "$RESERVED" \
+    "$ROUTE_ADDRESS" "$ROUTE_RESPONSE_ADDRESS"
 }
 
 # The account's Lambda concurrency: the limit and what is unreserved now. Reserving 300 needs a limit of at least

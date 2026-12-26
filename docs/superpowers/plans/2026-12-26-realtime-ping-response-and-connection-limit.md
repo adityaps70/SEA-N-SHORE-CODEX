@@ -1,5 +1,16 @@
 # Live connection: ping response and connection limit (plan, 26 Dec 2026)
 
+
+**Approved 26 Dec 2026, with ping times written at most every 2 minutes.** App facts (PR 75): it pings every 60 s once
+the server answers pings (every 5 min until then); its socket is open only in the foreground; it treats only
+`{"pong":true}` as a ping answer and ignores any message it doesn't know. Built as described below; the exact bodies a
+client can receive are in `src/features/realtime/realtime-replies.fixture.ts`, and tests pin both that the Lambda sends
+exactly those and that a website tab ignores every one of them.
+
+As built: a ping is remembered per Lambda instance for 2 minutes; otherwise one cheap read decides whether to write.
+At $connect, rows are read one by one only when the unexpired ones already reach 10, so the usual connect costs
+nothing extra. A failed ping record is logged by error name only and the pong is still sent.
+
 Owner's request, from the mobile session. Deadline: 30 Dec, otherwise after 1 Jan. This PR holds only the plan
 until the owner approves; the code goes into this same PR afterwards.
 
