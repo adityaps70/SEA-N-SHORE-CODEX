@@ -15,6 +15,8 @@ export type LandingPageProps = {
   googleEnabled: boolean
   prices: LandingPlanPrices
   faqs: FaqItem[]
+  /** At least one how-to video is set up: the FAQ links to them. */
+  hasHowToVideos: boolean
 }
 
 /*
@@ -41,7 +43,7 @@ const landingBodyFont = localFont({
  * Round H (H6): signed-out visitors get the landing header and footer. For members the marketing
  * layout draws the app chrome (header, phone bars, site footer) around this page, so both are left out.
  */
-export function LandingPage({ signedIn, googleEnabled, prices, faqs }: LandingPageProps) {
+export function LandingPage({ signedIn, googleEnabled, prices, faqs, hasHowToVideos }: LandingPageProps) {
   return (
     <MotionRoot className={`lp ${landingDisplayFont.variable} ${landingBodyFont.variable}`}>
       {/* Round H (H8): members get "Skip to content" from the app chrome, before its header. */}
@@ -63,7 +65,7 @@ export function LandingPage({ signedIn, googleEnabled, prices, faqs }: LandingPa
         <OrganizationsSection />
         <PartnersSection />
         <PricingSection prices={prices} />
-        <FaqSection items={faqs} />
+        <FaqSection items={faqs} hasHowToVideos={hasHowToVideos} />
         <FinalCta signedIn={signedIn} />
       </MainLandmark>
       {signedIn ? null : <LandingFooter />}
