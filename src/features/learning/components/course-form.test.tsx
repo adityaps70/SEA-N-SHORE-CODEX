@@ -273,4 +273,13 @@ describe('CourseForm', () => {
       expect(mocks.suggestCourseSlug).not.toHaveBeenCalled()
     })
   })
+
+  it('explains how to write incident courses only while that category is chosen', () => {
+    render(<CourseForm courseId={courseId} initialValue={initial} />)
+    expect(screen.queryByText(/published official reports/)).not.toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'Incident Investigation' } })
+    expect(screen.getByText(/published official reports/).textContent).toBe('For incident courses: use published official reports and name the source. Don’t name people, and don’t blame anyone.')
+    fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'Safety' } })
+    expect(screen.queryByText(/published official reports/)).not.toBeInTheDocument()
+  })
 })

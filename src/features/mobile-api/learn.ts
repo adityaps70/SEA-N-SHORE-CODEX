@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { AwsVerifiedUser } from '@/features/auth/aws-queries'
 import { articlePlainText, sanitizeArticleHtml, ARTICLE_IMAGE_PATH_ATTRIBUTE } from '@/features/learning/article-html'
+import { COURSE_CATEGORIES } from '@/features/learning/course-categories'
 import type { CourseAnnouncement } from '@/features/learning/course-announcement-repository'
 import type { CourseDiscussion } from '@/features/learning/course-community-repository'
 import type { CoursePublisherCard } from '@/features/learning/course-page-repository'
@@ -210,11 +211,6 @@ export type MobileLearnDependencies = {
 
 const QUERY_MAX = 120
 const CATEGORY_MAX = 80
-/** The website's category chips on Learn (app/(public)/learn/page.tsx), in its order. */
-export const COURSE_CATEGORIES = [
-  'Deck', 'Engine', 'Tankers', 'LNG/LPG', 'Offshore', 'SIRE 2.0', 'Safety', 'Maritime Law', 'Leadership',
-  'Human Factors', 'Shore Careers', 'Mental Health', 'Exams & Assessments',
-] as const
 /** The website's words when "Ask the trainer / Discuss" cannot open (course-community-actions.ts). */
 const DISCUSSION_ERRORS: Record<string, { status: 403 | 404; message: string }> = {
   discussion_not_enrolled: { status: 403, message: 'The course discussion is for learners enrolled in this course.' },

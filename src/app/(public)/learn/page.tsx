@@ -1,27 +1,17 @@
 import { MainLandmark } from '@/components/layout/main-landmark'
 import type { Metadata } from 'next'
-import Image from 'next/image'
 // Round P3: prefetch on intent only (viewport prefetch of these links cost thousands of requests).
 import Link from '@/components/navigation/intent-link'
-import {
-  ArrowRight,
-  Award,
-  BadgeCheck,
-  BookOpen,
-  ChevronDown,
-  GraduationCap,
-  LogIn,
-  Search,
-} from 'lucide-react'
+import { ArrowRight, BookOpen, ChevronDown, GraduationCap, LogIn, Search } from 'lucide-react'
 import { getAccessContext } from '@/features/access/server'
 import { getVerifiedUser } from '@/features/auth/queries'
 import { DismissibleSuggestion } from '@/features/ranking/components/dismissible-suggestion'
 import { getRecommendedCourses } from '@/features/ranking/course-suggestions'
-import { coursePrice, formatCourseAmount, isPaidCourse, struckListPrice, wasListPriceCharged, type ListPriceSale } from '@/features/learning/course-pricing'
-import { coursePageRepository } from '@/features/learning/course-page-repository'
+import { COURSE_CATEGORIES, INCIDENT_INVESTIGATION_CATEGORY, INCIDENT_INVESTIGATION_PATH, isIncidentInvestigation } from '@/features/learning/course-categories'
+import { loadCourseCardFacts } from '@/features/learning/course-card-facts'
 import { catalogueMetadata } from '@/features/learning/course-seo'
-import { marketplaceRepository, type MarketplaceCourse } from '@/features/learning/marketplace-repository'
-import { CoursePublisherAvatar } from '@/features/learning/components/course-publisher-avatar'
+import { marketplaceRepository } from '@/features/learning/marketplace-repository'
+import { CourseCard } from '@/features/learning/components/course-card'
 import { learningRepository } from '@/features/learning/repository'
 import { organizationRepository } from '@/features/organizations/repository'
 
@@ -32,21 +22,8 @@ export const metadata: Metadata = catalogueMetadata()
 const PHONE_CHIP_CLASS = 'inline-flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-mist-300 bg-white px-3.5 text-sm font-semibold text-navy-900 transition hover:bg-mist-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ocean-500'
 const PHONE_CHIP_ACTIVE_CLASS = '!border-navy-950 !bg-navy-950 !text-white'
 
-const categories = [
-  'Deck',
-  'Engine',
-  'Tankers',
-  'LNG/LPG',
-  'Offshore',
-  'SIRE 2.0',
-  'Safety',
-  'Maritime Law',
-  'Leadership',
-  'Human Factors',
-  'Shore Careers',
-  'Mental Health',
-  'Exams & Assessments',
-] as const
+/** The newest Incident Investigation courses shown in their own row. */
+const INCIDENT_ROW_SIZE = 3
 
 type LearnSearchParams = {
   category?: string | string[]
@@ -62,122 +39,6 @@ function normalizeParam(value: string | string[] | undefined) {
   return first?.trim() || null
 }
 
-function levelLabel(level: MarketplaceCourse['level']) {
-  if (level === 'all_levels') return 'All levels'
-  return `${level.charAt(0).toUpperCase()}${level.slice(1)}`
-}
-
-function formatLabel(format: MarketplaceCourse['courseFormat']) {
-  if (format === 'live_cohort') return 'Live cohort'
-  if (format === 'hybrid') return 'Hybrid'
-  return 'Recorded'
-}
-
-/** Round H (H7): the list price is struck through only when it was charged in the last 90 days. */
-function PricingLabel({ course, listPriceRecentlyCharged }: { course: MarketplaceCourse; listPriceRecentlyCharged: boolean }) {
-  if (!isPaidCourse(course)) return <>Free</>
-  const price = coursePrice(course)
-  if (!price) return <>{formatCourseAmount(course.priceMinor, course.currency)}</>
-  const struck = struckListPrice(price, listPriceRecentlyCharged)
-  if (!struck) return <>{formatCourseAmount(price.amountMinor, price.currency)}</>
-  return (
-    <>
-      {formatCourseAmount(price.amountMinor, price.currency)}{' '}
-      <span className="font-semibold text-muted line-through"><span className="sr-only">was </span>{formatCourseAmount(struck.listPriceMinor, price.currency)}</span>
-    </>
-  )
-}
-
-/**
- * Round E (E8): the image shows on its own (16:9, nothing laid over it), so text baked into a thumbnail is
- * never covered; the category and price sit in the card body.
- */
-function CourseCard({ course, reason = null, listPriceSales = [] }: { course: MarketplaceCourse; reason?: string | null; listPriceSales?: readonly ListPriceSale[] }) {
-  const listPriceRecentlyCharged = wasListPriceCharged(listPriceSales, { courseId: course.id, listPriceMinor: course.priceMinor, currency: course.currency })
-  const firstOutcome = course.learningOutcomes[0] ?? null
-  const thumbnailPath = course.thumbnailPath
-
-  return (
-    <article className="group overflow-hidden rounded-[1.5rem] border border-mist-100 bg-white shadow-[var(--shadow-card)] transition duration-200 hover:-translate-y-0.5 hover:border-teal-200">
-      <div className="relative aspect-video overflow-hidden bg-gradient-to-br from-navy-950 via-navy-900 to-teal-800 text-white">
-        {thumbnailPath ? (
-          <Image
-            unoptimized
-            fill
-            sizes="(min-width: 1280px) 33vw, (min-width: 768px) 50vw, 100vw"
-            src={`/api/learning-media/${thumbnailPath}`}
-            alt={`${course.title} course cover`}
-            className="object-cover transition duration-300 group-hover:scale-[1.02]"
-          />
-        ) : (
-          <>
-            <div className="absolute -right-10 -top-14 size-40 rounded-full border border-white/10 bg-white/5" />
-            <div className="absolute -bottom-16 -left-8 size-36 rounded-full border border-teal-200/15 bg-teal-300/5" />
-            <p className="absolute inset-x-5 bottom-5 text-sm font-medium text-white/85">Practical maritime learning from verified trainers and organizations</p>
-          </>
-        )}
-      </div>
-
-      <div className="p-5 sm:p-6">
-        <div className="flex items-center justify-between gap-3">
-          <span className="inline-flex min-w-0 items-center gap-1.5 text-meta font-semibold text-teal-800">
-            <BookOpen aria-hidden="true" className="size-3.5 shrink-0" /> <span className="truncate">{course.category}</span>
-          </span>
-          <span className="shrink-0 rounded-full bg-navy-950 px-2.5 py-1 text-meta font-bold text-white">
-            <PricingLabel course={course} listPriceRecentlyCharged={listPriceRecentlyCharged} />
-          </span>
-        </div>
-
-        <Link
-          href={`/learn/courses/${course.slug}`}
-          className="mt-3 inline-flex items-start gap-2 text-card-title font-bold text-navy-950 transition group-hover:text-teal-800"
-        >
-          {course.title}
-          <ArrowRight aria-hidden="true" className="mt-1 size-4 shrink-0" />
-        </Link>
-        {reason ? <p className="mt-2 text-sm font-semibold text-ocean-800">{reason}</p> : null}
-        {course.subtitle ? <p className="mt-2 text-sm leading-6 text-muted">{course.subtitle}</p> : null}
-
-        <div className="mt-4 flex flex-wrap items-center gap-2 text-xs font-bold text-muted">
-          <span className="rounded-full bg-mist-50 px-2.5 py-1">{levelLabel(course.level)}</span>
-          <span className="rounded-full bg-mist-50 px-2.5 py-1">{formatLabel(course.courseFormat)}</span>
-          <span className="rounded-full bg-mist-50 px-2.5 py-1">{course.language}</span>
-          {course.certificateEnabled ? (
-            <span className="inline-flex items-center gap-1 rounded-full bg-teal-50 px-2.5 py-1 text-teal-800">
-              <Award aria-hidden="true" className="size-3.5" /> Certificate
-            </span>
-          ) : null}
-        </div>
-
-        <div className="mt-4 flex items-center gap-2 border-t border-mist-100 pt-4">
-          {/* Round H (H6): the organization's logo when it publishes the course. */}
-          <CoursePublisherAvatar course={course} />
-          <div className="min-w-0">
-            <p className="truncate text-sm font-bold text-navy-950">{course.mentorName}</p>
-            <p className="mt-0.5 inline-flex items-center gap-1 text-xs font-bold text-teal-800">
-              <BadgeCheck aria-hidden="true" className="size-3.5" /> Verified trainer
-            </p>
-          </div>
-        </div>
-
-        {firstOutcome ? (
-          <div className="mt-4 rounded-xl border border-mist-100 bg-mist-50/70 p-3">
-            <p className="text-meta font-semibold text-muted">You&apos;ll learn</p>
-            <p className="mt-1 text-sm font-semibold leading-6 text-navy-950">{firstOutcome}</p>
-          </div>
-        ) : null}
-
-        <Link
-          href={`/learn/courses/${course.slug}`}
-          className="mt-5 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-navy-950 px-4 text-sm font-bold text-white transition hover:bg-navy-900"
-        >
-          View course <ArrowRight aria-hidden="true" className="size-4" />
-        </Link>
-      </div>
-    </article>
-  )
-}
-
 export default async function LearnPage({ searchParams }: LearnPageProps) {
   const params = await searchParams
   const category = normalizeParam(params.category)
@@ -191,13 +52,7 @@ export default async function LearnPage({ searchParams }: LearnPageProps) {
     // Round G (G5): a personal row for signed-in members when ranking_settings.suggestions is on.
     !category && !search ? getRecommendedCourses(user?.id ?? null).catch(() => null) : Promise.resolve(null),
   ])
-  // Round H (H7): one read-only query for every discounted course on the page.
-  const discountedIds = [...courses, ...(recommended ?? []).map((entry) => entry.course)]
-    .filter((course) => coursePrice(course)?.discountPriceMinor != null)
-    .map((course) => course.id)
-  const listPriceSales = discountedIds.length
-    ? await coursePageRepository.listRecentListPriceSales(discountedIds).catch(() => [] as ListPriceSale[])
-    : []
+  const { listPriceSales, videoFacts } = await loadCourseCardFacts([...courses, ...(recommended ?? []).map((entry) => entry.course)])
   const isActiveTrainer = mentorState?.kind === 'mentor' && mentorState.mentorStatus === 'active'
   const hasOrganizationLmsAccess = organizations.some((organization) =>
     organization.role === 'owner'
@@ -206,8 +61,10 @@ export default async function LearnPage({ searchParams }: LearnPageProps) {
   const hasLearningStudio = isActiveTrainer || hasOrganizationLmsAccess
   const hasCreatorPro = access?.personalPlan === 'creator_pro'
   const hasFilters = Boolean(category || search)
+  // `courses` is newest first.
+  const incidentCourses = hasFilters ? [] : courses.filter(isIncidentInvestigation).slice(0, INCIDENT_ROW_SIZE)
   // Keep an old ?category= link selectable even if that label is no longer in the standard list.
-  const categoryOptions: readonly string[] = category && !(categories as readonly string[]).includes(category) ? [...categories, category] : categories
+  const categoryOptions: readonly string[] = category && !(COURSE_CATEGORIES as readonly string[]).includes(category) ? [...COURSE_CATEGORIES, category] : COURSE_CATEGORIES
   const teachHref = hasLearningStudio ? '/learn/studio' : '/learn/teach'
   function categoryHref(value: string | null) {
     const next = new URLSearchParams()
@@ -316,10 +173,32 @@ export default async function LearnPage({ searchParams }: LearnPageProps) {
           <div className="mt-4 grid gap-5 md:grid-cols-2 xl:grid-cols-3">
             {recommended.map(({ course, reason }) => (
               <DismissibleSuggestion key={course.id} kind="course" targetId={course.id} name={course.title}>
-                <CourseCard course={course} reason={reason} listPriceSales={listPriceSales} />
+                <CourseCard course={course} reason={reason} listPriceSales={listPriceSales} videos={videoFacts.get(course.id)} />
               </DismissibleSuggestion>
             ))}
           </div>
+        </section>
+      ) : null}
+
+      {incidentCourses.length ? (
+        <section aria-labelledby="incident-courses-heading" className="mt-7 max-md:mt-4">
+          <div className="flex items-end justify-between gap-3">
+            <div>
+              <h2 id="incident-courses-heading" className="text-section-title font-bold text-navy-950 max-md:text-card-title">{INCIDENT_INVESTIGATION_CATEGORY}</h2>
+              <p className="mt-1 text-sm text-muted">Short video courses on what happened, why, and what to learn from it.</p>
+            </div>
+            <Link href={INCIDENT_INVESTIGATION_PATH} aria-label="See all Incident Investigation courses" className="inline-flex min-h-11 shrink-0 items-center gap-1 text-sm font-bold text-ocean-700 hover:underline">
+              See all <ArrowRight aria-hidden="true" className="size-4" />
+            </Link>
+          </div>
+          {/* One row that scrolls sideways until three cards fit next to each other. */}
+          <ul className="-mx-4 mt-4 flex snap-x scroll-px-4 gap-4 overflow-x-auto px-4 pb-2 xl:mx-0 xl:grid xl:grid-cols-3 xl:gap-5 xl:overflow-visible xl:px-0 xl:pb-0">
+            {incidentCourses.map((course) => (
+              <li key={course.id} className="w-[82%] shrink-0 snap-start sm:w-[22rem] xl:w-auto [&>article]:h-full">
+                <CourseCard course={course} listPriceSales={listPriceSales} videos={videoFacts.get(course.id)} />
+              </li>
+            ))}
+          </ul>
         </section>
       ) : null}
 
@@ -332,7 +211,7 @@ export default async function LearnPage({ searchParams }: LearnPageProps) {
         </div>
 
         {courses.length ? (
-          <div className="mt-4 grid gap-5 md:grid-cols-2 xl:grid-cols-3">{courses.map((course) => <CourseCard key={course.id} course={course} listPriceSales={listPriceSales} />)}</div>
+          <div className="mt-4 grid gap-5 md:grid-cols-2 xl:grid-cols-3">{courses.map((course) => <CourseCard key={course.id} course={course} listPriceSales={listPriceSales} videos={videoFacts.get(course.id)} />)}</div>
         ) : (
           <div className="mt-4 rounded-[1.5rem] border border-dashed border-mist-200 bg-white p-8 text-center shadow-[var(--shadow-card)] sm:p-10">
             <span className="mx-auto grid size-12 place-items-center rounded-2xl bg-teal-50 text-teal-800"><BookOpen aria-hidden="true" className="size-5" /></span>

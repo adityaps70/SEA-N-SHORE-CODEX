@@ -13,7 +13,7 @@ const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebK
 
 describe('which page a visit counts under (SEO round 1, item 9)', () => {
   it('keeps public page addresses', () => {
-    for (const path of ['/', '/jobs', `/jobs/${JOB}`, '/learn/courses/sire-2-readiness', '/guides/how-to-renew-your-coc', '/organizations/harbour-minds', '/pricing', '/auth/sign-in']) {
+    for (const path of ['/', '/jobs', `/jobs/${JOB}`, '/learn/courses/sire-2-readiness', '/learn/incident-investigation', '/guides/how-to-renew-your-coc', '/organizations/harbour-minds', '/pricing', '/auth/sign-in']) {
       expect(visitPath(path)).toBe(path)
     }
     expect(visitPath(`/jobs/${JOB.toUpperCase()}/`)).toBe(`/jobs/${JOB}`)

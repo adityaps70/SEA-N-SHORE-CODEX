@@ -577,7 +577,7 @@ type MobileAccessRequest = {
 
 - `GET /learn/courses` takes `category` (the chips send one of the website's list; any text up to 80 characters is
   accepted, as an old website link is; over 80: 400 "No published courses match these filters yet.") and adds
-  `categories: string[]` (Deck, Engine, Tankers, LNG/LPG, Offshore, SIRE 2.0, Safety, Maritime Law, Leadership,
+  `categories: string[]` (Deck, Engine, Tankers, LNG/LPG, Offshore, SIRE 2.0, Safety, Incident Investigation, Maritime Law, Leadership,
   Human Factors, Shore Careers, Mental Health, Exams & Assessments; a sent `category` not in the list is added at the
   end) and `recommended: (MobileCourseSummary & { reason: string | null })[] | null` (only without `q` and
   `category`; null while course suggestions are off or when they cannot be read; the website's 6 less the courses the

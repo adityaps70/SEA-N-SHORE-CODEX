@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   listPublicCourseUrls: vi.fn(),
+  listPublishedCourses: vi.fn(),
   listSitemapJobs: vi.fn(),
   listSearchIndexableProfiles: vi.fn(),
   listPublicSitemapOrganizations: vi.fn(),
@@ -13,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/features/learning/public-course-repository', () => ({
   publicCourseRepository: { listPublicCourseUrls: mocks.listPublicCourseUrls },
 }))
+vi.mock('@/features/learning/marketplace-repository', () => ({ marketplaceRepository: { listPublishedCourses: mocks.listPublishedCourses } }))
 vi.mock('@/features/jobs/repository', () => ({ listSitemapJobs: mocks.listSitemapJobs }))
 vi.mock('@/features/profiles/repository', () => ({ listSearchIndexableProfiles: mocks.listSearchIndexableProfiles }))
 vi.mock('@/features/organizations/workspace-repository', () => ({
@@ -39,6 +41,7 @@ describe('sitemap.xml and robots.txt', () => {
     vi.clearAllMocks()
     vi.stubEnv('NEXT_PUBLIC_SITE_URL', 'https://seanshore.in/')
     mocks.listPublicCourseUrls.mockResolvedValue([])
+    mocks.listPublishedCourses.mockResolvedValue([])
     mocks.listSitemapJobs.mockResolvedValue([])
     mocks.listSearchIndexableProfiles.mockResolvedValue([])
     mocks.listPublicSitemapOrganizations.mockResolvedValue([])
@@ -56,6 +59,18 @@ describe('sitemap.xml and robots.txt', () => {
     expect(urls).toEqual(expect.arrayContaining(['https://seanshore.in', 'https://seanshore.in/learn', 'https://seanshore.in/pricing']))
     expect(entries).toContainEqual({ url: 'https://seanshore.in/learn/courses/sire-2-readiness', lastModified: '2026-10-01T08:00:00.000Z', changeFrequency: 'weekly', priority: 0.8 })
     expect(urls.some((url) => /\/(auth|admin|api|home)\b|\/preview\//.test(url))).toBe(false)
+  })
+
+  it('lists the Incident Investigation page only while it has a published course', async () => {
+    const page = 'https://seanshore.in/learn/incident-investigation'
+    const pages = async () => (await sitemap({ id: Promise.resolve('pages') })).map((entry) => entry.url)
+    expect(await pages()).not.toContain(page)
+    mocks.listPublishedCourses.mockResolvedValue([{ slug: 'example-incident' }])
+    expect(await pages()).toContain(page)
+    expect(mocks.listPublishedCourses).toHaveBeenLastCalledWith({ category: 'Incident Investigation' })
+    mocks.listPublishedCourses.mockRejectedValue(new Error('db down'))
+    expect(await pages()).toEqual(expect.arrayContaining(['https://seanshore.in/learn']))
+    expect(await pages()).not.toContain(page)
   })
 
   it('still lists the fixed pages if the course lookup fails', async () => {
