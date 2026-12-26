@@ -21,8 +21,8 @@ describe('search service (round G)', () => {
 
   it('opens an incident at /learn/incidents/<slug> and marks it, a real course at /learn/courses/<slug> (26 Dec)', async () => {
     const service = createSearchService({ repository: { search: vi.fn(async () => []) }, sign: async (path) => path })
-    const incident = await service.toItem({ ...hit('course', 'k1'), slug: 'lem-verbena-engine-room-fire', subtitle: 'Incident', incident: true })
-    expect(incident).toMatchObject({ href: '/learn/incidents/lem-verbena-engine-room-fire', incident: true, subtitle: 'Incident' })
+    const incident = await service.toItem({ ...hit('course', 'k1'), slug: 'lem-verbena-engine-room-fire', subtitle: 'Incident Investigation', incident: true })
+    expect(incident).toMatchObject({ href: '/learn/incidents/lem-verbena-engine-room-fire', incident: true, subtitle: 'Incident Investigation' })
     expect(hrefFor({ kind: 'course', id: 'k2', slug: 'placeholder-k2' })).toBe('/learn/courses/placeholder-k2')
   })
 

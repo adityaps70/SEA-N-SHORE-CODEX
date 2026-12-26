@@ -36,12 +36,12 @@ export type SearchHit = {
   createdAt: string | null
   /** People: the viewer's connection, for the result row's button. */
   connected?: boolean
-  /** Incidents (26 Dec): a course hit that is an incident, shown as "Incident" and opened at /learn/incidents/<slug>. */
+  /** Incidents (26 Dec): a course hit that is an incident, shown as "Incident Investigation" and opened at /learn/incidents/<slug>. */
   incident?: true
 }
 
-/** "Incident" is the subtitle of an incident hit, in place of the course's subtitle or category. */
-export const INCIDENT_SEARCH_LABEL = 'Incident'
+/** "Incident Investigation" is the subtitle of an incident hit, in place of the course's subtitle or category. */
+export const INCIDENT_SEARCH_LABEL = 'Incident Investigation'
 
 export type SearchRequest = {
   viewerId: string

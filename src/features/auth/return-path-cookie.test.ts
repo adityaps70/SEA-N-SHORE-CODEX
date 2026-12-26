@@ -19,6 +19,11 @@ describe('homeOrReturnPath (round F: the end of onboarding)', () => {
     await expect(homeOrReturnPath()).resolves.toBe('/posts/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
   })
 
+  it('goes back to the incident a new member signed up from (Incident Investigation, members only)', async () => {
+    cookieValue.value = '/learn/incidents/made-up-engine-room-fire'
+    await expect(homeOrReturnPath()).resolves.toBe('/learn/incidents/made-up-engine-room-fire')
+  })
+
   it('checks the remembered page again and refuses another site', async () => {
     cookieValue.value = '//evil.com'
     await expect(homeOrReturnPath()).resolves.toBe('/home')

@@ -17,8 +17,10 @@ import { articleBlocks, type ArticleBlock } from './learn'
  * GET /learn/incidents/:slug  { incident: MobileIncident }              one incident: video (with captions), the full
  *                                                                       article, key facts, what to learn and the quiz
  *
- * The video, captions and article of a published incident are open to anyone by the incident rule (not the lesson's
- * "Free preview" flag), so these routes need no enrolment. The quiz itself is the existing course quiz: the app starts
+ * Incident Investigation is members only (owner, 26 Dec): these routes are Bearer only, and any signed-in member gets the
+ * video, captions and article of a published incident with no enrolment (not by the lesson's "Free preview" flag). The
+ * player cannot send the Bearer token for a captions track, so `captionsUrl` is a short-lived signed address (one hour,
+ * incident-caption-link.ts) that the captions route accepts for that incident video only. The quiz itself is the existing course quiz: the app starts
  * it with POST /learn/courses/:slug/enroll (silent for incidents: no notice or email) and then the existing
  * GET /learn/courses/:slug/lessons/:lessonId/quiz and POST /learn/answers (docs/mobile/incidents-for-app.md).
  */
@@ -64,7 +66,10 @@ export type MobileIncident = Omit<MobileIncidentSummary, 'incidentType' | 'place
     expiresAt: string | null
     resumeAt: number
     watermark: string | null
-    /** WebVTT, open without a session for a published incident; null without captions. */
+    /**
+     * WebVTT. A signed address that works without a session or header for one hour (load it with the video; fetch this
+     * route again for a fresh one). Null without captions.
+     */
     captionsUrl: string | null
     durationSeconds: number | null
   }
@@ -80,8 +85,10 @@ export type MobileIncidentDependencies = {
   listIncidentCards: () => Promise<IncidentCardData[]>
   getPublishedIncident: (slug: string) => Promise<PublishedIncident | null>
   cardsFor: PublishedIncidentCards
-  /** A signed video for anyone (the website's courseVideoSource with its 'preview' use). */
+  /** A signed video (the website's courseVideoSource with its 'preview' use; the member is checked by the route). */
   videoSource: (assetPath: string) => Promise<LessonMediaSource>
+  /** The short-lived signed captions address for one incident video (null when signing is not configured). */
+  captionsUrl: (lessonId: string, origin: string) => string | null
   readUrl: (storagePath: string, imageWidth?: number) => Promise<string | null>
   /** The member's quiz (attempts included), null when they have not started it (the website's getQuizForLearner). */
   getQuiz: (learnerId: string, slug: string, lessonId: string) => Promise<LearnerQuiz | null>
@@ -161,7 +168,7 @@ export function createMobileIncidents(deps: MobileIncidentDependencies) {
             expiresAt: source?.expiresAt ?? null,
             resumeAt: 0,
             watermark: null,
-            captionsUrl: video.lessonType === 'video' && video.captionPath ? new URL(`/api/learn/captions/${video.id}`, origin).toString() : null,
+            captionsUrl: video.lessonType === 'video' && video.captionPath ? deps.captionsUrl(video.id, origin) : null,
             durationSeconds: video.durationSeconds,
           } : null,
           article: article?.articleBody ? {

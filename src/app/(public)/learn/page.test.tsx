@@ -212,14 +212,14 @@ describe('/learn marketplace', () => {
     expect(within(chips).getByRole('link', { name: 'All' })).toHaveAttribute('aria-current', 'page')
   })
 
-  it('has pill tabs All, Incidents, Courses and My learning (owner, 26 Dec), with Teach on phones and My learning in the hero', async () => {
+  it('has pill tabs All, Incident Investigation, Courses and My learning (owner, 26 Dec), with Teach on phones and My learning in the hero', async () => {
     await renderLearnPage()
 
     const sections = screen.getByRole('navigation', { name: 'Learning sections' })
-    expect(within(sections).getAllByRole('link').map((link) => link.textContent?.trim())).toEqual(['All', 'Incidents', 'Courses', 'My learning', 'Teach'])
+    expect(within(sections).getAllByRole('link').map((link) => link.textContent?.trim())).toEqual(['All', 'Incident Investigation', 'Courses', 'My learning', 'Teach'])
     expect(within(sections).getByRole('link', { name: 'All' })).toHaveAttribute('aria-current', 'page')
     expect(within(sections).getByRole('link', { name: 'All' })).toHaveClass('!bg-navy-950')
-    expect(within(sections).getByRole('link', { name: 'Incidents' })).toHaveAttribute('href', '/learn?tab=incidents')
+    expect(within(sections).getByRole('link', { name: 'Incident Investigation' })).toHaveAttribute('href', '/learn?tab=incidents')
     expect(within(sections).getByRole('link', { name: 'Courses' })).toHaveAttribute('href', '/learn?tab=courses')
     expect(within(sections).getByRole('link', { name: 'My learning' })).toHaveAttribute('href', '/learn/my-learning')
     expect(within(sections).getByRole('link', { name: 'Teach' })).toHaveClass('md:hidden')
@@ -308,14 +308,14 @@ describe('/learn marketplace', () => {
     })
     const realCourses = (count: number) => Array.from({ length: count }, (_, index) => ({ ...course, id: `course-${index}`, slug: `course-${index}`, title: `Real course ${index}` }))
 
-    it('shows an Incidents section above the courses with the newest four as small cards, then See all', async () => {
+    it('shows an Incident Investigation section above the courses with the newest four as small cards, then See all', async () => {
       mocks.listPublishedIncidents.mockResolvedValue([incident(5), incident(4), incident(3), incident(2), incident(1)])
       mocks.listCourseVideoFacts.mockResolvedValue(new Map([['incident-5', { videoCount: 1, durationSeconds: 10 * 60 }]]))
       await renderLearnPage()
 
-      const section = screen.getByRole('region', { name: 'Incidents' })
+      const section = screen.getByRole('region', { name: 'Incident Investigation' })
       expect(within(section).getByText('Real incidents at sea, told in a few minutes.')).toBeInTheDocument()
-      expect(within(section).getByRole('link', { name: 'See all incidents' })).toHaveAttribute('href', '/learn/incidents')
+      expect(within(section).getByRole('link', { name: 'See all of Incident Investigation' })).toHaveAttribute('href', '/learn/incidents')
       const cards = within(section).getAllByRole('article')
       expect(cards).toHaveLength(4)
       expect(cards.map((card) => within(card).getByRole('heading').textContent)).toEqual(['Example incident 5', 'Example incident 4', 'Example incident 3', 'Example incident 2'])
@@ -324,6 +324,11 @@ describe('/learn marketplace', () => {
       expect(within(first).getByText('10 min')).toBeInTheDocument()
       expect(within(first).getByText('Collision')).toBeInTheDocument()
       expect(within(first).getByText('Houston, Jul 2024')).toBeInTheDocument()
+      // No old "Incidents" heading, tab, link or label left anywhere on the page.
+      const page = document.body.cloneNode(true) as HTMLElement
+      page.querySelectorAll('script').forEach((script) => script.remove())
+      const labels = [...page.querySelectorAll('*')].map((element) => element.getAttribute('aria-label') ?? '').join(' ')
+      expect(`${page.textContent} ${labels}`).not.toMatch(/\bIncidents\b|\bIncident\b(?! Investigation)/)
       // Above the courses.
       const courses = screen.getByRole('heading', { name: 'Published maritime courses' })
       expect(section.compareDocumentPosition(courses) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
@@ -332,11 +337,11 @@ describe('/learn marketplace', () => {
     it('shows the section with only one incident, and none at all (never an empty box) when there are none', async () => {
       mocks.listPublishedIncidents.mockResolvedValue([incident(1)])
       await renderLearnPage()
-      expect(within(screen.getByRole('region', { name: 'Incidents' })).getAllByRole('article')).toHaveLength(1)
+      expect(within(screen.getByRole('region', { name: 'Incident Investigation' })).getAllByRole('article')).toHaveLength(1)
       cleanup()
       mocks.listPublishedIncidents.mockResolvedValue([])
       await renderLearnPage()
-      expect(screen.queryByRole('region', { name: 'Incidents' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('region', { name: 'Incident Investigation' })).not.toBeInTheDocument()
     })
 
     it('never counts incidents as courses: "8 courses", not 10, also for the empty search /learn?search=&category=', async () => {
@@ -362,11 +367,11 @@ describe('/learn marketplace', () => {
       const list = screen.getByRole('heading', { name: 'Courses matching your filters' }).closest('section')!
       expect(within(list).getByText('1 course')).toBeInTheDocument()
       expect(mocks.listPublishedIncidents).toHaveBeenCalledWith({ search: 'collision' })
-      expect(within(screen.getByRole('region', { name: 'Incidents' })).getByText('Example incident 1')).toBeInTheDocument()
+      expect(within(screen.getByRole('region', { name: 'Incident Investigation' })).getByText('Example incident 1')).toBeInTheDocument()
       cleanup()
 
       await renderLearnPage({ category: 'SIRE 2.0' })
-      expect(screen.queryByRole('region', { name: 'Incidents' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('region', { name: 'Incident Investigation' })).not.toBeInTheDocument()
       expect(screen.getByRole('heading', { name: 'Courses matching your filters' }).closest('section')!).toHaveTextContent('1 course')
     })
 
@@ -389,18 +394,18 @@ describe('/learn marketplace', () => {
       spy.mockRestore()
     })
 
-    it('the Incidents tab shows every incident in a grid and no courses; the Courses tab no incidents', async () => {
+    it('the Incident Investigation tab shows every incident in a grid and no courses; the Courses tab no incidents', async () => {
       mocks.listPublishedIncidents.mockResolvedValue([incident(5), incident(4), incident(3), incident(2), incident(1)])
       await renderLearnPage({ tab: 'incidents' })
-      const section = screen.getByRole('region', { name: 'Incidents' })
+      const section = screen.getByRole('region', { name: 'Incident Investigation' })
       expect(within(section).getAllByRole('article')).toHaveLength(5)
       expect(screen.queryByRole('heading', { name: 'Published maritime courses' })).not.toBeInTheDocument()
       expect(mocks.listPublishedCourses).not.toHaveBeenCalled()
-      expect(within(screen.getByRole('navigation', { name: 'Learning sections' })).getByRole('link', { name: 'Incidents' })).toHaveAttribute('aria-current', 'page')
+      expect(within(screen.getByRole('navigation', { name: 'Learning sections' })).getByRole('link', { name: 'Incident Investigation' })).toHaveAttribute('aria-current', 'page')
       cleanup()
 
       await renderLearnPage({ tab: 'courses' })
-      expect(screen.queryByRole('region', { name: 'Incidents' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('region', { name: 'Incident Investigation' })).not.toBeInTheDocument()
       expect(screen.getByRole('heading', { name: 'Published maritime courses' })).toBeInTheDocument()
     })
   })

@@ -1,9 +1,10 @@
 import { MainLandmark } from '@/components/layout/main-landmark'
 import type { Metadata } from 'next'
 import { cache } from 'react'
+import Image from 'next/image'
 import Link from '@/components/navigation/intent-link'
 import { notFound } from 'next/navigation'
-import { ArrowLeft, CheckCircle2, ExternalLink, LogIn } from 'lucide-react'
+import { ArrowLeft, CheckCircle2, ExternalLink, LogIn, Play, UserPlus } from 'lucide-react'
 import { jsonLdScript } from '@/components/marketing/faq/faq-data'
 import { getVerifiedUser } from '@/features/auth/queries'
 import { renderArticleHtml } from '@/features/learning/article-html'
@@ -15,8 +16,8 @@ import { IncidentQuizWording, QuizLessonActivity } from '@/features/learning/com
 import { hasIncidentFacts, type IncidentFacts } from '@/features/learning/incident-facts'
 import { incidentQuizResult, incidentQuizResultLabel } from '@/features/learning/incident-quiz-result'
 import { incidentAsLesson } from '@/features/learning/incident-lesson'
-import { incidentRepository, type PublishedIncident } from '@/features/learning/incident-repository'
-import { incidentJsonLd, incidentMetadata } from '@/features/learning/incident-seo'
+import { incidentRepository, type PublishedIncidentSummary } from '@/features/learning/incident-repository'
+import { INCIDENT_MEMBERS_ONLY_CLASS, INCIDENTS_TITLE, incidentJsonLd, incidentMetadata } from '@/features/learning/incident-seo'
 import { learnerCourseRepository, type LearnerCourse } from '@/features/learning/learner-course-repository'
 import { learnerQuizRepository, type LearnerQuiz } from '@/features/learning/learner-quiz-repository'
 import { courseVideoSource, type LessonMediaSource } from '@/features/learning/lesson-media-source'
@@ -25,20 +26,27 @@ import { createMediaReadUrl } from '@/lib/aws/storage'
 import { cdnImageSrc } from '@/lib/media-cdn/media-cdn'
 
 /**
- * Incidents (owner, 26 Dec): one incident's own page. Anyone, signed out included, watches the video (with captions)
- * and reads the whole written article of a PUBLISHED incident, by the incident rule (not the lessons' "Free preview"
- * flag). The quiz needs a signed-in member: there is no separate step, the free enrolment underneath is made silently
- * when they start it (incident-actions.ts), and a member who already took it sees their result. Underneath it is the
- * same course, lessons, video, captions, article and quiz as before; nothing stored changes.
+ * Incident Investigation (owner, 26 Dec): one incident's own page. MEMBERS ONLY: signed out, the page shows the cover,
+ * title, incident type, short intro, key facts, Share and a "Sign up free to watch the full video" box, and nothing else.
+ * The session is checked on the server BEFORE any lesson is read, so a signed-out response (HTML, flight data, JSON-LD)
+ * never holds the video address, the captions or the article text: they are never loaded for it. Any signed-in member
+ * watches the video (with captions), reads "What to learn" and the whole article, with no extra step; the quiz still
+ * makes its free enrolment silently when they start it (incident-actions.ts), and a member who already took it sees
+ * their result. The page stays public (src/lib/auth/cognito-proxy.ts) for link previews and search, and is never
+ * cached in a shared cache (it is not in src/lib/http/public-page-cache.ts): every load is rendered for its visitor.
+ * Sign up and sign in come back here (the `next=` return path, kept through the email check and onboarding).
  */
 
 type IncidentPageProps = { params: Promise<{ slug: string }> }
 
-const loadIncident = cache((slug: string) => incidentRepository.getPublishedIncident(slug))
+/** The course row and key facts only: no lesson. All a signed-out visitor's page (and the metadata) reads. */
+const loadSummary = cache((slug: string) => incidentRepository.getPublishedIncidentSummary(slug))
+/** The video, captions and article too: only ever called for a signed-in member. */
+const loadMemberIncident = cache((slug: string) => incidentRepository.getPublishedIncident(slug))
 
 export async function generateMetadata({ params }: IncidentPageProps): Promise<Metadata> {
-  const incident = await loadIncident((await params).slug)
-  if (!incident) return { title: 'Incident not found', robots: { index: false } }
+  const incident = await loadSummary((await params).slug)
+  if (!incident) return { title: `Not found · ${INCIDENTS_TITLE}`, robots: { index: false } }
   return incidentMetadata(incident)
 }
 
@@ -54,7 +62,6 @@ function learnerLesson(course: LearnerCourse | null, lessonId: string | undefine
 }
 
 type QuizState =
-  | { kind: 'signed_out' }
   | { kind: 'start' }
   | { kind: 'revoked' }
   | { kind: 'locked' }
@@ -85,15 +92,91 @@ function KeyFacts({ facts }: { facts: IncidentFacts }) {
 
 export default async function IncidentPage({ params }: IncidentPageProps) {
   const { slug } = await params
-  const incident = await loadIncident(slug)
-  if (!incident) return notFound()
-  const { course, video, article, facts } = incident
-  const path = incidentPath(course.slug)
+  const summary = await loadSummary(slug)
+  if (!summary) return notFound()
+  const path = incidentPath(summary.course.slug)
+  // Members only: the session first. Signed out, no lesson is ever read for this response.
   const user = await getVerifiedUser()
 
+  return (
+    <MainLandmark className="mx-auto w-full max-w-page-narrow">
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLdScript(incidentJsonLd(summary)) }} />
+      <Link href={INCIDENTS_PATH} className="inline-flex min-h-11 items-center gap-2 text-sm font-bold text-ocean-700 hover:underline">
+        <ArrowLeft aria-hidden="true" className="size-4" /> Back to {INCIDENTS_TITLE}
+      </Link>
+
+      {user ? <MemberIncident view={await loadMemberView(slug, user.id)} path={path} /> : <SignedOutIncident incident={publicIncident(summary)} path={path} />}
+    </MainLandmark>
+  )
+}
+
+/** The only fields a signed-out visitor's page is built from (not even "What to learn"). */
+type PublicIncident = { title: string; description: string; thumbnailPath: string | null; facts: IncidentFacts }
+
+function publicIncident({ course, facts }: PublishedIncidentSummary): PublicIncident {
+  return { title: course.title, description: course.description, thumbnailPath: course.thumbnailPath, facts }
+}
+
+function IncidentHeader({ incident, path }: { incident: PublicIncident; path: string }) {
+  const { title, description, facts } = incident
+  return (
+    <header>
+      {facts.incidentType ? <p className="text-sm font-bold text-amber-800">{facts.incidentType}</p> : null}
+      <div className="mt-1 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <h1 className="text-2xl font-bold tracking-tight text-navy-950 sm:text-3xl">{title}</h1>
+        <IncidentShareButton title={title} path={path} />
+      </div>
+      {description ? <p className="mt-3 text-[15px] leading-7 text-muted">{description}</p> : null}
+    </header>
+  )
+}
+
+/** Signed out: cover, title, type, short intro, key facts, Share and the sign-up box. Built from the course row only. */
+function SignedOutIncident({ incident, path }: { incident: PublicIncident; path: string }) {
+  const { title, thumbnailPath, facts } = incident
+  return (
+    <article className="mt-1 space-y-6">
+      <IncidentHeader incident={incident} path={path} />
+
+      <div className="relative aspect-video overflow-hidden rounded-2xl bg-gradient-to-br from-navy-950 via-navy-900 to-teal-800">
+        {thumbnailPath ? (
+          <Image unoptimized fill priority sizes="(min-width: 768px) 768px, 100vw" src={`/api/learning-media/${thumbnailPath}`} alt={`${title}: cover image`} className="object-cover" />
+        ) : null}
+        <span aria-hidden="true" className="absolute left-1/2 top-1/2 grid size-14 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-navy-950/85 text-white shadow-md">
+          <Play className="ml-0.5 size-6 fill-current" />
+        </span>
+      </div>
+
+      <section aria-labelledby="incident-members-heading" data-testid="incident-members-box" className={`${INCIDENT_MEMBERS_ONLY_CLASS} rounded-2xl border border-teal-200 bg-teal-50/60 p-5 sm:p-7`}>
+        <h2 id="incident-members-heading" className="text-section-title font-bold text-navy-950">Sign up free to watch the full video</h2>
+        <p className="mt-2 text-sm leading-6 text-muted">
+          Members watch the video with captions, read the full write-up of what happened and what to learn, and take the short quiz. It’s free.
+        </p>
+        <div className="mt-4 flex flex-col gap-3 sm:flex-row">
+          <Link href={authHrefWithReturn('/auth/sign-up', path)} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-navy-950 px-5 text-sm font-bold text-white transition hover:bg-navy-900">
+            <UserPlus aria-hidden="true" className="size-4" /> Sign up
+          </Link>
+          <Link href={authHrefWithReturn('/auth/sign-in', path)} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-mist-200 bg-white px-5 text-sm font-bold text-navy-950 transition hover:border-teal-300">
+            <LogIn aria-hidden="true" className="size-4" /> Sign in
+          </Link>
+        </div>
+      </section>
+
+      {hasIncidentFacts(facts) ? <KeyFacts facts={facts} /> : null}
+      <IncidentSource facts={facts} />
+    </article>
+  )
+}
+
+/** What a signed-in member's page shows. Only ever loaded once getVerifiedUser has found a member. */
+async function loadMemberView(slug: string, userId: string) {
+  const incident = await loadMemberIncident(slug)
+  if (!incident) return notFound()
+  const { course, video, article } = incident
+
   // A member who already started the quiz: their progress is recorded as before (the video and the article).
-  const access = user && incident.quiz ? await incidentRepository.memberQuizAccess(user.id, course.id).catch(() => null) : null
-  const learnerCourse = user && access === 'open' ? await learnerCourseRepository.getLearnerCourse(user.id, course.slug).catch(() => null) : null
+  const access = incident.quiz ? await incidentRepository.memberQuizAccess(userId, course.id).catch(() => null) : null
+  const learnerCourse = access === 'open' ? await learnerCourseRepository.getLearnerCourse(userId, course.slug).catch(() => null) : null
   const memberVideo = learnerLesson(learnerCourse, video?.id)
   const memberArticle = learnerLesson(learnerCourse, article?.id)
 
@@ -104,45 +187,39 @@ export default async function IncidentPage({ params }: IncidentPageProps) {
     article?.articleFormat === 'html' && article.articleBody ? renderArticleHtml(article.articleBody, signArticleImage) : Promise.resolve(null),
     (async (): Promise<QuizState | null> => {
       if (!incident.quiz) return null
-      if (!user) return { kind: 'signed_out' }
       if (access === null) return { kind: 'start' }
       if (access === 'revoked') return { kind: 'revoked' }
-      const quiz = await learnerQuizRepository.getQuizForLearner(user.id, course.slug, incident.quiz.lessonId).catch(() => null)
+      const quiz = await learnerQuizRepository.getQuizForLearner(userId, course.slug, incident.quiz.lessonId).catch(() => null)
       if (!quiz) return { kind: 'locked' }
       return { kind: 'open', quiz, completed: learnerLesson(learnerCourse, incident.quiz.lessonId)?.completed ?? false }
     })(),
   ])
+  return { incident, memberVideo, memberArticle, videoSource, articleHtml, quizState }
+}
+
+/** Signed in: the video (with captions), key facts, what to learn, the whole article and the quiz. */
+function MemberIncident({ view, path }: { view: Awaited<ReturnType<typeof loadMemberView>>; path: string }) {
+  const { incident, memberVideo, memberArticle, videoSource, articleHtml, quizState } = view
+  const { course, video, article, facts } = incident
   const result = quizState?.kind === 'open' ? incidentQuizResult(quizState.quiz.attemptHistory) : null
 
   return (
-    <MainLandmark className="mx-auto w-full max-w-page-narrow">
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLdScript(incidentJsonLd(incident)) }} />
-      <Link href={INCIDENTS_PATH} className="inline-flex min-h-11 items-center gap-2 text-sm font-bold text-ocean-700 hover:underline">
-        <ArrowLeft aria-hidden="true" className="size-4" /> All incidents
-      </Link>
+    <article className="mt-1 space-y-6">
+      <IncidentHeader incident={publicIncident(incident)} path={path} />
 
-      <article className="mt-1 space-y-6">
-        <header>
-          {facts.incidentType ? <p className="text-sm font-bold text-amber-800">{facts.incidentType}</p> : null}
-          <div className="mt-1 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-            <h1 className="text-2xl font-bold tracking-tight text-navy-950 sm:text-3xl">{course.title}</h1>
-            <IncidentShareButton title={course.title} path={path} />
-          </div>
-          {course.description ? <p className="mt-3 text-[15px] leading-7 text-muted">{course.description}</p> : null}
-        </header>
+      {video ? (
+        <section aria-label="Video" className={INCIDENT_MEMBERS_ONLY_CLASS}>
+          {memberVideo ? (
+            <MaterialPlayer lesson={memberVideo} slug={course.slug} mediaUrl={videoSource?.url ?? null} mediaStream={videoSource?.stream ?? null} mediaExpiresAt={videoSource?.expiresAt ?? null} quiz={null} />
+          ) : (
+            <MaterialBody lesson={incidentAsLesson(video)} slug={course.slug} mediaUrl={videoSource?.url ?? null} mediaStream={videoSource?.stream ?? null} quiz={null} preview />
+          )}
+        </section>
+      ) : null}
 
-        {video ? (
-          <section aria-label="Video">
-            {memberVideo ? (
-              <MaterialPlayer lesson={memberVideo} slug={course.slug} mediaUrl={videoSource?.url ?? null} mediaStream={videoSource?.stream ?? null} mediaExpiresAt={videoSource?.expiresAt ?? null} quiz={null} />
-            ) : (
-              <MaterialBody lesson={incidentAsLesson(video)} slug={course.slug} mediaUrl={videoSource?.url ?? null} mediaStream={videoSource?.stream ?? null} quiz={null} preview />
-            )}
-          </section>
-        ) : null}
+      {hasIncidentFacts(facts) ? <KeyFacts facts={facts} /> : null}
 
-        {hasIncidentFacts(facts) ? <KeyFacts facts={facts} /> : null}
-
+      <div className={`${INCIDENT_MEMBERS_ONLY_CLASS} space-y-6`}>
         {course.learningOutcomes.length ? (
           <section aria-labelledby="incident-learn-heading" className="rounded-2xl border border-mist-200 bg-white p-5">
             <h2 id="incident-learn-heading" className="text-card-title font-bold text-navy-950">What to learn</h2>
@@ -174,14 +251,7 @@ export default async function IncidentPage({ params }: IncidentPageProps) {
             <h2 id="incident-quiz-heading" className="text-section-title font-bold text-navy-950">Quiz</h2>
             {result ? <p className="mt-2 text-sm font-bold text-teal-800">{incidentQuizResultLabel(result)}</p> : null}
             <div className="mt-4">
-              {quizState.kind === 'signed_out' ? (
-                <div>
-                  <p className="text-sm leading-6 text-muted">Check what you took from this incident with a few short questions.</p>
-                  <Link href={authHrefWithReturn('/auth/sign-in', path)} className="mt-4 inline-flex min-h-11 items-center gap-2 rounded-xl bg-navy-950 px-5 text-sm font-bold text-white transition hover:bg-navy-900">
-                    <LogIn aria-hidden="true" className="size-4" /> Sign in to take the quiz
-                  </Link>
-                </div>
-              ) : quizState.kind === 'start' ? (
+              {quizState.kind === 'start' ? (
                 <div>
                   <p className="mb-4 text-sm leading-6 text-muted">Check what you took from this incident with a few short questions.</p>
                   <IncidentQuizStart slug={course.slug} />
@@ -198,15 +268,15 @@ export default async function IncidentPage({ params }: IncidentPageProps) {
             </div>
           </section>
         ) : null}
+      </div>
 
-        <IncidentSource incident={incident} />
-      </article>
-    </MainLandmark>
+      <IncidentSource facts={facts} />
+    </article>
   )
 }
 
-function IncidentSource({ incident }: { incident: PublishedIncident }) {
-  const { source, sourceUrl } = incident.facts
+function IncidentSource({ facts }: { facts: IncidentFacts }) {
+  const { source, sourceUrl } = facts
   if (!source && !sourceUrl) return null
   return (
     <p className="text-sm text-muted">

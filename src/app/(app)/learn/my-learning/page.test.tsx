@@ -146,6 +146,23 @@ describe('/learn/my-learning', () => {
     expect(within(card).getByRole('progressbar', { name: `${enrollment.title} progress` })).toHaveAttribute('aria-valuenow', '40')
   })
 
+  it('lists an incident apart under "Incident Investigation", never as a course, with no old "Incidents" heading', async () => {
+    const incident: LearnerCourseEnrollment = {
+      ...enrollment,
+      enrollmentId: '66666666-6666-4666-8666-666666666666',
+      courseId: '22222222-2222-4222-8222-222222222222',
+      slug: 'made-up-engine-room-fire',
+      title: 'Made-up engine room fire',
+      category: 'Incident Investigation',
+    }
+    mocks.listLearnerEnrollments.mockResolvedValueOnce([enrollment, incident])
+    const { container } = render(await MyLearningPage())
+    const section = screen.getByRole('region', { name: 'Incident Investigation' })
+    expect(within(section).getByRole('link', { name: 'Made-up engine room fire' })).toHaveAttribute('href', '/learn/incidents/made-up-engine-room-fire')
+    expect(screen.queryByRole('article', { name: 'Made-up engine room fire' })).not.toBeInTheDocument()
+    expect(container.textContent).not.toMatch(/\bIncidents\b/)
+  })
+
   it('continues directly into the certified native learner player', async () => {
     render(await MyLearningPage())
 
