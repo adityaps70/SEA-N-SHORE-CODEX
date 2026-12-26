@@ -219,4 +219,18 @@ describe('chat-app speed (owner, 26 Dec 2026)', () => {
     await repository.enqueueActivity(seconds(at, 3))
     expect(await queuedFor(member)).toEqual([{ kind: 'connection_requests', notificationId: request }])
   })
+
+  it('a claimed push carries when its message was sent, for the delay in the log', async () => {
+    const at = new Date()
+    const member = await profile('Placeholder Member H')
+    const actor = await profile('Placeholder Actor H')
+    await phone(member, 'ExponentPushToken[hhhhhhhhhhhhhhhhhhhhhh]', at, 30)
+    const chat = await conversation(member, actor)
+    const sent = await messageSecondsAgo(chat, actor, at, 6)
+    await repository.enqueueMessages(at)
+    const [row] = await db.query(`select created_at from public.messages where id = $1`, [sent])
+    const claimed = (await repository.claimBatch(50)).filter((push) => push.recipientId === member)
+    expect(claimed).toHaveLength(1)
+    expect(claimed[0]!.sourceCreatedAt?.getTime()).toBe(new Date(row!.created_at as string).getTime())
+  })
 })

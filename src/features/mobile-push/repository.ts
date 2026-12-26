@@ -68,6 +68,8 @@ export type PushDelivery = {
   kindEnabled: boolean
   sentLastHour: number
   stale: boolean
+  /** When the message was sent or the notification created: the log shows seconds from then to the push. */
+  sourceCreatedAt: Date | null
 }
 
 export type MessagePushDetails = {
@@ -289,7 +291,13 @@ export function createMobilePushRepository(input: { query?: Query; transaction?:
                 and recent.status = 'sent'
                 and recent.created_at > now() - interval '2 hours'
                 and recent.sent_at > now() - interval '1 hour') as sent_last_hour,
-             push.created_at < now() - make_interval(mins => $3::int) as stale`,
+             push.created_at < now() - make_interval(mins => $3::int) as stale,
+             case
+               when push.notification_id is not null then
+                 (select n.created_at from public.notifications n where n.id = push.notification_id)
+               when push.kind = 'messages' and push.payload ->> 'messageId' ~ '^[0-9a-fA-F-]{36}$' then
+                 (select m.created_at from public.messages m where m.id = (push.payload ->> 'messageId')::uuid)
+             end as source_created_at`,
           [bounded, MAX_ATTEMPTS, STALE_AFTER_MINUTES],
         )
         return rows.flatMap((row): PushDelivery[] => (isPushKind(row.kind)
@@ -303,6 +311,7 @@ export function createMobilePushRepository(input: { query?: Query; transaction?:
               kindEnabled: row.kind_enabled !== false,
               sentLastHour: Number(row.sent_last_hour ?? 0),
               stale: row.stale === true,
+              sourceCreatedAt: row.source_created_at ? new Date(row.source_created_at as string | Date) : null,
             }]
           : []))
       })

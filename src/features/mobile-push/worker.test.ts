@@ -6,7 +6,7 @@ import { ExpoPushError } from './expo-client'
 import { pushBody } from './kinds'
 import { mobilePushLogLine } from './log-line'
 import type { MobilePushRepository, PushDelivery } from './repository'
-import { createMobilePushWorker, MESSAGE_PUSHES_PER_HOUR, PUSHES_PER_HOUR } from './worker'
+import { createMobilePushWorker, MESSAGE_PUSHES_PER_HOUR, PUSHES_PER_HOUR, skipReasonCode } from './worker'
 
 const RECIPIENT = '00000000-0000-4000-8000-000000000001'
 const TOKEN_A = 'ExponentPushToken[aaaaaaaaaaaaaaaaaaaaaa]'
@@ -15,7 +15,7 @@ const TOKEN_B = 'ExponentPushToken[bbbbbbbbbbbbbbbbbbbbbb]'
 function delivery(overrides: Partial<PushDelivery> = {}): PushDelivery {
   return {
     id: 'p1', recipientId: RECIPIENT, kind: 'comments', notificationId: 'n1', payload: null,
-    recipientActive: true, kindEnabled: true, sentLastHour: 0, stale: false, ...overrides,
+    recipientActive: true, kindEnabled: true, sentLastHour: 0, stale: false, sourceCreatedAt: null, ...overrides,
   }
 }
 
@@ -114,6 +114,44 @@ describe('mobile push worker', () => {
     expect(capped.repository.markSkipped).toHaveBeenCalledWith('p1', 'hourly_cap')
     const activity = setup({ deliveries: [delivery({ sentLastHour: 10 })] })
     expect(await activity.worker.runSweep()).toMatchObject({ sent: 0, skipped: 1 })
+  })
+
+  it('logs why each push was skipped (reason codes only) and the seconds from message to send', async () => {
+    const sentAt = new Date('2026-12-26T09:41:17Z')
+    const message = (id: string, overrides: Partial<PushDelivery> = {}) => delivery({
+      id, kind: 'messages', notificationId: null, payload: { conversationId: 'conv-1', messageId: `m-${id}` }, ...overrides,
+    })
+    const { worker, repository, client } = setup({
+      deliveries: [
+        message('a', { sourceCreatedAt: new Date(sentAt.getTime() - 7_400) }),
+        message('b'),
+        message('c', { stale: true }),
+        message('d'),
+      ],
+      tickets: (messages) => messages.map((_, index) => ({ status: 'ok' as const, id: `t${index + 1}` })),
+    })
+    vi.mocked(repository.messageDetails)
+      .mockResolvedValueOnce({ senderName: 'Rahul Sharma', senderActive: true, blocked: false, muted: false, unread: true })
+      .mockResolvedValueOnce({ senderName: 'Rahul Sharma', senderActive: true, blocked: false, muted: false, unread: false })
+      .mockResolvedValueOnce({ senderName: 'Rahul Sharma', senderActive: true, blocked: false, muted: true, unread: true })
+    const timed = createMobilePushWorker({ repository, client, activityDetails: vi.fn(async () => comment), enabled: () => true, now: () => sentAt })
+    const result = await timed.runSweep()
+    expect(result).toMatchObject({ claimed: 4, sent: 1, skipped: 3, sendDelaySeconds: [7], skippedReasons: { already_read: 1, stale: 1, muted: 1 } })
+    const line = mobilePushLogLine('[mobile_push_sweep]', result)
+    expect(line).not.toMatch(/Rahul|ExponentPushToken|conv-1|m-a/)
+    void worker
+
+    const quiet = setup()
+    const plain = await quiet.worker.runSweep()
+    expect(plain).not.toHaveProperty('skippedReasons')
+    expect(plain).not.toHaveProperty('sendDelaySeconds')
+  })
+
+  it('keeps only a plain code from a skip reason', () => {
+    expect(skipReasonCode('expo_rejected DeviceNotRegistered: "ExponentPushToken[x]" is not registered')).toBe('expo_rejected')
+    expect(skipReasonCode('no_device')).toBe('no_device')
+    expect(skipReasonCode('Rahul <a@b.co>')).toBe('other')
+    expect(skipReasonCode(undefined)).toBe('other')
   })
 
   it('re-checks at the last moment, as the activity emails do', async () => {

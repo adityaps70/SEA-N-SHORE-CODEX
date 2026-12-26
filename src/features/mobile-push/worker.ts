@@ -18,8 +18,14 @@ export const PUSHES_PER_HOUR = 10
 export const MESSAGE_PUSHES_PER_HOUR = 100
 
 type Outcome = 'sent' | 'skipped' | 'failed' | 'retry'
-type SendResult = { outcome: Outcome; error?: string }
+type SendResult = { outcome: Outcome; error?: string; reason?: string }
 type Rendered = { body: string; target: PushTarget; notificationId: string | null; replaceKey?: string }
+
+/** The code of a skip reason, e.g. "expo_rejected" from "expo_rejected DeviceNotRegistered: ...": letters and _ only. */
+export function skipReasonCode(reason: string | undefined) {
+  const code = (reason ?? '').split(' ')[0] ?? ''
+  return /^[a-z_]{1,40}$/.test(code) ? code : 'other'
+}
 
 const ACTIVITY_TYPES = new Set(['connection_request', 'post_comment', 'comment_reply', 'post_mention', 'comment_mention', 'photo_tag'])
 
@@ -85,7 +91,7 @@ export function createMobilePushWorker(input: {
   async function sendOne(delivery: PushDelivery, expo: ExpoPushClient): Promise<SendResult> {
     const skip = async (reason: string, error?: string) => {
       await repository.markSkipped(delivery.id, reason)
-      return { outcome: 'skipped' as const, ...(error ? { error } : {}) }
+      return { outcome: 'skipped' as const, reason, ...(error ? { error } : {}) }
     }
     if (!delivery.recipientActive) return skip('recipient_inactive')
     if (!delivery.kindEnabled) return skip('push_kind_off')
@@ -144,16 +150,25 @@ export function createMobilePushWorker(input: {
       const counts = { sent: 0, failed: 0, skipped: 0, retrying: 0 }
       let error: string | null = null
       const sentNow = new Map<string, number>()
+      // Owner, 26 Dec 2026: why each push was skipped (a reason code only, e.g. already_read, no_device, muted) and the
+      // seconds from the message or notification to the send, so delays show in the log. Never names, text or tokens.
+      const skippedReasons: Record<string, number> = {}
+      const sendDelaySeconds: number[] = []
       for (const delivery of deliveries) {
         const key = `${delivery.recipientId}:${delivery.kind}`
-        const { outcome: result, error: refusal } = await sendOne({ ...delivery, sentLastHour: delivery.sentLastHour + (sentNow.get(key) ?? 0) }, expo)
+        const { outcome: result, error: refusal, reason } = await sendOne({ ...delivery, sentLastHour: delivery.sentLastHour + (sentNow.get(key) ?? 0) }, expo)
         error ??= refusal ?? null
         if (result === 'sent') {
           sentNow.set(key, (sentNow.get(key) ?? 0) + 1)
           counts.sent += 1
+          if (delivery.sourceCreatedAt) sendDelaySeconds.push(Math.max(0, Math.round((now().getTime() - delivery.sourceCreatedAt.getTime()) / 1000)))
         }
         if (result === 'failed') counts.failed += 1
-        if (result === 'skipped') counts.skipped += 1
+        if (result === 'skipped') {
+          counts.skipped += 1
+          const code = skipReasonCode(reason)
+          skippedReasons[code] = (skippedReasons[code] ?? 0) + 1
+        }
         if (result === 'retry') {
           counts.retrying += 1
           // Expo is rate limiting or down: leave the rest of the batch for the next sweep.
@@ -161,7 +176,15 @@ export function createMobilePushWorker(input: {
         }
       }
       // Expo's first refusal in this sweep (code and message only), e.g. "expo_http_401 UNAUTHORIZED: ...".
-      return { queued, claimed: deliveries.length, ...counts, ...(error ? { error } : {}), disabled: null }
+      return {
+        queued,
+        claimed: deliveries.length,
+        ...counts,
+        ...(counts.skipped ? { skippedReasons } : {}),
+        ...(sendDelaySeconds.length ? { sendDelaySeconds } : {}),
+        ...(error ? { error } : {}),
+        disabled: null,
+      }
     },
 
     /** Every 15 minutes: read Expo's receipts and remove tokens of phones that uninstalled the app. Counts only. */
