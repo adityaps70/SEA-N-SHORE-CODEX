@@ -22,7 +22,9 @@ function repositoryDouble(
   const updateProfileRole: ProfileEditRepository['updateProfileRole'] = vi.fn(async () => undefined)
   const deleteMaritimeProfile: ProfileEditRepository['deleteMaritimeProfile'] = vi.fn(async () => undefined)
   const replaceSkills: ProfileEditRepository['replaceSkills'] = vi.fn(async () => undefined)
-  return { lockCompletedProfile, updateCompletedProfile, upsertMaritimeProfile, upsertActivationMaritimeProfile, upsertCurrentOrganization, updateRank, updateProfileRole, deleteMaritimeProfile, replaceSkills }
+  const readRankHeadline: ProfileEditRepository['readRankHeadline'] = vi.fn(async () => null)
+  const followRankHeadline: ProfileEditRepository['followRankHeadline'] = vi.fn(async () => undefined)
+  return { lockCompletedProfile, updateCompletedProfile, upsertMaritimeProfile, upsertActivationMaritimeProfile, upsertCurrentOrganization, updateRank, updateProfileRole, readRankHeadline, followRankHeadline, deleteMaritimeProfile, replaceSkills }
 }
 
 function withRepository(repository: ProfileEditRepository) {
