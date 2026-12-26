@@ -11,7 +11,7 @@ import type { IncidentCardData, PublishedIncident } from './incident-repository'
  * ItemList of incident pages. Share previews (Open Graph, Twitter) carry the title, the short intro and the cover.
  */
 
-export const INCIDENTS_TITLE = 'Maritime incidents'
+export const INCIDENTS_TITLE = 'Incident Investigation'
 export const INCIDENTS_DESCRIPTION = 'Real incidents at sea, told in a few minutes: a short video and a written summary of what happened and what to learn, based on official reports.'
 
 /** The incident's short intro, as plain text for search results and share cards. */
