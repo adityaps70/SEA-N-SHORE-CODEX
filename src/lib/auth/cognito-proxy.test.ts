@@ -295,10 +295,11 @@ describe('Cognito protected route proxy', () => {
   it.each([
     '/learn',
     '/learn/incidents',
+    // Its public teaser: the page itself keeps the members-only material out without a session.
     '/learn/incidents/lem-verbena-engine-room-fire',
     '/learn/courses/sire-2-0-practical-vessel-inspection-readiness',
     '/learn/courses/sire-2-0/preview/33333333-3333-4333-8333-333333333333',
-  ])('%s is public (catalogue, Incidents, an incident page, course page and free previews)', async (path) => {
+  ])('%s is public (catalogue, the Incident Investigation list and an incident teaser, course page and free previews)', async (path) => {
     const getVerifiedPrincipal = vi.fn(async () => null)
     const handler = createCognitoProxyHandler({ getVerifiedPrincipal, refreshSession: vi.fn(async () => false) })
 

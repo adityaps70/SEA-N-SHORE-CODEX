@@ -18,7 +18,7 @@ import { SITEMAP_MAX_URLS } from './sitemap-urls'
 const PUBLIC_PAGES: Array<{ path: string; changeFrequency: 'daily' | 'weekly' | 'monthly' | 'yearly'; priority: number }> = [
   { path: '/', changeFrequency: 'weekly', priority: 1 },
   { path: '/learn', changeFrequency: 'daily', priority: 0.9 },
-  // Incidents (owner, 26 Dec): listed (with each published incident) once one is published.
+  // Incident Investigation (owner, 26 Dec): listed (with each published incident's teaser page) once one is published.
   { path: INCIDENTS_PATH, changeFrequency: 'weekly', priority: 0.8 },
   // Round H (H5): the jobs list opens for signed-out visitors (each live job is in the jobs sitemap).
   { path: '/jobs', changeFrequency: 'daily', priority: 0.9 },
@@ -52,6 +52,8 @@ export async function sitemapSectionEntries(section: string): Promise<MetadataRo
         changeFrequency: page.changeFrequency,
         priority: page.priority,
       }))
+      // Incident Investigation (owner, 26 Dec): each incident page is public as its signed-out teaser (isAccessibleForFree
+      // false), so it is listed once more now that the full members-only version is live.
       return [
         ...pages,
         ...incidents.slice(0, SITEMAP_MAX_URLS - pages.length).map((incident) => ({

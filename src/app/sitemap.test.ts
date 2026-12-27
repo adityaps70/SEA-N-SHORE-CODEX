@@ -60,7 +60,7 @@ describe('sitemap.xml and robots.txt', () => {
     expect(urls.some((url) => /\/(auth|admin|api|home)\b|\/preview\//.test(url))).toBe(false)
   })
 
-  it('lists /learn/incidents and every published incident only once one is published, never the old Incident Investigation page', async () => {
+  it('lists /learn/incidents and every published incident page (its public teaser) only once one is published, never the old Incident Investigation page', async () => {
     const list = 'https://seanshore.in/learn/incidents'
     const pages = async () => (await sitemap({ id: Promise.resolve('pages') })).map((entry) => entry.url)
     expect(await pages()).not.toContain(list)

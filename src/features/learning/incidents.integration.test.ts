@@ -123,6 +123,7 @@ describe('Incidents (26 Dec) on the real schema', () => {
     expect(await captions.incidentCaptionPath(newer.lessons.video)).toBe('learning/made-up/captions.vtt')
     await db.query(`update public.learning_lessons set is_preview = true where id = $1`, [newer.lessons.video])
     expect(await captions.captionPathForViewer(newer.lessons.video, null)).toBeNull()
+    expect(await captions.captionPathForViewer(newer.lessons.video, member)).toBe('learning/made-up/captions.vtt')
     await db.query(`update public.learning_lessons set is_preview = false where id = $1`, [newer.lessons.video])
     await db.query(`update public.learning_lessons set caption_path = 'learning/made-up/course.vtt', is_preview = false where id = $1`, [course.lessons.video])
     expect(await captions.captionPathForViewer(course.lessons.video, null)).toBeNull()
