@@ -14,24 +14,29 @@ const ORIGIN = 'https://staging.seaandshore.in'
 const INCIDENT = '/learn/incidents/yangze-7-miss-peggy-collision'
 
 /**
- * Owner, 26 Dec evening: each incident's page is members only. Signed out, it goes to sign-in, and after signing in or
- * signing up (email with its code, or Google), and onboarding for a new member, the person comes back to the same
- * incident. The Incident Investigation list stays public.
+ * Incident Investigation, members only (owner, 26 Dec): the list and each incident's page are public (signed out, the
+ * page shows its teaser and a sign-up box whose links carry ?next= back to the incident). Anything deeper under an
+ * incident goes to sign-in. After signing in or signing up (email with its code, or Google), and onboarding for a new
+ * member, the person comes back to the same incident.
  */
 describe('incident pages are members only and bring the visitor back', () => {
   beforeEach(() => { cookieValue.value = undefined })
 
-  it('keeps the list public and every incident page signed-in only', () => {
+  it('keeps the list and each incident page public (the teaser), and anything deeper signed-in only', () => {
     expect(isPublicLearnRoute('/learn/incidents')).toBe(true)
-    expect(isPublicLearnRoute(INCIDENT)).toBe(false)
-    expect(isPublicLearnRoute('/learn/incidents/lem-verbena-engine-room-fire')).toBe(false)
+    expect(isPublicLearnRoute(INCIDENT)).toBe(true)
+    expect(isPublicLearnRoute('/learn/incidents/lem-verbena-engine-room-fire')).toBe(true)
+    expect(isPublicLearnRoute(`${INCIDENT}/quiz`)).toBe(false)
+    expect(isPublicLearnRoute('/learn/incidents/Not_A_Slug')).toBe(false)
   })
 
-  it('sends a signed-out visitor to sign-in with the incident as the page to come back to', async () => {
+  it('opens the teaser signed out without a redirect, and sends anything deeper to sign-in with the page to come back to', async () => {
     const handler = createCognitoProxyHandler({ getVerifiedPrincipal: vi.fn(async () => null), refreshSession: vi.fn(async () => false) })
-    const response = await handler(new NextRequest(`${ORIGIN}${INCIDENT}`))
-    expect(response.status).toBe(307)
-    expect(response.headers.get('location')).toBe(`${ORIGIN}/auth/sign-in?next=${encodeURIComponent(INCIDENT)}`)
+    const teaser = await handler(new NextRequest(`${ORIGIN}${INCIDENT}`))
+    expect(teaser.headers.get('location')).toBeNull()
+    const deeper = await handler(new NextRequest(`${ORIGIN}${INCIDENT}/quiz`))
+    expect(deeper.status).toBe(307)
+    expect(deeper.headers.get('location')).toBe(`${ORIGIN}/auth/sign-in?next=${encodeURIComponent(`${INCIDENT}/quiz`)}`)
   })
 
   it('lets a signed-in member straight in', async () => {

@@ -74,15 +74,17 @@ afterEach(() => {
 })
 
 describe('Global search on phones', () => {
-  it('labels an incident "Incident" and opens it on its own page, apart from the courses (26 Dec)', async () => {
+  it('labels an incident "Incident Investigation" and opens it on its own page, apart from the courses (26 Dec)', async () => {
     mocks.listPublishedIncidents.mockResolvedValue([{ id: 'incident-1', slug: 'lem-verbena-engine-room-fire', title: 'Lem Verbena engine room fire', category: 'Incident Investigation' }])
     render(await GlobalSearchPage({ searchParams: Promise.resolve({ q: 'fire' }) }))
-    const incidents = screen.getByRole('list', { name: 'Incident results' })
+    const incidents = screen.getByRole('list', { name: 'Incident Investigation results' })
     const link = within(incidents).getByRole('link', { name: /Lem Verbena engine room fire/ })
     expect(link).toHaveAttribute('href', '/learn/incidents/lem-verbena-engine-room-fire')
-    expect(within(link).getByText('Incident')).toBeInTheDocument()
+    expect(within(link).getByText('Incident Investigation')).toBeInTheDocument()
     expect(mocks.listPublishedIncidents).toHaveBeenCalledWith({ search: 'fire' })
     expect(screen.queryByRole('link', { name: /Lem Verbena/, description: /Course/ })).not.toBeInTheDocument()
+    // No old "Incidents" / "Incident" label left.
+    expect(incidents.textContent).not.toMatch(/\bIncidents\b|\bIncident\b(?! Investigation)/)
   })
 
   it('shows the chips (no Posts chip — posts are not searchable yet) and the result count', async () => {

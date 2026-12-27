@@ -92,7 +92,9 @@ export function createPublicCourseRepository(input: { query?: Query } = {}) {
     const rows = await queryRows(
       `select section.id as section_id, section.title as section_title,
               lesson.id as lesson_id, lesson.title as lesson_title, lesson.lesson_type,
-              lesson.duration_seconds, lesson.is_preview
+              lesson.duration_seconds,
+              -- Incident Investigation is members only (owner, 26 Dec): an incident's "Free preview" mark is ignored.
+              (lesson.is_preview = true and ${notIncidentCourseSql('course')}) as is_preview
        ${PUBLIC_COURSE_FROM}
        inner join public.learning_course_sections section
          on section.course_id = course.id
@@ -130,7 +132,8 @@ export function createPublicCourseRepository(input: { query?: Query } = {}) {
 
   /**
    * A free-preview material, for anyone. Null unless the course is open to new learners and the
-   * material is published, not removed, marked "Free preview" and a read-or-watch type.
+   * material is published, not removed, marked "Free preview" and a read-or-watch type. Never an incident's
+   * material (Incident Investigation is members only, owner 26 Dec): its "Free preview" mark is ignored.
    */
   async function getPreviewLesson(slug: string, lessonId: string): Promise<PreviewLesson | null> {
     const rows = await queryRows(
@@ -149,6 +152,7 @@ export function createPublicCourseRepository(input: { query?: Query } = {}) {
          and course.revision_of_course_id is null
          and ${courseOpenToNewLearnersSql()}
          and lesson.is_preview = true
+         and ${notIncidentCourseSql('course')}
          and lesson.is_published = true
          and lesson.removed_at is null
          and lesson.lesson_type = any($3::text[])

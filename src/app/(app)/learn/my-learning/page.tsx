@@ -210,7 +210,7 @@ export default async function MyLearningPage({ searchParams }: MyLearningPagePro
   const incidentsList = incidentEnrollments.length ? (
     <section aria-labelledby="my-incidents-heading" className="mt-8 max-md:px-4 max-md:pb-6">
       <div className="flex items-center justify-between gap-3">
-        <h2 id="my-incidents-heading" className="text-card-title font-bold text-navy-950">Incidents</h2>
+        <h2 id="my-incidents-heading" className="text-card-title font-bold text-navy-950">Incident Investigation</h2>
         <Link href={INCIDENTS_PATH} className="text-sm font-bold text-ocean-700 hover:underline">See all</Link>
       </div>
       <ul className="mt-3 grid gap-2 md:grid-cols-2">

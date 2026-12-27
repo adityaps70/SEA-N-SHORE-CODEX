@@ -9,16 +9,18 @@ import { INCIDENT_FROM, isPublishedIncidentSlugWith, publishedIncidentSql } from
 import { marketplaceRepository, type MarketplaceCourse } from './marketplace-repository'
 
 /**
- * Incidents (owner, 26 Dec): what anyone, signed out included, may see of a PUBLISHED incident (a course in the
- * Incident Investigation category): its video (with captions) and its written article, by the incident rule, not by
- * the lesson "Free preview" flag (which stays off). Checked in SQL: the course is open to new learners, live (not a
- * draft revision) and an incident; the lesson is published and not removed. Quiz content and answers never leave here:
- * of a quiz only its lesson id and title are read. Read-only; nothing about the stored courses changes.
+ * Incident Investigation (owner, 26 Dec): the reads behind a PUBLISHED incident (a course in the Incident Investigation
+ * category). Members only: getPublishedIncidentSummary is all a signed-out visitor's page needs (the course row: cover,
+ * title, intro and key facts; no lesson is read), and getPublishedIncident (the video with captions, and the written
+ * article) is called only after the caller has checked for a signed-in member. Not by the lesson "Free preview" flag
+ * (which stays off). Checked in SQL: the course is open to new learners, live (not a draft revision) and an incident;
+ * the lesson is published and not removed. Quiz content and answers never leave here: of a quiz only its lesson id and
+ * title are read. Read-only; nothing about the stored courses changes.
  */
 
 type Query = (text: string, values?: readonly unknown[]) => Promise<QueryResultRow[]>
 
-/** Material types an incident shows to everyone. A quiz is only named (its content needs a signed-in member). */
+/** Material types an incident shows to signed-in members. A quiz is only named here (its content is read elsewhere). */
 export const INCIDENT_OPEN_LESSON_TYPES = ['video', 'external_embed', 'article'] as const
 
 export type IncidentLesson = {
@@ -36,9 +38,13 @@ export type IncidentLesson = {
   captionPath: string | null
 }
 
-export type PublishedIncident = {
+/** What anyone may see of a published incident: the course row (cover, title, intro) and its key facts. */
+export type PublishedIncidentSummary = {
   course: MarketplaceCourse
   facts: IncidentFacts
+}
+
+export type PublishedIncident = PublishedIncidentSummary & {
   /** The incident's video: the first published uploaded video (or YouTube/Vimeo video) in curriculum order. */
   video: IncidentLesson | null
   /** The full written article: the first published article after the video (or the first article at all). */
@@ -118,10 +124,24 @@ export function createIncidentRepository(input: {
   const listIncidents = input.listIncidents ?? ((filters) => marketplaceRepository.listPublishedIncidents(filters))
   const listVideoFacts = input.listVideoFacts ?? ((ids) => coursePageRepository.listCourseVideoFacts(ids))
 
-  /** One published incident with its video, article and quiz name; null for anything else (a real course too). */
-  async function getPublishedIncident(slug: string): Promise<PublishedIncident | null> {
+  /**
+   * A published incident's course row and key facts only (what a signed-out visitor's page shows); null for anything
+   * else (a real course too). Reads no lesson: no video address, caption or article text can come from here.
+   */
+  async function getPublishedIncidentSummary(slug: string): Promise<PublishedIncidentSummary | null> {
     const course = await getCourseBySlug(slug)
     if (!course || !isIncidentInvestigation(course)) return null
+    return { course, facts: parseIncidentFacts(course.requirements) }
+  }
+
+  /**
+   * One published incident with its video, article and quiz name; null for anything else (a real course too). For
+   * signed-in members only: callers check the session first.
+   */
+  async function getPublishedIncident(slug: string): Promise<PublishedIncident | null> {
+    const summary = await getPublishedIncidentSummary(slug)
+    if (!summary) return null
+    const { course } = summary
     const rows = await queryRows(
       `select lesson.id, lesson.title, lesson.lesson_type,
               -- A quiz is named only: none of its content is read here.
@@ -152,8 +172,7 @@ export function createIncidentRepository(input: {
     const article = articleAfterVideo ?? rows.find((row) => row.lesson_type === 'article')
     const quiz = rows.find((row) => row.lesson_type === 'quiz')
     return {
-      course,
-      facts: parseIncidentFacts(course.requirements),
+      ...summary,
       video: videoIndex >= 0 ? mapLesson(rows[videoIndex]!) : null,
       article: article ? mapLesson(article) : null,
       quiz: quiz ? { lessonId: quiz.id, title: quiz.title } : null,
@@ -205,7 +224,7 @@ export function createIncidentRepository(input: {
     return (row.status === 'active' || row.status === 'completed') && row.access_open === true ? 'open' : 'revoked'
   }
 
-  return { getPublishedIncident, isPublishedIncidentSlug, cardsFor, listIncidentCards, memberQuizAccess }
+  return { getPublishedIncidentSummary, getPublishedIncident, isPublishedIncidentSlug, cardsFor, listIncidentCards, memberQuizAccess }
 }
 
 export const incidentRepository = createIncidentRepository()

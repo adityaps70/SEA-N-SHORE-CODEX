@@ -217,7 +217,7 @@ export default async function GlobalSearchPage({
     .then((items) => ({ items, failed: false }))
     .catch(() => ({ items: [], failed: true }))
   const groupFacet: Promise<CommunityCategoryChip[]> = communityRepository.countSearchGroupsByCategory(query).catch(() => [])
-  // Incidents (26 Dec) are not courses: they are listed apart, labelled "Incident" and opened on their own page.
+  // Incidents (26 Dec) are not courses: they are listed apart, labelled "Incident Investigation" and opened on their own page.
   const incidentSearch = chip === 'all' || chip === 'courses'
     ? marketplaceRepository.listPublishedIncidents({ search: query }).catch(() => [])
     : Promise.resolve([])
@@ -410,11 +410,11 @@ export default async function GlobalSearchPage({
           ) : <EmptyVertical label="Courses" failed={failed.courses} />}
           <PhoneSeeAll chip={chip} vertical="courses" count={courses.length} query={query} />
           {incidentResults.length ? (
-            <ul aria-label="Incident results" className="mt-4 grid gap-2 max-md:px-4 md:grid-cols-2 xl:grid-cols-3">
+            <ul aria-label="Incident Investigation results" className="mt-4 grid gap-2 max-md:px-4 md:grid-cols-2 xl:grid-cols-3">
               {incidentResults.map((incident) => (
                 <li key={incident.id}>
                   <Link href={incidentPath(incident.slug)} className="flex min-h-11 flex-col rounded-2xl border border-mist-200 bg-white px-4 py-3 transition hover:border-teal-200">
-                    <span className="text-xs font-bold text-amber-800">Incident</span>
+                    <span className="text-xs font-bold text-amber-800">Incident Investigation</span>
                     <span className="mt-0.5 line-clamp-2 text-sm font-bold text-navy-950">{incident.title}</span>
                   </Link>
                 </li>

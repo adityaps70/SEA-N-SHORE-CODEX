@@ -60,15 +60,16 @@ describe('LiveSearchBox (round G)', () => {
     expect(screen.getByRole('status')).toHaveTextContent('2 results. Press Enter for all results.')
   })
 
-  it('labels an incident "Incident" (not "Course") and opens its own page (26 Dec)', async () => {
+  it('labels an incident "Incident Investigation" (not "Course" or the old "Incident") and opens its own page (26 Dec)', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ query: 'fire', items: [
-      { id: 'k1', kind: 'course', name: 'Engine room fire', subtitle: 'Incident', avatarUrl: null, href: '/learn/incidents/lem-verbena-engine-room-fire', incident: true },
+      { id: 'k1', kind: 'course', name: 'Engine room fire', subtitle: 'Incident Investigation', avatarUrl: null, href: '/learn/incidents/lem-verbena-engine-room-fire', incident: true },
     ] }) })))
     render(<LiveSearchBox />)
     await typeAndSettle('fire')
     const [option] = screen.getAllByRole('option')
-    expect(option!.textContent).toBe('Engine room fireIncident')
+    expect(option!.textContent).toBe('Engine room fireIncident Investigation')
     expect(option!.textContent).not.toContain('Course')
+    expect(option!.textContent).not.toMatch(/\bIncidents\b|\bIncident\b(?! Investigation)/)
     expect(option!.closest('a') ?? option!.querySelector('a') ?? option).toBeTruthy()
   })
 
