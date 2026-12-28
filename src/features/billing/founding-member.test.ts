@@ -16,11 +16,11 @@ const NOW = new Date('2027-01-05T06:00:00.000Z')
 const OPEN = { enabled: true, seatLimit: 50, endsAt: '2027-02-28T18:29:59.000Z' }
 
 describe('Founding Member settings (site setting founding_member_plan)', () => {
-  it('is off by default, with 50 places and no end date', () => {
+  it('is off by default, with 10 places and no end date', () => {
     expect(isSiteSettingKey('founding_member_plan')).toBe(true)
-    expect(SITE_SETTING_DEFAULTS.founding_member_plan).toEqual({ enabled: false, seatLimit: 50, endsAt: null })
-    expect(parseSiteSetting('founding_member_plan', undefined)).toEqual({ enabled: false, seatLimit: 50, endsAt: null })
-    expect(parseSiteSetting('founding_member_plan', {})).toEqual({ enabled: false, seatLimit: 50, endsAt: null })
+    expect(SITE_SETTING_DEFAULTS.founding_member_plan).toEqual({ enabled: false, seatLimit: 10, endsAt: null })
+    expect(parseSiteSetting('founding_member_plan', undefined)).toEqual({ enabled: false, seatLimit: 10, endsAt: null })
+    expect(parseSiteSetting('founding_member_plan', {})).toEqual({ enabled: false, seatLimit: 10, endsAt: null })
   })
 
   it('reads anything damaged as the default, so a broken value never switches the offer on', () => {

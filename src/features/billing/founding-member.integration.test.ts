@@ -92,7 +92,7 @@ describe('switch off (the default)', () => {
     await expect(offer(null)).resolves.toEqual({ open: false, reason: 'switched_off' })
     await expect(closedReason(create(profileId))).resolves.toBe('switched_off')
     await expect(repo.createFoundingMemberRepository().offer(profileId, NOW)).resolves.toEqual({ open: false, reason: 'switched_off' })
-    await expect(repo.loadFoundingSettings((text, values) => db.query(text, values))).resolves.toEqual({ enabled: false, seatLimit: 50, endsAt: null })
+    await expect(repo.loadFoundingSettings((text, values) => db.query(text, values))).resolves.toEqual({ enabled: false, seatLimit: 10, endsAt: null })
     expect(await db.query(`select id from public.lifetime_plan_orders`)).toHaveLength(0)
     expect(await db.query(`select id from public.payment_audit_events where subject_type = 'lifetime_plan_order'`)).toHaveLength(0)
   })

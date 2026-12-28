@@ -217,7 +217,7 @@ export const FOUNDING_MEMBER_SEAT_LIMIT_MAX = 1000
  * Founding Member, Lifetime (owner, Dec 2026): a one-time Creator Pro plan sold on the website only. Off by default.
  * - enabled: the switch. While off, nothing shows on the plans page and no order can be created; existing plans,
  *   trials and prices are not affected either way.
- * - seatLimit: how many places are sold (50). Paid places plus places held by an open checkout count; a refunded place
+ * - seatLimit: how many places are sold (10; owner, 28 Dec 2026). Paid places plus places held by an open checkout count; a refunded place
  *   goes back.
  * - endsAt: no new order from this moment (a payment started before it is still honoured). It must be set before the
  *   switch can be turned on, so the offer is never open without an end.
@@ -229,7 +229,7 @@ export const foundingMemberPlanSchema = z.object({
     .int({ error: 'Enter a whole number of places.' })
     .min(1, { error: 'Use at least 1 place.' })
     .max(FOUNDING_MEMBER_SEAT_LIMIT_MAX, { error: `Use at most ${FOUNDING_MEMBER_SEAT_LIMIT_MAX.toLocaleString('en-IN')} places.` })
-    .default(50),
+    .default(10),
   endsAt: z.iso.datetime({ offset: true, error: 'Enter a valid end date and time.' })
     .transform((value) => new Date(value).toISOString())
     .nullable()
@@ -269,8 +269,8 @@ export const SITE_SETTING_DEFAULTS: { [K in SiteSettingKey]: SiteSettingValue<K>
   plan_trials_2027: { earlyAccessProfileIds: [], earlyAccessCompanyIds: [], testTrialDays: null, refundWindow48h: false, trialsOutsideIndia: false },
   // Off until the owner switches it on, after the lawyer's review of its words.
   opportunities: { mode: 'off' },
-  // Off, 50 places, no end date: the owner sets the end date and switches it on (not before about 5 January 2027).
-  founding_member_plan: { enabled: false, seatLimit: 50, endsAt: null },
+  // Off, 10 places, no end date: the owner sets the end date and switches it on (not before about 5 January 2027).
+  founding_member_plan: { enabled: false, seatLimit: 10, endsAt: null },
 }
 
 /** A stored value read through its schema; anything that no longer validates reads as the default. */

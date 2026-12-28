@@ -1,5 +1,5 @@
 -- Founding Member, Lifetime (owner, plan approved Dec 2026): a one-time Creator Pro plan for Rs 50,000 including GST,
--- limited to a number of places (50) and an end date, both admin settings. Website only. The switch, the limit and the
+-- limited to a number of places (10) and an end date, both admin settings. Website only. The switch, the limit and the
 -- end date live in public.site_settings (key 'founding_member_plan', no migration needed); the switch is off by default.
 --
 -- 1. public.lifetime_plan_orders: one row per one-time order, from the moment checkout starts. The Cashfree order id is
@@ -22,6 +22,11 @@
 --    hourly expiry sweep). A check makes sure a current lifetime row is always a member's Creator Pro without an end
 --    date. No existing row has billing_provider 'lifetime'.
 --
+-- 4. public.founding_member_badge_settings (owner, 28 Dec 2026): the "Founding Member" badge shown next to a member's
+--    name. A member holds the badge while they have current lifetime access (3.), so it appears when the plan starts
+--    and goes when a refund ends the access; nothing has to be kept in step for that. This table keeps only the
+--    member's choice to hide the badge (a row exists once they have chosen).
+--
 -- plan_prices, plan_trials, subscription_checkouts and plan_coupons are not touched: existing plans, trials, prices and
 -- coupons stay exactly as they are.
 --
@@ -32,7 +37,7 @@
 -- Additive and safe to run more than once, with one exception the migration runner must list word for word: the
 -- "drop not null" on tax_invoices.order_id. No row is rewritten or deleted. New tables are covered by the
 -- sea_n_shore_app default privileges (0066). Reversible: drop the two constraints and the column, set order_id
--- back to not null (no lifetime invoice may exist), and drop the table.
+-- back to not null (no lifetime invoice may exist), and drop the two tables.
 -- statement-breakpoint
 create table if not exists public.lifetime_plan_orders (
   id uuid primary key default gen_random_uuid(),
@@ -175,3 +180,9 @@ begin
       );
   end if;
 end $$;
+-- statement-breakpoint
+create table if not exists public.founding_member_badge_settings (
+  profile_id uuid primary key references public.profiles(id) on delete cascade,
+  hidden boolean not null default false,
+  updated_at timestamptz not null default now()
+);

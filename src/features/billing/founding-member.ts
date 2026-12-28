@@ -3,7 +3,7 @@ import { gstBreakup } from '@/features/tax/gst'
 
 /**
  * Founding Member, Lifetime (owner, Dec 2026): a one-time Creator Pro plan for Rs 50,000 including GST, sold on the
- * website only, to at most `seatLimit` members (50) until `endsAt`, while the admin switch (site setting
+ * website only, to at most `seatLimit` members (10) until `endsAt`, while the admin switch (site setting
  * 'founding_member_plan') is on. Pure rules here; the database side is founding-member-repository.ts (migration 0118).
  *
  * - Access is an account_subscriptions Creator Pro row with billing_provider LIFETIME_BILLING_PROVIDER and no end date.
