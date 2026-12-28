@@ -287,3 +287,54 @@ describe('course payment service: refunds', () => {
     expect(outcome).toMatchObject({ state: 'refunded', amountMinor: 300000 })
   })
 })
+
+describe('course payment service: enrol free with a code (owner, 28 Dec)', () => {
+  const enrolment = { enrollmentId: '44444444-4444-4444-8444-444444444444', courseId, redemptionId: '55555555-5555-4555-8555-555555555555' }
+
+  function withFreeEnrolment(cancelledCheckout: { orderId: string; provider: 'cashfree'; providerOrderId: string } | null) {
+    const enrolWithFreeCode = vi.fn(async () => ({ ...enrolment, cancelledCheckout }))
+    Object.assign(repository, { enrolWithFreeCode })
+    return enrolWithFreeCode
+  }
+
+  it('enrols without a gateway, and stops the cancelled checkout at Cashfree after the enrolment', async () => {
+    const cancelOrder = vi.fn(async () => undefined)
+    gateway = makeGateway({ cancelOrder })
+    const enrol = withFreeEnrolment({ orderId, provider: 'cashfree', providerOrderId: gatewayId })
+    const result = await service().enrolWithFreeCode({ profileId, courseId, promoCode: 'FIXTURE100', planId: null })
+    expect(enrol).toHaveBeenCalledWith({ profileId, courseId, promoCode: 'FIXTURE100', planId: null, batchId: null, now })
+    expect(cancelOrder).toHaveBeenCalledWith(gatewayId)
+    expect(enrol.mock.invocationCallOrder[0]!).toBeLessThan(cancelOrder.mock.invocationCallOrder[0]!)
+    expect(result.enrollmentId).toBe(enrolment.enrollmentId)
+    expect(gateway.createCheckout).not.toHaveBeenCalled()
+  })
+
+  it('keeps the enrolment when Cashfree cannot stop the order, and logs it without payment ids or secrets', async () => {
+    gateway = makeGateway({ cancelOrder: vi.fn(async () => { throw new PaymentProviderError('provider_request_failed', 400, 'order is already paid') }) })
+    withFreeEnrolment({ orderId, provider: 'cashfree', providerOrderId: gatewayId })
+    await expect(service().enrolWithFreeCode({ profileId, courseId, promoCode: 'FIXTURE100' })).resolves.toMatchObject({ enrollmentId: enrolment.enrollmentId })
+    expect(log).toHaveBeenCalledWith('course_free_code_gateway_cancel_failed', { orderId, provider: 'cashfree', message: 'provider_request_failed:400' })
+    expect(JSON.stringify(log.mock.calls)).not.toContain(gatewayId)
+  })
+
+  it('works with no gateway configured, with a gateway that cannot cancel, and with no open checkout', async () => {
+    withFreeEnrolment({ orderId, provider: 'cashfree', providerOrderId: gatewayId })
+    await expect(service({ configured: false }).enrolWithFreeCode({ profileId, courseId, promoCode: 'FIXTURE100' })).resolves.toMatchObject({ enrollmentId: enrolment.enrollmentId })
+    await expect(service().enrolWithFreeCode({ profileId, courseId, promoCode: 'FIXTURE100' })).resolves.toMatchObject({ enrollmentId: enrolment.enrollmentId })
+    const cancelOrder = vi.fn(async () => undefined)
+    gateway = makeGateway({ cancelOrder })
+    withFreeEnrolment(null)
+    await service().enrolWithFreeCode({ profileId, courseId, promoCode: 'FIXTURE100' })
+    expect(cancelOrder).not.toHaveBeenCalled()
+    expect(log).not.toHaveBeenCalled()
+  })
+
+  it('refunds a payment that arrives for a checkout given up for a free code (webhook)', async () => {
+    const paid = { ...baseOrder, providerOrderId: gatewayId, providerPaymentId: 'cf_pay_1', status: 'paid' as const }
+    repository.confirmPaidOrder.mockResolvedValueOnce({ state: 'refund_due', order: paid, reason: 'free_code_enrolled' } as never)
+    const handled = await service().applyGatewayEvent(tx as never, { kind: 'payment_succeeded', provider: 'cashfree', providerOrderId: gatewayId, providerPaymentId: 'cf_pay_1', amountMinor: 400000, currency: 'INR', occurredAt: null } as never)
+    expect(handled).toMatchObject({ handled: true })
+    if (handled.handled) await handled.afterCommit?.()
+    expect(gateway.refund).toHaveBeenCalledWith(expect.objectContaining({ providerOrderId: gatewayId, amountMinor: 400000 }))
+  })
+})

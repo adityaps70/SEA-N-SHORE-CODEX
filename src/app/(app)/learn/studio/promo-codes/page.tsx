@@ -5,9 +5,10 @@ import { ArrowLeft, Tag } from 'lucide-react'
 import { MobilePageBar } from '@/components/navigation/mobile-page-bar'
 import { requireAwsUser } from '@/features/auth/aws-queries'
 import { PromoCodeForm } from '@/features/learning/components/promo-code-form'
+import { PromoCodeLimitsEditor } from '@/features/learning/components/promo-code-limits-editor'
 import { PromoCodeToggle } from '@/features/learning/components/promo-code-toggle'
 import { promoCodeRepository, type PromoCodeSummary } from '@/features/learning/promo-code-repository'
-import { promoTermsLabel } from '@/features/learning/promo-codes'
+import { freePromoCodeWarning, promoTermsLabel } from '@/features/learning/promo-codes'
 import { learningRepository } from '@/features/learning/repository'
 import { organizationRepository } from '@/features/organizations/repository'
 import { formatMoney } from '@/features/payments/currency'
@@ -67,7 +68,7 @@ export default async function PromoCodesPage() {
         <p className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-[0.18em] text-teal-200"><Tag aria-hidden="true" className="size-4" /> Your paid courses</p>
         <h1 className="mt-2 text-3xl font-bold tracking-tight">Promo codes</h1>
         <p className="mt-3 max-w-2xl text-sm leading-6 text-white/70">
-          Give a percentage or an amount off one course or all your courses, with a limit on total uses, uses per member and dates. Buyers type the code at checkout; Sea N Shore works out the price.
+          Give a percentage or an amount off one course or all your courses, with a limit on total uses, uses per member and dates. Buyers type the code at checkout; Sea N Shore works out the price. A code that takes the whole price off enrols the member free.
         </p>
       </section>
 
@@ -89,6 +90,7 @@ export default async function PromoCodesPage() {
           <ul className="mt-3 space-y-3">
             {codes.map((code) => {
               const state = status(code)
+              const warning = code.disabled ? null : freePromoCodeWarning(code)
               return (
                 <li key={code.id} className="rounded-[1.4rem] border border-mist-100 bg-white p-5 shadow-[var(--shadow-card)]">
                   <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
@@ -114,8 +116,14 @@ export default async function PromoCodesPage() {
                           </div>
                         ))}
                       </dl>
+                      {warning ? (
+                        <p role="note" className="mt-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm font-semibold text-amber-950">{warning}</p>
+                      ) : null}
                     </div>
-                    <PromoCodeToggle codeId={code.id} disabled={code.disabled} />
+                    <div className="flex shrink-0 flex-col items-start gap-2 sm:items-end">
+                      <PromoCodeToggle codeId={code.id} disabled={code.disabled} />
+                      <PromoCodeLimitsEditor codeId={code.id} code={code.code} terms={code.terms} usageLimit={code.usageLimit} validUntil={code.validUntil} />
+                    </div>
                   </div>
                 </li>
               )
