@@ -22,6 +22,7 @@ const { coursePaymentRepository, CoursePurchaseError, FREE_CODE_SUPERSEDED_REASO
 const { createPromoCodeRepository, PromoLimitsError, resetFreePromoSchemaCache } = await import('./promo-code-repository')
 const { PROMO_WRONG_ATTEMPTS } = await import('./promo-code-attempts')
 const fixtures = await import('./learning-test-fixtures')
+const { createAccountDeletionRepository } = await import('@/features/account-deletion/repository')
 
 beforeAll(async () => {
   db = await createTestDatabase()
@@ -347,5 +348,57 @@ describe('editing a code’s total uses and end date', () => {
     // The end date stays after the start date.
     const scheduled = await code(mentor.mentorId, { course_id: course.courseId, code: 'SOON100', valid_from: '2099-01-01T00:00:00.000Z' })
     expect(await refusal(repository.updateLimits(mentor.userId, { codeId: scheduled, usageLimit: null, validUntil: '2098-12-31T00:00:00.000Z' }))).toBe('promo_end_before_start')
+  }, 120_000)
+})
+
+describe('a free use outlives its enrolment (owner, 28 Dec: account deletion and cleanup must work)', () => {
+  async function freeUse(redemptionId: string) {
+    const [row] = await db.query(`select order_id, enrollment_id, is_free, status from public.learning_promo_redemptions where id = $1`, [redemptionId])
+    return row ?? null
+  }
+
+  it('lets the enrolment be deleted; the use stays free, redeemed and counted, so the limits still hold', async () => {
+    const { mentor, course } = await paidCourse()
+    const codeId = await code(mentor.mentorId, { course_id: course.courseId, code: 'GONE100', usage_limit: 1, per_member_limit: 1 })
+    const learner = await member('Fixture Gone Learner')
+    const result = await enrolFree(learner, course, 'GONE100')
+    expect(await uses(codeId)).toEqual({ usedCount: 1, redeemed: 1 })
+
+    await db.query(`delete from public.learning_enrollments where learner_id = $1`, [learner])
+
+    expect(await enrolment(learner, course)).toBeNull()
+    expect(await freeUse(result.redemptionId)).toEqual({ order_id: null, enrollment_id: null, is_free: true, status: 'redeemed' })
+    expect(await uses(codeId)).toEqual({ usedCount: 1, redeemed: 1 })
+    // Still counted: the same member and anyone else are refused by the limits.
+    expect(await refusal(enrolFree(learner, course, 'GONE100'))).toBe('promo_exhausted')
+    expect(await refusal(enrolFree(await member('Fixture Gone Other'), course, 'GONE100'))).toBe('promo_exhausted')
+  }, 120_000)
+
+  it('deletes the account of a member who used a free code, and the code keeps its use', async () => {
+    const { mentor, course } = await paidCourse()
+    const codeId = await code(mentor.mentorId, { course_id: course.courseId, code: 'BYE100', usage_limit: 5 })
+    const learner = await member('Fixture Leaving Learner')
+    const result = await enrolFree(learner, course, 'BYE100')
+    expect(await uses(codeId)).toEqual({ usedCount: 1, redeemed: 1 })
+
+    await createAccountDeletionRepository({ transaction: db.transaction, query: db.query }).deleteAccountWithIdentity(learner, async () => {})
+
+    expect(await enrolment(learner, course)).toBeNull()
+    expect(await freeUse(result.redemptionId)).toMatchObject({ order_id: null, enrollment_id: null, is_free: true, status: 'redeemed' })
+    expect(await uses(codeId)).toEqual({ usedCount: 1, redeemed: 1 })
+  }, 120_000)
+
+  it('keeps every use tied to an order unless it is free, and a free use has no order', async () => {
+    const { mentor, course } = await paidCourse()
+    const codeId = await code(mentor.mentorId, { course_id: course.courseId, code: 'RULE100' })
+    const learner = await member('Fixture Rule Learner')
+    const insert = (orderId: string | null, isFree: boolean) => db.query(
+      `insert into public.learning_promo_redemptions (code_id, order_id, is_free, profile_id, course_id, discount_minor, currency, status, reserved_until)
+       values ($1, $2, $3, $4, $5, 100, 'INR', 'redeemed', now())`,
+      [codeId, orderId, isFree, learner, course.courseId],
+    )
+    await expect(insert(null, false)).rejects.toThrow(/learning_promo_redemptions_subject_check/)
+    const { order } = await checkout(learner, course)
+    await expect(insert(order.id, true)).rejects.toThrow(/learning_promo_redemptions_subject_check/)
   }, 120_000)
 })

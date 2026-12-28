@@ -301,16 +301,18 @@ for migration in "${MIGRATIONS[@]}"; do
   already_applied "$name" || { echo "Ledger is missing $name after apply." >&2; exit 1; }
 done
 
-# Checks after apply (catalog only, never a member's data): the new column, its rule (checked against every row),
+# Checks after apply (catalog only, never a member's data): the new columns, the rule (checked against every row),
 # order_id now optional, and the index.
 NEW_COLUMN="$(read_count "SELECT count(*)::bigint FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'learning_promo_redemptions' AND column_name = 'enrollment_id' AND data_type = 'uuid' AND is_nullable = 'YES'")"
 [[ "$NEW_COLUMN" == "1" ]] || { echo "Expected the enrollment_id column after apply, found $NEW_COLUMN." >&2; exit 1; }
-SUBJECT_RULE="$(read_count "SELECT count(*)::bigint FROM pg_constraint WHERE conrelid = 'public.learning_promo_redemptions'::regclass AND contype = 'c' AND convalidated AND conname = 'learning_promo_redemptions_subject_check' AND pg_get_constraintdef(oid) LIKE '%order_id%' AND pg_get_constraintdef(oid) LIKE '%enrollment_id%'")"
-[[ "$SUBJECT_RULE" == "1" ]] || { echo "The rule that every use names its order or its enrolment is missing after apply." >&2; exit 1; }
+SUBJECT_RULE="$(read_count "SELECT count(*)::bigint FROM pg_constraint WHERE conrelid = 'public.learning_promo_redemptions'::regclass AND contype = 'c' AND convalidated AND conname = 'learning_promo_redemptions_subject_check' AND pg_get_constraintdef(oid) LIKE '%order_id%' AND pg_get_constraintdef(oid) LIKE '%is_free%'")"
+[[ "$SUBJECT_RULE" == "1" ]] || { echo "The rule that every use has its order unless it is free is missing after apply." >&2; exit 1; }
+FREE_COLUMN="$(read_count "SELECT count(*)::bigint FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'learning_promo_redemptions' AND column_name = 'is_free' AND data_type = 'boolean' AND is_nullable = 'NO' AND column_default = 'false'")"
+[[ "$FREE_COLUMN" == "1" ]] || { echo "Expected the is_free column (not null, default false) after apply, found $FREE_COLUMN." >&2; exit 1; }
 ORDER_OPTIONAL="$(read_count "SELECT count(*)::bigint FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'learning_promo_redemptions' AND column_name = 'order_id' AND is_nullable = 'YES'")"
 [[ "$ORDER_OPTIONAL" == "1" ]] || { echo "order_id is still required after apply." >&2; exit 1; }
 ENROLLMENT_INDEX="$(read_count "SELECT count(*)::bigint FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'learning_promo_redemptions' AND indexname = 'learning_promo_redemptions_enrollment_idx'")"
 [[ "$ENROLLMENT_INDEX" == "1" ]] || { echo "Expected the enrollment_id index after apply, found $ENROLLMENT_INDEX." >&2; exit 1; }
-echo "PROMO_FREE_CODES_MIGRATION_SCHEMA column=$NEW_COLUMN subject_rule=$SUBJECT_RULE order_optional=$ORDER_OPTIONAL index=$ENROLLMENT_INDEX"
+echo "PROMO_FREE_CODES_MIGRATION_SCHEMA column=$NEW_COLUMN is_free=$FREE_COLUMN subject_rule=$SUBJECT_RULE order_optional=$ORDER_OPTIONAL index=$ENROLLMENT_INDEX"
 
 echo "PROMO_FREE_CODES_MIGRATION_APPLY_VERIFIED=true"

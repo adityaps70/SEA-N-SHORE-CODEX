@@ -149,8 +149,8 @@ export function lockedPromoDiscount(code: LockedPromoCode, baseMinor: number, cu
 }
 
 /**
- * Whether the database can hold a free code's use (migration 0132: learning_promo_redemptions.enrollment_id, and
- * order_id may be empty). The app can be deployed before 0132 runs: until then 100% codes keep the ₹1 / $1 floor
+ * Whether the database can hold a free code's use (migration 0132: learning_promo_redemptions.is_free, and order_id
+ * may be empty). The app can be deployed before 0132 runs: until then 100% codes keep the ₹1 / $1 floor
  * and go through the gateway. A yes is kept for good (a migration is never undone); a no is asked again after a
  * few minutes, so the app notices 0132 without a restart.
  */
@@ -162,7 +162,7 @@ export async function freePromoRedemptionsSupported(client: DatabaseQueryClient,
   const result = await client.query<QueryResultRow & { supported: boolean }>(`
     select exists (
       select 1 from information_schema.columns
-      where table_schema = 'public' and table_name = 'learning_promo_redemptions' and column_name = 'enrollment_id'
+      where table_schema = 'public' and table_name = 'learning_promo_redemptions' and column_name = 'is_free'
     ) and exists (
       -- Both halves of 0132: a use without an order is only stored once order_id may be empty.
       select 1 from information_schema.columns
@@ -180,8 +180,9 @@ export function resetFreePromoSchemaCache() {
 }
 
 /**
- * A free code's use (0132): one 'redeemed' row tied to the enrolment (no order), counted on the code at once. Call
- * with the code row locked, after promoUsageRefusal.
+ * A free code's use (0132): one 'redeemed' row marked is_free, with no order, naming the enrolment, counted on the code
+ * at once. If the enrolment is later deleted (account deletion) the row stays, still free and still counted. Call with
+ * the code row locked, after promoUsageRefusal.
  */
 export async function redeemFreePromoUse(client: DatabaseQueryClient, input: {
   codeId: string
@@ -193,8 +194,8 @@ export async function redeemFreePromoUse(client: DatabaseQueryClient, input: {
   now: Date
 }) {
   const inserted = await client.query<QueryResultRow & { id: string }>(`
-    insert into public.learning_promo_redemptions (code_id, order_id, enrollment_id, profile_id, course_id, discount_minor, currency, status, reserved_until, redeemed_at)
-    values ($1::uuid, null, $2::uuid, $3::uuid, $4::uuid, $5::bigint, $6::text, 'redeemed', $7::timestamptz, $7::timestamptz)
+    insert into public.learning_promo_redemptions (code_id, order_id, is_free, enrollment_id, profile_id, course_id, discount_minor, currency, status, reserved_until, redeemed_at)
+    values ($1::uuid, null, true, $2::uuid, $3::uuid, $4::uuid, $5::bigint, $6::text, 'redeemed', $7::timestamptz, $7::timestamptz)
     returning id
   `, [input.codeId, input.enrollmentId, input.profileId, input.courseId, input.discountMinor, input.currency, input.now.toISOString()])
   await client.query(`update public.learning_promo_codes set used_count = used_count + 1, updated_at = now() where id = $1::uuid`, [input.codeId])
