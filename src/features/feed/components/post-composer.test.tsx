@@ -162,7 +162,7 @@ describe('PostComposer rich media', () => {
     expect(photoVideoInput()).toHaveAttribute('multiple')
     expect(documentInput()).toHaveAttribute('accept', 'application/pdf')
     expect(documentInput()).not.toHaveAttribute('multiple')
-    expect(screen.getByText('Up to 10 photos')).toBeInTheDocument()
+    expect(screen.getByText('Up to 10 photos · MP4 or WebM video, up to 100 MB')).toBeInTheDocument()
     expect(screen.getByText('PDF · Max 25 MB · 50 pages')).toBeInTheDocument()
   })
 
