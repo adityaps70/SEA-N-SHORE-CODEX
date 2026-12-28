@@ -163,6 +163,11 @@ export async function freePromoRedemptionsSupported(client: DatabaseQueryClient,
     select exists (
       select 1 from information_schema.columns
       where table_schema = 'public' and table_name = 'learning_promo_redemptions' and column_name = 'enrollment_id'
+    ) and exists (
+      -- Both halves of 0132: a use without an order is only stored once order_id may be empty.
+      select 1 from information_schema.columns
+      where table_schema = 'public' and table_name = 'learning_promo_redemptions' and column_name = 'order_id'
+        and is_nullable = 'YES'
     ) as supported
   `)
   freeSchema = { supported: result.rows[0]?.supported === true, checkedAt: nowMs }

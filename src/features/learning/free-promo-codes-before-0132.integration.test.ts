@@ -55,11 +55,16 @@ describe('before 0132', () => {
     expect(await db.query(`select count(*)::int as count from public.learning_enrollments where learner_id = $1`, [learner])).toEqual([{ count: 0 }])
 
     // 0132 runs while the app is up: the cached "no" is asked again after a few minutes, then the code is free.
-    for (const statement of readFileSync(join(process.cwd(), 'infra/aws/database/migrations', MIGRATION), 'utf8').split('-- statement-breakpoint')) {
-      if (statement.trim()) await db.query(statement)
-    }
-    expect(await freePromoRedemptionsSupported(db.client, Date.now())).toBe(false)
-    expect(await freePromoRedemptionsSupported(db.client, Date.now() + 6 * 60_000)).toBe(true)
+    const statements = readFileSync(join(process.cwd(), 'infra/aws/database/migrations', MIGRATION), 'utf8')
+      .split('-- statement-breakpoint').filter((statement) => statement.trim())
+    // Halfway (the new column exists, order_id still may not be empty): still no free uses, so nothing can fail.
+    await db.query(statements[0]!)
+    expect(await freePromoRedemptionsSupported(db.client, Date.now() + 6 * 60_000)).toBe(false)
+    await expect(coursePaymentRepository.previewCheckout({ profileId: learner, courseId: course.courseId, promoCode: 'EARLY100' }))
+      .resolves.toMatchObject({ free: false, amountMinor: 100 })
+    for (const statement of statements.slice(1)) await db.query(statement)
+    expect(await freePromoRedemptionsSupported(db.client, Date.now() + 6 * 60_000)).toBe(false)
+    expect(await freePromoRedemptionsSupported(db.client, Date.now() + 12 * 60_000)).toBe(true)
     const result = await coursePaymentRepository.enrolWithFreeCode({ profileId: learner, courseId: course.courseId, promoCode: 'EARLY100' })
     expect(result.cancelledCheckout).toBeNull()
     expect(await db.query(`select status, failure_reason from public.course_payment_orders where id = $1`, [order.id])).toEqual([{ status: 'cancelled', failure_reason: 'superseded_free_code' }])
