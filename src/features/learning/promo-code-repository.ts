@@ -3,7 +3,7 @@ import { query as databaseQuery, withTransaction, type DatabaseQueryClient } fro
 import type { PaymentCurrency } from '@/features/payments/types'
 import { courseManagerAccessSql } from './course-access'
 import { liveCourseSql } from './course-publication'
-import { promoDiscount, type PromoCodeInput, type PromoCodeRefusal, type PromoCodeTerms } from './promo-codes'
+import { promoDiscount, type PromoCodeInput, type PromoCodeLimitsInput, type PromoCodeRefusal, type PromoCodeTerms } from './promo-codes'
 
 /**
  * Promo codes (learning round C, C2): public.learning_promo_codes and public.learning_promo_redemptions (0075).
@@ -11,6 +11,9 @@ import { promoDiscount, type PromoCodeInput, type PromoCodeRefusal, type PromoCo
  * Usage is counted atomically: checkout locks the code row (FOR UPDATE) before counting its live uses, so two
  * buyers can never both take the last use. A checkout reserves one use until its gateway order can no longer be
  * paid; a paid order redeems it; a failed, cancelled or superseded checkout releases it.
+ *
+ * Free codes (owner, 28 Dec; migration 0132): a code that covers the whole price enrols the member with no order.
+ * Its use is one 'redeemed' row with no order_id and the enrolment's id, counted exactly like a paid use.
  */
 
 type Query = (text: string, values?: readonly unknown[]) => Promise<QueryResultRow[]>
@@ -107,6 +110,20 @@ export async function lockPromoCodeForCourse(
 }
 
 /**
+ * A code's live uses: redeemed (paid or free), plus reservations that have not run out; in total and for one member.
+ */
+async function livePromoUses(client: DatabaseQueryClient, codeId: string, input: { profileId: string | null; now: Date }) {
+  const counts = await client.query<QueryResultRow & { total: string | number; mine: string | number }>(`
+    select
+      count(*) filter (where redemption.status = 'redeemed' or (redemption.status = 'reserved' and redemption.reserved_until > $3::timestamptz)) as total,
+      count(*) filter (where redemption.profile_id = $2::uuid and (redemption.status = 'redeemed' or (redemption.status = 'reserved' and redemption.reserved_until > $3::timestamptz))) as mine
+    from public.learning_promo_redemptions redemption
+    where redemption.code_id = $1::uuid
+  `, [codeId, input.profileId, input.now.toISOString()])
+  return { total: Number(counts.rows[0]?.total ?? 0), mine: Number(counts.rows[0]?.mine ?? 0) }
+}
+
+/**
  * Whether the locked code can still be used by this buyer now: its window, then its live uses (redeemed, plus
  * reservations that have not run out), in total and for this member. Call with the code row locked.
  */
@@ -117,23 +134,66 @@ export async function promoUsageRefusal(
 ): Promise<PromoCodeRefusal | null> {
   if (code.validFrom && code.validFrom.getTime() > input.now.getTime()) return 'promo_not_started'
   if (code.validUntil && code.validUntil.getTime() <= input.now.getTime()) return 'promo_expired'
-  const counts = await client.query<QueryResultRow & { total: string | number; mine: string | number }>(`
-    select
-      count(*) filter (where redemption.status = 'redeemed' or (redemption.status = 'reserved' and redemption.reserved_until > $3::timestamptz)) as total,
-      count(*) filter (where redemption.profile_id = $2::uuid and (redemption.status = 'redeemed' or (redemption.status = 'reserved' and redemption.reserved_until > $3::timestamptz))) as mine
-    from public.learning_promo_redemptions redemption
-    where redemption.code_id = $1::uuid
-  `, [code.id, input.profileId, input.now.toISOString()])
-  const total = Number(counts.rows[0]?.total ?? 0)
-  const mine = Number(counts.rows[0]?.mine ?? 0)
+  const { total, mine } = await livePromoUses(client, code.id, input)
   if (code.usageLimit !== null && total >= code.usageLimit) return 'promo_exhausted'
   if (code.perMemberLimit !== null && mine >= code.perMemberLimit) return 'promo_member_limit'
   return null
 }
 
-/** The code's discount on this price, or why it cannot apply (window and usage are checked separately). */
-export function lockedPromoDiscount(code: LockedPromoCode, baseMinor: number, currency: PaymentCurrency) {
-  return promoDiscount(code.terms, baseMinor, currency)
+/**
+ * The code's discount on this price, or why it cannot apply (window and usage are checked separately). With
+ * `allowFree` (the database has 0132) a code covering the whole price makes it free (amountMinor 0).
+ */
+export function lockedPromoDiscount(code: LockedPromoCode, baseMinor: number, currency: PaymentCurrency, options: { allowFree?: boolean } = {}) {
+  return promoDiscount(code.terms, baseMinor, currency, options)
+}
+
+/**
+ * Whether the database can hold a free code's use (migration 0132: learning_promo_redemptions.enrollment_id, and
+ * order_id may be empty). The app can be deployed before 0132 runs: until then 100% codes keep the ₹1 / $1 floor
+ * and go through the gateway. A yes is kept for good (a migration is never undone); a no is asked again after a
+ * few minutes, so the app notices 0132 without a restart.
+ */
+const FREE_SCHEMA_RECHECK_MS = 5 * 60_000
+let freeSchema: { supported: boolean; checkedAt: number } | null = null
+
+export async function freePromoRedemptionsSupported(client: DatabaseQueryClient, nowMs = Date.now()) {
+  if (freeSchema && (freeSchema.supported || nowMs - freeSchema.checkedAt < FREE_SCHEMA_RECHECK_MS)) return freeSchema.supported
+  const result = await client.query<QueryResultRow & { supported: boolean }>(`
+    select exists (
+      select 1 from information_schema.columns
+      where table_schema = 'public' and table_name = 'learning_promo_redemptions' and column_name = 'enrollment_id'
+    ) as supported
+  `)
+  freeSchema = { supported: result.rows[0]?.supported === true, checkedAt: nowMs }
+  return freeSchema.supported
+}
+
+/** Test-only: forget the answer above. */
+export function resetFreePromoSchemaCache() {
+  freeSchema = null
+}
+
+/**
+ * A free code's use (0132): one 'redeemed' row tied to the enrolment (no order), counted on the code at once. Call
+ * with the code row locked, after promoUsageRefusal.
+ */
+export async function redeemFreePromoUse(client: DatabaseQueryClient, input: {
+  codeId: string
+  enrollmentId: string
+  profileId: string
+  courseId: string
+  discountMinor: number
+  currency: PaymentCurrency
+  now: Date
+}) {
+  const inserted = await client.query<QueryResultRow & { id: string }>(`
+    insert into public.learning_promo_redemptions (code_id, order_id, enrollment_id, profile_id, course_id, discount_minor, currency, status, reserved_until, redeemed_at)
+    values ($1::uuid, null, $2::uuid, $3::uuid, $4::uuid, $5::bigint, $6::text, 'redeemed', $7::timestamptz, $7::timestamptz)
+    returning id
+  `, [input.codeId, input.enrollmentId, input.profileId, input.courseId, input.discountMinor, input.currency, input.now.toISOString()])
+  await client.query(`update public.learning_promo_codes set used_count = used_count + 1, updated_at = now() where id = $1::uuid`, [input.codeId])
+  return String(inserted.rows[0]!.id)
 }
 
 export async function reservePromoUse(client: DatabaseQueryClient, input: {
@@ -190,6 +250,14 @@ export type PromoCodeSummary = {
   redemptions: number
   /** What buyers paid with this code, per currency (refunds not subtracted; see refunds). */
   revenue: Array<{ currency: PaymentCurrency; grossMinor: number; discountMinor: number; refunds: number }>
+}
+
+/** Why a code's new limits were refused; `used` = the uses already taken. */
+export class PromoLimitsError extends Error {
+  constructor(readonly code: 'promo_limit_below_used' | 'promo_end_before_start', readonly used: number) {
+    super(code)
+    this.name = 'PromoLimitsError'
+  }
 }
 
 type Owner = { mentorId: string | null; companyId: string | null }
@@ -266,6 +334,41 @@ export function createPromoCodeRepository(input: { query?: Query; transaction?: 
     if (!rows[0]) throw new Error('promo_code_not_found')
   }
 
+  /**
+   * Edits a code's total uses and end date (owner, 28 Dec), for its owner only (the same check as turning it off).
+   * Total uses cannot go below the uses already taken (redeemed, free ones included, plus live reservations); the
+   * end date stays after the start date. Applies to checkouts that start from now on.
+   */
+  async function updateLimits(actorId: string, input: PromoCodeLimitsInput, now = new Date()) {
+    return transaction(async (tx) => {
+      const rows = await tx(
+        `select code.id, code.valid_from from public.learning_promo_codes code
+         where code.id = $2 and ${MANAGED_CODE_SQL}
+         for update of code`,
+        [actorId, input.codeId],
+      )
+      const row = rows[0]
+      if (!row) throw new Error('promo_code_not_found')
+      const used = await tx(
+        `select count(*) filter (where status = 'redeemed' or (status = 'reserved' and reserved_until > $2::timestamptz))::int as used
+         from public.learning_promo_redemptions where code_id = $1::uuid`,
+        [input.codeId, now.toISOString()],
+      )
+      const taken = Number(used[0]?.used ?? 0)
+      if (input.usageLimit !== null && input.usageLimit < taken) throw new PromoLimitsError('promo_limit_below_used', taken)
+      const validUntil = input.endNow ? now.toISOString() : input.validUntil
+      const validFrom = row.valid_from === null ? null : new Date(row.valid_from as string | Date)
+      if (validUntil !== null && validFrom && Date.parse(validUntil) <= validFrom.getTime()) throw new PromoLimitsError('promo_end_before_start', taken)
+      await tx(
+        `update public.learning_promo_codes
+         set usage_limit = $2::integer, valid_until = $3::timestamptz, updated_at = now()
+         where id = $1::uuid`,
+        [input.codeId, input.usageLimit, validUntil],
+      )
+      return { used: taken, validUntil }
+    })
+  }
+
   /** The actor's codes with their redemptions and the revenue taken through each (per currency). */
   async function listForManager(actorId: string): Promise<PromoCodeSummary[]> {
     const rows = await query(
@@ -326,7 +429,7 @@ export function createPromoCodeRepository(input: { query?: Query; transaction?: 
     return rows.map((row) => ({ id: String(row.id), title: String(row.title) }))
   }
 
-  return { create, setDisabled, listForManager, listCodeCourses }
+  return { create, setDisabled, updateLimits, listForManager, listCodeCourses }
 }
 
 export const promoCodeRepository = createPromoCodeRepository()

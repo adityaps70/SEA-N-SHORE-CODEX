@@ -7,6 +7,7 @@ import { parsePriceToMinor } from '@/features/payments/currency'
 import type { PaymentCurrency } from '@/features/payments/types'
 import type { PlainFieldErrors } from '@/lib/validation/plain-messages'
 import { createPromoCode } from '../promo-code-actions'
+import { freePromoCodeWarning } from '../promo-codes'
 
 const fieldClass = (invalid: boolean) =>
   `mt-1.5 min-h-11 w-full rounded-xl border bg-white px-3.5 py-2.5 text-sm text-navy-950 outline-none focus:ring-2 ${
@@ -56,6 +57,11 @@ export function PromoCodeForm({ courses, canCodeAllCourses }: { courses: Array<{
   const [pending, startTransition] = useTransition()
   const set = <K extends keyof Form>(key: K, value: Form[K]) => setForm((current) => ({ ...current, [key]: value }))
   const error = (name: string) => errors[name]?.[0]
+  const warning = freePromoCodeWarning({
+    terms: { discountType: form.discountType, percentOff: form.percentOff.trim() || null, maxDiscountMinor: form.maxDiscount.trim() ? 1 : null },
+    usageLimit: form.usageLimit.trim() ? 1 : null,
+    validUntil: form.validUntil || null,
+  })
 
   function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -153,8 +159,11 @@ export function PromoCodeForm({ courses, canCodeAllCourses }: { courses: Array<{
           {error('validUntil') ? <span className="mt-1 block text-xs font-medium text-red-700">{error('validUntil')}</span> : null}
         </label>
       </div>
+      {warning ? (
+        <p role="note" className="mt-4 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm font-semibold text-amber-950">{warning}</p>
+      ) : null}
       <p className="mt-4 text-xs leading-5 text-muted">
-        A code applies to the current price (the sale price when one is set) and never brings it below ₹1 or $1. Sea N Shore&apos;s fee is charged on what the buyer actually pays.
+        A code applies to the current price (the sale price when one is set). A code that takes the whole price off enrols the member free, with no payment; any other code never brings the price below ₹1 or $1. Sea N Shore&apos;s fee is charged on what the buyer actually pays.
       </p>
       <div className="mt-4 flex flex-wrap items-center gap-3">
         <button type="submit" disabled={pending} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-navy-950 px-5 text-sm font-bold text-white hover:bg-navy-900 disabled:cursor-not-allowed disabled:opacity-60">
