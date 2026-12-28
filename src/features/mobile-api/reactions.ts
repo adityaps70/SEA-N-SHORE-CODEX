@@ -19,7 +19,12 @@ import { mobileError, mobileJson } from './http'
  * Errors: 400 invalid_request (an unknown reaction or a cursor this list did not give), 404 not_found (a post or comment
  * the viewer can't see). Never 401 for these: the app signs out on 401.
  */
-export type MobileReactor = MobileAuthor & { reaction: PostReactionType; reactedAt: string }
+/** Who reacted: the author fields without the Founding Member badge, which the website's list does not show either. */
+export type MobileReactor = Omit<MobileAuthor, 'foundingMember'> & { reaction: PostReactionType; reactedAt: string }
+
+function reactorFields(author: MobileAuthor): Omit<MobileAuthor, 'foundingMember'> {
+  return { id: author.id, slug: author.slug, fullName: author.fullName, avatarUrl: author.avatarUrl, headline: author.headline, rank: author.rank, currentOrganization: author.currentOrganization }
+}
 export type MobileReactorsPage = { reactors: MobileReactor[]; nextCursor: string | null }
 
 /** The website's reaction modal loads 30 at a time. */
@@ -46,7 +51,7 @@ function iso(value: string | Date) {
 
 export function toMobileReactorsPage(page: ReactionDetailsPage): MobileReactorsPage {
   return {
-    reactors: page.reactors.map((reactor) => ({ ...toMobileAuthor(reactor), reaction: reactor.reaction, reactedAt: iso(reactor.reactedAt) })),
+    reactors: page.reactors.map((reactor) => ({ ...reactorFields(toMobileAuthor(reactor)), reaction: reactor.reaction, reactedAt: iso(reactor.reactedAt) })),
     nextCursor: page.nextCursor,
   }
 }

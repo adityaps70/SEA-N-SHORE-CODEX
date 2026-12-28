@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { AwsVerifiedUser } from '@/features/auth/aws-queries'
 import type { FeedPage, FeedPost } from '@/features/feed/types'
 import type { PublicProfile } from '@/features/profiles/types'
-import { createMobileFeed, decodeNext, encodeNext, toMobilePost, toMobilePosts, type MobileVideoUrls } from './feed'
+import { createMobileFeed, decodeNext, encodeNext, toMobileAuthor, toMobilePost, toMobilePosts, type MobileVideoUrls } from './feed'
 import { createMobileProfiles, toMobileProfile } from './profiles'
 
 const viewer: AwsVerifiedUser = { id: '00000000-0000-4000-8000-000000000001', cognitoSub: 'sub', email: 'viewer@example.org' }
@@ -85,7 +85,7 @@ async function body<T>(response: Response) { return response.json() as Promise<T
 describe('the app’s post shape', () => {
   describe('C4: who posted for an organization', () => {
     const organization = { id: '00000000-0000-4000-8000-0000000000d1', slug: 'placeholder-shipping', name: 'Placeholder Shipping', logoUrl: 'https://cdn.example/logo.webp' }
-    const asOrganization = { id: 'placeholder-shipping', slug: 'placeholder-shipping', fullName: 'Placeholder Shipping', avatarUrl: 'https://cdn.example/logo.webp', headline: null, rank: null, currentOrganization: null }
+    const asOrganization = { id: 'placeholder-shipping', slug: 'placeholder-shipping', fullName: 'Placeholder Shipping', avatarUrl: 'https://cdn.example/logo.webp', headline: null, rank: null, currentOrganization: null, foundingMember: false }
 
     it('gives an ordinary member the organization in `author`, never the person, and never null', () => {
       // The scorer's own lines never name the person on an organization post (feed-scorer.test.ts).
@@ -189,7 +189,7 @@ describe('authors', () => {
     }))
     expect(mobile.author).toEqual({
       id: author.id, slug: author.slug, fullName: author.fullName, avatarUrl: author.avatarUrl, headline: author.headline, rank: author.rank,
-      currentOrganization: 'Placeholder Shipping',
+      currentOrganization: 'Placeholder Shipping', foundingMember: false,
     })
     expect(mobile.repostOf?.author.currentOrganization).toBe('Placeholder Shipping')
     expect(toMobilePost(post()).author.currentOrganization).toBeNull()
@@ -400,5 +400,13 @@ describe('GET /api/mobile/v1/posts/:id', () => {
     expect((await feed.post(viewer, '00000000-0000-4000-8000-00000000ffff')).status).toBe(404)
     expect((await feed.post(viewer, 'not-a-uuid')).status).toBe(404)
     expect(queries.getPostById).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('authors: Founding Member badge (owner, 28 Dec 2026)', () => {
+  it('carries foundingMember from the website’s author, false otherwise', () => {
+    expect(toMobileAuthor({ ...author, foundingMember: true }).foundingMember).toBe(true)
+    expect(toMobileAuthor(author).foundingMember).toBe(false)
+    expect(toMobilePost(post({ author: { ...author, foundingMember: true } })).author.foundingMember).toBe(true)
   })
 })

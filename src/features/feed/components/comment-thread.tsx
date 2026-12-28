@@ -1,5 +1,6 @@
 'use client'
 
+import { FoundingMemberBadge } from '@/features/billing/components/founding-member-badge'
 import { ChevronDown, ChevronUp, CornerDownRight, Ellipsis, Flag, MessageCircle, PencilLine, Trash2 } from 'lucide-react'
 import Link from '@/components/navigation/intent-link'
 import { useActionState, useCallback, useEffect, useMemo, useRef, useState, useTransition, type ReactNode, type RefObject } from 'react'
@@ -304,6 +305,7 @@ function CommentItem({ postId, postAuthorId, comment, rootComment, readOnly, isR
           <div className="flex items-baseline gap-x-2 pr-7 max-md:pr-9">
             <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
               <Link href={profileHref(comment.author.slug)} className="min-w-0 break-words text-sm font-semibold text-navy-950 hover:text-ocean-700 hover:underline">{comment.author.fullName}</Link>
+              {comment.author.foundingMember && !comment.deleted ? <FoundingMemberBadge /> : null}
               {isPostAuthor ? <span className="rounded-full bg-ocean-50 px-1.5 py-0.5 text-xs font-bold uppercase tracking-wide text-ocean-800">Author</span> : null}
               <span className="min-w-0 max-w-full truncate text-meta text-muted">{comment.author.rank ?? comment.author.headline ?? 'Maritime professional'}</span>
             </div>

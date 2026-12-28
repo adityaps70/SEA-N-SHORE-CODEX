@@ -1,4 +1,6 @@
 import type { Metadata } from 'next'
+import { readOwnFoundingBadge } from '@/features/billing/founding-badge-repository'
+import { FoundingBadgeVisibility } from '@/features/billing/components/founding-badge-visibility'
 import Link from 'next/link'
 import { MobilePageBar } from '@/components/navigation/mobile-page-bar'
 import { ShieldCheck } from 'lucide-react'
@@ -44,7 +46,7 @@ export default async function BillingSettingsPage({ searchParams }: { searchPara
   const params = (await searchParams) ?? {}
   const requestedPlan = first(params.plan)
   const subject = { kind: 'profile' as const, profileId: user.id }
-  const [access, organizationData, view, checkoutNotice, prices, payments, closedOrganizations] = await Promise.all([
+  const [access, organizationData, view, checkoutNotice, prices, payments, closedOrganizations, foundingBadge] = await Promise.all([
     getAccessContext(user.id),
     Promise.all([
       organizationRepository.listUserOrganizations(user.id),
@@ -63,6 +65,8 @@ export default async function BillingSettingsPage({ searchParams }: { searchPara
     }),
     // Organization closure (0116): closed organizations the member managed keep their billing records (read only).
     Promise.resolve().then(() => organizationRepository.listUserClosedOrganizations(user.id)).catch(() => [] as Array<{ id: string; name: string; closedAt: string }>),
+    // The Founding Member badge switch shows only to its holders (owner, 28 Dec 2026).
+    readOwnFoundingBadge(user.id),
   ])
   const [organizations, application] = organizationData ?? [[], { kind: 'none' as const }]
   const organizationPath = organizationData ? resolveOrganizationProPath({ access, organizations, application }) : null
@@ -136,6 +140,8 @@ export default async function BillingSettingsPage({ searchParams }: { searchPara
       </header>
 
       {checkoutNotice ? <CheckoutNotice notice={checkoutNotice.notice} checkoutId={checkoutNotice.checkoutId} /> : null}
+
+      {foundingBadge.holds ? <FoundingBadgeVisibility initialHidden={foundingBadge.hidden} /> : null}
 
       {wantsOrganizationPro ? (
         <>

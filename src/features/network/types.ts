@@ -25,6 +25,8 @@ export type NetworkProfile = PublicProfile & {
   suggestionReason?: string | null
   /** Round H (H7): set on the Following list; the server still decides when Message is pressed. */
   canMessage?: boolean
+  /** Shows the "Founding Member" badge (owner, 28 Dec 2026): held and not hidden. */
+  foundingMember?: boolean
 }
 
 export type NetworkConnectionRow = {

@@ -123,7 +123,7 @@ describe('GET /activities?tab=hidden (D1)', () => {
       tab: 'hidden',
       posts: [{
         id: POST_B, body: 'Hidden text', isRepost: false, createdAt: '2026-12-09T08:00:00.000Z', hiddenAt: '2026-12-12T08:00:00.000Z',
-        author: { id: OTHER, slug: 'placeholder.other', fullName: 'Placeholder Other', avatarUrl: 'https://cdn.example/other.webp', headline: null, rank: null, currentOrganization: null },
+        author: { id: OTHER, slug: 'placeholder.other', fullName: 'Placeholder Other', avatarUrl: 'https://cdn.example/other.webp', headline: null, rank: null, currentOrganization: null, foundingMember: false },
         organization: null, thumbnail: null,
       }],
       next: null,
@@ -134,7 +134,7 @@ describe('GET /activities?tab=hidden (D1)', () => {
     const { activities } = setup({ hidden: [hidden({ organization: ORGANIZATION })] })
     const posts = (await read(await activities.list(USER, get('?tab=hidden')))).body.posts as Array<{ author: unknown; organization: unknown }>
     expect(posts[0]!.author).toEqual({
-      id: 'placeholder-lines', slug: 'placeholder-lines', fullName: 'Placeholder Lines', avatarUrl: 'https://cdn.example/logo.webp', headline: null, rank: null, currentOrganization: null,
+      id: 'placeholder-lines', slug: 'placeholder-lines', fullName: 'Placeholder Lines', avatarUrl: 'https://cdn.example/logo.webp', headline: null, rank: null, currentOrganization: null, foundingMember: false,
     })
     expect(posts[0]!.organization).toEqual({ slug: 'placeholder-lines', name: 'Placeholder Lines', logoUrl: 'https://cdn.example/logo.webp' })
     expect(JSON.stringify(posts)).not.toContain('Placeholder Other')

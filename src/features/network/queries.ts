@@ -1,4 +1,5 @@
 import { requireAwsUser, type AwsVerifiedUser } from '@/features/auth/aws-queries'
+import { listVisibleFoundingBadges } from '@/features/billing/founding-badge-repository'
 import {
   getAwsProfileCards,
   getAwsPublicProfilesByIds,
@@ -153,6 +154,25 @@ export async function getNetworkHubFor(
   tab: NetworkTab,
   searchQuery = '',
   followView: NetworkFollowView = 'following',
+): Promise<NetworkHubData> {
+  return withNetworkFoundingBadges(await loadNetworkHubFor(user, tab, searchQuery, followView))
+}
+
+/** The Founding Member badge on every person in the hub (owner, 28 Dec 2026); a failed lookup shows no badges. */
+async function withNetworkFoundingBadges(hub: NetworkHubData): Promise<NetworkHubData> {
+  const all = [...hub.profiles, ...hub.receivedRequests, ...hub.sentRequests]
+  if (!all.length) return hub
+  const holders = await listVisibleFoundingBadges(all.map((profile) => profile.id))
+  if (!holders.size) return hub
+  const mark = (profiles: NetworkProfile[]) => profiles.map((profile) => holders.has(profile.id) ? { ...profile, foundingMember: true } : profile)
+  return { ...hub, profiles: mark(hub.profiles), receivedRequests: mark(hub.receivedRequests), sentRequests: mark(hub.sentRequests) }
+}
+
+async function loadNetworkHubFor(
+  user: AwsVerifiedUser,
+  tab: NetworkTab,
+  searchQuery: string,
+  followView: NetworkFollowView,
 ): Promise<NetworkHubData> {
   const profileQueries = profileQueriesFor(user)
   const graph = await loadViewerGraph(user.id)

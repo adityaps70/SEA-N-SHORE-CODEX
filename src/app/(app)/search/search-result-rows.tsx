@@ -1,5 +1,6 @@
 import { MediaImage } from '@/components/ui/media-image'
 // Round P3: prefetch on intent only (viewport prefetch of these links cost thousands of requests).
+import { FoundingMemberBadge } from '@/features/billing/components/founding-member-badge'
 import Link from '@/components/navigation/intent-link'
 import { BadgeCheck, BookOpen, Building2, Hash, Lock } from 'lucide-react'
 import { GroupIconTile } from '@/features/community/components/group-icon-tile'
@@ -42,9 +43,12 @@ export function SearchPersonRow({ profile, className = '' }: { profile: NetworkP
         ) : profileInitials}
       </Link>
       <div className="min-w-0 flex-1">
-        <Link href={`/people/${profile.slug}`} className="block truncate text-[15px] font-semibold text-navy-950 hover:underline">
-          {profile.fullName}
-        </Link>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <Link href={`/people/${profile.slug}`} className="block min-w-0 truncate text-[15px] font-semibold text-navy-950 hover:underline">
+            {profile.fullName}
+          </Link>
+          {profile.foundingMember ? <FoundingMemberBadge className="shrink-0" /> : null}
+        </div>
         <p className="truncate text-[13px] text-muted">{headline}</p>
         {profile.headline && context ? <p className="truncate text-xs text-muted">{context}</p> : null}
       </div>
