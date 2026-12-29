@@ -28,7 +28,7 @@ describe('TrainingReportFilters', () => {
     render(<TrainingReportFilters slug="placeholder-marine" filters={NO_REPORT_FILTERS} options={options} />)
 
     expect([...select('Course').options].map((option) => option.textContent)).toEqual(['All courses', 'Placeholder Bridge Procedures', 'Placeholder Cargo Handling'])
-    expect([...select('Status').options].map((option) => option.textContent)).toEqual(['Any status', 'Not started', 'In progress', 'Completed', 'Not sharing'])
+    expect([...select('Status').options].map((option) => option.textContent)).toEqual(['Any status', 'Not started', 'Not in a class yet', 'In progress', 'Completed', 'Not sharing'])
     expect([...select('Vessel').options].map((option) => option.value)).toEqual(['', 'MV Placeholder One', 'MV Placeholder Two'])
     expect([...select('Rank').options].map((option) => option.value)).toEqual(['', 'Bosun', 'Master'])
     for (const name of ['Course', 'Status', 'Vessel', 'Rank']) expect(select(name).value).toBe('')
@@ -44,6 +44,9 @@ describe('TrainingReportFilters', () => {
 
     fireEvent.change(select('Status'), { target: { value: 'not_sharing' } })
     expect(mocks.push).toHaveBeenLastCalledWith('/organizations/placeholder-marine/training?view=report&status=not_sharing&vessel=MV+Placeholder+One', { scroll: false })
+
+    fireEvent.change(select('Status'), { target: { value: 'not_in_class' } })
+    expect(mocks.push).toHaveBeenLastCalledWith('/organizations/placeholder-marine/training?view=report&status=not_in_class&vessel=MV+Placeholder+One', { scroll: false })
 
     fireEvent.change(select('Rank'), { target: { value: 'Bosun' } })
     expect(mocks.push).toHaveBeenLastCalledWith('/organizations/placeholder-marine/training?view=report&vessel=MV+Placeholder+One&rank=Bosun', { scroll: false })

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import {
   NO_REPORT_FILTERS,
   REPORT_CSV_HEADER,
+  REPORT_STATUSES,
+  reportStatusLabel,
   reportCsvHref,
   reportFiltersFrom,
   reportPageFrom,
@@ -48,11 +50,34 @@ describe('training report CSV', () => {
   })
 })
 
+describe('training report statuses', () => {
+  it('has a label for each status, in the order of the filter and the counts', () => {
+    expect(REPORT_STATUSES).toEqual([
+      { id: 'not_started', label: 'Not started' },
+      { id: 'not_in_class', label: 'Not in a class yet' },
+      { id: 'in_progress', label: 'In progress' },
+      { id: 'completed', label: 'Completed' },
+      { id: 'not_sharing', label: 'Not sharing' },
+    ])
+    expect(reportStatusLabel('not_in_class')).toBe('Not in a class yet')
+    expect(reportStatusLabel('not_started')).toBe('Not started')
+  })
+
+  it('writes "Not started" (not opened) and "Not in a class yet" rows with empty progress, score, completion and certificate', () => {
+    const empty = { progress: null, bestQuizScore: null, completedAt: null, certificateNumber: null, certificateExpiresAt: null }
+    const lines = trainingReportCsv([{ ...row, ...empty, status: 'not_started' }, { ...row, ...empty, status: 'not_in_class' }]).split('\r\n')
+    expect(lines[1]).toBe('"Placeholder Crew, Senior",Master,"MV ""Placeholder""",Placeholder Bridge Procedures,,Not started,,,,,')
+    expect(lines[2]).toBe('"Placeholder Crew, Senior",Master,"MV ""Placeholder""",Placeholder Bridge Procedures,,Not in a class yet,,,,,')
+  })
+})
+
 describe('training report filters', () => {
   it('reads known filters from the query string and ignores the rest', () => {
     expect(reportFiltersFrom({ course: COURSE.toUpperCase(), status: 'not_sharing', vessel: '  MV Placeholder One ', rank: ['Master', 'Bosun'] }))
       .toEqual({ courseId: COURSE, status: 'not_sharing', vessel: 'MV Placeholder One', rank: 'Master' })
     expect(reportFiltersFrom({ course: 'not-a-course', status: 'everything', vessel: '', rank: undefined })).toEqual(NO_REPORT_FILTERS)
+    expect(reportFiltersFrom({ status: 'not_in_class' })).toEqual({ ...NO_REPORT_FILTERS, status: 'not_in_class' })
+    expect(reportFiltersFrom({ status: 'not_started' })).toEqual({ ...NO_REPORT_FILTERS, status: 'not_started' })
     expect(reportPageFrom('3')).toBe(3)
     expect(reportPageFrom(['0'])).toBe(1)
     expect(reportPageFrom('two')).toBe(1)

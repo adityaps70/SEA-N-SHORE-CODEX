@@ -6,10 +6,17 @@ import { csvDay, csvLines } from './training-csv'
  * access here, so the filter component imports it too.
  */
 
-export type ReportStatus = 'not_started' | 'in_progress' | 'completed' | 'not_sharing'
+/**
+ * - 'not_started': a sharing staff member has not opened the course yet (progress, score and certificate empty), or has
+ *   opened it (or been added to a class) without finishing a lesson (progress 0).
+ * - 'not_in_class': a class (batch) course where a sharing staff member is in no class yet; nothing else is shown.
+ * - 'not_sharing': the staff member does not share; nothing else is shown.
+ */
+export type ReportStatus = 'not_started' | 'not_in_class' | 'in_progress' | 'completed' | 'not_sharing'
 
 export const REPORT_STATUSES: ReadonlyArray<{ id: ReportStatus; label: string }> = [
   { id: 'not_started', label: 'Not started' },
+  { id: 'not_in_class', label: 'Not in a class yet' },
   { id: 'in_progress', label: 'In progress' },
   { id: 'completed', label: 'Completed' },
   { id: 'not_sharing', label: 'Not sharing' },
@@ -34,7 +41,10 @@ export type ReportRow = {
   /** Always null until due dates arrive (Part 3). */
   dueDate: string | null
   status: ReportStatus
-  /** Null for "Not sharing" rows, as are the score, completion and certificate fields. */
+  /**
+   * Null for "Not sharing" and "Not in a class yet" rows and for courses the member has not opened, as are the score,
+   * completion and certificate fields.
+   */
   progress: number | null
   bestQuizScore: number | null
   completedAt: string | null

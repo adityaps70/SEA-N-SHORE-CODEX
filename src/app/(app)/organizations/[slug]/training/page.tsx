@@ -86,14 +86,16 @@ function StateChip({ seat }: { seat: AssignedSeat }) {
 function ReportStateChip({ row }: { row: ReportRow }) {
   const style = row.status === 'completed'
     ? 'bg-emerald-50 text-emerald-800'
-    : row.status === 'in_progress' ? 'bg-sky-50 text-sky-900' : row.status === 'not_started' ? 'bg-amber-50 text-amber-900' : 'bg-mist-100 text-navy-900'
+    : row.status === 'in_progress' ? 'bg-sky-50 text-sky-900'
+      : row.status === 'not_started' ? 'bg-amber-50 text-amber-900'
+        : row.status === 'not_in_class' ? 'bg-violet-50 text-violet-900' : 'bg-mist-100 text-navy-900'
   return <span className={`whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-bold ${style}`}>{reportStatusLabel(row.status)}</span>
 }
 
 function ReportCounts({ slug, filters, counts }: { slug: string; filters: ReportFilters; counts: Record<string, number> & { total: number } }) {
   const items = [{ id: null, label: 'All rows', value: counts.total }, ...REPORT_STATUSES.map((status) => ({ id: status.id, label: status.label, value: counts[status.id] ?? 0 }))]
   return (
-    <ul aria-label="Rows by status" className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-5">
+    <ul aria-label="Rows by status" className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
       {items.map((item) => {
         const current = filters.status === item.id
         return (
@@ -278,7 +280,7 @@ export default async function CompanyTrainingPage({ params, searchParams }: { pa
             <div>
               <h2 id="report-heading" className="text-base font-bold text-navy-950">Training report</h2>
               <p className="mt-0.5 max-w-3xl text-sm text-muted">
-                Your staff-only courses and the courses you assigned seats for. Staff who do not share their progress show as “Not sharing”, with nothing else.
+                Every staff member on every live staff-only course, and the courses you assigned seats for. A course someone has not opened shows “Not started”; a live class course shows “Not in a class yet” until you add them to a class. Staff who do not share their progress show as “Not sharing”, with nothing else.
               </p>
             </div>
             {report.matching ? (
@@ -353,7 +355,7 @@ export default async function CompanyTrainingPage({ params, searchParams }: { pa
             <p className="text-sm text-muted">
               {report.counts.total
                 ? report.matching ? <>This page is empty. <Link href={reportPageHref(workspace.slug, reportFilters)} className="font-semibold text-ocean-700 hover:underline">Go to the first page</Link></> : 'No rows match these filters.'
-                : 'Nothing to report yet. Rows appear once your staff start a staff-only course or you assign them a seat.'}
+                : 'Nothing to report yet. Rows appear once you have staff on your list and a live staff-only course, or assign a seat.'}
             </p>
           )}
         </section>

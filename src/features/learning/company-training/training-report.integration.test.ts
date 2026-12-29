@@ -5,7 +5,8 @@ import { createTestDatabase, type TestDatabase } from '@/lib/db/test-database'
 /**
  * Company private training, the training report (owner, 29 Dec 2026), against the real schema (PGlite): progress only
  * for staff who share under consent v2 (staff-only courses) or share at all (seat courses, the v1 rule); "Not sharing"
- * rows with nothing in them; removed staff left out; the best quiz score; certificates; only the organization's own
+ * rows with nothing in them; a row for every sharing staff member on every live staff-only course ("Not started", or
+ * "Not in a class yet" on a class course, when they have not opened it); removed staff left out; the best quiz score; certificates; only the organization's own
  * training managers; and the export audited with its row count. Placeholder data only.
  */
 
@@ -141,15 +142,20 @@ describe('the private training report', () => {
     expect(ids.has(removed)).toBe(false)
     expect(ids.has(notOnList)).toBe(false)
 
+    // Sharing staff get a row for every live staff-only course; one they have not opened is "Not started", empty.
+    const notOpened = { status: 'not_started', progress: null, bestQuizScore: null, completedAt: null, certificateNumber: null, certificateExpiresAt: null }
     expect(report.rows.filter((row) => row.profileId === sharing)).toEqual([{
       profileId: sharing, name: 'Placeholder Alpha Crew', rank: 'Master', vessel: 'MV Placeholder One',
       courseId: bridge.courseId, courseTitle: 'Placeholder Bridge Procedures', courseKind: 'staff_only', dueDate: null,
       status: 'in_progress', progress: 33, bestQuizScore: 90, completedAt: null, certificateNumber: null, certificateExpiresAt: null,
-    }])
-    expect(report.rows.filter((row) => row.profileId === finished)).toEqual([expect.objectContaining({
-      courseId: cargo.courseId, status: 'completed', progress: 100, bestQuizScore: 80,
-      completedAt: '2026-11-20T06:00:00.000Z', certificateNumber: 'SNS-2026-ABCDEF123456', certificateExpiresAt: '2028-11-20T06:00:00.000Z',
-    })])
+    }, expect.objectContaining({ courseId: cargo.courseId, ...notOpened })])
+    expect(report.rows.filter((row) => row.profileId === finished)).toEqual([
+      expect.objectContaining({ courseId: bridge.courseId, ...notOpened }),
+      expect.objectContaining({
+        courseId: cargo.courseId, status: 'completed', progress: 100, bestQuizScore: 80,
+        completedAt: '2026-11-20T06:00:00.000Z', certificateNumber: 'SNS-2026-ABCDEF123456', certificateExpiresAt: '2028-11-20T06:00:00.000Z',
+      }),
+    ])
 
     // Not sharing: one row per live staff-only course (so the report never tells whether they opened one), all empty.
     for (const person of [stopped, oldConsent]) {
@@ -160,21 +166,100 @@ describe('the private training report', () => {
       }
     }
     expect(report.rows.find((row) => row.profileId === stopped)).toMatchObject({ vessel: 'MV Placeholder One', rank: 'Bosun' })
-    expect(report.counts).toEqual({ total: 6, not_started: 0, in_progress: 1, completed: 1, not_sharing: 4 })
-    expect(report).toMatchObject({ matching: 6, page: 1, pageCount: 1 })
+    expect(report.counts).toEqual({ total: 8, not_started: 2, not_in_class: 0, in_progress: 1, completed: 1, not_sharing: 4 })
+    expect(report).toMatchObject({ matching: 8, page: 1, pageCount: 1 })
     expect(report.options.courses.map((course) => course.title)).toEqual(['Placeholder Bridge Procedures', 'Placeholder Cargo Handling'])
     expect(report.options.vessels).toEqual(['MV Placeholder One', 'MV Placeholder Two'])
     expect(report.options.ranks).toEqual(['Bosun', 'Chief Officer', 'Master'])
 
     // Filters: course, status, vessel and rank; the counts leave the status filter out.
     const bridgeOnly = await reports().report({ actorId: owner }, companyId, { ...NO_REPORT_FILTERS, courseId: bridge.courseId })
-    expect(bridgeOnly.rows.map((row) => row.profileId).sort()).toEqual([sharing, stopped, oldConsent].sort())
+    expect(bridgeOnly.rows.map((row) => row.profileId).sort()).toEqual([sharing, finished, stopped, oldConsent].sort())
     const notSharing = await reports().report({ actorId: owner }, companyId, { ...NO_REPORT_FILTERS, status: 'not_sharing' })
-    expect(notSharing).toMatchObject({ matching: 4, counts: { total: 6, not_sharing: 4 } })
+    expect(notSharing).toMatchObject({ matching: 4, counts: { total: 8, not_sharing: 4 } })
     expect(notSharing.rows.every((row) => row.status === 'not_sharing')).toBe(true)
     const vessel = await reports().report({ actorId: owner }, companyId, { ...NO_REPORT_FILTERS, vessel: 'MV Placeholder Two', rank: 'Chief Officer' })
-    expect(vessel.rows.map((row) => row.profileId)).toEqual([finished])
+    expect(vessel.rows.map((row) => [row.profileId, row.courseId])).toEqual([[finished, bridge.courseId], [finished, cargo.courseId]])
     expect((await reports().report({ actorId: owner }, companyId, NO_REPORT_FILTERS, 2)).rows).toEqual([])
+  }, 180_000)
+
+  it('shows "Not started" and "Not in a class yet" to a sharing staff member who has opened nothing', async () => {
+    const { companyId, owner } = await organization()
+    const drill = await staffOnlyCourse(companyId, owner, 'Placeholder Fire Drill')
+    const live = await staffOnlyCourse(companyId, owner, 'Placeholder Live Navigation Class')
+    await db.query(`update public.learning_courses set batch_mode = 'batches' where id = $1`, [live.courseId])
+    const [batch] = await db.query(
+      `insert into public.learning_course_batches (course_id, title, starts_at) values ($1, 'Placeholder January Class', now() + interval '7 days') returning id`,
+      [live.courseId],
+    )
+
+    // November has opened nothing at all.
+    const newcomer = await staff(companyId, 'Placeholder November Crew', { vessel: 'MV Placeholder Six', rank: 'Third Officer' })
+    // Oscar is in a class (no lesson done yet) and 2 of 6 lessons into the drill.
+    const inClass = await staff(companyId, 'Placeholder Oscar Crew', { vessel: 'MV Placeholder Six' })
+    const oscarDrill = await enrol(drill.courseId, inClass)
+    await fixtures.completeLessons(db.query, oscarDrill, [drill.lessons.intro!, drill.lessons.video!])
+    const oscarClass = await enrol(live.courseId, inClass)
+    await db.query(`update public.learning_enrollments set batch_id = $2 where id = $1`, [oscarClass, String(batch!.id)])
+    // Papa has an enrolment on the class course but no class, and lost access to the drill (revoked).
+    const noClass = await staff(companyId, 'Placeholder Papa Crew', { vessel: 'MV Placeholder Seven' })
+    await enrol(live.courseId, noClass)
+    const papaDrill = await enrol(drill.courseId, noClass)
+    await fixtures.completeLessons(db.query, papaDrill, [drill.lessons.intro!])
+    await db.query(`update public.learning_enrollments set status = 'revoked' where id = $1`, [papaDrill])
+    // Quebec stopped sharing: "Not sharing" on both, never "Not in a class yet".
+    const stopped = await staff(companyId, 'Placeholder Quebec Crew', { status: 'withdrawn', vessel: 'MV Placeholder Seven' })
+
+    const empty = { progress: null, bestQuizScore: null, completedAt: null, certificateNumber: null, certificateExpiresAt: null }
+    const report = await reports().report({ actorId: owner }, companyId, NO_REPORT_FILTERS)
+    expect(report.rows.filter((row) => row.profileId === newcomer)).toEqual([
+      {
+        profileId: newcomer, name: 'Placeholder November Crew', rank: 'Third Officer', vessel: 'MV Placeholder Six',
+        courseId: drill.courseId, courseTitle: 'Placeholder Fire Drill', courseKind: 'staff_only', dueDate: null, status: 'not_started', ...empty,
+      },
+      {
+        profileId: newcomer, name: 'Placeholder November Crew', rank: 'Third Officer', vessel: 'MV Placeholder Six',
+        courseId: live.courseId, courseTitle: 'Placeholder Live Navigation Class', courseKind: 'staff_only', dueDate: null, status: 'not_in_class', ...empty,
+      },
+    ])
+    expect(report.rows.filter((row) => row.profileId === inClass)).toEqual([
+      expect.objectContaining({ courseId: drill.courseId, status: 'in_progress', progress: 33 }),
+      expect.objectContaining({ courseId: live.courseId, status: 'not_started', progress: 0, bestQuizScore: null, certificateNumber: null }),
+    ])
+    expect(report.rows.filter((row) => row.profileId === noClass)).toEqual([
+      expect.objectContaining({ courseId: drill.courseId, status: 'not_started', ...empty }),
+      expect.objectContaining({ courseId: live.courseId, status: 'not_in_class', ...empty }),
+    ])
+    expect(report.rows.filter((row) => row.profileId === stopped).map((row) => row.status)).toEqual(['not_sharing', 'not_sharing'])
+    // Each staff-only course once per staff member.
+    expect(new Set(report.rows.map((row) => `${row.profileId}:${row.courseId}`)).size).toBe(8)
+    expect(report.counts).toEqual({ total: 8, not_started: 3, not_in_class: 2, in_progress: 1, completed: 0, not_sharing: 2 })
+    expect(report.options.courses.map((course) => course.title)).toEqual(['Placeholder Fire Drill', 'Placeholder Live Navigation Class'])
+
+    // Both statuses filter, and the counts leave the status filter out.
+    const waiting = await reports().report({ actorId: owner }, companyId, { ...NO_REPORT_FILTERS, status: 'not_in_class' })
+    expect(waiting).toMatchObject({ matching: 2, counts: { total: 8, not_in_class: 2 } })
+    expect(waiting.rows.map((row) => [row.profileId, row.courseId])).toEqual([[newcomer, live.courseId], [noClass, live.courseId]])
+    const notStarted = await reports().report({ actorId: owner }, companyId, { ...NO_REPORT_FILTERS, status: 'not_started', courseId: drill.courseId })
+    expect(notStarted).toMatchObject({ matching: 2, counts: { total: 4, not_started: 2, in_progress: 1, not_sharing: 1, not_in_class: 0 } })
+    expect(notStarted.rows.map((row) => row.profileId)).toEqual([newcomer, noClass])
+    const vesselSix = await reports().report({ actorId: owner }, companyId, { ...NO_REPORT_FILTERS, vessel: 'MV Placeholder Six' })
+    expect(vesselSix.counts).toEqual({ total: 4, not_started: 2, not_in_class: 1, in_progress: 1, completed: 0, not_sharing: 0 })
+
+    // The CSV: the same 11 columns, empty progress, score and certificate cells for these rows.
+    const csv = await reports().exportCsv({ actorId: owner }, companyId, { ...NO_REPORT_FILTERS, vessel: 'MV Placeholder Six' })
+    expect(csv.trim().split('\r\n')).toEqual([
+      REPORT_CSV_HEADER.join(','),
+      'Placeholder November Crew,Third Officer,MV Placeholder Six,Placeholder Fire Drill,,Not started,,,,,',
+      'Placeholder November Crew,Third Officer,MV Placeholder Six,Placeholder Live Navigation Class,,Not in a class yet,,,,,',
+      'Placeholder Oscar Crew,,MV Placeholder Six,Placeholder Fire Drill,,In progress,33,,,,',
+      'Placeholder Oscar Crew,,MV Placeholder Six,Placeholder Live Navigation Class,,Not started,0,,,,',
+    ])
+    const waitingCsv = await reports().exportCsv({ actorId: owner }, companyId, { ...NO_REPORT_FILTERS, status: 'not_in_class' })
+    expect(waitingCsv.trim().split('\r\n').slice(1)).toEqual([
+      'Placeholder November Crew,Third Officer,MV Placeholder Six,Placeholder Live Navigation Class,,Not in a class yet,,,,,',
+      'Placeholder Papa Crew,,MV Placeholder Seven,Placeholder Live Navigation Class,,Not in a class yet,,,,,',
+    ])
   }, 180_000)
 
   it('keeps the v1 rule for seat courses: any sharing crew member shows progress, someone who stopped does not', async () => {
@@ -241,6 +326,7 @@ describe('the private training report', () => {
     expect(lines.slice(1)).toEqual([
       `'=Placeholder Kilo Crew,Master,MV Placeholder Four,Placeholder Safety Drill,,Not started,0,60,,,`,
       'Placeholder Lima Crew,,MV Placeholder Four,Placeholder Safety Drill,,Not sharing,,,,,',
+      'Placeholder Mike Crew,,MV Placeholder Five,Placeholder Safety Drill,,Not started,,,,,',
     ])
     const filtered = await reports().exportCsv({ actorId: owner }, companyId, { ...NO_REPORT_FILTERS, vessel: 'MV Placeholder Four', status: 'not_sharing' })
     expect(filtered.trim().split('\r\n')).toHaveLength(2)
@@ -250,7 +336,7 @@ describe('the private training report', () => {
       [companyId],
     )
     expect(audits).toEqual([
-      { actor_id: owner, target_type: 'company', metadata: { rows: 2 } },
+      { actor_id: owner, target_type: 'company', metadata: { rows: 3 } },
       { actor_id: owner, target_type: 'company', metadata: { rows: 1 } },
     ])
 

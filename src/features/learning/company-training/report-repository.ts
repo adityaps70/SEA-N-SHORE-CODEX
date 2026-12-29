@@ -10,11 +10,16 @@ import { STAFF_COURSE_JOINS, STAFF_COURSE_LIVE_SQL } from './staff-courses-repos
  * one row per staff member and course, across its live staff-only courses and the courses it assigned seats for.
  *
  * - Staff on the list (sharing or "Not sharing") appear; removed staff never do.
- * - Staff-only courses: a row for each course the member is enrolled in, shown only while they share (active) under
- *   consent v2. Everyone else on the list (stopped sharing, or not yet on v2) gets a "Not sharing" row for every live
- *   staff-only course, so the report never tells whether they opened one.
- * - Seat courses: a row for each assigned seat, as on the dashboard, shown while the member shares (the v1 rule).
- * - "Not sharing" rows carry no progress, score, completion or certificate.
+ * - Staff-only courses: every staff member on the list gets a row for every live staff-only course (owner, 29 Dec).
+ *   - Sharing (active, consent v2): their progress. A course they have no active or completed enrolment in shows
+ *     "Not started" with nothing else; a class (batch) course where they are in no class yet shows "Not in a class yet"
+ *     with nothing else. Once in a class, the usual not started / in progress / completed rule applies.
+ *   - Everyone else on the list (stopped sharing, or not yet on v2) gets "Not sharing", so the report never tells
+ *     whether they opened one.
+ * - Seat courses: a row for each assigned seat, as on the dashboard, shown while the member shares (the v1 rule). A
+ *   staff-only course is never a seat course, so no course is listed twice.
+ * - "Not sharing" and "Not in a class yet" rows, and courses not opened, carry no progress, score, completion or
+ *   certificate.
  *
  * Everything is read in a fixed number of queries, whatever the number of staff.
  */
@@ -48,24 +53,27 @@ const REPORT_CTE = `
     where learner.company_id = $1::uuid and learner.status in ('active', 'withdrawn')
   ),
   staff_courses as (
-    select course.id, course.title
+    select course.id, course.title, (course.batch_mode = 'batches') as is_class
     from public.learning_courses course
     ${STAFF_COURSE_JOINS}
     where course.company_id = $1::uuid and ${STAFF_COURSE_LIVE_SQL}
   ),
   pairs as (
+    -- Every staff member on the list, for every live staff-only course (an enrolment only while they share).
     select staff.profile_id, staff_course.id as course_id, staff_course.title as course_title, 'staff_only'::text as course_kind,
            staff.shares_staff_courses as sharing,
-           case when staff.shares_staff_courses then enrollment.id end as enrollment_id
+           case when staff.shares_staff_courses then enrollment.id end as enrollment_id,
+           (staff.shares_staff_courses and staff_course.is_class and enrollment.batch_id is null
+             and enrollment.status is distinct from 'completed' and enrollment.completed_at is null) as waiting_for_class
     from staff
     cross join staff_courses staff_course
     left join public.learning_enrollments enrollment
-      on enrollment.course_id = staff_course.id and enrollment.learner_id = staff.profile_id and enrollment.status <> 'revoked'
-    where not staff.shares_staff_courses or enrollment.id is not null
+      on enrollment.course_id = staff_course.id and enrollment.learner_id = staff.profile_id and enrollment.status in ('active', 'completed')
     union all
     select staff.profile_id, course.id, course.title, 'seat'::text,
            staff.shares_seat_courses,
-           case when staff.shares_seat_courses then seat.enrollment_id end
+           case when staff.shares_seat_courses then seat.enrollment_id end,
+           false
     from public.company_training_seats seat
     inner join staff on staff.profile_id = seat.learner_id
     inner join public.learning_courses course on course.id = seat.course_id
@@ -105,12 +113,15 @@ const REPORT_CTE = `
            profile.full_name, staff.vessel, staff.rank,
            case
              when not pairs.sharing then 'not_sharing'
+             when pairs.waiting_for_class then 'not_in_class'
              when enrollment.status = 'completed' or enrollment.completed_at is not null then 'completed'
              when coalesce(lessons_done.done, 0) > 0 then 'in_progress'
              else 'not_started'
            end as status,
+           -- Null (an empty cell) when there is nothing to show: not sharing, no class yet, or a staff-only course not opened.
            case
-             when not pairs.sharing then null
+             when not pairs.sharing or pairs.waiting_for_class then null
+             when pairs.course_kind = 'staff_only' and enrollment.id is null then null
              when enrollment.status = 'completed' or enrollment.completed_at is not null then 100
              when coalesce(lesson_totals.total, 0) = 0 then 0
              else least(100, round(100.0 * coalesce(lessons_done.done, 0) / lesson_totals.total))::int
@@ -165,7 +176,8 @@ function numberOrNull(value: unknown) {
 
 function mapRow(row: QueryResultRow): ReportRow {
   const status = REPORT_STATUSES.some((entry) => entry.id === row.status) ? (row.status as ReportStatus) : 'not_sharing'
-  const sharing = status !== 'not_sharing'
+  // Nothing beyond the status for "Not sharing", "Not in a class yet" and a staff-only course not opened (progress null).
+  const shown = status !== 'not_sharing' && status !== 'not_in_class' && row.progress !== null && row.progress !== undefined
   return {
     profileId: String(row.profile_id),
     name: String(row.full_name ?? '').trim() || 'Sea N Shore member',
@@ -176,11 +188,11 @@ function mapRow(row: QueryResultRow): ReportRow {
     courseKind: row.course_kind === 'seat' ? 'seat' : 'staff_only',
     dueDate: null,
     status,
-    progress: sharing ? Math.max(0, Math.min(100, Number(row.progress ?? 0))) : null,
-    bestQuizScore: sharing ? numberOrNull(row.best_quiz_score) : null,
-    completedAt: sharing ? iso(row.completed_at) : null,
-    certificateNumber: sharing && row.certificate_number ? String(row.certificate_number) : null,
-    certificateExpiresAt: sharing ? iso(row.certificate_expires_at) : null,
+    progress: shown ? Math.max(0, Math.min(100, Number(row.progress ?? 0))) : null,
+    bestQuizScore: shown ? numberOrNull(row.best_quiz_score) : null,
+    completedAt: shown ? iso(row.completed_at) : null,
+    certificateNumber: shown && row.certificate_number ? String(row.certificate_number) : null,
+    certificateExpiresAt: shown ? iso(row.certificate_expires_at) : null,
   }
 }
 
@@ -203,7 +215,7 @@ export function createTrainingReportRepository(input: { query?: Query; transacti
       query(COUNTS_SQL, values(companyId, filters)),
       query(OPTIONS_SQL, [companyId, [...STAFF_COURSE_CONSENT_VERSIONS]]),
     ])
-    const counts: ReportCounts = { total: 0, not_started: 0, in_progress: 0, completed: 0, not_sharing: 0 }
+    const counts: ReportCounts = { total: 0, not_started: 0, not_in_class: 0, in_progress: 0, completed: 0, not_sharing: 0 }
     for (const row of countRows) {
       const status = REPORT_STATUSES.find((entry) => entry.id === row.status)?.id
       if (!status) continue
