@@ -4,6 +4,7 @@ import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { requireAwsUser } from '@/features/auth/aws-queries'
 import { ADMIN_MFA_REQUIRED_MESSAGE, adminActionMfaMissing } from './mfa-gate'
+import { firstPlainIssue } from '@/lib/validation/plain-messages'
 import { adminMembershipRepository } from './membership-repository'
 import { ALREADY_PAYS_MESSAGE } from './membership-policy'
 import { futureDateProblem, parsePrivateTrainingForm, type PrivateTrainingForm, type PrivateTrainingFormField } from '@/features/learning/company-training/private-training-admin-rules'
@@ -100,7 +101,7 @@ export async function giveOrganizationProUntil(input: { companyId: string; until
   const dateProblem = futureDateProblem(typeof input.until === 'string' ? input.until : '', 'End date')
   if (dateProblem) return { ok: false, error: dateProblem }
   const reason = reasonSchema.safeParse(input.reason ?? '')
-  if (!reason.success) return { ok: false, error: reason.error.issues[0]?.message ?? 'Add a reason.' }
+  if (!reason.success) return { ok: false, error: firstPlainIssue(reason.error, 'Add a clear reason for giving Organization Pro.') }
   try {
     const admin = await adminId()
     if (!admin.ok) return { ok: false, error: admin.error }
