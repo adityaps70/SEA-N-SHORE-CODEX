@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { CrewError, consentWording } from '@/features/learning/company-training/crew-rules'
+import { CrewError, consentWording, stopSharingWording } from '@/features/learning/company-training/crew-rules'
+import { StaffCourseError } from '@/features/learning/company-training/staff-courses-repository'
 import { createMobileCompanyTraining, type MobileCompanyTrainingDependencies } from './company-training'
 
 const viewer = { id: '0a1b2c3d-0000-4000-8000-000000000001', cognitoSub: 'sub-1', email: 'member@example.com' }
@@ -15,6 +16,9 @@ function setup(overrides: Partial<MobileCompanyTrainingDependencies> = {}) {
     accept: vi.fn(async () => invitation),
     decline: vi.fn(async () => invitation),
     withdraw: vi.fn(async () => true),
+    staffTrainingForMember: vi.fn(async () => []),
+    acceptNewConsent: vi.fn(async () => ({ changed: true })),
+    startStaffCourse: vi.fn(async () => ({ slug: 'placeholder-staff-course', alreadyEnrolled: false })),
     sign: vi.fn(async (path: string) => `https://media.example/${path}?signed`),
     ...overrides,
   }
@@ -63,9 +67,39 @@ describe('mobile Learn: company crew training (member side)', () => {
 
   it('stops sharing with a company', async () => {
     const { training, deps } = setup()
-    expect(await (await training.stopSharing(viewer, COMPANY)).json()).toEqual({ message: 'You stopped sharing. Your courses stay yours; the company now sees only that you stopped sharing.' })
+    expect(await (await training.stopSharing(viewer, COMPANY)).json()).toEqual({ message: 'You stopped sharing. The company now sees "Not sharing" instead of your progress. You can still open its courses unless it removes you from its staff list.' })
     expect(deps.withdraw).toHaveBeenCalledWith(viewer.id, COMPANY)
     const missing = await setup({ withdraw: vi.fn(async () => { throw new CrewError('crew_member_not_found') }) }).training.stopSharing(viewer, COMPANY)
     expect(missing.status).toBe(404)
+  })
+
+  it('adds the stop-sharing wording to each company and the member’s staff courses (private training)', async () => {
+    const staff = { companyId: COMPANY, companyName: 'Placeholder Shipping', companySlug: 'placeholder-shipping', sharing: 'active' as const, open: true, needsNewConsent: true, canAcceptNewConsent: true, courses: [] }
+    const { training, deps } = setup({ staffTrainingForMember: vi.fn(async () => [staff]) })
+    const body = await (await training.overview(viewer)).json()
+    expect(body.sharing[0].stopSharingWording).toBe(stopSharingWording('Placeholder Shipping'))
+    expect(body.staffTraining).toEqual([{ ...staff, consent: consentWording('Placeholder Shipping') }])
+    expect(deps.staffTrainingForMember).toHaveBeenCalledWith(viewer.id)
+  })
+
+  it('accepts the updated sharing terms for the bearer member only', async () => {
+    const { training, deps } = setup()
+    const response = await training.acceptTerms(viewer, COMPANY)
+    expect(response.status).toBe(200)
+    expect(deps.acceptNewConsent).toHaveBeenCalledWith(viewer.id, COMPANY)
+    expect((await training.acceptTerms(viewer, 'nope')).status).toBe(404)
+    const refused = setup({ acceptNewConsent: vi.fn(async () => { throw new StaffCourseError('staff_member_not_found') }) })
+    expect((await refused.training.acceptTerms(viewer, COMPANY)).status).toBe(404)
+  })
+
+  it('starts a staff-only course and explains a refusal', async () => {
+    const { training, deps } = setup()
+    expect(await (await training.startStaffCourse(viewer, INVITE)).json()).toEqual({ message: 'Course added to My Learning.', slug: 'placeholder-staff-course' })
+    expect(deps.startStaffCourse).toHaveBeenCalledWith(viewer.id, INVITE)
+    const needsConsent = setup({ startStaffCourse: vi.fn(async () => { throw new StaffCourseError('staff_consent_needed') }) })
+    const refused = await needsConsent.training.startStaffCourse(viewer, INVITE)
+    expect(refused.status).toBe(409)
+    const notFound = setup({ startStaffCourse: vi.fn(async () => { throw new StaffCourseError('staff_course_not_found') }) })
+    expect((await notFound.training.startStaffCourse(viewer, INVITE)).status).toBe(404)
   })
 })

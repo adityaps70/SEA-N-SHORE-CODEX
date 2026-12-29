@@ -77,7 +77,7 @@ function InvitationBody({ found, invitationId }: { found: Awaited<ReturnType<typ
               </ul>
             </div>
           </div>
-          <p className="text-xs leading-5 text-muted">You can stop sharing at any time from My Learning. Courses already given to you stay yours.</p>
+          <p className="text-xs leading-5 text-muted">{wording.summary}</p>
         </InvitationResponse>
       ) : (
         <p className="mt-4 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-950">

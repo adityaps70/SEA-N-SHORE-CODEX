@@ -96,7 +96,7 @@ describe('company training crew, seats and dashboard (D3)', () => {
 
     await crewRepository.accept(invited.profileId, invitationId)
     const [learner] = await db.query(`select status, vessel, rank, consent_version from public.company_training_learners where company_id = $1 and profile_id = $2`, [companyId, invited.profileId])
-    expect(learner).toEqual({ status: 'active', vessel: 'MT Fixture Star', rank: 'Second Officer', consent_version: 'company-training-v1' })
+    expect(learner).toEqual({ status: 'active', vessel: 'MT Fixture Star', rank: 'Second Officer', consent_version: 'company-training-v2' })
     await expect(crewRepository.accept(invited.profileId, invitationId)).rejects.toMatchObject({ code: 'invitation_closed' })
     expect(await crewRepository.invite({ actorId: admin }, companyId, { emails: [invited.email] })).toEqual({ invited: 0, alreadyInCrew: 1, alreadyInvited: 0 })
 
@@ -204,7 +204,7 @@ describe('company training crew, seats and dashboard (D3)', () => {
     expect(lines[0]).toBe('Name,Vessel,Rank,Course,Assigned on,Sharing,Progress %,Status,Completed on,Certificate number,Certificate issued,Certificate expires,Access until')
     expect(lines).toHaveLength(3)
     expect(csv).toContain('Fixture Stopped Learner,MT Fixture Star,Bosun')
-    expect(csv).toContain('Stopped sharing,,,')
+    expect(csv).toContain('Not sharing,,,')
     expect(csv).not.toContain(ownCourse.slug)
     const [audit] = await db.query(`select metadata from public.audit_events where action = 'company_training.exported' and target_id = $1`, [companyId])
     expect(audit!.metadata).toEqual({ rows: 2, platformAdmin: false })

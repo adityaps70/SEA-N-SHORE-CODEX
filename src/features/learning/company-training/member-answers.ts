@@ -30,4 +30,4 @@ export function invitationDeclinedMessage(companyName: string) {
   return `Declined. ${companyName} has not been given anything.`
 }
 
-export const STOPPED_SHARING_MESSAGE = 'You stopped sharing. Your courses stay yours; the company now sees only that you stopped sharing.'
+export const STOPPED_SHARING_MESSAGE = 'You stopped sharing. The company now sees "Not sharing" instead of your progress. You can still open its courses unless it removes you from its staff list.'

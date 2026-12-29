@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { PRIVATE_TRAINING_CONSENT_VERSION } from './private-training-rules'
 
 /**
  * Company training crew (round D, part 3): who a company may give seats to. Only Sea N Shore members who accepted the
@@ -6,7 +7,12 @@ import { z } from 'zod'
  * progress and the certificate for that course, and nothing else. Safe to import from client components.
  */
 
-export const CONSENT_VERSION = 'company-training-v1'
+/**
+ * The consent a member gives a company (private training, owner, 29 Dec 2026): v2 adds the company's own staff
+ * courses, which of them it requires, their due dates and the best quiz score. v1 covered seat courses only. Staff who
+ * accepted v1 keep sharing seat courses; they accept v2 once before they first open a staff-only course.
+ */
+export const CONSENT_VERSION = PRIVATE_TRAINING_CONSENT_VERSION
 export const INVITATION_DAYS = 30
 export const INVITE_BATCH_MAX = 50
 export const INVITES_PER_DAY = 300
@@ -15,15 +21,22 @@ export function consentWording(companyName: string) {
   return {
     shares: [
       `The courses ${companyName} assigns you with a seat`,
-      'Your progress and completion in those courses',
+      `The training courses ${companyName} publishes for its own staff, which ones it requires you to do, and their due dates`,
+      'Your progress, completion and best quiz score in those courses',
       'The certificate for each of those courses (number, issue date and expiry)',
+      `The rank and vessel ${companyName} records for you`,
     ],
     neverShares: [
       'Your other courses, purchases and certificates',
       'Your quiz answers, messages, posts and the rest of your profile',
     ],
-    summary: `${companyName} will see your progress and certificates for the courses it assigns you, and nothing else. You can stop sharing at any time from My Learning.`,
+    summary: `${companyName} will see your progress, quiz scores and certificates for its courses, and nothing else. You can stop sharing at any time from My Learning. Reports ${companyName} has already downloaded stay with it. Your certificates stay yours.`,
   }
+}
+
+/** Shown before a member stops sharing (owner, 29 Dec 2026). */
+export function stopSharingWording(companyName: string) {
+  return `Stop sharing with ${companyName}? ${companyName} will see "Not sharing" instead of your progress. You can still open its courses unless it removes you from its staff list. Your progress is kept, and your certificates stay on your profile.`
 }
 
 const tag = z.string().trim().max(80).transform((value) => value.replace(/\s+/g, ' ')).transform((value) => value || null)

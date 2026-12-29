@@ -70,7 +70,7 @@ function ProgressBar({ percent, label }: { percent: number; label: string }) {
 
 function StateChip({ seat }: { seat: AssignedSeat }) {
   if (!seat.progress) {
-    return <span className="rounded-full bg-mist-100 px-2.5 py-0.5 text-xs font-bold text-navy-900">{seat.sharing === 'withdrawn' ? 'Stopped sharing' : 'Left the crew'}</span>
+    return <span className="rounded-full bg-mist-100 px-2.5 py-0.5 text-xs font-bold text-navy-900">{seat.sharing === 'withdrawn' ? 'Not sharing' : 'Left the crew'}</span>
   }
   const style = seat.progress.state === 'completed' ? 'bg-emerald-50 text-emerald-800' : seat.progress.state === 'in_progress' ? 'bg-sky-50 text-sky-900' : 'bg-amber-50 text-amber-900'
   const label = seat.progress.state === 'completed' ? 'Completed' : seat.progress.state === 'in_progress' ? 'In progress' : 'Not started'
@@ -361,7 +361,7 @@ export default async function CompanyTrainingPage({ params, searchParams }: { pa
                         <span className="truncate font-semibold text-navy-950">{member.name}</span>
                         {member.status === 'active'
                           ? <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-emerald-800"><ShieldCheck aria-hidden="true" className="size-3.5" /> Sharing</span>
-                          : <span className="rounded-full bg-mist-100 px-2.5 py-0.5 text-xs font-bold text-navy-900">Stopped sharing</span>}
+                          : <span className="rounded-full bg-mist-100 px-2.5 py-0.5 text-xs font-bold text-navy-900">Not sharing</span>}
                       </span>
                       <span className="block text-xs text-muted">
                         {[member.rank, member.vessel].filter(Boolean).join(' · ') || 'No vessel or rank set'} · joined {date(member.joinedAt)} · {member.seats} {member.seats === 1 ? 'seat' : 'seats'}

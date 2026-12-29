@@ -69,13 +69,20 @@ export function createPrivateTrainingRepository(input: { query?: Query; transact
   async function setStaffOnly(actorId: string, courseId: string, staffOnly: boolean) {
     return transaction(async (tx) => {
       const rows = await tx(
-        `select course.id, course.company_id, course.staff_only, course.price_minor,
+        `select course.id, course.company_id, course.staff_only, course.price_minor, course.batch_mode,
                 ${privateTrainingOpenSql('course.company_id')} as private_training_on,
                 exists (
                   select 1 from public.learning_enrollments outside
                   where outside.course_id = course.id
                     and outside.enrollment_source <> 'admin'
                     and outside.status in ('active', 'completed')
+                    -- The organization's own staff are not outside learners (a course made public again and back).
+                    and not exists (
+                      select 1 from public.company_training_learners staff
+                      where staff.company_id = course.company_id
+                        and staff.profile_id = outside.learner_id
+                        and staff.status in ('active', 'withdrawn')
+                    )
                 ) as has_outside_learners
          from public.learning_courses course
          where course.id = $1::uuid
@@ -91,6 +98,7 @@ export function createPrivateTrainingRepository(input: { query?: Query; transact
       if (staffOnly) {
         if (course.private_training_on !== true) throw new StaffOnlyError('private_training_off')
         if (Number(course.price_minor ?? 0) !== 0) throw new StaffOnlyError('staff_only_paid')
+        if (course.batch_mode !== 'self_paced') throw new StaffOnlyError('staff_only_batches')
         if (course.has_outside_learners === true) throw new StaffOnlyError('staff_only_outside_learners')
       }
       await tx(`update public.learning_courses set staff_only = $2, updated_at = now() where id = $1::uuid`, [courseId, staffOnly])
