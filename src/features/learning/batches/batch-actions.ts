@@ -7,7 +7,7 @@ import { requireAwsUser } from '@/features/auth/aws-queries'
 import { firstPlainIssue } from '@/lib/validation/plain-messages'
 import { rosterEmailSchema, ROSTER_EMAIL_MESSAGE } from '../course-roster'
 import { BatchError, batchRepository, type BatchActor } from './batch-repository'
-import { batchInputSchema, batchRefusalMessage, batchSettingsSchema, type BatchInput, type CourseBatchSettings } from './batch-rules'
+import { batchInputSchema, batchRefusalMessage, batchSettingsSchema, RUNNER_NOT_TEAM_MEMBER_MESSAGE, type BatchInput, type CourseBatchSettings } from './batch-rules'
 
 /**
  * Learning round D (D1): batch settings and batches for a course's managers. Every write is checked and audited in the
@@ -29,6 +29,7 @@ function batchError(error: unknown) {
   if (error instanceof BatchError) {
     if (error.code === 'course_not_found') return 'Only this course’s trainers can change its batches.'
     if (error.code === 'batch_not_found') return 'This batch is no longer available, or only the course’s trainers can change it. Reload the page.'
+    if (error.code === 'runner_not_team_member') return RUNNER_NOT_TEAM_MEMBER_MESSAGE
     if (error.code === 'member_not_found') return 'No Sea N Shore member has this verified email address. Ask them to sign up first, then try again.'
     if (error.code === 'enrollment_not_found') return 'This learner is no longer on the course. Reload the page.'
     return batchRefusalMessage(error.code) ?? 'Choose another batch and try again.'

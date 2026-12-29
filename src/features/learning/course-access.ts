@@ -32,18 +32,47 @@ export function enrollmentAccessOpenSql(enrollmentAlias = 'enrollment') {
 }
 
 /**
+ * Private training (owner, 29 Dec 2026): in a staff-only course only approved members of the course's organization
+ * may run a class (as its trainer or class manager). Checked on every access, not only when they are added, so someone
+ * who leaves or is removed from the organization loses the class, its learners, sessions and recordings at once.
+ * Public courses are unchanged: outside trainers stay allowed there.
+ */
+export function batchRunnerAllowedSql(batchAlias: string, actorParam: string) {
+  return `(
+    not exists (
+      select 1 from public.learning_courses runner_course
+      where runner_course.id = ${batchAlias}.course_id and runner_course.staff_only
+    )
+    or exists (
+      select 1
+      from public.learning_courses runner_course
+      inner join public.company_members runner_member
+        on runner_member.company_id = runner_course.company_id
+       and runner_member.user_id = ${actorParam}
+       and runner_member.approved_at is not null
+      where runner_course.id = ${batchAlias}.course_id
+    )
+  )`
+}
+
+/**
  * Round D: who may run one batch (its learners, sessions, attendance and recordings): the course's managers (as
  * above), the batch's manager, or one of its instructors. `batchAlias` is a public.learning_course_batches row. Batch
  * staff do not get course editing, prices or other batches. Platform admins are allowed by the caller, as for courses.
  */
 export function batchStaffAccessSql(batchAlias: string, actorParam: string) {
   return `(
-    ${batchAlias}.manager_profile_id = ${actorParam}
-    or exists (
-      select 1
-      from public.learning_batch_instructors access_bi
-      where access_bi.batch_id = ${batchAlias}.id
-        and access_bi.profile_id = ${actorParam}
+    (
+      (
+        ${batchAlias}.manager_profile_id = ${actorParam}
+        or exists (
+          select 1
+          from public.learning_batch_instructors access_bi
+          where access_bi.batch_id = ${batchAlias}.id
+            and access_bi.profile_id = ${actorParam}
+        )
+      )
+      and ${batchRunnerAllowedSql(batchAlias, actorParam)}
     )
     or exists (
       select 1

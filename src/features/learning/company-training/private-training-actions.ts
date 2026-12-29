@@ -37,7 +37,7 @@ export async function setCourseStaffOnly(courseId: string, staffOnly: boolean): 
   } catch (error) {
     if (error instanceof StaffOnlyError) {
       if (error.code === 'course_not_found') return { ok: false, error: 'Only your organization’s training managers can change this setting.' }
-      return { ok: false, error: staffOnlyRefusalMessage(error.code) }
+      return { ok: false, error: staffOnlyRefusalMessage(error.code, error.names) }
     }
     return { ok: false, error: 'We could not save this setting. Please try again.' }
   }

@@ -25,6 +25,7 @@ export function consentWording(companyName: string) {
       'Your progress, completion and best quiz score in those courses',
       'The certificate for each of those courses (number, issue date and expiry)',
       `The rank and vessel ${companyName} records for you`,
+      `Trainers from ${companyName} who run your class can see your progress in that class`,
     ],
     neverShares: [
       'Your other courses, purchases and certificates',

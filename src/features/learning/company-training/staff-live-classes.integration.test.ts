@@ -194,7 +194,9 @@ describe('training managers add staff to a batch by email', () => {
     const { org, manager, course, batchA } = await world()
     const crew = await staff(org.companyId, 'Placeholder Crew Member')
     const instructor = await member('Placeholder Batch Instructor')
-    await batchRepository.addInstructor({ actorId: manager.profileId }, batchA, instructor.email)
+    // Only the organization's own team may run a staff-only class (owner, 29 Dec): the instructor is a team member.
+    await db.query(`insert into public.company_members (company_id, user_id, role, approved_at) values ($1, $2, 'member', now())`, [org.companyId, instructor.profileId])
+    expect(await batchRepository.addInstructor({ actorId: manager.profileId }, batchA, instructor.email)).toBe(true)
     expect(await refusal(courseRosterRepository.enrolByEmail(roster(instructor.profileId, course.courseId, batchA), crew.email))).toBe('course_not_found')
     expect(await refusal(courseRosterRepository.addStaff(roster(crew.profileId, course.courseId, batchA), [crew.profileId]))).toBe('course_not_found')
     expect(await refusal(courseRosterRepository.staffCandidates(roster(instructor.profileId, course.courseId)))).toBe('course_not_found')
