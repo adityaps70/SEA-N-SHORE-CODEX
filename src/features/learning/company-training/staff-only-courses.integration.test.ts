@@ -237,6 +237,30 @@ describe('the "Staff only" setting', () => {
     expect(await marketplace().getPublishedCourseBySlug(course.slug)).toBeNull()
   }, 120_000)
 
+  it('refuses while someone outside the organization runs one of its classes, naming who must be removed (owner, 29 Dec)', async () => {
+    const org = await organization()
+    await privateTraining(org.companyId)
+    const repository = createPrivateTrainingRepository({ query: db.query, transaction: db.transaction })
+    const course = await staffOnlyCourse(org.companyId, org.owner)
+    const [batch] = await db.query(
+      `insert into public.learning_course_batches (course_id, title, starts_at, ends_at, time_zone, status)
+       values ($1, 'Placeholder class', now(), now() + interval '30 days', 'Asia/Kolkata', 'running') returning id`,
+      [course.courseId],
+    )
+    const outsideTrainer = await createProfile(db.query, 'Placeholder Outside Trainer')
+    const teamTrainer = await createProfile(db.query, 'Placeholder Team Trainer')
+    await db.query(`insert into public.company_members (company_id, user_id, role, approved_at) values ($1, $2, 'member', now())`, [org.companyId, teamTrainer])
+    await db.query(`insert into public.learning_batch_instructors (batch_id, profile_id) values ($1, $2), ($1, $3)`, [batch!.id, outsideTrainer, teamTrainer])
+
+    await expect(repository.setStaffOnly(org.owner, course.courseId, true)).rejects.toMatchObject({ code: 'staff_only_outside_runners', names: ['Placeholder Outside Trainer'] })
+    await expect(repository.setCourseAudience(org.owner, course.courseId, 'staff')).rejects.toMatchObject({ code: 'staff_only_outside_runners' })
+    const [still] = await db.query(`select staff_only from public.learning_courses where id = $1`, [course.courseId])
+    expect(still?.staff_only).toBe(false)
+
+    await db.query(`delete from public.learning_batch_instructors where batch_id = $1 and profile_id = $2`, [batch!.id, outsideTrainer])
+    expect(await repository.setStaffOnly(org.owner, course.courseId, true)).toEqual({ changed: true })
+  }, 120_000)
+
   it('the database refuses a paid staff-only course and a personal one', async () => {
     const trainer = await createActiveMentor(db.query)
     const personal = await createPublishedCourse(db.query, trainer, { priceMinor: 0 })

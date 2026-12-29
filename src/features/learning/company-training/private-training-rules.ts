@@ -31,10 +31,13 @@ export type StaffOnlyRefusal =
   | 'staff_only_not_organization'
   | 'staff_only_paid'
   | 'staff_only_outside_learners'
+  | 'staff_only_outside_runners'
   | 'audience_in_review'
 
-export function staffOnlyRefusalMessage(code: StaffOnlyRefusal) {
+export function staffOnlyRefusalMessage(code: StaffOnlyRefusal, names: readonly string[] = []) {
   switch (code) {
+    case 'staff_only_outside_runners':
+      return `Only people on your organization's team can run a staff-only class. Remove ${names.length ? names.join(', ') : 'the outside trainers and class managers'} from this course's classes first, or add them to your team.`
     case 'private_training_off':
       return 'Private training is not switched on for your organization. Contact Sea N Shore to set it up.'
     case 'staff_only_not_organization':

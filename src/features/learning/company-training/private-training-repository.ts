@@ -23,7 +23,8 @@ function clientQuery(client: DatabaseQueryClient): Query {
 }
 
 export class StaffOnlyError extends Error {
-  constructor(readonly code: StaffOnlyRefusal | 'course_not_found') {
+  /** For 'staff_only_outside_runners': who must be removed from the course's classes first (shown to its managers). */
+  constructor(readonly code: StaffOnlyRefusal | 'course_not_found', readonly names: string[] = []) {
     super(code)
     this.name = 'StaffOnlyError'
   }
@@ -161,6 +162,25 @@ export function createPrivateTrainingRepository(input: { query?: Query; transact
         if (course.private_training_on !== true) throw new StaffOnlyError('private_training_off')
         if (Number(course.price_minor ?? 0) !== 0) throw new StaffOnlyError('staff_only_paid')
         if (course.has_outside_learners === true) throw new StaffOnlyError('staff_only_outside_learners')
+        // Owner, 29 Dec: only the organization's own team may run a class of a staff-only course.
+        const outsiders = await tx(
+          `select distinct coalesce(nullif(btrim(person.full_name), ''), 'A member without a name') as name
+           from public.learning_course_batches batch
+           inner join lateral (
+             select batch.manager_profile_id as profile_id
+             union
+             select instructor.profile_id from public.learning_batch_instructors instructor where instructor.batch_id = batch.id
+           ) runner on runner.profile_id is not null
+           inner join public.profiles person on person.id = runner.profile_id
+           where batch.course_id = $1::uuid
+             and not exists (
+               select 1 from public.company_members member
+               where member.company_id = $2::uuid and member.user_id = runner.profile_id and member.approved_at is not null
+             )
+           order by 1`,
+          [courseId, companyId],
+        )
+        if (outsiders.length) throw new StaffOnlyError('staff_only_outside_runners', outsiders.map((row) => String(row.name)))
         await tx(
           `update public.learning_courses set staff_only = true, audience = 'staff', updated_at = now() where id = $1::uuid`,
           [courseId],

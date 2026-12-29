@@ -34,7 +34,7 @@ function refresh(courseId: string) {
 function refusal(error: unknown) {
   if (error instanceof StaffOnlyError) {
     if (error.code === 'course_not_found') return 'Only your organization’s training managers can change this setting.'
-    return staffOnlyRefusalMessage(error.code)
+    return staffOnlyRefusalMessage(error.code, error.names)
   }
   return 'We could not save this setting. Please try again.'
 }
