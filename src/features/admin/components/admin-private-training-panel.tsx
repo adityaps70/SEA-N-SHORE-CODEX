@@ -13,6 +13,7 @@ import {
   type PrivateTrainingFormField,
 } from '@/features/learning/company-training/private-training-admin-rules'
 import { formatVideoHours } from '@/features/learning/company-training/private-training-rules'
+import { primaryButtonClass, reportButtonClass, secondaryButtonClass } from '@/components/ui/interactive-styles'
 
 /**
  * The page re-renders from the actions' revalidatePath (no router refresh needed).
@@ -109,11 +110,7 @@ function LimitsForm({
         )
       })}
       <div className="sm:col-span-2">
-        <button
-          type="submit"
-          disabled={pending}
-          className="min-h-11 rounded-xl bg-navy-950 px-4 text-sm font-bold text-white transition-colors enabled:hover:bg-navy-800 disabled:cursor-not-allowed disabled:opacity-50"
-        >
+        <button type="submit" disabled={pending} className={primaryButtonClass}>
           {mode === 'switch_on' ? 'Switch on private training' : 'Save limits'}
         </button>
         {error ? <p role="alert" className="mt-2 text-sm text-red-700">{error}</p> : null}
@@ -234,7 +231,7 @@ export function AdminPrivateTrainingPanel({
             <button
               type="button"
               onClick={() => { setEditing((value) => !value); setConfirmingOff(false) }}
-              className="min-h-11 rounded-xl border border-mist-100 px-4 text-sm font-bold text-navy-950 hover:bg-mist-50"
+              className={secondaryButtonClass}
             >
               {editing ? 'Cancel editing' : 'Edit limits and end date'}
             </button>
@@ -242,7 +239,7 @@ export function AdminPrivateTrainingPanel({
               <button
                 type="button"
                 onClick={() => { setConfirmingOff(true); setEditing(false) }}
-                className="min-h-11 rounded-xl border border-red-200 px-4 text-sm font-bold text-red-700 hover:bg-red-50"
+                className={reportButtonClass}
               >
                 Switch off
               </button>
@@ -259,11 +256,11 @@ export function AdminPrivateTrainingPanel({
                   type="button"
                   onClick={switchOff}
                   disabled={pending}
-                  className="min-h-11 rounded-xl bg-red-700 px-4 text-sm font-bold text-white disabled:opacity-50"
+                  className="inline-flex min-h-10 cursor-pointer items-center justify-center rounded-xl bg-red-700 px-4 text-sm font-semibold text-white transition-colors hover:bg-red-800 disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   Yes, switch off
                 </button>
-                <button type="button" onClick={() => setConfirmingOff(false)} className="min-h-11 rounded-xl border border-mist-100 bg-white px-4 text-sm font-bold text-navy-950">
+                <button type="button" onClick={() => setConfirmingOff(false)} className={secondaryButtonClass}>
                   Keep it on
                 </button>
               </div>

@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from 'react'
 import { giveOrganizationProUntil } from '../private-training-admin-actions'
+import { primaryButtonClass } from '@/components/ui/interactive-styles'
 
 /**
  * "Give Organization Pro until <date>" (owner, 29 Dec 2026): every Organization Pro capability until the chosen day,
@@ -55,11 +56,7 @@ export function AdminOrganizationProGrant({ companyId }: { companyId: string }) 
             className="min-h-11 rounded-xl border border-mist-100 bg-white px-3 text-sm font-normal"
           />
         </label>
-        <button
-          type="submit"
-          disabled={pending}
-          className="min-h-11 rounded-xl bg-navy-950 px-4 text-sm font-bold text-white transition-colors enabled:hover:bg-navy-800 disabled:cursor-not-allowed disabled:opacity-50"
-        >
+        <button type="submit" disabled={pending} className={primaryButtonClass}>
           Give Organization Pro
         </button>
       </form>
