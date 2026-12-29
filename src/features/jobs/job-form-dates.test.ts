@@ -55,6 +55,8 @@ describe('the last date to apply can’t be after the joining date (point 2)', (
     const saved = { today, savedJoiningFrom: '2027-01-01', savedApplyUntil: '2027-01-05', joiningUntil: '2027-01-20' }
     expect(validateJobForm(values({ joiningFrom: '2027-01-01', applyUntil: '2027-01-15' }), saved).errors).toEqual([])
     expect(validateJobForm(values({ joiningFrom: '2027-01-01', applyUntil: '2027-01-25' }), saved).errors).toEqual([both('joiningFrom'), both('applyUntil')])
+    // A new joining date replaces the window (its joining-until date is cleared on save), so it is compared alone.
+    expect(validateJobForm(values({ joiningFrom: '2027-01-08', applyUntil: '2027-01-15' }), saved).errors).toEqual([both('joiningFrom'), both('applyUntil')])
   })
 
   it('keeps a saved job with such dates editable: unchanged they warn, changing either one makes them an error', () => {

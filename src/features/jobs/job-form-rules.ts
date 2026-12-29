@@ -84,7 +84,10 @@ export type JobFormRuleOptions = {
    * a new job or a draft, where the check is always an error.
    */
   savedApplyUntil?: string | null
-  /** The job's saved joining-until date (older jobs only; the form has no field for it): it ends the joining window. */
+  /**
+   * The job's saved joining-until date (older jobs only; the form has no field for it): it ends the joining window
+   * while the joining date is unchanged. Saving a new joining date clears it (hiring-actions.ts updateHiringJob).
+   */
   joiningUntil?: string | null
   /** The job is live now: a joining date that has passed is a warning (the job is closed to applications). */
   live?: boolean
@@ -173,7 +176,8 @@ export function validateJobForm(values: JobFormValues, options: JobFormRuleOptio
     errors.push({ field: 'joiningFrom', message: 'The joining date can’t be in the past. Pick today or a later date.' })
   }
 
-  const joiningEnd = options.joiningUntil?.trim() || joining
+  const keepsJoiningWindow = joining === (options.savedJoiningFrom ?? null)
+  const joiningEnd = (keepsJoiningWindow ? options.joiningUntil?.trim() : null) || joining
   const applyUntil = values.applyUntil?.trim() || null
 
   // Owner, 29 Dec 2026: a live job whose saved joining date has passed no longer takes applications. Saving other

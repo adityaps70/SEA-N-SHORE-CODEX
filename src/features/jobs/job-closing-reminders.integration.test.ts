@@ -1,14 +1,17 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createTestDatabase, type TestDatabase } from '@/lib/db/test-database'
 import { createHiringRepository, type HiringJobInput } from './hiring-repository'
-import { JOB_CLOSING_SOON_MIGRATION_SQL, sweepJobClosingReminders } from './job-closing-reminders'
+import { sweepJobClosingReminders } from './job-closing-reminders'
 import { jobClosingSoonDedupeKey } from './job-closing-soon-copy'
 
 /**
  * Owner, 29 Dec 2026 (point 5) against the real schema (PGlite, every migration): the hourly sweep tells the poster of
  * each live job 2 days before it closes to applications, once. It waits quietly until the notification type is added
- * (JOB_CLOSING_SOON_MIGRATION_SQL, applied here as the owner would). Placeholder data only.
+ * (migration 0133, in its own PR: left out here, then its statement applied as the migrate run would). Placeholder
+ * data only.
  */
+const TYPE_MIGRATION = '0133_job_closing_soon_notification_type.sql'
+const TYPE_MIGRATION_SQL = `alter type public.network_notification_type add value if not exists 'job_closing_soon';`
 let db: TestDatabase
 let poster: string
 let recruiter: string
@@ -62,7 +65,7 @@ async function notices() {
 let jobs: Record<string, string>
 
 beforeAll(async () => {
-  db = await createTestDatabase()
+  db = await createTestDatabase({ skipMigrations: [TYPE_MIGRATION] })
   const profiles = await db.query(
     `insert into public.profiles (id, full_name)
      values (gen_random_uuid(), 'Placeholder Poster'), (gen_random_uuid(), 'Placeholder Recruiter'), (gen_random_uuid(), 'Placeholder Former Recruiter')
@@ -106,7 +109,7 @@ describe('job closing reminders (point 5)', () => {
   })
 
   it('notifies the poster of each live job that closes within 2 days, once, naming the date that closes it', async () => {
-    await db.query(JOB_CLOSING_SOON_MIGRATION_SQL)
+    await db.query(TYPE_MIGRATION_SQL)
 
     await expect(sweepJobClosingReminders(query, { today })).resolves.toEqual({ due: 4, notified: 4 })
     const sent = await notices()

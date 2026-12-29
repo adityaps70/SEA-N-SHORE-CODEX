@@ -11,12 +11,6 @@ type Query = (text: string, values?: readonly unknown[]) => Promise<QueryResultR
 export const JOB_CLOSING_SOON_DAYS = 2
 export const JOB_CLOSING_REMINDER_SWEEP_MS = 60 * 60 * 1000
 
-/**
- * The migration the notice needs (a new value of the notifications' type; the owner approves migrations). Until it is
- * applied the sweep finds the value missing and does nothing.
- */
-export const JOB_CLOSING_SOON_MIGRATION_SQL = `alter type public.network_notification_type add value if not exists '${JOB_CLOSING_SOON_TYPE}';`
-
 type DueJobRow = QueryResultRow & {
   id: string
   title: string
@@ -30,6 +24,7 @@ export type JobClosingReminderSweepResult =
   | { disabled: 'migration_missing'; due: 0; notified: 0 }
   | { due: number; notified: number }
 
+/** The notification type comes with migration 0133 (its own PR); until it has run, the sweep does nothing. */
 async function notificationTypeReady(query: Query) {
   const rows = await query(
     `select exists (

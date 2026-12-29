@@ -2,7 +2,7 @@ import type { QueryResultRow } from 'pg'
 import { candidateCredentialsSql } from './candidate-credentials-sql'
 import { query as databaseQuery, withTransaction as databaseTransaction, type DatabaseQueryClient } from '@/lib/db/client'
 import { planVisibleSql } from '@/features/billing/plan-visibility'
-import { CANDIDATE_V2_COLUMNS, mapCandidateProfileRow, mapCandidateV2, type JobCandidateRow } from './repository'
+import { CANDIDATE_V2_COLUMNS, JOB_ACCEPTING_SQL, mapCandidateProfileRow, mapCandidateV2, type JobCandidateRow } from './repository'
 import { memberJobMatches } from '@/features/ranking/job-match'
 import { PERSONAS, type Persona } from '@/features/profiles/persona'
 import { jobDepartmentDisplay, jobRankDisplay, roleDisplayLabel } from '@/features/roles/taxonomy'
@@ -1063,7 +1063,7 @@ export function createHiringRepository(input: { query?: HiringQuery; transaction
            and c.is_verified = true
        )
        select
-         count(distinct j.id) filter (where j.status = 'published' and (j.apply_until is null or j.apply_until >= current_date)) as active_jobs,
+         count(distinct j.id) filter (where j.status = 'published' and ${JOB_ACCEPTING_SQL}) as active_jobs,
          count(a.id) as applicants,
          count(a.id) filter (where a.status = 'shortlisted') as shortlisted,
          count(a.id) filter (where a.status = 'interview') as interviews,
@@ -1142,7 +1142,7 @@ export function createHiringRepository(input: { query?: HiringQuery; transaction
            )
        )
        select
-         count(distinct j.id) filter (where j.status = 'published' and (j.apply_until is null or j.apply_until >= current_date)) as active_jobs,
+         count(distinct j.id) filter (where j.status = 'published' and ${JOB_ACCEPTING_SQL}) as active_jobs,
          count(a.id) as applicants,
          count(a.id) filter (where a.status = 'shortlisted') as shortlisted,
          count(a.id) filter (where a.status = 'interview') as interviews,

@@ -401,7 +401,7 @@ export async function updateHiringJob(
         savedJoiningFrom: publishingDraft ? null : job.joiningFrom ?? null,
         // Owner, 29 Dec 2026: dates saved before the "no applying after the joining date" check stay editable.
         ...(publishingDraft ? {} : { savedApplyUntil: job.applyUntil }),
-        joiningUntil: job.joiningUntil,
+        joiningUntil: jobInput.joiningFrom === (job.joiningFrom ?? null) ? job.joiningUntil : null,
         live: job.status === 'published',
         requireDepartment: publishingDraft,
         checkApplyUntil: false,
@@ -428,7 +428,11 @@ export async function updateHiringJob(
     if (moderation.decision === 'block') throw new HiringValidationError(moderationBlockMessage())
 
     await requirePublishCapability(user.id, job.companyId)
-    await hiringRepository.updateJob(user.id, parsedJobId.data, { ...jobInput, joiningUntil: job.joiningUntil }, {
+    // Owner, 2 Jan 2027: an older job may carry a joining-until date the form has no field for, and it ends the joining
+    // window (job-lifecycle.ts isJoiningWindowOpen). Saving a new joining date clears it, so the job closes after the
+    // date the employer sees, and a job that joining-until had closed opens again. An unchanged joining date keeps it.
+    const joiningUntil = jobInput.joiningFrom === (job.joiningFrom ?? null) ? job.joiningUntil : null
+    await hiringRepository.updateJob(user.id, parsedJobId.data, { ...jobInput, joiningUntil }, {
       expectedStatus: job.status,
       nextStatus,
     })
