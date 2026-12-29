@@ -77,11 +77,14 @@ async function lessonVideo(org: { owner: string }, created: Awaited<ReturnType<t
   return path
 }
 
+let lessonPosition = 100
+
 async function addVideoLesson(sectionId: string, path: string, statedSeconds: number | null = null) {
+  lessonPosition += 1
   const [row] = await db.query(
     `insert into public.learning_lessons (section_id, position, title, lesson_type, completion_rule, asset_path, duration_seconds)
-     values ($1, 20 + floor(random() * 1000)::int, 'Extra video', 'video', 'manual', $2, $3) returning id`,
-    [sectionId, path, statedSeconds],
+     values ($1, $4, 'Extra video', 'video', 'manual', $2, $3) returning id`,
+    [sectionId, path, statedSeconds, lessonPosition],
   )
   return String(row!.id)
 }
