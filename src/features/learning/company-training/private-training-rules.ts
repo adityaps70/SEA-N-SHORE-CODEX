@@ -44,3 +44,28 @@ export function staffOnlyRefusalMessage(code: StaffOnlyRefusal) {
       return 'This course already has learners who are not on your staff list, so it cannot become staff only. Make a new course for your staff instead.'
   }
 }
+
+/** Video hours, as people read them: whole hours as "12", otherwise one decimal ("2.5"). */
+export function formatVideoHours(seconds: number) {
+  const hours = Math.max(0, seconds) / 3600
+  const rounded = Math.round(hours * 10) / 10
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1)
+}
+
+/** Refusal when a new video on a staff-only course would pass the organization's video hours limit (part 4). */
+export function videoHoursLimitMessage(usedSeconds: number, limitHours: number) {
+  return `Your organization has used ${formatVideoHours(usedSeconds)} of its ${limitHours} video hours for staff training. Remove old videos or ask Sea N Shore to raise the limit.`
+}
+
+/**
+ * Thrown when a new video is added to a staff-only course whose organization has used its video hours (part 4).
+ * Server actions show `userMessage` as it is. Videos already in a course are never refused.
+ */
+export class VideoHoursLimitError extends Error {
+  readonly userMessage: string
+  constructor(readonly usedSeconds: number, readonly limitHours: number) {
+    super('private_training_video_hours')
+    this.name = 'VideoHoursLimitError'
+    this.userMessage = videoHoursLimitMessage(usedSeconds, limitHours)
+  }
+}

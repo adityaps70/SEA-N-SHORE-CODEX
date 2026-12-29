@@ -18,6 +18,7 @@ import { courseEditLockedCopy } from './course-workflow'
 import { COURSE_CATEGORIES } from './course-categories'
 import { slugifyCourseTitle } from './course-slug'
 import { verifyLearningMediaObject } from './media'
+import { VideoHoursLimitError } from './company-training/private-training-rules'
 import { learningMediaRepository } from './media-repository'
 import { firstPlainIssue } from '@/lib/validation/plain-messages'
 
@@ -281,7 +282,8 @@ export async function updateCourseDraft(
           storagePath: parsed.data.trailerPath,
           alreadyAttached: await learningMediaRepository.isMediaReferenced(user.id, parsedId.data, parsed.data.trailerPath),
         })
-      } catch {
+      } catch (error) {
+        if (error instanceof VideoHoursLimitError) return { ok: false, error: error.userMessage }
         return { ok: false, error: 'We could not verify the uploaded course trailer. Please upload it again.' }
       }
     }
