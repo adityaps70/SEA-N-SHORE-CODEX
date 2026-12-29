@@ -7,6 +7,9 @@ import { FOUNDING_MEMBER_REFUND_DAYS } from './founding-member'
  *
  * DRAFT: the owner is sending the final wording (29 Dec 2026). Replace the points below with it and raise the version
  * (for example to '2027-01-v1') in the same change. The page shows a "Draft wording" note while DRAFT is true.
+ *
+ * Decided by the owner (29 Dec 2026), keep in the final wording: time left on a monthly or yearly Creator Pro plan (or
+ * a trial) that ends when the Founding Member plan starts is NOT refunded (point 3). The service refunds nothing for it.
  */
 export const FOUNDING_MEMBER_TERMS_DRAFT = true
 export const FOUNDING_MEMBER_TERMS_VERSION = 'draft-2026-12-29'
