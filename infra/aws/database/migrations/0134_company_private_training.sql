@@ -20,8 +20,11 @@
 --    search_learning_courses trigger now also fires when staff_only changes. No backfill is needed: no course is
 --    staff-only before this file runs.
 --
--- Additive only. Code deployed before this file ignores the new table and column, so this file runs before the code
--- that reads them (migrate arm first, then the deploy arm).
+-- Additive only: nothing is dropped or replaced (each new check rides on its new column), and it is safe to run more
+-- than once. The audience check is named learning_courses_audience_answer_check because 0016 already has a
+-- learning_courses_audience_check (at most 30 target-audience tags), which this file leaves untouched.
+-- Code deployed before this file ignores the new table and columns, so this file runs before the code that reads them
+-- (migrate arm first, then the deploy arm).
 create table if not exists public.company_private_training (
   company_id uuid primary key references public.companies(id) on delete cascade,
   enabled boolean not null default false,
@@ -46,22 +49,20 @@ alter table public.learning_courses
     constraint learning_courses_staff_only_check
     check (not staff_only or (company_id is not null and price_minor = 0));
 -- statement-breakpoint
+-- Each check rides on its new column (as staff_only's does), so a rerun skips it with the column and the file stays
+-- additive only: no constraint is dropped or replaced.
 alter table public.learning_courses
-  add column if not exists audience text,
-  add column if not exists public_review_requested_at timestamptz,
-  add column if not exists public_review_requested_by uuid references public.profiles(id) on delete set null;
--- statement-breakpoint
-alter table public.learning_courses drop constraint if exists learning_courses_audience_check;
--- statement-breakpoint
-alter table public.learning_courses
-  add constraint learning_courses_audience_check
+  add column if not exists audience text
+    constraint learning_courses_audience_answer_check
     check (audience is null or (audience in ('staff', 'everyone') and (audience = 'staff') = staff_only));
 -- statement-breakpoint
-alter table public.learning_courses drop constraint if exists learning_courses_public_review_check;
+alter table public.learning_courses
+  add column if not exists public_review_requested_at timestamptz
+    constraint learning_courses_public_review_check
+    check (public_review_requested_at is null or staff_only);
 -- statement-breakpoint
 alter table public.learning_courses
-  add constraint learning_courses_public_review_check
-    check (public_review_requested_at is null or staff_only);
+  add column if not exists public_review_requested_by uuid references public.profiles(id) on delete set null;
 -- statement-breakpoint
 create index if not exists learning_courses_staff_only_company_idx
   on public.learning_courses (company_id)
