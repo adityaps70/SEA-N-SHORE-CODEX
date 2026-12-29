@@ -10,6 +10,7 @@ import type { StaffOnlyRefusal } from './private-training-rules'
  * Only the organization's approved owners, administrators and learning managers change it, and only while a site admin
  * has private training switched on for the organization. A staff-only course must be free, and a course that already
  * has learners outside the course team cannot become staff only (it would cut off people who joined a public course).
+ * A batch course (live classes) can be staff only too: training managers add their staff to its batches.
  * The setting lives on the live course row only: draft revisions don't copy it, so publishing changes never resets it.
  */
 
@@ -69,7 +70,7 @@ export function createPrivateTrainingRepository(input: { query?: Query; transact
   async function setStaffOnly(actorId: string, courseId: string, staffOnly: boolean) {
     return transaction(async (tx) => {
       const rows = await tx(
-        `select course.id, course.company_id, course.staff_only, course.price_minor, course.batch_mode,
+        `select course.id, course.company_id, course.staff_only, course.price_minor,
                 ${privateTrainingOpenSql('course.company_id')} as private_training_on,
                 exists (
                   select 1 from public.learning_enrollments outside
@@ -98,7 +99,6 @@ export function createPrivateTrainingRepository(input: { query?: Query; transact
       if (staffOnly) {
         if (course.private_training_on !== true) throw new StaffOnlyError('private_training_off')
         if (Number(course.price_minor ?? 0) !== 0) throw new StaffOnlyError('staff_only_paid')
-        if (course.batch_mode !== 'self_paced') throw new StaffOnlyError('staff_only_batches')
         if (course.has_outside_learners === true) throw new StaffOnlyError('staff_only_outside_learners')
       }
       await tx(

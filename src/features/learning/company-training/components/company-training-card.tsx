@@ -1,8 +1,9 @@
 import Link from 'next/link'
-import { ArrowRight, Building2, Check, EyeOff, Lock, ShieldCheck } from 'lucide-react'
+import { ArrowRight, Building2, CalendarDays, Check, EyeOff, Lock, ShieldCheck } from 'lucide-react'
 import type { MemberInvitation, MemberSharing } from '../crew-repository'
 import { consentWording } from '../crew-rules'
-import type { StaffTraining } from '../staff-courses-repository'
+import { STAFF_CLASS_WAITING } from '../private-training-rules'
+import type { StaffCourseClass, StaffTraining } from '../staff-courses-repository'
 import { AcceptStaffConsentButton, StartStaffCourseButton } from './staff-course-controls'
 import { StopSharingButton } from './training-controls'
 
@@ -75,8 +76,18 @@ function StaffTrainingBlock({ entry }: { entry: StaffTraining }) {
         <ul className="mt-2 divide-y divide-mist-100">
           {entry.courses.map((course) => (
             <li key={course.courseId} className="flex flex-wrap items-center justify-between gap-3 py-2">
-              <span className="min-w-0 text-sm font-semibold text-navy-950">{course.title}</span>
-              {course.state === 'not_started'
+              <span className="min-w-0 text-sm">
+                <span className="block font-semibold text-navy-950">{course.title}</span>
+                {course.batch ? (
+                  <span className="mt-0.5 flex items-center gap-1.5 text-xs text-muted">
+                    <CalendarDays aria-hidden="true" className="size-3.5 shrink-0" />
+                    Class: {course.batch.title} · {staffClassDates(course.batch)}
+                  </span>
+                ) : null}
+              </span>
+              {course.state === 'not_started' && course.batchMode === 'batches'
+                ? <span className="text-sm text-muted">{STAFF_CLASS_WAITING}</span>
+                : course.state === 'not_started'
                 ? <StartStaffCourseButton courseId={course.courseId} label="Start" />
                 : (
                   <Link href={`/learn/courses/${course.slug}/learn`} className="inline-flex min-h-10 items-center gap-1 rounded-xl px-3 text-sm font-bold text-ocean-700 hover:bg-ocean-50">
@@ -89,6 +100,19 @@ function StaffTrainingBlock({ entry }: { entry: StaffTraining }) {
       )}
     </div>
   )
+}
+
+/** "13 Jan 2027 – 24 Jan 2027" (or "From 13 Jan 2027"): a class's dates in the class's own time zone. */
+export function staffClassDates(batch: Pick<StaffCourseClass, 'startsAt' | 'endsAt' | 'timeZone'>) {
+  const day = (value: string) => {
+    const date = new Date(value)
+    try {
+      return new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: batch.timeZone }).format(date)
+    } catch {
+      return date.toISOString().slice(0, 10)
+    }
+  }
+  return batch.endsAt ? `${day(batch.startsAt)} – ${day(batch.endsAt)}` : `From ${day(batch.startsAt)}`
 }
 
 /** Staff who accepted the first version accept the updated terms once before opening a staff-only course. */

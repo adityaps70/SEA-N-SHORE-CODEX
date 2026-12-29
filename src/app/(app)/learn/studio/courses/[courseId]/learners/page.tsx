@@ -7,6 +7,7 @@ import { CourseAnnouncementComposer } from '@/features/learning/components/cours
 import { canUsePlatformAdminAuthority } from '@/features/admin/mfa-gate'
 import { requireAwsUser } from '@/features/auth/aws-queries'
 import { CancelInvitationButton, CourseRosterEnrolForm } from '@/features/learning/components/course-roster-enrol-form'
+import { CourseStaffPicker } from '@/features/learning/components/course-staff-picker'
 import {
   rosterCertificateLabel,
   rosterQuizLabel,
@@ -16,7 +17,7 @@ import {
 } from '@/features/learning/course-roster'
 import { courseRosterRepository } from '@/features/learning/course-roster-repository'
 import { batchRepository } from '@/features/learning/batches/batch-repository'
-import { batchClosedLabel, batchClosedReason, type CourseBatch } from '@/features/learning/batches/batch-rules'
+import { batchClosedLabel, batchClosedReason, seatsLeft, type CourseBatch } from '@/features/learning/batches/batch-rules'
 import { pluralize } from '@/lib/format'
 
 export const metadata: Metadata = { title: 'Learners' }
@@ -54,11 +55,13 @@ function Progress({ learner }: { learner: RosterLearner }) {
  */
 export default async function CourseLearnersPage({ params, searchParams }: {
   params: Promise<{ courseId: string }>
-  searchParams?: Promise<{ batch?: string | string[] }>
+  searchParams?: Promise<{ batch?: string | string[]; staff?: string | string[] }>
 }) {
   const { courseId } = await params
   if (!UUID.test(courseId)) notFound()
-  const batchParam = (await searchParams)?.batch
+  const query = await searchParams
+  const batchParam = query?.batch
+  const staffSearch = typeof query?.staff === 'string' ? query.staff.trim().slice(0, 80) : ''
   const batchId = typeof batchParam === 'string' && UUID.test(batchParam) ? batchParam : null
   const user = await requireAwsUser()
   const allCourses = await canUsePlatformAdminAuthority(user.id)
@@ -76,6 +79,18 @@ export default async function CourseLearnersPage({ params, searchParams }: {
       : batchId ? [(await batchRepository.getForStaff({ actorId: user.id, allCourses }, batchId)).batch] : []
   }
   const selectedBatch = batches.find((batch) => batch.id === batchId) ?? null
+  // Private training: a staff-only course takes its organization's staff only, added from the staff list.
+  const staffPicker = course.staffOnly && course.canManage && course.openToStaff
+    ? await courseRosterRepository.staffCandidates({ actorId: user.id, courseId: course.id, allCourses }, staffSearch)
+    : null
+  const enrolDisabledReason = course.staffOnly
+    ? course.openToStaff
+      ? batchCourse && batches.length === 0 ? 'Add a batch on the Batches page first, then add your staff to it.' : null
+      : 'Staff can be added once the course is published and private training is on for your organization.'
+    : course.openToNewLearners
+      ? batchCourse && batches.length === 0 ? 'Add a batch on the Batches page first, then add learners to it.' : null
+      : 'Learners can be added once the course is published and open to new learners.'
+  const openBatches = batches.filter((batch) => batch.status !== 'archived')
   const exportHref = `/api/learn/courses/${course.id}/roster${batchId ? `?batch=${batchId}` : ''}`
   const backHref = course.canManage ? `/learn/studio/courses/${course.id}/edit` : `/learn/studio/courses/${course.id}/batches/${batchId}`
   const now = new Date()
@@ -135,10 +150,9 @@ export default async function CourseLearnersPage({ params, searchParams }: {
       <div className="mt-5 grid gap-5 lg:grid-cols-2">
         <CourseRosterEnrolForm
           courseId={course.id}
-          disabledReason={course.openToNewLearners
-            ? batchCourse && batches.length === 0 ? 'Add a batch on the Batches page first, then add learners to it.' : null
-            : 'Learners can be added once the course is published and open to new learners.'}
-          batches={batchCourse ? batches.filter((batch) => batch.status !== 'archived').map((batch) => {
+          staffOnly={course.staffOnly}
+          disabledReason={enrolDisabledReason}
+          batches={batchCourse ? openBatches.map((batch) => {
             const reason = batchClosedReason(batch)
             return { id: batch.id, title: batch.title, closedLabel: reason ? batchClosedLabel(reason) : null }
           }) : undefined}
@@ -164,6 +178,25 @@ export default async function CourseLearnersPage({ params, searchParams }: {
           ) : <p className="mt-2 text-sm text-muted">No invitations waiting.</p>}
         </section>
       </div>
+      ) : null}
+
+      {staffPicker && !(batchCourse && openBatches.length === 0) ? (
+        <div className="mt-5">
+          <CourseStaffPicker
+            courseId={course.id}
+            candidates={staffPicker.candidates}
+            more={staffPicker.more}
+            waitingForConsent={staffPicker.waitingForConsent}
+            search={staffSearch}
+            searchPath={`/learn/studio/courses/${course.id}/learners`}
+            keepParams={batchId ? { batch: batchId } : {}}
+            batches={batchCourse ? openBatches.map((batch) => {
+              const reason = batchClosedReason(batch)
+              return { id: batch.id, title: batch.title, closedLabel: reason ? batchClosedLabel(reason) : null, seatsLeft: seatsLeft(batch) }
+            }) : undefined}
+            defaultBatchId={batchId}
+          />
+        </div>
       ) : null}
 
       {active.length && course.canManage ? (

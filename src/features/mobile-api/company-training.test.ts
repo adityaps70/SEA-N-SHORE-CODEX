@@ -102,4 +102,19 @@ describe('mobile Learn: company crew training (member side)', () => {
     const notFound = setup({ startStaffCourse: vi.fn(async () => { throw new StaffCourseError('staff_course_not_found') }) })
     expect((await notFound.training.startStaffCourse(viewer, INVITE)).status).toBe(404)
   })
+
+  it('live classes: a course entry carries its class (additive), and Start on a class course says a manager adds them', async () => {
+    const course = {
+      courseId: INVITE, slug: 'placeholder-live', title: 'Placeholder Live Course', state: 'in_progress' as const, batchMode: 'batches' as const,
+      batch: { title: 'Placeholder January class', startsAt: '2027-01-11T04:30:00.000Z', endsAt: null, timeZone: 'Asia/Kolkata' },
+    }
+    const staff = { companyId: COMPANY, companyName: 'Placeholder Shipping', companySlug: 'placeholder-shipping', sharing: 'active' as const, open: true, needsNewConsent: false, canAcceptNewConsent: false, courses: [course] }
+    const { training } = setup({ staffTrainingForMember: vi.fn(async () => [staff]) })
+    const body = await (await training.overview(viewer)).json()
+    expect(body.staffTraining[0].courses).toEqual([course])
+    const classOnly = setup({ startStaffCourse: vi.fn(async () => { throw new StaffCourseError('staff_course_class_only') }) })
+    const refused = await classOnly.training.startStaffCourse(viewer, INVITE)
+    expect(refused.status).toBe(409)
+    expect((await refused.json()).error).toMatchObject({ message: 'Your training manager will add you to a class.' })
+  })
 })

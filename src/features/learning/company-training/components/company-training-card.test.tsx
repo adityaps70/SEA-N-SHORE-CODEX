@@ -14,7 +14,7 @@ vi.mock('../crew-actions', () => ({}))
 vi.mock('../seat-actions', () => ({}))
 
 import type { StaffTraining } from '../staff-courses-repository'
-import { CompanyTrainingCard } from './company-training-card'
+import { CompanyTrainingCard, staffClassDates } from './company-training-card'
 
 const COMPANY = '22222222-2222-4222-8222-222222222222'
 const COURSE = '33333333-3333-4333-8333-333333333333'
@@ -22,8 +22,8 @@ const base: StaffTraining = {
   companyId: COMPANY, companyName: 'Placeholder Marine Org', companySlug: 'placeholder-marine-org', sharing: 'active', open: true,
   needsNewConsent: false, canAcceptNewConsent: false,
   courses: [
-    { courseId: COURSE, slug: 'placeholder-course', title: 'Placeholder Safety Course', state: 'not_started' },
-    { courseId: '44444444-4444-4444-8444-444444444444', slug: 'placeholder-done', title: 'Placeholder Done Course', state: 'completed' },
+    { courseId: COURSE, slug: 'placeholder-course', title: 'Placeholder Safety Course', state: 'not_started', batchMode: 'self_paced', batch: null },
+    { courseId: '44444444-4444-4444-8444-444444444444', slug: 'placeholder-done', title: 'Placeholder Done Course', state: 'completed', batchMode: 'self_paced', batch: null },
   ],
 }
 
@@ -64,6 +64,36 @@ describe('My Learning: staff courses (private training)', () => {
   it('shows a closed training as closed', () => {
     render(<CompanyTrainingCard invitations={[]} sharing={[]} training={[{ ...base, open: false, courses: [] }]} />)
     expect(within(group()).getByText('This training is closed.')).toBeTruthy()
+  })
+
+  it('live classes: before a manager adds them, staff see that they will be added to a class, and no Start', () => {
+    const waiting: StaffTraining = {
+      ...base,
+      courses: [{ courseId: COURSE, slug: 'placeholder-live', title: 'Placeholder Live Course', state: 'not_started', batchMode: 'batches', batch: null }],
+    }
+    render(<CompanyTrainingCard invitations={[]} sharing={[]} training={[waiting]} />)
+    expect(within(group()).getByText('Your training manager will add you to a class.')).toBeTruthy()
+    expect(within(group()).queryByRole('button')).toBeNull()
+    expect(within(group()).queryByRole('link')).toBeNull()
+  })
+
+  it('live classes: once in a class, staff see the class name and dates and Continue', () => {
+    const enrolled: StaffTraining = {
+      ...base,
+      courses: [{
+        courseId: COURSE, slug: 'placeholder-live', title: 'Placeholder Live Course', state: 'in_progress', batchMode: 'batches',
+        batch: { title: 'Placeholder January class', startsAt: '2027-01-11T04:30:00.000Z', endsAt: '2027-01-22T12:30:00.000Z', timeZone: 'Asia/Kolkata' },
+      }],
+    }
+    render(<CompanyTrainingCard invitations={[]} sharing={[]} training={[enrolled]} />)
+    expect(within(group()).getByText('Class: Placeholder January class · 11 Jan 2027 – 22 Jan 2027')).toBeTruthy()
+    expect(within(group()).getByRole('link', { name: /Continue/ }).getAttribute('href')).toBe('/learn/courses/placeholder-live/learn')
+    expect(within(group()).queryByText('Your training manager will add you to a class.')).toBeNull()
+    expect(within(group()).queryByRole('button')).toBeNull()
+  })
+
+  it('shows a class without an end date as "From …", in the class time zone', () => {
+    expect(staffClassDates({ startsAt: '2027-01-10T20:00:00.000Z', endsAt: null, timeZone: 'Asia/Kolkata' })).toBe('From 11 Jan 2027')
   })
 
   it('shows "Not sharing" for a company the member stopped sharing with', () => {

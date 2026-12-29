@@ -6,9 +6,11 @@ import { MobilePageBar } from '@/components/navigation/mobile-page-bar'
 import { canUsePlatformAdminAuthority } from '@/features/admin/mfa-gate'
 import { requireAwsUser } from '@/features/auth/aws-queries'
 import { BatchError, batchRepository } from '@/features/learning/batches/batch-repository'
-import { batchStartLabel, batchStatusLabel, seatsLeft } from '@/features/learning/batches/batch-rules'
+import { batchClosedLabel, batchClosedReason, batchStartLabel, batchStatusLabel, seatsLeft } from '@/features/learning/batches/batch-rules'
 import { BatchForm, BatchStaffPanel } from '@/features/learning/batches/components/batch-forms'
 import { BatchTabs } from '@/features/learning/batches/components/batch-tabs'
+import { CourseStaffPicker } from '@/features/learning/components/course-staff-picker'
+import { courseRosterRepository } from '@/features/learning/course-roster-repository'
 import { formatZonedTime } from '@/features/learning/sessions/session-time'
 import { pluralize } from '@/lib/format'
 
@@ -20,8 +22,13 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
  * Round D (D1): one batch. Course managers edit it and its team; the batch's own manager and instructors see it
  * read-only, with their learners and sessions.
  */
-export default async function CourseBatchPage({ params }: { params: Promise<{ courseId: string; batchId: string }> }) {
+export default async function CourseBatchPage({ params, searchParams }: {
+  params: Promise<{ courseId: string; batchId: string }>
+  searchParams?: Promise<{ staff?: string | string[] }>
+}) {
   const { courseId, batchId } = await params
+  const staffParam = (await searchParams)?.staff
+  const staffSearch = typeof staffParam === 'string' ? staffParam.trim().slice(0, 80) : ''
   if (!UUID.test(courseId) || !UUID.test(batchId)) notFound()
   const user = await requireAwsUser()
   const allCourses = await canUsePlatformAdminAuthority(user.id)
@@ -33,6 +40,12 @@ export default async function CourseBatchPage({ params }: { params: Promise<{ co
   const { batch, course, canManageCourse, instructors } = staff
   const left = seatsLeft(batch)
   const backHref = canManageCourse ? `/learn/studio/courses/${course.id}/batches` : '/learn/studio'
+  // Private training: on a staff-only course, training managers add their staff to this batch from the staff list.
+  const rosterCourse = canManageCourse ? await courseRosterRepository.course({ actorId: user.id, courseId: course.id, allCourses }) : null
+  const staffPicker = rosterCourse?.staffOnly && rosterCourse.openToStaff && rosterCourse.canManage && batch.status !== 'archived'
+    ? await courseRosterRepository.staffCandidates({ actorId: user.id, courseId: course.id, allCourses }, staffSearch)
+    : null
+  const closedReason = batchClosedReason(batch)
 
   return (
     <div className="mx-auto w-full max-w-page-wide py-6 max-md:pt-0 sm:px-6 lg:px-8">
@@ -85,6 +98,20 @@ export default async function CourseBatchPage({ params }: { params: Promise<{ co
           canManage={canManageCourse}
         />
       </div>
+
+      {staffPicker ? (
+        <div className="mt-5">
+          <CourseStaffPicker
+            courseId={course.id}
+            candidates={staffPicker.candidates}
+            more={staffPicker.more}
+            waitingForConsent={staffPicker.waitingForConsent}
+            search={staffSearch}
+            searchPath={`/learn/studio/courses/${course.id}/batches/${batch.id}`}
+            batch={{ id: batch.id, title: batch.title, closedLabel: closedReason ? batchClosedLabel(closedReason) : null, seatsLeft: left }}
+          />
+        </div>
+      ) : null}
     </div>
   )
 }
