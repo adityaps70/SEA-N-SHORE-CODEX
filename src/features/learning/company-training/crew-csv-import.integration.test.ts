@@ -45,7 +45,8 @@ async function organization(privateTraining?: { enabled?: boolean; staffLimit?: 
   await db.query(`insert into public.company_members (company_id, user_id, role, approved_at) values ($1, $2, 'lms_manager', now())`, [companyId, admin])
   if (privateTraining) {
     await db.query(
-      `insert into public.company_private_training (company_id, enabled, staff_limit, daily_invite_limit) values ($1, $2, $3, $4)`,
+      `insert into public.company_private_training (company_id, enabled, staff_limit, daily_invite_limit, video_hours_limit, ends_at)
+       values ($1, $2, $3, $4, 25, now() + interval '1 year')`,
       [companyId, privateTraining.enabled ?? true, privateTraining.staffLimit ?? 100, privateTraining.dailyInviteLimit ?? 300],
     )
   }
