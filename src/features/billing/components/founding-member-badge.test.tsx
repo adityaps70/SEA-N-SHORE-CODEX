@@ -15,34 +15,50 @@ vi.mock('@/features/network/actions', () => ({
 
 afterEach(() => cleanup())
 
-const badgeButton = () => screen.getByRole('button', { name: 'Founding Member: what this means' })
+const badgeButton = () => screen.getByRole('button', { name: 'Founding Member' })
 
-describe('FoundingMemberBadge (owner, 28 Dec 2026)', () => {
-  it('is an amber pill with a crown and the words, never the verified tick', () => {
+describe('FoundingMemberBadge (owner, 28-29 Dec 2026)', () => {
+  it('is just a symbol: an amber circle with a crown, no words, never the verified tick', () => {
     render(<FoundingMemberBadge />)
     const button = badgeButton()
-    expect(button).toHaveTextContent('Founding Member')
-    expect(button).toHaveClass('rounded-full', 'border-amber-300', 'bg-amber-50', 'text-amber-900')
+    expect(button).toHaveTextContent('')
+    expect(button).toHaveClass('rounded-full', 'bg-amber-100', 'ring-amber-300')
     expect(button.className).not.toMatch(/ocean|teal/)
-    expect(button.querySelector('svg')).toHaveClass('lucide-crown')
+    expect(button.querySelector('svg')).toHaveClass('lucide-crown', 'text-amber-700')
     expect(button.querySelector('.lucide-badge-check')).toBeNull()
-    expect(screen.queryByRole('img', { name: /verified/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
   })
 
-  it('opens a short note on tap that says it is not a verification, and closes again', () => {
+  it('shows "Founding Member" and the note while hovered, and hides it again', () => {
     render(<FoundingMemberBadge />)
-    expect(screen.queryByRole('note')).not.toBeInTheDocument()
-    expect(badgeButton()).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.mouseEnter(badgeButton().parentElement!)
+    const tip = screen.getByRole('tooltip')
+    expect(tip).toHaveTextContent('Founding Member')
+    expect(tip).toHaveTextContent(FOUNDING_MEMBER_BADGE_NOTE)
+    expect(tip).toHaveTextContent('Not a verification')
+    expect(badgeButton()).toHaveAttribute('aria-describedby', tip.id)
+    fireEvent.mouseLeave(badgeButton().parentElement!)
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
+  })
+
+  it('stays open after a click or tap until Escape or a tap elsewhere', () => {
+    render(<FoundingMemberBadge />)
     fireEvent.click(badgeButton())
     expect(badgeButton()).toHaveAttribute('aria-expanded', 'true')
-    const note = screen.getByRole('note')
-    expect(note).toHaveTextContent(FOUNDING_MEMBER_BADGE_NOTE)
-    expect(note).toHaveTextContent('not a verification')
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Founding Member')
     fireEvent.keyDown(document, { key: 'Escape' })
-    expect(screen.queryByRole('note')).not.toBeInTheDocument()
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
     fireEvent.click(badgeButton())
     fireEvent.pointerDown(document.body)
-    expect(screen.queryByRole('note')).not.toBeInTheDocument()
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
+  })
+
+  it('shows the words for keyboard users on focus', () => {
+    render(<FoundingMemberBadge />)
+    fireEvent.focus(badgeButton())
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Founding Member')
+    fireEvent.blur(badgeButton())
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
   })
 })
 

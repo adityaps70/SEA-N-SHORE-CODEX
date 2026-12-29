@@ -57,7 +57,7 @@ const founder = { id: '33333333-3333-4333-8333-333333333333', slug: 'member-f', 
 describe('PostCard Founding Member badge (owner, 28 Dec 2026)', () => {
   it('shows next to the author name when the author holds it', () => {
     render(<PostCard post={post({ author: founder, group: null })} />)
-    const badge = screen.getByRole('button', { name: 'Founding Member: what this means' })
+    const badge = screen.getByRole('button', { name: 'Founding Member' })
     expect(badge.parentElement?.parentElement).toContainElement(screen.getByRole('link', { name: 'Member F' }))
   })
 
@@ -71,7 +71,7 @@ describe('PostCard Founding Member badge (owner, 28 Dec 2026)', () => {
   it('shows next to a comment author who holds it', () => {
     const comment = { id: '55555555-5555-4555-8555-555555555555', body: 'Check the bowl seals.', createdAt: '2026-09-20T11:00:00.000Z', author: founder, replies: [] }
     render(<PostCard post={post({ group: null, commentCount: 1, comments: [comment] })} />)
-    const badges = screen.getAllByRole('button', { name: 'Founding Member: what this means' })
+    const badges = screen.getAllByRole('button', { name: 'Founding Member' })
     expect(badges).toHaveLength(1)
     expect(badges[0]!.parentElement?.parentElement).toContainElement(screen.getByRole('link', { name: 'Member F' }))
   })
