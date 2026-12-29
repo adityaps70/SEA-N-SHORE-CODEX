@@ -157,8 +157,10 @@ describe('Give Organization Pro until a date', () => {
       .mockResolvedValueOnce({
         ok: false,
         confirmReplace: {
+          what: 'free plan',
           current: 'This organization has a free plan given by the Sea N Shore team: Organization Pro, no end date.',
           question: 'Replace the free plan with Organization Pro until 2099-01-31?',
+          warning: null,
         },
       })
       .mockResolvedValueOnce({ ok: true, message: 'The free plan was replaced: Organization Pro until 2099-01-31. It ends by itself; no payment or auto-pay was set up.' })
@@ -171,6 +173,8 @@ describe('Give Organization Pro until a date', () => {
     const confirm = await screen.findByRole('group', { name: 'Confirm replacing the free plan' })
     expect(confirm.textContent).toContain('This organization has a free plan given by the Sea N Shore team: Organization Pro, no end date.')
     expect(confirm.textContent).toContain('Replace the free plan with Organization Pro until 2099-01-31?')
+    // No earlier-date warning for a free plan with no end.
+    expect(confirm.textContent).not.toContain('earlier than the current one')
     // The first request never asks to replace.
     expect(mocks.giveOrganizationProUntil).toHaveBeenCalledTimes(1)
     expect(mocks.giveOrganizationProUntil).toHaveBeenLastCalledWith({ companyId, until: '2099-01-31', reason: 'Placeholder pilot agreement' })
@@ -187,8 +191,10 @@ describe('Give Organization Pro until a date', () => {
     mocks.giveOrganizationProUntil.mockResolvedValue({
       ok: false,
       confirmReplace: {
+        what: 'free plan',
         current: 'This organization has a free plan given by the Sea N Shore team: 3 free abilities, until 2099-03-31.',
         question: 'Replace the free plan with Organization Pro until 2099-01-31?',
+        warning: 'The new end date (2099-01-31) is earlier than the current one (2099-03-31). The organization will lose access sooner.',
       },
     })
     render(<AdminOrganizationProGrant companyId={companyId} />)
@@ -208,5 +214,52 @@ describe('Give Organization Pro until a date', () => {
 
     expect(mocks.giveOrganizationProUntil).toHaveBeenCalledTimes(2)
     for (const call of mocks.giveOrganizationProUntil.mock.calls) expect(call[0]).not.toHaveProperty('replaceFreePlan')
+  })
+
+  it('replaces a free trial with no auto-pay after the confirm, showing its end date and the earlier-date warning first', async () => {
+    mocks.giveOrganizationProUntil
+      .mockResolvedValueOnce({
+        ok: false,
+        confirmReplace: {
+          what: 'free trial',
+          current: 'This organization has a free trial (no auto-pay) ending 2099-02-27. Replacing it uses up the organization’s one free trial: it can’t start another.',
+          question: 'Replace the free trial with Organization Pro until 2099-01-31?',
+          warning: 'The new end date (2099-01-31) is earlier than the current one (2099-02-27). The organization will lose access sooner.',
+        },
+      })
+      .mockResolvedValueOnce({ ok: true, message: 'The free trial was replaced: Organization Pro until 2099-01-31. It ends by itself; no payment or auto-pay was set up.' })
+    render(<AdminOrganizationProGrant companyId={companyId} />)
+
+    fireEvent.change(screen.getByLabelText('Until'), { target: { value: '2099-01-31' } })
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Placeholder pilot agreement' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Give Organization Pro' }))
+
+    const confirm = await screen.findByRole('group', { name: 'Confirm replacing the free trial' })
+    expect(confirm.textContent).toContain('This organization has a free trial (no auto-pay) ending 2099-02-27.')
+    expect(confirm.textContent).toContain('it can’t start another.')
+    const warning = screen.getByText('The new end date (2099-01-31) is earlier than the current one (2099-02-27). The organization will lose access sooner.')
+    expect(warning.getAttribute('role')).toBe('alert')
+    expect(mocks.giveOrganizationProUntil).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, replace the free trial' }))
+    expect(await screen.findByText(/The free trial was replaced/)).toBeTruthy()
+    expect(mocks.giveOrganizationProUntil).toHaveBeenLastCalledWith({ companyId, until: '2099-01-31', reason: 'Placeholder pilot agreement', replaceFreePlan: true })
+  })
+
+  it('shows the auto-pay trial message and no confirm step', async () => {
+    mocks.giveOrganizationProUntil.mockResolvedValue({
+      ok: false,
+      warning: true,
+      error: 'This organization has a trial with auto-pay. They must turn off auto-pay first, or they will be charged.',
+    })
+    render(<AdminOrganizationProGrant companyId={companyId} />)
+
+    fireEvent.change(screen.getByLabelText('Until'), { target: { value: '2099-01-31' } })
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Placeholder pilot agreement' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Give Organization Pro' }))
+
+    const message = await screen.findByText('This organization has a trial with auto-pay. They must turn off auto-pay first, or they will be charged.')
+    expect(message.getAttribute('role')).toBe('alert')
+    expect(screen.queryByRole('group')).toBeNull()
   })
 })

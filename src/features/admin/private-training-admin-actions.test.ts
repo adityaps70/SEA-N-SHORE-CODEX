@@ -101,33 +101,99 @@ describe('giveOrganizationProUntil', () => {
   })
 
   it('asks to confirm before replacing a free plan the team gave, and says what is there now', async () => {
-    mocks.grantOrganizationProUntil.mockResolvedValue({ changed: false, reason: 'confirm_replace', freePlan: { plan: true, grants: 0, endsAt: null } })
+    mocks.grantOrganizationProUntil.mockResolvedValue({
+      changed: false, reason: 'confirm_replace', newEndsAt: 'x', endsSooner: false,
+      freePlan: { plan: true, grants: 0, endsAt: null, trialEndsAt: null, currentEndsAt: null },
+    })
     await expect(giveOrganizationProUntil({ companyId, until: later, reason: 'Placeholder pilot agreement' })).resolves.toEqual({
       ok: false,
       confirmReplace: {
+        what: 'free plan',
         current: 'This organization has a free plan given by the Sea N Shore team: Organization Pro, no end date.',
         question: `Replace the free plan with Organization Pro until ${later}?`,
+        warning: null,
       },
     })
 
-    mocks.grantOrganizationProUntil.mockResolvedValue({ changed: false, reason: 'confirm_replace', freePlan: { plan: false, grants: 3, endsAt: '2099-03-31T18:30:00.000Z' } })
+    mocks.grantOrganizationProUntil.mockResolvedValue({
+      changed: false, reason: 'confirm_replace', newEndsAt: 'x', endsSooner: false,
+      freePlan: { plan: false, grants: 3, endsAt: '2099-03-31T18:30:00.000Z', trialEndsAt: null, currentEndsAt: '2099-03-31T18:30:00.000Z' },
+    })
     const grants = await giveOrganizationProUntil({ companyId, until: later, reason: 'Placeholder pilot agreement' })
     expect(grants).toMatchObject({ confirmReplace: { current: 'This organization has a free plan given by the Sea N Shore team: 3 free abilities, until 2099-03-31.' } })
   })
 
+  it('asks to confirm before replacing a free trial with no auto-pay, with its end date and that the trial is then used', async () => {
+    mocks.grantOrganizationProUntil.mockResolvedValue({
+      changed: false, reason: 'confirm_replace', newEndsAt: 'x', endsSooner: false,
+      freePlan: { plan: false, grants: 0, endsAt: null, trialEndsAt: '2099-02-27T18:30:00.000Z', currentEndsAt: '2099-02-27T18:30:00.000Z' },
+    })
+    await expect(giveOrganizationProUntil({ companyId, until: later, reason: 'Placeholder pilot agreement' })).resolves.toEqual({
+      ok: false,
+      confirmReplace: {
+        what: 'free trial',
+        current: 'This organization has a free trial (no auto-pay) ending 2099-02-27. Replacing it uses up the organization’s one free trial: it can’t start another.',
+        question: `Replace the free trial with Organization Pro until ${later}?`,
+        warning: null,
+      },
+    })
+  })
+
+  it('warns before the confirm when the new end date is earlier than the current one, and never for a free plan with no end', async () => {
+    mocks.grantOrganizationProUntil.mockResolvedValue({
+      changed: false, reason: 'confirm_replace', newEndsAt: 'x', endsSooner: true,
+      freePlan: { plan: false, grants: 0, endsAt: null, trialEndsAt: '2099-02-27T18:30:00.000Z', currentEndsAt: '2099-02-27T18:30:00.000Z' },
+    })
+    const sooner = await giveOrganizationProUntil({ companyId, until: later, reason: 'Placeholder pilot agreement' })
+    expect(sooner).toMatchObject({
+      confirmReplace: { warning: `The new end date (${later}) is earlier than the current one (2099-02-27). The organization will lose access sooner.` },
+    })
+
+    mocks.grantOrganizationProUntil.mockResolvedValue({
+      changed: false, reason: 'confirm_replace', newEndsAt: 'x', endsSooner: false,
+      freePlan: { plan: true, grants: 2, endsAt: null, trialEndsAt: null, currentEndsAt: null },
+    })
+    expect(await giveOrganizationProUntil({ companyId, until: later, reason: 'Placeholder pilot agreement' })).toMatchObject({ confirmReplace: { warning: null } })
+  })
+
+  it('refuses a trial with auto-pay with the exact message, also when the confirm is sent', async () => {
+    mocks.grantOrganizationProUntil.mockResolvedValue({ changed: false, reason: 'trial_auto_pay' })
+    for (const replaceFreePlan of [undefined, true]) {
+      await expect(giveOrganizationProUntil({ companyId, until: later, reason: 'Placeholder pilot agreement', replaceFreePlan })).resolves.toEqual({
+        ok: false,
+        warning: true,
+        error: 'This organization has a trial with auto-pay. They must turn off auto-pay first, or they will be charged.',
+      })
+    }
+  })
+
   it('passes the confirm on only when it is exactly true', async () => {
-    mocks.grantOrganizationProUntil.mockResolvedValue({ changed: false, reason: 'confirm_replace', freePlan: { plan: true, grants: 0, endsAt: null } })
+    mocks.grantOrganizationProUntil.mockResolvedValue({
+      changed: false, reason: 'confirm_replace', newEndsAt: 'x', endsSooner: false,
+      freePlan: { plan: true, grants: 0, endsAt: null, trialEndsAt: null, currentEndsAt: null },
+    })
     await giveOrganizationProUntil({ companyId, until: later, reason: 'Placeholder pilot agreement', replaceFreePlan: 'yes' as unknown as boolean })
     expect(mocks.grantOrganizationProUntil).toHaveBeenLastCalledWith('admin-1', expect.objectContaining({ replaceFreePlan: false }))
 
     mocks.grantOrganizationProUntil.mockResolvedValue({
-      changed: true, until: later, expiresAt: 'x', granted: [], kept: [], replacedFreePlan: { plan: true, grants: 0, endsAt: null },
+      changed: true, until: later, expiresAt: 'x', granted: [], kept: [], replacedFreePlan: { plan: true, grants: 0, endsAt: null, trialEndsAt: null, currentEndsAt: null },
     })
     await expect(giveOrganizationProUntil({ companyId, until: later, reason: 'Placeholder pilot agreement', replaceFreePlan: true })).resolves.toEqual({
       ok: true,
       message: `The free plan was replaced: Organization Pro until ${later}. It ends by itself; no payment or auto-pay was set up.`,
     })
     expect(mocks.grantOrganizationProUntil).toHaveBeenLastCalledWith('admin-1', { companyId, until: later, reason: 'Placeholder pilot agreement', replaceFreePlan: true })
+  })
+
+  it('says the free trial was replaced', async () => {
+    mocks.grantOrganizationProUntil.mockResolvedValue({
+      changed: true, until: later, expiresAt: 'x', granted: [], kept: [],
+      replacedFreePlan: { plan: false, grants: 0, endsAt: null, trialEndsAt: '2099-02-27T18:30:00.000Z', currentEndsAt: '2099-02-27T18:30:00.000Z' },
+    })
+    await expect(giveOrganizationProUntil({ companyId, until: later, reason: 'Placeholder pilot agreement', replaceFreePlan: true })).resolves.toEqual({
+      ok: true,
+      message: `The free trial was replaced: Organization Pro until ${later}. It ends by itself; no payment or auto-pay was set up.`,
+    })
   })
 
   it('still warns and changes nothing for a paying organization when the confirm is sent', async () => {
@@ -150,14 +216,25 @@ describe('Give Organization Pro never reaches payment code', () => {
     const repository = readFileSync('src/features/admin/membership-repository.ts', 'utf8')
     const body = repository.slice(repository.indexOf('async function grantOrganizationProUntil'), repository.indexOf('async function revokeEntitlement'))
     expect(body).not.toMatch(/insert into public\.(account_subscriptions|subscription_checkouts|subscription_payments|plan_trials)/)
-    expect(body).not.toMatch(/update public\.(subscription_checkouts|subscription_payments|plan_trials)/)
-    // Owner, 29 Dec: replacing a free plan the team gave dates that plan's own row. That is the only plan-row write: it
-    // sets the end (and cancel at period end) on a team-given row only, and never touches status or payment fields.
+    expect(body).not.toMatch(/update public\.(subscription_checkouts|subscription_payments)/)
+    // Owner, 29 Dec: replacing a free plan the team gave dates that plan's own row, and replacing a free trial with no
+    // auto-pay ends that trial and its own access row. Those are the only plan-row and trial writes, each pinned: an end
+    // only, on a team-given row or on a no-payment trial (and its 'trial' row) only; never status or payment fields.
     const planRowWrites = [...body.matchAll(/update public\.account_subscriptions[\s\S]*?`/g)].map((match) => match[0])
-    expect(planRowWrites).toHaveLength(1)
-    expect(planRowWrites[0]).toMatch(/set current_period_ends_at = \$3, cancel_at_period_end = true, updated_at = now\(\)\s+where/)
-    expect(planRowWrites[0]).toContain('${TEAM_GIVEN_PLAN_ROW_SQL}')
-    expect(planRowWrites[0]).not.toMatch(/status\s*=\s*'(cancelled|expired)'|billing_provider\s*=|provider_subscription_id\s*=/)
+    expect(planRowWrites).toHaveLength(2)
+    const dated = planRowWrites.find((write) => write.includes('${TEAM_GIVEN_PLAN_ROW_SQL}'))!
+    expect(dated).toMatch(/set current_period_ends_at = \$3, cancel_at_period_end = true, updated_at = now\(\)\s+where/)
+    const trialRow = planRowWrites.find((write) => write !== dated)!
+    expect(trialRow).toMatch(/set current_period_ends_at = now\(\), updated_at = now\(\)\s+where/)
+    expect(trialRow).toMatch(/subscription\.status = 'trialing'\s+and subscription\.billing_provider = 'trial' and subscription\.provider_subscription_id = 'trial_' \|\| \$3::text`$/)
+    for (const write of planRowWrites) {
+      const set = write.slice(write.indexOf('set '), write.indexOf('where'))
+      expect(set).not.toMatch(/status|billing_provider|provider_subscription_id|plan_code|company_id/)
+    }
+    const trialWrites = [...body.matchAll(/update public\.plan_trials[\s\S]*?`/g)].map((match) => match[0])
+    expect(trialWrites).toHaveLength(1)
+    expect(trialWrites[0]).toMatch(/set ends_at = now\(\), ended_at = now\(\), ended_reason = 'admin_ended', updated_at = now\(\)\s+where/)
+    expect(trialWrites[0]).toMatch(/and trial\.terms = 'no_payment' and trial\.checkout_id is null`$/)
     expect(repository).toMatch(/TEAM_GIVEN_PLAN_ROW_SQL = `\(subscription\.status = 'active'\s+and \(subscription\.billing_provider is null or subscription\.billing_provider = 'manual'\)\s+and subscription\.provider_subscription_id is null\)`/)
   })
 })

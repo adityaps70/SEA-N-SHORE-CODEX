@@ -485,17 +485,23 @@ export function createAdminMembershipRepository(input: {
    * Never a payment: it writes entitlement grants and one audit event, and never creates a checkout, an
    * account_subscriptions row, a trial or a mandate, and never calls payment code.
    *
-   * Three cases, decided inside the transaction:
-   * - The organization pays (owner: "warn and change nothing"): any current plan row that is not team-given (paid
-   *   plans, auto-pay trials and old free trials alike), auto-pay that is live or still being set up, or a running
-   *   trial. Anything that is not clearly team-given counts as paying. Nothing is written.
-   * - The organization has a free plan the Sea N Shore team gave (owner, 29 Dec: "a plan our team gave for free should
-   *   not block it"): a current 'active' Organization Pro row with no payment behind it (billing_provider null or
-   *   'manual', no provider reference), and/or live grants of Organization Pro abilities with source admin, support or
-   *   promotion. Without `replaceFreePlan: true` nothing is written and the free plan is returned for the confirm step.
-   *   With it, the free plan is replaced by the dated one: its plan row is set to end on the same date (nothing else on
-   *   the row changes) and its grants are revoked and written again with the date, so nothing from it outlives the date.
-   * - Neither: the dated grants are written.
+   * The cases, decided inside the transaction:
+   * - A free trial with auto-pay (owner, 29 Dec): a running auto-pay trial, a trial checkout whose mandate is being set
+   *   up or waiting for bank approval, or a running trial next to any mandate that can still charge (being set up,
+   *   waiting for approval, live, or replaced but possibly still charging, at any age). Nothing is written
+   *   ('trial_auto_pay').
+   * - The organization pays (owner: "warn and change nothing"): any current plan row that is neither team-given nor
+   *   the no-payment trial's own row, auto-pay that is live or still being set up, or a running trial whose access is
+   *   not its own row. Anything that is not clearly team-given or a no-payment trial counts as paying.
+   * - Free access that may be replaced after the confirm step (owner, 29 Dec): a free plan the Sea N Shore team gave (a
+   *   current 'active' Organization Pro row with no payment behind it: billing_provider null or 'manual', no provider
+   *   reference; and/or live grants of Organization Pro abilities with source admin, support or promotion), and/or a
+   *   running free trial with no payment details (terms 'no_payment', no checkout). Without `replaceFreePlan: true`
+   *   nothing is written and what is there is returned for the confirm step, with whether the new end is sooner. With
+   *   it: the team-given plan row is set to end on the date (nothing else on the row changes), the trial ends now (its
+   *   plan_trials row is kept and closed, so the organization's one trial stays used; its own access row ends now), and
+   *   the team grants are revoked and written again with the date, so nothing from them outlives the date.
+   * - Nothing of the above: the dated grants are written.
    * Grants from the membership migration (legacy_migration, kept access that predates plans) are not a plan: one without
    * an end, or ending after the date, is kept as it is.
    */
@@ -511,17 +517,33 @@ export function createAdminMembershipRepository(input: {
       const companies = await txQuery(`select id from public.companies where id = $1 for update`, [input.companyId])
       if (!companies[0]) throw new Error('admin_entitlement_subject_invalid')
 
-      // Paying, on the safe side: a current plan row that is not a team-given one; auto-pay that is live, still being
-      // set up, or replaced but possibly still charging (the same rule as billing/live-checkout-sql.ts); a running trial.
-      const [billing] = await txQuery(
+      // A running free trial. One per organization, ever (plan_trials_company_uq).
+      const [trial] = await txQuery(
+        `select trial.id, trial.terms, trial.checkout_id, trial.ends_at
+         from public.plan_trials trial
+         where trial.company_id = $1 and trial.ended_at is null and trial.ends_at > now()
+         for update`,
+        [input.companyId],
+      ) as Array<QueryResultRow & { id: string; terms: string; checkout_id: string | null; ends_at: string | Date }>
+
+      // Auto-pay: `open` is any mandate that can still charge, at any age; `live` is the same rule as
+      // billing/live-checkout-sql.ts (a mandate being set up counts for 7 days).
+      const [autoPay] = await txQuery(
         `select
            exists (
-             select 1 from public.account_subscriptions subscription
-             where subscription.company_id = $1
-               and subscription.status in ('trialing', 'active', 'past_due')
-               and (subscription.current_period_ends_at is null or subscription.current_period_ends_at > now())
-               and not (${TEAM_GIVEN_PLAN_ROW_SQL})
-           ) as current_plan,
+             select 1 from public.subscription_checkouts checkout
+             where checkout.company_id = $1
+               and (checkout.status in ('created', 'pending_approval', 'active', 'on_hold', 'paused')
+                 or (checkout.status = 'replaced'
+                   and coalesce(checkout.provider_status, '') not in ('CANCELLED', 'CUSTOMER_CANCELLED', 'COMPLETED', 'EXPIRED', 'CARD_EXPIRED')
+                   and checkout.updated_at > now() - interval '60 days'))
+           ) as open,
+           exists (
+             select 1 from public.subscription_checkouts checkout
+             where checkout.company_id = $1
+               and checkout.trial_until > now()
+               and checkout.status in ('created', 'pending_approval')
+           ) as trial_checkout,
            exists (
              select 1 from public.subscription_checkouts checkout
              where checkout.company_id = $1
@@ -530,14 +552,46 @@ export function createAdminMembershipRepository(input: {
                  or (checkout.status = 'replaced'
                    and coalesce(checkout.provider_status, '') not in ('CANCELLED', 'CUSTOMER_CANCELLED', 'COMPLETED', 'EXPIRED', 'CARD_EXPIRED')
                    and checkout.updated_at > now() - interval '60 days'))
-           ) as auto_pay,
-           exists (
-             select 1 from public.plan_trials trial
-             where trial.company_id = $1 and trial.ended_at is null and trial.ends_at > now()
-           ) as running_trial`,
+           ) as live`,
         [input.companyId],
-      ) as Array<QueryResultRow & { current_plan: boolean; auto_pay: boolean; running_trial: boolean }>
-      if (!billing || billing.current_plan || billing.auto_pay || billing.running_trial) return { changed: false, reason: 'paid_plan' }
+      ) as Array<QueryResultRow & { open: boolean; trial_checkout: boolean; live: boolean }>
+      if (!autoPay) return { changed: false, reason: 'paid_plan' }
+      // An auto-pay trial (its plan_trials row is written only once the bank approves the mandate, so a trial checkout
+      // that is still being set up counts too), or a no-payment trial with a mandate that can charge.
+      if (autoPay.trial_checkout || (trial && (trial.terms !== 'no_payment' || trial.checkout_id !== null || autoPay.open))) {
+        return { changed: false, reason: 'trial_auto_pay' }
+      }
+      if (autoPay.live) return { changed: false, reason: 'paid_plan' }
+
+      // The no-payment trial's own access row (billing/trials.ts: provider 'trial', reference 'trial_<id>').
+      const trialRows = trial
+        ? await txQuery(
+          `select subscription.id from public.account_subscriptions subscription
+           where subscription.company_id = $1
+             and subscription.status = 'trialing'
+             and (subscription.current_period_ends_at is null or subscription.current_period_ends_at > now())
+             and subscription.billing_provider = 'trial'
+             and subscription.provider_subscription_id = 'trial_' || $2::text
+           for update`,
+          [input.companyId, trial.id],
+        ) as Array<QueryResultRow & { id: string }>
+        : []
+      // A running trial that does not give its own access is not something this can tell apart: paying.
+      if (trial && !trialRows[0]) return { changed: false, reason: 'paid_plan' }
+
+      // Paying: any other current plan row that is not a team-given one.
+      const [paid] = await txQuery(
+        `select exists (
+           select 1 from public.account_subscriptions subscription
+           where subscription.company_id = $1
+             and subscription.status in ('trialing', 'active', 'past_due')
+             and (subscription.current_period_ends_at is null or subscription.current_period_ends_at > now())
+             and not (${TEAM_GIVEN_PLAN_ROW_SQL})
+             and subscription.id is distinct from $2::uuid
+         ) as current_plan`,
+        [input.companyId, trialRows[0]?.id ?? null],
+      ) as Array<QueryResultRow & { current_plan: boolean }>
+      if (!paid || paid.current_plan) return { changed: false, reason: 'paid_plan' }
 
       const [expiry] = await txQuery(
         `select ((($1::date) + 1)::timestamp at time zone 'Asia/Kolkata') as expires_at`,
@@ -574,11 +628,41 @@ export function createAdminMembershipRepository(input: {
          for update`,
         [input.companyId, TEAM_GRANT_SOURCES, capabilities],
       ) as Array<QueryResultRow & { id: string; ends_at: string | Date | null }>
-      const freePlan = freePlanRows.length || freePlanGrants.length
-        ? { plan: freePlanRows.length > 0, grants: freePlanGrants.length, endsAt: latestEnd([...freePlanRows, ...freePlanGrants].map((row) => row.ends_at)) }
+      const teamEnds = [...freePlanRows, ...freePlanGrants].map((row) => row.ends_at)
+      const trialEndsAt = trial ? new Date(trial.ends_at).toISOString() : null
+      const freePlan = teamEnds.length || trial
+        ? {
+            plan: freePlanRows.length > 0,
+            grants: freePlanGrants.length,
+            endsAt: teamEnds.length ? latestEnd(teamEnds) : null,
+            trialEndsAt,
+            currentEndsAt: latestEnd([...teamEnds, ...(trial ? [trial.ends_at] : [])]),
+          }
         : null
-      // The confirm step is enforced here: without the explicit flag, a free plan is never replaced.
-      if (freePlan && input.replaceFreePlan !== true) return { changed: false, reason: 'confirm_replace', freePlan }
+      // The confirm step is enforced here: without the explicit flag, nothing is replaced.
+      if (freePlan && input.replaceFreePlan !== true) {
+        const endsSooner = freePlan.currentEndsAt !== null && expiresAt.getTime() < Date.parse(freePlan.currentEndsAt)
+        return { changed: false, reason: 'confirm_replace', freePlan, newEndsAt: expiresAt.toISOString(), endsSooner }
+      }
+
+      // Replace a no-payment trial: it ends now and is kept as used (one trial per organization, ever). Only its end
+      // is written, only on a trial with no auto-pay; its own access row ends now too (nothing else on it changes).
+      if (trial) {
+        await txQuery(
+          `update public.plan_trials trial
+           set ends_at = now(), ended_at = now(), ended_reason = 'admin_ended', updated_at = now()
+           where trial.id = $1 and trial.company_id = $2 and trial.ended_at is null
+             and trial.terms = 'no_payment' and trial.checkout_id is null`,
+          [trial.id, input.companyId],
+        )
+        await txQuery(
+          `update public.account_subscriptions subscription
+           set current_period_ends_at = now(), updated_at = now()
+           where subscription.id = $1 and subscription.company_id = $2 and subscription.status = 'trialing'
+             and subscription.billing_provider = 'trial' and subscription.provider_subscription_id = 'trial_' || $3::text`,
+          [trialRows[0]!.id, input.companyId, trial.id],
+        )
+      }
 
       // Replace: the team-given plan row now ends on the chosen date too. Only its end changes (no payment fields).
       for (const row of freePlanRows) {
@@ -630,9 +714,10 @@ export function createAdminMembershipRepository(input: {
            values ($1, 'entitlement.organization_pro_free_plan_replaced', 'company', $2, $3::jsonb)`,
           [adminId, input.companyId, JSON.stringify({
             until: input.until,
-            previousEndsAt: freePlan.endsAt,
+            previousEndsAt: freePlan.currentEndsAt,
             newEndsAt: expiresAt.toISOString(),
             planRowsDated: freePlanRows.length,
+            trialsEnded: trial ? 1 : 0,
             grantsReplaced: replaced,
             grantsWritten: granted.length,
             grantsKept: kept.length,

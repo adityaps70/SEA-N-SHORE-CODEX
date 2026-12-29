@@ -4,6 +4,10 @@ import { createAccessRepository } from '@/features/access/repository'
 import { canUseCapability } from '@/features/access/policy'
 import { createAdminMembershipRepository } from '@/features/admin/membership-repository'
 import { planVisibleSql } from '@/features/billing/plan-visibility'
+import { createSqlBillingStore } from '@/features/billing/subscription-store'
+import { createSubscriptionRepository } from '@/features/billing/subscription-repository'
+import { startTrial, trialOffer, TrialNotAvailableError } from '@/features/billing/trials'
+import { buildPlanBillingView } from '@/features/billing/billing-view'
 import { createLearningAdminRepository } from '../admin-repository'
 import { createActiveMentor, createAdministrator, createProfile, createPublishedCourse } from '../learning-test-fixtures'
 import { assertActiveCourseRoom, createPrivateTrainingAdminRepository, PrivateTrainingAdminError } from './private-training-admin-repository'
@@ -271,7 +275,8 @@ describe('Give Organization Pro until a date', () => {
       `insert into public.account_subscriptions (company_id, plan_code, status, billing_provider, provider_subscription_id) values ($1, 'organization_pro', 'active', 'manual', $2)`,
       [withReference.companyId, `placeholder-reference-${sequence}`],
     )
-    // A team-given plan row next to a running free trial: the trial is the organization's own, so nothing changes.
+    // A team-given plan row next to a running free trial that does not give its own access: not something it can tell
+    // apart, so nothing changes.
     const freeWithTrial = await organization()
     await db.query(`insert into public.account_subscriptions (company_id, plan_code, status) values ($1, 'organization_pro', 'active')`, [freeWithTrial.companyId])
     await db.query(
@@ -376,17 +381,18 @@ describe('Give Organization Pro: a free plan the team gave (owner, 29 Dec 2026)'
     await teamGivenPlanRow(dated.companyId, 50)
     await teamGrant(dated.companyId, 'job.publish', 80)
 
+    // The new end (30 days) is earlier than the dated free plan's (80 days): endsSooner. Never for a plan with no end.
     const expected = [
-      [withPlan, { plan: true, grants: 0, endsAt: null }],
-      [withGrants, { plan: false, grants: 2, endsAt: null }],
-      [dated, { plan: true, grants: 1, endsAt: expect.any(String) }],
+      [withPlan, { plan: true, grants: 0, endsAt: null, trialEndsAt: null, currentEndsAt: null }, false],
+      [withGrants, { plan: false, grants: 2, endsAt: null, trialEndsAt: null, currentEndsAt: null }, false],
+      [dated, { plan: true, grants: 1, endsAt: expect.any(String), trialEndsAt: null, currentEndsAt: expect.any(String) }, true],
     ] as const
-    for (const [org, freePlan] of expected) {
+    for (const [org, freePlan, endsSooner] of expected) {
       const before = await state(org.companyId)
       const counts = await billingRows(org.companyId)
       for (const replaceFreePlan of [undefined, false]) {
         const outcome = await membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until: daysFromNow(30), reason: 'Placeholder pilot agreement', replaceFreePlan })
-        expect(outcome).toEqual({ changed: false, reason: 'confirm_replace', freePlan })
+        expect(outcome).toEqual({ changed: false, reason: 'confirm_replace', freePlan, newEndsAt: expect.any(String), endsSooner })
       }
       expect(await state(org.companyId)).toEqual(before)
       expect(await billingRows(org.companyId)).toEqual(counts)
@@ -450,6 +456,7 @@ describe('Give Organization Pro: a free plan the team gave (owner, 29 Dec 2026)'
       previousEndsAt: null,
       newEndsAt: expiresAt,
       planRowsDated: 1,
+      trialsEnded: 0,
       grantsReplaced: 3,
       grantsWritten: 13,
       grantsKept: 1,
@@ -494,6 +501,217 @@ describe('Give Organization Pro: a free plan the team gave (owner, 29 Dec 2026)'
 
     await db.query(`update public.entitlement_grants set expires_at = now() - interval '1 minute' where company_id = $1 and revoked_at is null`, [org.companyId])
     expect(await ownerAccess(org.companyId, org.owner)).toEqual({ publish: false, team: false })
+  }, 120_000)
+})
+
+describe('Give Organization Pro: free trials (owner, 29 Dec 2026)', () => {
+  /** A no-payment trial exactly as billing/trials.ts startTrial writes it: the plan_trials row and its own access row. */
+  async function noPaymentTrial(companyId: string, endsInDays: number) {
+    const [trial] = await db.query(
+      `insert into public.plan_trials (company_id, plan_code, started_at, ends_at)
+       values ($1, 'organization_pro', now() - interval '3 days', now() + make_interval(days => $2::int)) returning id, ends_at`,
+      [companyId, endsInDays],
+    )
+    const trialId = String(trial!.id)
+    await db.query(
+      `insert into public.account_subscriptions (company_id, plan_code, status, billing_provider, provider_subscription_id, current_period_started_at, current_period_ends_at)
+       values ($1, 'organization_pro', 'trialing', 'trial', $2, now() - interval '3 days', $3)`,
+      [companyId, `trial_${trialId}`, trial!.ends_at],
+    )
+    return { trialId, endsAt: new Date(trial!.ends_at as string | Date).toISOString() }
+  }
+
+  async function checkout(companyId: string, status: string, extra: { trialUntilDays?: number; ageDays?: number; providerStatus?: string } = {}) {
+    const [price] = await db.query(`select id from public.plan_prices where plan_code = 'organization_pro' limit 1`)
+    sequence += 1
+    const [row] = await db.query(
+      `insert into public.subscription_checkouts
+         (company_id, plan_code, plan_price_id, billing_interval, amount_minor, provider_environment, provider_subscription_id, status, provider_status, trial_until, created_at, updated_at)
+       values ($1, 'organization_pro', $2, 'month', 199900, 'sandbox', $3, $4, $5,
+         case when $6::int is null then null else now() + make_interval(days => $6::int) end,
+         now() - make_interval(days => $7::int), now() - make_interval(days => $7::int))
+       returning id, provider_subscription_id`,
+      [companyId, price!.id, `placeholder-trial-mandate-${sequence}`, status, extra.providerStatus ?? null, extra.trialUntilDays ?? null, extra.ageDays ?? 0],
+    )
+    return { id: String(row!.id), providerSubscriptionId: String(row!.provider_subscription_id) }
+  }
+
+  async function snapshot(companyId: string) {
+    const [row] = await db.query(
+      `select
+         (select json_agg(row_to_json(s) order by s.id) from public.account_subscriptions s where s.company_id = $1) as plans,
+         (select json_agg(row_to_json(t) order by t.id) from public.plan_trials t where t.company_id = $1) as trials,
+         (select json_agg(row_to_json(c) order by c.id) from public.subscription_checkouts c where c.company_id = $1) as checkouts,
+         (select json_agg(row_to_json(g) order by g.id) from public.entitlement_grants g where g.company_id = $1) as grants,
+         (select count(*)::int from public.audit_events a where a.target_type = 'company' and a.target_id = $2) as audits`,
+      [companyId, companyId],
+    )
+    return row
+  }
+
+  const inTx = <T,>(work: (tx: { query: (text: string, values?: readonly unknown[]) => Promise<{ rows: never[] }> }) => Promise<T>) =>
+    db.transaction((query) => work({ query: async (text, values) => ({ rows: await query(text, values) as never[] }) }))
+
+  async function billingPage(companyId: string) {
+    const billing = await createSubscriptionRepository({ query: (text, values) => db.query(text, values) }).getSubjectBilling({ kind: 'company', companyId })
+    return buildPlanBillingView({ plan: 'organization_pro', billing, prices: [], configured: true })
+  }
+
+  async function ownerCanPublish(companyId: string, owner: string) {
+    const access = await createAccessRepository({ query: db.query }).getAccessContext(owner)
+    return canUseCapability(access, 'course.publish', { companyId })
+  }
+
+  it('1, 2, 4: replaces a free trial with no auto-pay after the confirm; the trial stays used; when the date passes access just ends', async () => {
+    const admin = await createAdministrator(db.query)
+    const org = await organization()
+    const trial = await noPaymentTrial(org.companyId, 60)
+    const countsBefore = await billingRows(org.companyId)
+    expect(countsBefore).toMatchObject({ subscriptions: 1, checkouts: 0, payments: 0, trials: 1 })
+
+    // 1. Without the confirm: nothing changes, and the trial's end date is returned for the confirm step.
+    const before = await snapshot(org.companyId)
+    const until = daysFromNow(90)
+    const asked = await membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until, reason: 'Placeholder pilot agreement' })
+    expect(asked).toEqual({
+      changed: false,
+      reason: 'confirm_replace',
+      freePlan: { plan: false, grants: 0, endsAt: null, trialEndsAt: trial.endsAt, currentEndsAt: trial.endsAt },
+      newEndsAt: expect.any(String),
+      endsSooner: false,
+    })
+    expect(await snapshot(org.companyId)).toEqual(before)
+
+    // 1. With the confirm: the trial ends now (its rows are kept) and the dated Organization Pro is given.
+    const outcome = await membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until, reason: 'Placeholder pilot agreement', replaceFreePlan: true })
+    expect(outcome).toMatchObject({ changed: true, until, replacedFreePlan: { trialEndsAt: trial.endsAt } })
+    const expiresAt = (outcome as { expiresAt: string }).expiresAt
+    const [trialRow] = await db.query(`select id, ends_at, ended_at, ended_reason, terms, checkout_id from public.plan_trials where company_id = $1`, [org.companyId])
+    expect(trialRow).toMatchObject({ id: trial.trialId, ended_reason: 'admin_ended', terms: 'no_payment', checkout_id: null })
+    expect(trialRow!.ended_at).not.toBeNull()
+    expect(new Date(trialRow!.ends_at as string | Date).getTime()).toBeLessThanOrEqual(Date.now())
+    const [trialAccess] = await db.query(`select status, billing_provider, provider_subscription_id, current_period_ends_at from public.account_subscriptions where company_id = $1`, [org.companyId])
+    expect(trialAccess).toMatchObject({ status: 'trialing', billing_provider: 'trial', provider_subscription_id: `trial_${trial.trialId}` })
+    expect(new Date(trialAccess!.current_period_ends_at as string | Date).getTime()).toBeLessThanOrEqual(Date.now())
+    // Nothing was created but the grants: no checkout, subscription, mandate, payment or trial.
+    expect(await billingRows(org.companyId)).toEqual({ ...countsBefore, grants: 14 })
+    const [event] = await auditEvents(org.companyId, 'entitlement.organization_pro_free_plan_replaced')
+    expect(event!.metadata).toEqual({
+      until,
+      previousEndsAt: trial.endsAt,
+      newEndsAt: expiresAt,
+      planRowsDated: 0,
+      trialsEnded: 1,
+      grantsReplaced: 0,
+      grantsWritten: 14,
+      grantsKept: 0,
+      source: 'admin',
+      reason: 'Placeholder pilot agreement',
+    })
+    expect(await ownerCanPublish(org.companyId, org.owner)).toBe(true)
+
+    // 2. The organization has used its one free trial: the real start path refuses another, and no trial is offered.
+    const refusal = await inTx((tx) => startTrial(createSqlBillingStore(tx as never), {
+      subject: { kind: 'company', companyId: org.companyId },
+      actor: { type: 'member', profileId: org.owner },
+      now: new Date(),
+    })).catch((error: unknown) => error)
+    expect(refusal).toBeInstanceOf(TrialNotAvailableError)
+    expect((refusal as TrialNotAvailableError).code).toBe('already_used')
+    const usedTrial = await inTx((tx) => createSqlBillingStore(tx as never).getTrial({ kind: 'company', companyId: org.companyId }))
+    const settings = { earlyAccessProfileIds: [], earlyAccessCompanyIds: [], testTrialDays: null, trialsOutsideIndia: false }
+    // The auto-pay trial (from 1 Jan 2027) is refused too.
+    expect(trialOffer({ subject: { kind: 'company', companyId: org.companyId }, now: new Date('2027-03-01T00:00:00.000Z'), settings, outsideIndia: false, trial: usedTrial, currentAccess: null }))
+      .toEqual({ kind: 'none', reason: 'already_used' })
+    expect(await billingRows(org.companyId)).toEqual({ ...countsBefore, grants: 14 })
+
+    // 4. The chosen day has passed: access simply ends. Nothing is charged and no auto-pay starts.
+    await db.query(`update public.entitlement_grants set expires_at = now() - interval '1 minute' where company_id = $1 and revoked_at is null`, [org.companyId])
+    expect(await ownerCanPublish(org.companyId, org.owner)).toBe(false)
+    const [left] = await db.query(
+      `select
+         (select count(*)::int from public.account_subscriptions where company_id = $1 and status in ('trialing', 'active', 'past_due')
+            and (current_period_ends_at is null or current_period_ends_at > now())) as current_plans,
+         (select count(*)::int from public.plan_trials where company_id = $1 and ended_at is null) as live_trials`,
+      [org.companyId],
+    )
+    expect(left).toEqual({ current_plans: 0, live_trials: 0 })
+    expect(await billingRows(org.companyId)).toMatchObject({ subscriptions: 1, checkouts: 0, payments: 0, trials: 1 })
+    // The billing page: the free plan, the company can choose a paid plan itself, nothing pending, no trial offered.
+    const page = await billingPage(org.companyId)
+    expect(page).toMatchObject({ state: 'free', pending: null, actions: { choosePlan: true, chooseStartsOn: null } })
+    expect(page.trial.canStart).toBe(false)
+  }, 120_000)
+
+  it('3: changes nothing for a trial with auto-pay, also one still waiting for bank approval, with or without the confirm', async () => {
+    const admin = await createAdministrator(db.query)
+
+    // A running auto-pay trial: an approved mandate, its plan_trials row and the mandate's own access row.
+    const running = await organization()
+    const mandate = await checkout(running.companyId, 'active', { trialUntilDays: 20 })
+    await db.query(
+      `insert into public.plan_trials (company_id, plan_code, started_at, ends_at, terms, checkout_id)
+       values ($1, 'organization_pro', now() - interval '3 days', now() + interval '20 days', 'mandate', $2)`,
+      [running.companyId, mandate.id],
+    )
+    await db.query(
+      `insert into public.account_subscriptions (company_id, plan_code, status, billing_provider, provider_subscription_id, current_period_ends_at)
+       values ($1, 'organization_pro', 'active', 'cashfree', $2, now() + interval '20 days')`,
+      [running.companyId, mandate.providerSubscriptionId],
+    )
+    // An auto-pay trial whose mandate is waiting for bank approval (no plan_trials row until it is approved).
+    const waiting = await organization()
+    await checkout(waiting.companyId, 'pending_approval', { trialUntilDays: 31 })
+    // A no-payment trial whose organization chose a plan: a mandate being set up, even an old one.
+    const trialWithPlan = await organization()
+    await noPaymentTrial(trialWithPlan.companyId, 30)
+    await checkout(trialWithPlan.companyId, 'pending_approval', { ageDays: 30 })
+    // A no-payment trial next to a replaced mandate that may still charge.
+    const trialWithReplaced = await organization()
+    await noPaymentTrial(trialWithReplaced.companyId, 30)
+    await checkout(trialWithReplaced.companyId, 'replaced', { providerStatus: 'ACTIVE', ageDays: 5 })
+
+    for (const org of [running, waiting, trialWithPlan, trialWithReplaced]) {
+      const before = await snapshot(org.companyId)
+      for (const replaceFreePlan of [undefined, true]) {
+        await expect(membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until: daysFromNow(30), reason: 'Placeholder pilot agreement', replaceFreePlan }))
+          .resolves.toEqual({ changed: false, reason: 'trial_auto_pay' })
+      }
+      expect(await snapshot(org.companyId)).toEqual(before)
+    }
+  }, 120_000)
+
+  it('5: says when the new end date is earlier than the trial it replaces, and still replaces it after the confirm', async () => {
+    const admin = await createAdministrator(db.query)
+    const org = await organization()
+    const trial = await noPaymentTrial(org.companyId, 60)
+
+    const sooner = await membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until: daysFromNow(20), reason: 'Placeholder pilot agreement' })
+    expect(sooner).toMatchObject({ changed: false, reason: 'confirm_replace', endsSooner: true, freePlan: { currentEndsAt: trial.endsAt } })
+    expect(Date.parse((sooner as { newEndsAt: string }).newEndsAt)).toBeLessThan(Date.parse(trial.endsAt))
+    const later = await membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until: daysFromNow(61), reason: 'Placeholder pilot agreement' })
+    expect(later).toMatchObject({ changed: false, reason: 'confirm_replace', endsSooner: false })
+
+    const outcome = await membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until: daysFromNow(20), reason: 'Placeholder pilot agreement', replaceFreePlan: true })
+    expect(outcome).toMatchObject({ changed: true })
+    const [trialRow] = await db.query(`select ended_reason from public.plan_trials where company_id = $1`, [org.companyId])
+    expect(trialRow!.ended_reason).toBe('admin_ended')
+  }, 120_000)
+
+  it('replaces a free trial and a team grant together, as one event', async () => {
+    const admin = await createAdministrator(db.query)
+    const org = await organization()
+    const trial = await noPaymentTrial(org.companyId, 40)
+    await db.query(`insert into public.entitlement_grants (company_id, capability, source, reason) values ($1, 'analytics.view', 'admin', 'Placeholder team grant')`, [org.companyId])
+
+    const asked = await membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until: daysFromNow(20), reason: 'Placeholder pilot agreement' })
+    // The team grant has no end, so there is no earlier-date warning.
+    expect(asked).toMatchObject({ reason: 'confirm_replace', endsSooner: false, freePlan: { plan: false, grants: 1, endsAt: null, trialEndsAt: trial.endsAt, currentEndsAt: null } })
+    await membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until: daysFromNow(20), reason: 'Placeholder pilot agreement', replaceFreePlan: true })
+    const events = await auditEvents(org.companyId, 'entitlement.organization_pro_free_plan_replaced')
+    expect(events).toHaveLength(1)
+    expect(events[0]!.metadata).toMatchObject({ trialsEnded: 1, grantsReplaced: 1, grantsWritten: 14, previousEndsAt: null })
+    expect(await billingRows(org.companyId)).toMatchObject({ subscriptions: 1, checkouts: 0, payments: 0, trials: 1 })
   }, 120_000)
 })
 

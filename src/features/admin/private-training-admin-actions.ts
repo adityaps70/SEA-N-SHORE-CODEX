@@ -6,7 +6,7 @@ import { requireAwsUser } from '@/features/auth/aws-queries'
 import { ADMIN_MFA_REQUIRED_MESSAGE, adminActionMfaMissing } from './mfa-gate'
 import { firstPlainIssue } from '@/lib/validation/plain-messages'
 import { adminMembershipRepository } from './membership-repository'
-import { ALREADY_PAYS_MESSAGE, type TeamGivenFreePlan } from './membership-policy'
+import { ALREADY_PAYS_MESSAGE, TRIAL_AUTO_PAY_MESSAGE, type TeamGivenFreePlan } from './membership-policy'
 import { futureDateProblem, indiaEndsOn, parsePrivateTrainingForm, type PrivateTrainingForm, type PrivateTrainingFormField } from '@/features/learning/company-training/private-training-admin-rules'
 import { PrivateTrainingAdminError, privateTrainingAdminRepository } from '@/features/learning/company-training/private-training-admin-repository'
 
@@ -23,8 +23,11 @@ export type PrivateTrainingAdminResult =
 export type OrganizationProGrantResult =
   | { ok: true; message: string }
   | { ok: false; error: string; warning?: boolean }
-  /** A free plan the team gave is there: nothing was changed; ask the admin, then send again with replaceFreePlan. */
-  | { ok: false; confirmReplace: { current: string; question: string } }
+  /**
+   * A free plan the team gave or a free trial with no auto-pay is there: nothing was changed; ask the admin, then send
+   * again with replaceFreePlan. `warning` is set when the new end date is earlier than the current one.
+   */
+  | { ok: false; confirmReplace: { what: string; current: string; question: string; warning: string | null } }
 
 const companyIdSchema = z.string().uuid()
 
@@ -96,20 +99,43 @@ const reasonSchema = z.string().trim()
   .min(5, 'Add a clear reason for giving Organization Pro.')
   .max(1000, 'Keep the reason to 1,000 characters or fewer.')
 
-/** What the admin is shown about the team-given free plan, in plain words. */
-function freePlanDescription(freePlan: TeamGivenFreePlan) {
-  const ends = freePlan.endsAt ? `until ${indiaEndsOn(freePlan.endsAt)}` : 'no end date'
-  const parts = [
-    ...(freePlan.plan ? ['Organization Pro'] : []),
-    ...(freePlan.grants ? [`${freePlan.grants} free ${freePlan.grants === 1 ? 'ability' : 'abilities'}`] : []),
-  ]
-  return `This organization has a free plan given by the Sea N Shore team: ${parts.join(' and ')}, ${ends}.`
+/** What is being replaced: the free plan, the free trial, or both. */
+function replacedWhat(freePlan: TeamGivenFreePlan) {
+  const team = freePlan.plan || freePlan.grants > 0
+  if (freePlan.trialEndsAt && team) return 'free trial and the free plan'
+  return freePlan.trialEndsAt ? 'free trial' : 'free plan'
+}
+
+/** What the admin is shown before replacing a free plan or a free trial, in plain words. */
+function replaceConfirm(freePlan: TeamGivenFreePlan, until: string, endsSooner: boolean) {
+  const sentences: string[] = []
+  if (freePlan.plan || freePlan.grants) {
+    const ends = freePlan.endsAt ? `until ${indiaEndsOn(freePlan.endsAt)}` : 'no end date'
+    const parts = [
+      ...(freePlan.plan ? ['Organization Pro'] : []),
+      ...(freePlan.grants ? [`${freePlan.grants} free ${freePlan.grants === 1 ? 'ability' : 'abilities'}`] : []),
+    ]
+    sentences.push(`This organization has a free plan given by the Sea N Shore team: ${parts.join(' and ')}, ${ends}.`)
+  }
+  if (freePlan.trialEndsAt) {
+    sentences.push(`This organization has a free trial (no auto-pay) ending ${indiaEndsOn(freePlan.trialEndsAt)}.`)
+    sentences.push('Replacing it uses up the organization’s one free trial: it can’t start another.')
+  }
+  const what = replacedWhat(freePlan)
+  return {
+    what,
+    current: sentences.join(' '),
+    question: `Replace the ${what} with Organization Pro until ${until}?`,
+    warning: endsSooner && freePlan.currentEndsAt
+      ? `The new end date (${until}) is earlier than the current one (${indiaEndsOn(freePlan.currentEndsAt)}). The organization will lose access sooner.`
+      : null,
+  }
 }
 
 /**
- * "Give Organization Pro until <date>": never a payment. Nothing changes when the organization pays (a warning). A free
- * plan the team gave is replaced only when `replaceFreePlan` is exactly true, after the confirm step; the repository
- * checks the flag again inside its transaction.
+ * "Give Organization Pro until <date>": never a payment. Nothing changes when the organization pays, or has a trial
+ * with auto-pay (a warning each). A free plan the team gave, or a free trial with no auto-pay, is replaced only when
+ * `replaceFreePlan` is exactly true, after the confirm step; the repository checks the flag inside its transaction.
  */
 export async function giveOrganizationProUntil(input: { companyId: string; until: string; reason: string; replaceFreePlan?: boolean }): Promise<OrganizationProGrantResult> {
   const company = companyIdSchema.safeParse(input?.companyId)
@@ -129,20 +155,15 @@ export async function giveOrganizationProUntil(input: { companyId: string; until
       replaceFreePlan: input.replaceFreePlan === true,
     })
     if (!result.changed && result.reason === 'confirm_replace') {
-      return {
-        ok: false,
-        confirmReplace: {
-          current: freePlanDescription(result.freePlan),
-          question: `Replace the free plan with Organization Pro until ${until}?`,
-        },
-      }
+      return { ok: false, confirmReplace: replaceConfirm(result.freePlan, until, result.endsSooner) }
     }
+    if (!result.changed && result.reason === 'trial_auto_pay') return { ok: false, warning: true, error: TRIAL_AUTO_PAY_MESSAGE }
     if (!result.changed) return { ok: false, warning: true, error: ALREADY_PAYS_MESSAGE }
     refresh()
     return {
       ok: true,
       message: result.replacedFreePlan
-        ? `The free plan was replaced: Organization Pro until ${result.until}. It ends by itself; no payment or auto-pay was set up.`
+        ? `The ${replacedWhat(result.replacedFreePlan)} ${replacedWhat(result.replacedFreePlan).includes(' and ') ? 'were' : 'was'} replaced: Organization Pro until ${result.until}. It ends by itself; no payment or auto-pay was set up.`
         : `Organization Pro given until ${result.until}. It ends by itself; no payment or auto-pay was set up.`,
     }
   } catch (error) {
