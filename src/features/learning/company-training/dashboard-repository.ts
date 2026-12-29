@@ -3,6 +3,7 @@ import { query as databaseQuery, withTransaction, type DatabaseQueryClient } fro
 import { loadTrainingCompany, type Query, type TrainingActor } from './company-access'
 import { enrollmentProgressSql } from './seat-repository'
 import { SEAT_REASSIGN_MAX_PROGRESS } from './seat-rules'
+import { csvCell, csvDay } from './training-csv'
 
 /**
  * The company training dashboard (round D, part 3). Everything here comes from the company's own seats: for each seat
@@ -137,17 +138,7 @@ function groupBy(seats: AssignedSeat[], pick: (seat: AssignedSeat) => string | n
 
 const CSV_HEADER = ['Name', 'Vessel', 'Rank', 'Course', 'Assigned on', 'Sharing', 'Progress %', 'Status', 'Completed on', 'Certificate number', 'Certificate issued', 'Certificate expires', 'Access until']
 
-function csvCell(value: string | number | null) {
-  if (value === null) return ''
-  const text = String(value)
-  // Spreadsheet formulas never run from an export.
-  const safe = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text
-  return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe
-}
-
-function day(value: string | null) {
-  return value ? value.slice(0, 10) : null
-}
+const day = csvDay
 
 export function trainingCsv(seats: AssignedSeat[]) {
   const status = (seat: AssignedSeat) => (seat.progress ? { completed: 'Completed', in_progress: 'In progress', not_started: 'Not started' }[seat.progress.state] : null)
