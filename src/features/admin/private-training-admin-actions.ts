@@ -6,8 +6,8 @@ import { requireAwsUser } from '@/features/auth/aws-queries'
 import { ADMIN_MFA_REQUIRED_MESSAGE, adminActionMfaMissing } from './mfa-gate'
 import { firstPlainIssue } from '@/lib/validation/plain-messages'
 import { adminMembershipRepository } from './membership-repository'
-import { ALREADY_PAYS_MESSAGE } from './membership-policy'
-import { futureDateProblem, parsePrivateTrainingForm, type PrivateTrainingForm, type PrivateTrainingFormField } from '@/features/learning/company-training/private-training-admin-rules'
+import { ALREADY_PAYS_MESSAGE, type TeamGivenFreePlan } from './membership-policy'
+import { futureDateProblem, indiaEndsOn, parsePrivateTrainingForm, type PrivateTrainingForm, type PrivateTrainingFormField } from '@/features/learning/company-training/private-training-admin-rules'
 import { PrivateTrainingAdminError, privateTrainingAdminRepository } from '@/features/learning/company-training/private-training-admin-repository'
 
 /**
@@ -23,6 +23,8 @@ export type PrivateTrainingAdminResult =
 export type OrganizationProGrantResult =
   | { ok: true; message: string }
   | { ok: false; error: string; warning?: boolean }
+  /** A free plan the team gave is there: nothing was changed; ask the admin, then send again with replaceFreePlan. */
+  | { ok: false; confirmReplace: { current: string; question: string } }
 
 const companyIdSchema = z.string().uuid()
 
@@ -94,21 +96,55 @@ const reasonSchema = z.string().trim()
   .min(5, 'Add a clear reason for giving Organization Pro.')
   .max(1000, 'Keep the reason to 1,000 characters or fewer.')
 
-/** "Give Organization Pro until <date>": never a payment; nothing changes when the organization already has a plan. */
-export async function giveOrganizationProUntil(input: { companyId: string; until: string; reason: string }): Promise<OrganizationProGrantResult> {
+/** What the admin is shown about the team-given free plan, in plain words. */
+function freePlanDescription(freePlan: TeamGivenFreePlan) {
+  const ends = freePlan.endsAt ? `until ${indiaEndsOn(freePlan.endsAt)}` : 'no end date'
+  const parts = [
+    ...(freePlan.plan ? ['Organization Pro'] : []),
+    ...(freePlan.grants ? [`${freePlan.grants} free ${freePlan.grants === 1 ? 'ability' : 'abilities'}`] : []),
+  ]
+  return `This organization has a free plan given by the Sea N Shore team: ${parts.join(' and ')}, ${ends}.`
+}
+
+/**
+ * "Give Organization Pro until <date>": never a payment. Nothing changes when the organization pays (a warning). A free
+ * plan the team gave is replaced only when `replaceFreePlan` is exactly true, after the confirm step; the repository
+ * checks the flag again inside its transaction.
+ */
+export async function giveOrganizationProUntil(input: { companyId: string; until: string; reason: string; replaceFreePlan?: boolean }): Promise<OrganizationProGrantResult> {
   const company = companyIdSchema.safeParse(input?.companyId)
   if (!company.success) return { ok: false, error: 'This organization could not be found.' }
   const dateProblem = futureDateProblem(typeof input.until === 'string' ? input.until : '', 'End date')
   if (dateProblem) return { ok: false, error: dateProblem }
   const reason = reasonSchema.safeParse(input.reason ?? '')
   if (!reason.success) return { ok: false, error: firstPlainIssue(reason.error, 'Add a clear reason for giving Organization Pro.') }
+  const until = input.until.trim()
   try {
     const admin = await adminId()
     if (!admin.ok) return { ok: false, error: admin.error }
-    const result = await adminMembershipRepository.grantOrganizationProUntil(admin.id, { companyId: company.data, until: input.until.trim(), reason: reason.data })
+    const result = await adminMembershipRepository.grantOrganizationProUntil(admin.id, {
+      companyId: company.data,
+      until,
+      reason: reason.data,
+      replaceFreePlan: input.replaceFreePlan === true,
+    })
+    if (!result.changed && result.reason === 'confirm_replace') {
+      return {
+        ok: false,
+        confirmReplace: {
+          current: freePlanDescription(result.freePlan),
+          question: `Replace the free plan with Organization Pro until ${until}?`,
+        },
+      }
+    }
     if (!result.changed) return { ok: false, warning: true, error: ALREADY_PAYS_MESSAGE }
     refresh()
-    return { ok: true, message: `Organization Pro given until ${result.until}. It ends by itself; no payment or auto-pay was set up.` }
+    return {
+      ok: true,
+      message: result.replacedFreePlan
+        ? `The free plan was replaced: Organization Pro until ${result.until}. It ends by itself; no payment or auto-pay was set up.`
+        : `Organization Pro given until ${result.until}. It ends by itself; no payment or auto-pay was set up.`,
+    }
   } catch (error) {
     const code = error instanceof Error ? error.message : ''
     if (code === 'admin_forbidden') return { ok: false, error: 'You do not have permission to manage entitlements.' }

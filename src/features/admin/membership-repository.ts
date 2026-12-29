@@ -110,6 +110,29 @@ function iso(value: string | Date | null | undefined) {
   return value instanceof Date ? value.toISOString() : value
 }
 
+/**
+ * "Give Organization Pro until <date>" (owner, 29 Dec 2026): what counts as a free plan the Sea N Shore team gave.
+ * A plan row (alias `subscription`) with no payment behind it: no billing provider, or 'manual', and no provider
+ * reference. Every other provider (the payment provider, 'trial', anything unknown) counts as paying.
+ */
+const TEAM_GIVEN_PLAN_ROW_SQL = `(subscription.status = 'active'
+  and (subscription.billing_provider is null or subscription.billing_provider = 'manual')
+  and subscription.provider_subscription_id is null)`
+
+/** Grant sources that are the team's own free access. legacy_migration (access kept from before plans) is not a plan. */
+const TEAM_GRANT_SOURCES: string[] = ['admin', 'support', 'promotion']
+
+/** The latest end, or null when any of them has no end. */
+function latestEnd(ends: Array<string | Date | null>): string | null {
+  let latest: number | null = null
+  for (const end of ends) {
+    if (end === null) return null
+    const time = new Date(end).getTime()
+    if (latest === null || time > latest) latest = time
+  }
+  return latest === null ? null : new Date(latest).toISOString()
+}
+
 function asPlan(value: string | null | undefined): PlanCode {
   return PLAN_CODES.includes(value as PlanCode) ? value as PlanCode : 'free'
 }
@@ -459,14 +482,27 @@ export function createAdminMembershipRepository(input: {
    * defines them (public.plan_entitlements for organization_pro), as admin grants that end on the chosen date, with a
    * required reason, in one transaction, audited.
    *
-   * Never a payment: it writes entitlement grants and one audit event only. It never creates a checkout, an
-   * account_subscriptions row or a mandate, and never calls payment code.
+   * Never a payment: it writes entitlement grants and one audit event, and never creates a checkout, an
+   * account_subscriptions row, a trial or a mandate, and never calls payment code.
    *
-   * When the organization already has a plan (a current subscription, which includes trials; auto-pay that has not
-   * been cancelled or is still being set up; or a running free trial), nothing is changed and the reason is returned.
-   * A capability already granted without an end, or until a later date, is kept as it is.
+   * Three cases, decided inside the transaction:
+   * - The organization pays (owner: "warn and change nothing"): any current plan row that is not team-given (paid
+   *   plans, auto-pay trials and old free trials alike), auto-pay that is live or still being set up, or a running
+   *   trial. Anything that is not clearly team-given counts as paying. Nothing is written.
+   * - The organization has a free plan the Sea N Shore team gave (owner, 29 Dec: "a plan our team gave for free should
+   *   not block it"): a current 'active' Organization Pro row with no payment behind it (billing_provider null or
+   *   'manual', no provider reference), and/or live grants of Organization Pro abilities with source admin, support or
+   *   promotion. Without `replaceFreePlan: true` nothing is written and the free plan is returned for the confirm step.
+   *   With it, the free plan is replaced by the dated one: its plan row is set to end on the same date (nothing else on
+   *   the row changes) and its grants are revoked and written again with the date, so nothing from it outlives the date.
+   * - Neither: the dated grants are written.
+   * Grants from the membership migration (legacy_migration, kept access that predates plans) are not a plan: one without
+   * an end, or ending after the date, is kept as it is.
    */
-  async function grantOrganizationProUntil(adminId: string, input: { companyId: string; until: string; reason: string }): Promise<OrganizationProGrantOutcome> {
+  async function grantOrganizationProUntil(
+    adminId: string,
+    input: { companyId: string; until: string; reason: string; replaceFreePlan?: boolean },
+  ): Promise<OrganizationProGrantOutcome> {
     const reason = input.reason.trim()
     if (!reason) throw new Error('admin_entitlement_reason_required')
 
@@ -475,8 +511,8 @@ export function createAdminMembershipRepository(input: {
       const companies = await txQuery(`select id from public.companies where id = $1 for update`, [input.companyId])
       if (!companies[0]) throw new Error('admin_entitlement_subject_invalid')
 
-      // Whatever the billing page shows as a plan: a current subscription (trials included), auto-pay that is set up
-      // and not cancelled (or still waiting for approval), or a running free trial.
+      // Paying, on the safe side: a current plan row that is not a team-given one; auto-pay that is live, still being
+      // set up, or replaced but possibly still charging (the same rule as billing/live-checkout-sql.ts); a running trial.
       const [billing] = await txQuery(
         `select
            exists (
@@ -484,12 +520,16 @@ export function createAdminMembershipRepository(input: {
              where subscription.company_id = $1
                and subscription.status in ('trialing', 'active', 'past_due')
                and (subscription.current_period_ends_at is null or subscription.current_period_ends_at > now())
+               and not (${TEAM_GIVEN_PLAN_ROW_SQL})
            ) as current_plan,
            exists (
              select 1 from public.subscription_checkouts checkout
              where checkout.company_id = $1
                and (checkout.status in ('active', 'on_hold', 'paused')
-                 or (checkout.status in ('created', 'pending_approval') and checkout.created_at > now() - interval '7 days'))
+                 or (checkout.status in ('created', 'pending_approval') and checkout.created_at > now() - interval '7 days')
+                 or (checkout.status = 'replaced'
+                   and coalesce(checkout.provider_status, '') not in ('CANCELLED', 'CUSTOMER_CANCELLED', 'COMPLETED', 'EXPIRED', 'CARD_EXPIRED')
+                   and checkout.updated_at > now() - interval '60 days'))
            ) as auto_pay,
            exists (
              select 1 from public.plan_trials trial
@@ -497,7 +537,7 @@ export function createAdminMembershipRepository(input: {
            ) as running_trial`,
         [input.companyId],
       ) as Array<QueryResultRow & { current_plan: boolean; auto_pay: boolean; running_trial: boolean }>
-      if (billing?.current_plan || billing?.auto_pay || billing?.running_trial) return { changed: false, reason: 'paid_plan' }
+      if (!billing || billing.current_plan || billing.auto_pay || billing.running_trial) return { changed: false, reason: 'paid_plan' }
 
       const [expiry] = await txQuery(
         `select ((($1::date) + 1)::timestamp at time zone 'Asia/Kolkata') as expires_at`,
@@ -512,23 +552,66 @@ export function createAdminMembershipRepository(input: {
       const capabilities = capabilityRows.map((row) => asCapability(row.capability))
       if (!capabilities.length) throw new Error('admin_pro_plan_undefined')
 
+      // The team-given free plan, if any.
+      const freePlanRows = await txQuery(
+        `select subscription.id, subscription.current_period_ends_at as ends_at
+         from public.account_subscriptions subscription
+         where subscription.company_id = $1
+           and subscription.status in ('trialing', 'active', 'past_due')
+           and (subscription.current_period_ends_at is null or subscription.current_period_ends_at > now())
+           and ${TEAM_GIVEN_PLAN_ROW_SQL}
+         for update`,
+        [input.companyId],
+      ) as Array<QueryResultRow & { id: string; ends_at: string | Date | null }>
+      const freePlanGrants = await txQuery(
+        `select grant_row.id, grant_row.expires_at as ends_at
+         from public.entitlement_grants grant_row
+         where grant_row.company_id = $1
+           and grant_row.revoked_at is null
+           and (grant_row.expires_at is null or grant_row.expires_at > now())
+           and grant_row.source = any($2::text[])
+           and grant_row.capability = any($3::text[])
+         for update`,
+        [input.companyId, TEAM_GRANT_SOURCES, capabilities],
+      ) as Array<QueryResultRow & { id: string; ends_at: string | Date | null }>
+      const freePlan = freePlanRows.length || freePlanGrants.length
+        ? { plan: freePlanRows.length > 0, grants: freePlanGrants.length, endsAt: latestEnd([...freePlanRows, ...freePlanGrants].map((row) => row.ends_at)) }
+        : null
+      // The confirm step is enforced here: without the explicit flag, a free plan is never replaced.
+      if (freePlan && input.replaceFreePlan !== true) return { changed: false, reason: 'confirm_replace', freePlan }
+
+      // Replace: the team-given plan row now ends on the chosen date too. Only its end changes (no payment fields).
+      for (const row of freePlanRows) {
+        await txQuery(
+          `update public.account_subscriptions subscription
+           set current_period_ends_at = $3, cancel_at_period_end = true, updated_at = now()
+           where subscription.id = $1 and subscription.company_id = $2 and subscription.status = 'active'
+             and ${TEAM_GIVEN_PLAN_ROW_SQL}`,
+          [row.id, input.companyId, expiresAt.toISOString()],
+        )
+      }
+
       const granted: Capability[] = []
       const kept: Capability[] = []
       let replaced = 0
       for (const capability of capabilities) {
         const existing = await txQuery(
-          `select id, expires_at from public.entitlement_grants
+          `select id, source, expires_at from public.entitlement_grants
            where company_id = $1 and capability = $2 and revoked_at is null
            for update`,
           [input.companyId, capability],
-        ) as Array<QueryResultRow & { id: string; expires_at: string | Date | null }>
+        ) as Array<QueryResultRow & { id: string; source: string; expires_at: string | Date | null }>
         const current = existing[0]
-        if (current && (current.expires_at === null || new Date(current.expires_at).getTime() >= expiresAt.getTime())) {
-          kept.push(capability)
-          continue
-        }
         if (current) {
-          // A grant that ended, or ends before the chosen date, makes way for the new one (one open grant each).
+          const end = current.expires_at === null ? null : new Date(current.expires_at).getTime()
+          const live = end === null || end > Date.now()
+          const teamGiven = live && TEAM_GRANT_SOURCES.includes(current.source)
+          // Kept: a live grant that is not part of a team-given plan and lasts at least as long.
+          if (live && !teamGiven && (end === null || end >= expiresAt.getTime())) {
+            kept.push(capability)
+            continue
+          }
+          // Replaced (one open grant each): a grant that ended, one that ends sooner, or the free plan's own grant.
           await txQuery(`update public.entitlement_grants set revoked_at = now() where id = $1`, [current.id])
           replaced += 1
         }
@@ -540,12 +623,31 @@ export function createAdminMembershipRepository(input: {
         granted.push(capability)
       }
 
-      await txQuery(
-        `insert into public.audit_events (actor_id, action, target_type, target_id, metadata)
-         values ($1, 'entitlement.organization_pro_granted', 'company', $2, $3::jsonb)`,
-        [adminId, input.companyId, JSON.stringify({ until: input.until, expiresAt: expiresAt.toISOString(), granted, kept, replaced, source: 'admin', reason })],
-      )
-      return { changed: true, until: input.until, expiresAt: expiresAt.toISOString(), granted, kept }
+      if (freePlan) {
+        // One event, counts and dates only.
+        await txQuery(
+          `insert into public.audit_events (actor_id, action, target_type, target_id, metadata)
+           values ($1, 'entitlement.organization_pro_free_plan_replaced', 'company', $2, $3::jsonb)`,
+          [adminId, input.companyId, JSON.stringify({
+            until: input.until,
+            previousEndsAt: freePlan.endsAt,
+            newEndsAt: expiresAt.toISOString(),
+            planRowsDated: freePlanRows.length,
+            grantsReplaced: replaced,
+            grantsWritten: granted.length,
+            grantsKept: kept.length,
+            source: 'admin',
+            reason,
+          })],
+        )
+      } else {
+        await txQuery(
+          `insert into public.audit_events (actor_id, action, target_type, target_id, metadata)
+           values ($1, 'entitlement.organization_pro_granted', 'company', $2, $3::jsonb)`,
+          [adminId, input.companyId, JSON.stringify({ until: input.until, expiresAt: expiresAt.toISOString(), granted, kept, replaced, source: 'admin', reason })],
+        )
+      }
+      return { changed: true, until: input.until, expiresAt: expiresAt.toISOString(), granted, kept, replacedFreePlan: freePlan }
     })
   }
 

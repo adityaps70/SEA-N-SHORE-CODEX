@@ -95,9 +95,48 @@ describe('giveOrganizationProUntil', () => {
   })
 
   it('gives Organization Pro until the date', async () => {
-    mocks.grantOrganizationProUntil.mockResolvedValue({ changed: true, until: later, expiresAt: 'x', granted: [], kept: [] })
+    mocks.grantOrganizationProUntil.mockResolvedValue({ changed: true, until: later, expiresAt: 'x', granted: [], kept: [], replacedFreePlan: null })
     await expect(giveOrganizationProUntil({ companyId, until: later, reason: 'Placeholder pilot agreement' })).resolves.toMatchObject({ ok: true })
-    expect(mocks.grantOrganizationProUntil).toHaveBeenCalledWith('admin-1', { companyId, until: later, reason: 'Placeholder pilot agreement' })
+    expect(mocks.grantOrganizationProUntil).toHaveBeenCalledWith('admin-1', { companyId, until: later, reason: 'Placeholder pilot agreement', replaceFreePlan: false })
+  })
+
+  it('asks to confirm before replacing a free plan the team gave, and says what is there now', async () => {
+    mocks.grantOrganizationProUntil.mockResolvedValue({ changed: false, reason: 'confirm_replace', freePlan: { plan: true, grants: 0, endsAt: null } })
+    await expect(giveOrganizationProUntil({ companyId, until: later, reason: 'Placeholder pilot agreement' })).resolves.toEqual({
+      ok: false,
+      confirmReplace: {
+        current: 'This organization has a free plan given by the Sea N Shore team: Organization Pro, no end date.',
+        question: `Replace the free plan with Organization Pro until ${later}?`,
+      },
+    })
+
+    mocks.grantOrganizationProUntil.mockResolvedValue({ changed: false, reason: 'confirm_replace', freePlan: { plan: false, grants: 3, endsAt: '2099-03-31T18:30:00.000Z' } })
+    const grants = await giveOrganizationProUntil({ companyId, until: later, reason: 'Placeholder pilot agreement' })
+    expect(grants).toMatchObject({ confirmReplace: { current: 'This organization has a free plan given by the Sea N Shore team: 3 free abilities, until 2099-03-31.' } })
+  })
+
+  it('passes the confirm on only when it is exactly true', async () => {
+    mocks.grantOrganizationProUntil.mockResolvedValue({ changed: false, reason: 'confirm_replace', freePlan: { plan: true, grants: 0, endsAt: null } })
+    await giveOrganizationProUntil({ companyId, until: later, reason: 'Placeholder pilot agreement', replaceFreePlan: 'yes' as unknown as boolean })
+    expect(mocks.grantOrganizationProUntil).toHaveBeenLastCalledWith('admin-1', expect.objectContaining({ replaceFreePlan: false }))
+
+    mocks.grantOrganizationProUntil.mockResolvedValue({
+      changed: true, until: later, expiresAt: 'x', granted: [], kept: [], replacedFreePlan: { plan: true, grants: 0, endsAt: null },
+    })
+    await expect(giveOrganizationProUntil({ companyId, until: later, reason: 'Placeholder pilot agreement', replaceFreePlan: true })).resolves.toEqual({
+      ok: true,
+      message: `The free plan was replaced: Organization Pro until ${later}. It ends by itself; no payment or auto-pay was set up.`,
+    })
+    expect(mocks.grantOrganizationProUntil).toHaveBeenLastCalledWith('admin-1', { companyId, until: later, reason: 'Placeholder pilot agreement', replaceFreePlan: true })
+  })
+
+  it('still warns and changes nothing for a paying organization when the confirm is sent', async () => {
+    mocks.grantOrganizationProUntil.mockResolvedValue({ changed: false, reason: 'paid_plan' })
+    await expect(giveOrganizationProUntil({ companyId, until: later, reason: 'Placeholder pilot agreement', replaceFreePlan: true })).resolves.toEqual({
+      ok: false,
+      warning: true,
+      error: 'This organization already pays for a plan. Nothing was changed.',
+    })
   })
 })
 
@@ -111,6 +150,14 @@ describe('Give Organization Pro never reaches payment code', () => {
     const repository = readFileSync('src/features/admin/membership-repository.ts', 'utf8')
     const body = repository.slice(repository.indexOf('async function grantOrganizationProUntil'), repository.indexOf('async function revokeEntitlement'))
     expect(body).not.toMatch(/insert into public\.(account_subscriptions|subscription_checkouts|subscription_payments|plan_trials)/)
-    expect(body).not.toMatch(/update public\.(account_subscriptions|subscription_checkouts|subscription_payments|plan_trials)/)
+    expect(body).not.toMatch(/update public\.(subscription_checkouts|subscription_payments|plan_trials)/)
+    // Owner, 29 Dec: replacing a free plan the team gave dates that plan's own row. That is the only plan-row write: it
+    // sets the end (and cancel at period end) on a team-given row only, and never touches status or payment fields.
+    const planRowWrites = [...body.matchAll(/update public\.account_subscriptions[\s\S]*?`/g)].map((match) => match[0])
+    expect(planRowWrites).toHaveLength(1)
+    expect(planRowWrites[0]).toMatch(/set current_period_ends_at = \$3, cancel_at_period_end = true, updated_at = now\(\)\s+where/)
+    expect(planRowWrites[0]).toContain('${TEAM_GIVEN_PLAN_ROW_SQL}')
+    expect(planRowWrites[0]).not.toMatch(/status\s*=\s*'(cancelled|expired)'|billing_provider\s*=|provider_subscription_id\s*=/)
+    expect(repository).toMatch(/TEAM_GIVEN_PLAN_ROW_SQL = `\(subscription\.status = 'active'\s+and \(subscription\.billing_provider is null or subscription\.billing_provider = 'manual'\)\s+and subscription\.provider_subscription_id is null\)`/)
   })
 })

@@ -28,6 +28,19 @@ export type AdminEntitlementGrantInput = {
 /** "Give Organization Pro until <date>" (owner, 29 Dec 2026): the warning when the organization already has a plan. */
 export const ALREADY_PAYS_MESSAGE = 'This organization already pays for a plan. Nothing was changed.'
 
+/**
+ * A free plan the Sea N Shore team gave (owner, 29 Dec 2026): what the admin is shown before replacing it with the
+ * dated Organization Pro. `endsAt` is null when any part of it has no end date, otherwise the latest end.
+ */
+export type TeamGivenFreePlan = {
+  /** A current Organization Pro plan row with no payment behind it (no provider, or 'manual'). */
+  plan: boolean
+  /** Live grants of Organization Pro abilities from the team (source admin, support or promotion). */
+  grants: number
+  endsAt: string | null
+}
+
 export type OrganizationProGrantOutcome =
   | { changed: false; reason: 'paid_plan' }
-  | { changed: true; until: string; expiresAt: string; granted: Capability[]; kept: Capability[] }
+  | { changed: false; reason: 'confirm_replace'; freePlan: TeamGivenFreePlan }
+  | { changed: true; until: string; expiresAt: string; granted: Capability[]; kept: Capability[]; replacedFreePlan: TeamGivenFreePlan | null }

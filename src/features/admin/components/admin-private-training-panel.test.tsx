@@ -151,4 +151,62 @@ describe('Give Organization Pro until a date', () => {
     expect(mocks.giveOrganizationProUntil).toHaveBeenCalledWith({ companyId, until: '2099-01-31', reason: 'Placeholder pilot agreement' })
     expect(screen.getByText('This organization already pays for a plan. Nothing was changed.').getAttribute('role')).toBe('alert')
   })
+
+  it('replaces a free plan given by the team only after the confirm step, showing what is there now', async () => {
+    mocks.giveOrganizationProUntil
+      .mockResolvedValueOnce({
+        ok: false,
+        confirmReplace: {
+          current: 'This organization has a free plan given by the Sea N Shore team: Organization Pro, no end date.',
+          question: 'Replace the free plan with Organization Pro until 2099-01-31?',
+        },
+      })
+      .mockResolvedValueOnce({ ok: true, message: 'The free plan was replaced: Organization Pro until 2099-01-31. It ends by itself; no payment or auto-pay was set up.' })
+    render(<AdminOrganizationProGrant companyId={companyId} />)
+
+    fireEvent.change(screen.getByLabelText('Until'), { target: { value: '2099-01-31' } })
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Placeholder pilot agreement' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Give Organization Pro' }))
+
+    const confirm = await screen.findByRole('group', { name: 'Confirm replacing the free plan' })
+    expect(confirm.textContent).toContain('This organization has a free plan given by the Sea N Shore team: Organization Pro, no end date.')
+    expect(confirm.textContent).toContain('Replace the free plan with Organization Pro until 2099-01-31?')
+    // The first request never asks to replace.
+    expect(mocks.giveOrganizationProUntil).toHaveBeenCalledTimes(1)
+    expect(mocks.giveOrganizationProUntil).toHaveBeenLastCalledWith({ companyId, until: '2099-01-31', reason: 'Placeholder pilot agreement' })
+    expect((screen.getByRole('button', { name: 'Give Organization Pro' }) as HTMLButtonElement).disabled).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, replace the free plan' }))
+    expect(await screen.findByText(/The free plan was replaced: Organization Pro until 2099-01-31/)).toBeTruthy()
+    expect(mocks.giveOrganizationProUntil).toHaveBeenCalledTimes(2)
+    expect(mocks.giveOrganizationProUntil).toHaveBeenLastCalledWith({ companyId, until: '2099-01-31', reason: 'Placeholder pilot agreement', replaceFreePlan: true })
+    expect(screen.queryByRole('group', { name: 'Confirm replacing the free plan' })).toBeNull()
+  })
+
+  it('changes nothing when the admin keeps the free plan or edits the date while the confirm is open', async () => {
+    mocks.giveOrganizationProUntil.mockResolvedValue({
+      ok: false,
+      confirmReplace: {
+        current: 'This organization has a free plan given by the Sea N Shore team: 3 free abilities, until 2099-03-31.',
+        question: 'Replace the free plan with Organization Pro until 2099-01-31?',
+      },
+    })
+    render(<AdminOrganizationProGrant companyId={companyId} />)
+
+    fireEvent.change(screen.getByLabelText('Until'), { target: { value: '2099-01-31' } })
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Placeholder pilot agreement' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Give Organization Pro' }))
+    await screen.findByRole('group', { name: 'Confirm replacing the free plan' })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Keep the free plan' }))
+    expect(screen.queryByRole('group', { name: 'Confirm replacing the free plan' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Give Organization Pro' }))
+    await screen.findByRole('group', { name: 'Confirm replacing the free plan' })
+    fireEvent.change(screen.getByLabelText('Until'), { target: { value: '2099-02-28' } })
+    expect(screen.queryByRole('group', { name: 'Confirm replacing the free plan' })).toBeNull()
+
+    expect(mocks.giveOrganizationProUntil).toHaveBeenCalledTimes(2)
+    for (const call of mocks.giveOrganizationProUntil.mock.calls) expect(call[0]).not.toHaveProperty('replaceFreePlan')
+  })
 })

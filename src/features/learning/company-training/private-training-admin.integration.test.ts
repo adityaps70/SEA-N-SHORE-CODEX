@@ -218,14 +218,21 @@ describe('Give Organization Pro until a date', () => {
       expect(outcome).toEqual({ changed: false, reason: 'paid_plan' })
       expect(await billingRows(org.companyId)).toEqual(before)
       expect(await auditEvents(org.companyId, 'entitlement.organization_pro_granted')).toHaveLength(0)
+      // The confirm for replacing a free plan changes nothing for an organization that pays.
+      const confirmed = await membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until: daysFromNow(30), reason: 'Placeholder pilot agreement', replaceFreePlan: true })
+      expect(confirmed).toEqual({ changed: false, reason: 'paid_plan' })
+      expect(await billingRows(org.companyId)).toEqual(before)
+      expect(await auditEvents(org.companyId, 'entitlement.organization_pro_free_plan_replaced')).toHaveLength(0)
     }
   }, 120_000)
 
   it('keeps a grant without an end, and replaces one that ended', async () => {
     const admin = await createAdministrator(db.query)
     const org = await organization()
+    // Access kept by the membership migration is not a plan, so it is kept as it is. (A live team grant is a free plan:
+    // see "a free plan the team gave" below.)
     await db.query(
-      `insert into public.entitlement_grants (company_id, capability, source, reason) values ($1, 'job.publish', 'admin', 'Placeholder older grant')`,
+      `insert into public.entitlement_grants (company_id, capability, source, reason) values ($1, 'job.publish', 'legacy_migration', 'Placeholder older grant')`,
       [org.companyId],
     )
     await db.query(
@@ -241,6 +248,47 @@ describe('Give Organization Pro until a date', () => {
     expect(events).toHaveLength(2)
     expect(events[0]!.revoked_at).not.toBeNull()
     expect(events[1]!.revoked_at).toBeNull()
+  }, 120_000)
+
+  it('changes nothing when a paid plan sits next to team grants, or a plan row is of a kind it cannot tell apart', async () => {
+    const admin = await createAdministrator(db.query)
+    // Pays, and also has an older team grant: paying wins.
+    const payingWithGrant = await organization()
+    await db.query(
+      `insert into public.account_subscriptions (company_id, plan_code, status, billing_provider, provider_subscription_id, current_period_ends_at)
+       values ($1, 'organization_pro', 'active', 'cashfree', $2, now() + interval '20 days')`,
+      [payingWithGrant.companyId, `placeholder-paid-${sequence}`],
+    )
+    await db.query(`insert into public.entitlement_grants (company_id, capability, source, reason) values ($1, 'analytics.view', 'admin', 'Placeholder team grant')`, [payingWithGrant.companyId])
+    // A plan row with an unknown provider, or a provider reference: not clearly given by the team, so treated as paying.
+    const unknownProvider = await organization()
+    await db.query(
+      `insert into public.account_subscriptions (company_id, plan_code, status, billing_provider) values ($1, 'organization_pro', 'active', 'placeholder_provider')`,
+      [unknownProvider.companyId],
+    )
+    const withReference = await organization()
+    await db.query(
+      `insert into public.account_subscriptions (company_id, plan_code, status, billing_provider, provider_subscription_id) values ($1, 'organization_pro', 'active', 'manual', $2)`,
+      [withReference.companyId, `placeholder-reference-${sequence}`],
+    )
+    // A team-given plan row next to a running free trial: the trial is the organization's own, so nothing changes.
+    const freeWithTrial = await organization()
+    await db.query(`insert into public.account_subscriptions (company_id, plan_code, status) values ($1, 'organization_pro', 'active')`, [freeWithTrial.companyId])
+    await db.query(
+      `insert into public.plan_trials (company_id, plan_code, started_at, ends_at) values ($1, 'organization_pro', now() - interval '1 day', now() + interval '20 days')`,
+      [freeWithTrial.companyId],
+    )
+
+    for (const org of [payingWithGrant, unknownProvider, withReference, freeWithTrial]) {
+      const before = await db.query(`select (select json_agg(row_to_json(s) order by s.id) from public.account_subscriptions s where s.company_id = $1) as plans, (select json_agg(row_to_json(g) order by g.id) from public.entitlement_grants g where g.company_id = $1) as grants`, [org.companyId])
+      const counts = await billingRows(org.companyId)
+      for (const replaceFreePlan of [false, true]) {
+        await expect(membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until: daysFromNow(30), reason: 'Placeholder pilot agreement', replaceFreePlan }))
+          .resolves.toEqual({ changed: false, reason: 'paid_plan' })
+      }
+      expect(await billingRows(org.companyId)).toEqual(counts)
+      expect(await db.query(`select (select json_agg(row_to_json(s) order by s.id) from public.account_subscriptions s where s.company_id = $1) as plans, (select json_agg(row_to_json(g) order by g.id) from public.entitlement_grants g where g.company_id = $1) as grants`, [org.companyId])).toEqual(before)
+    }
   }, 120_000)
 
   it('refuses a date that is not after today', async () => {
@@ -281,6 +329,171 @@ describe('Give Organization Pro until a date', () => {
     await db.query(`update public.entitlement_grants set expires_at = now() - interval '1 minute' where company_id = $1`, [org.companyId])
     expect(await visible()).toBe(false)
     expect(await canPublish()).toBe(false)
+  }, 120_000)
+})
+
+describe('Give Organization Pro: a free plan the team gave (owner, 29 Dec 2026)', () => {
+  async function teamGivenPlanRow(companyId: string, endsInDays: number | null) {
+    await db.query(
+      `insert into public.account_subscriptions (company_id, plan_code, status, current_period_ends_at)
+       values ($1, 'organization_pro', 'active', case when $2::int is null then null else now() + make_interval(days => $2::int) end)`,
+      [companyId, endsInDays],
+    )
+  }
+
+  async function teamGrant(companyId: string, capability: string, endsInDays: number | null = null) {
+    await db.query(
+      `insert into public.entitlement_grants (company_id, capability, source, reason, expires_at)
+       values ($1, $2, 'admin', 'Placeholder team grant', case when $3::int is null then null else now() + make_interval(days => $3::int) end)`,
+      [companyId, capability, endsInDays],
+    )
+  }
+
+  async function state(companyId: string) {
+    return {
+      plans: await db.query(`select id, status, billing_provider, provider_subscription_id, current_period_ends_at, cancel_at_period_end from public.account_subscriptions where company_id = $1 order by id`, [companyId]),
+      grants: await db.query(`select id, capability, source, expires_at, revoked_at from public.entitlement_grants where company_id = $1 order by id`, [companyId]),
+      audits: await db.query(`select id from public.audit_events where target_type = 'company' and target_id = $1`, [companyId]),
+    }
+  }
+
+  async function ownerAccess(companyId: string, owner: string) {
+    const access = await createAccessRepository({ query: db.query }).getAccessContext(owner)
+    return {
+      publish: canUseCapability(access, 'course.publish', { companyId }),
+      team: canUseCapability(access, 'organization.team', { companyId }),
+    }
+  }
+
+  it('without the confirm, changes nothing and returns what is there now', async () => {
+    const admin = await createAdministrator(db.query)
+    const withPlan = await organization()
+    await teamGivenPlanRow(withPlan.companyId, null)
+    const withGrants = await organization()
+    await teamGrant(withGrants.companyId, 'course.publish')
+    await teamGrant(withGrants.companyId, 'analytics.view', 60)
+    const dated = await organization()
+    await teamGivenPlanRow(dated.companyId, 50)
+    await teamGrant(dated.companyId, 'job.publish', 80)
+
+    const expected = [
+      [withPlan, { plan: true, grants: 0, endsAt: null }],
+      [withGrants, { plan: false, grants: 2, endsAt: null }],
+      [dated, { plan: true, grants: 1, endsAt: expect.any(String) }],
+    ] as const
+    for (const [org, freePlan] of expected) {
+      const before = await state(org.companyId)
+      const counts = await billingRows(org.companyId)
+      for (const replaceFreePlan of [undefined, false]) {
+        const outcome = await membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until: daysFromNow(30), reason: 'Placeholder pilot agreement', replaceFreePlan })
+        expect(outcome).toEqual({ changed: false, reason: 'confirm_replace', freePlan })
+      }
+      expect(await state(org.companyId)).toEqual(before)
+      expect(await billingRows(org.companyId)).toEqual(counts)
+    }
+    // The latest end of the free plan (the grant, 80 days) is what the admin is shown.
+    const outcome = await membership().grantOrganizationProUntil(admin, { companyId: dated.companyId, until: daysFromNow(30), reason: 'Placeholder pilot agreement' })
+    const shownEnd = (outcome as { freePlan: { endsAt: string } }).freePlan.endsAt
+    expect(Math.abs(Date.parse(shownEnd) - (Date.now() + 80 * 86_400_000))).toBeLessThan(60_000)
+  }, 120_000)
+
+  it('after the confirm, replaces the free plan with the dated one: no billing rows, one audit with counts, and access ends at the date', async () => {
+    const admin = await createAdministrator(db.query)
+    const org = await organization()
+    // A team-given plan row without an end, team grants without an end, and migration-kept access.
+    await teamGivenPlanRow(org.companyId, null)
+    await teamGrant(org.companyId, 'course.publish')
+    await teamGrant(org.companyId, 'organization.team')
+    await teamGrant(org.companyId, 'analytics.view', 400)
+    await db.query(`insert into public.entitlement_grants (company_id, capability, source, reason) values ($1, 'job.publish', 'legacy_migration', 'Placeholder kept access')`, [org.companyId])
+    const [planBefore] = await db.query(`select id, status, billing_provider, provider_subscription_id from public.account_subscriptions where company_id = $1`, [org.companyId])
+    const countsBefore = await billingRows(org.companyId)
+    expect(await ownerAccess(org.companyId, org.owner)).toEqual({ publish: true, team: true })
+
+    const until = daysFromNow(20)
+    const outcome = await membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until, reason: 'Placeholder pilot agreement', replaceFreePlan: true })
+    expect(outcome).toMatchObject({ changed: true, until, kept: ['job.publish'], replacedFreePlan: { plan: true, grants: 3, endsAt: null } })
+    const expiresAt = (outcome as { expiresAt: string }).expiresAt
+    expect(indiaToday(new Date(Date.parse(expiresAt) - 1))).toBe(until)
+
+    // No checkout, subscription, mandate, payment or trial was created; only grants were added (3 revoked, 13 new).
+    expect(await billingRows(org.companyId)).toEqual({ ...countsBefore, grants: countsBefore!.grants + 13 })
+    // The plan row is the same row, with the same status and no payment fields; it now ends on the date.
+    const [planAfter] = await db.query(`select id, status, billing_provider, provider_subscription_id, current_period_ends_at, cancel_at_period_end from public.account_subscriptions where company_id = $1`, [org.companyId])
+    expect(planAfter).toMatchObject({ ...planBefore, cancel_at_period_end: true })
+    expect(new Date(planAfter!.current_period_ends_at as string | Date).toISOString()).toBe(expiresAt)
+
+    // Every live grant of an Organization Pro ability now ends on the date, except the migration-kept one.
+    const live = await db.query(
+      `select capability, source, expires_at from public.entitlement_grants where company_id = $1 and revoked_at is null order by capability`,
+      [org.companyId],
+    )
+    expect(live).toHaveLength(14)
+    for (const grant of live) {
+      if (grant.capability === 'job.publish') {
+        expect(grant).toMatchObject({ source: 'legacy_migration', expires_at: null })
+      } else {
+        expect(grant.source).toBe('admin')
+        expect(new Date(grant.expires_at as string | Date).toISOString()).toBe(expiresAt)
+      }
+    }
+    const revoked = await db.query(`select capability from public.entitlement_grants where company_id = $1 and revoked_at is not null order by capability`, [org.companyId])
+    expect(revoked.map((row) => row.capability)).toEqual(['analytics.view', 'course.publish', 'organization.team'])
+
+    // One audit event, with dates and counts only.
+    expect(await auditEvents(org.companyId, 'entitlement.organization_pro_granted')).toHaveLength(0)
+    const events = await auditEvents(org.companyId, 'entitlement.organization_pro_free_plan_replaced')
+    expect(events).toHaveLength(1)
+    expect(events[0]!.actor_id).toBe(admin)
+    expect(events[0]!.metadata).toEqual({
+      until,
+      previousEndsAt: null,
+      newEndsAt: expiresAt,
+      planRowsDated: 1,
+      grantsReplaced: 3,
+      grantsWritten: 13,
+      grantsKept: 1,
+      source: 'admin',
+      reason: 'Placeholder pilot agreement',
+    })
+
+    // Until the date the organization keeps Organization Pro.
+    expect(await ownerAccess(org.companyId, org.owner)).toEqual({ publish: true, team: true })
+
+    // The chosen day has passed: nothing left over from the old free plan keeps Organization Pro alive.
+    await db.query(`update public.entitlement_grants set expires_at = now() - interval '1 minute' where company_id = $1 and expires_at = $2`, [org.companyId, expiresAt])
+    await db.query(`update public.account_subscriptions set current_period_ends_at = now() - interval '1 minute' where company_id = $1`, [org.companyId])
+    expect(await ownerAccess(org.companyId, org.owner)).toEqual({ publish: false, team: false })
+    const [leftover] = await db.query(
+      `select count(*)::int as open from public.entitlement_grants
+       where company_id = $1 and revoked_at is null and (expires_at is null or expires_at > now()) and source <> 'legacy_migration'`,
+      [org.companyId],
+    )
+    expect(leftover!.open).toBe(0)
+    const [plan] = await db.query(
+      `select count(*)::int as current from public.account_subscriptions
+       where company_id = $1 and status in ('trialing', 'active', 'past_due') and (current_period_ends_at is null or current_period_ends_at > now())`,
+      [org.companyId],
+    )
+    expect(plan!.current).toBe(0)
+  }, 120_000)
+
+  it('replaces team grants alone (no plan row) and ends access at the date', async () => {
+    const admin = await createAdministrator(db.query)
+    const org = await organization()
+    await teamGrant(org.companyId, 'course.publish')
+    await teamGrant(org.companyId, 'organization.team', 10)
+    const countsBefore = await billingRows(org.companyId)
+
+    const until = daysFromNow(40)
+    const outcome = await membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until, reason: 'Placeholder pilot agreement', replaceFreePlan: true })
+    expect(outcome).toMatchObject({ changed: true, kept: [], replacedFreePlan: { plan: false, grants: 2, endsAt: null } })
+    expect(await billingRows(org.companyId)).toEqual({ ...countsBefore, subscriptions: 0, grants: countsBefore!.grants + 14 })
+    const [event] = await auditEvents(org.companyId, 'entitlement.organization_pro_free_plan_replaced')
+    expect(event!.metadata).toMatchObject({ planRowsDated: 0, grantsReplaced: 2, grantsWritten: 14, grantsKept: 0, previousEndsAt: null })
+
+    await db.query(`update public.entitlement_grants set expires_at = now() - interval '1 minute' where company_id = $1 and revoked_at is null`, [org.companyId])
+    expect(await ownerAccess(org.companyId, org.owner)).toEqual({ publish: false, team: false })
   }, 120_000)
 })
 
