@@ -101,7 +101,12 @@ export function createPrivateTrainingRepository(input: { query?: Query; transact
         if (course.batch_mode !== 'self_paced') throw new StaffOnlyError('staff_only_batches')
         if (course.has_outside_learners === true) throw new StaffOnlyError('staff_only_outside_learners')
       }
-      await tx(`update public.learning_courses set staff_only = $2, updated_at = now() where id = $1::uuid`, [courseId, staffOnly])
+      await tx(
+        `update public.learning_courses
+         set staff_only = $2, audience = case when $2 then 'staff' else 'everyone' end, updated_at = now()
+         where id = $1::uuid`,
+        [courseId, staffOnly],
+      )
       await tx(
         `insert into public.audit_events (actor_id, action, target_type, target_id, metadata)
          values ($1, 'course.staff_only_changed', 'course', $2, $3::jsonb)`,

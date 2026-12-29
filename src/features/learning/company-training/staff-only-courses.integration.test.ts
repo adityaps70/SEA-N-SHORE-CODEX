@@ -40,9 +40,9 @@ async function organization() {
 
 async function privateTraining(companyId: string, options: { enabled?: boolean; endsAt?: string | null } = {}) {
   await db.query(
-    `insert into public.company_private_training (company_id, enabled, ends_at) values ($1, $2, $3)
+    `insert into public.company_private_training (company_id, enabled, ends_at, staff_limit, video_hours_limit) values ($1, $2, $3, 100, 25)
      on conflict (company_id) do update set enabled = excluded.enabled, ends_at = excluded.ends_at`,
-    [companyId, options.enabled ?? true, options.endsAt ?? null],
+    [companyId, options.enabled ?? true, options.endsAt ?? new Date(Date.now() + 365 * 86_400_000).toISOString()],
   )
 }
 
@@ -234,5 +234,22 @@ describe('the "Staff only" setting', () => {
     await expect(db.query(`update public.learning_courses set staff_only = true where id = $1`, [personal.courseId])).rejects.toThrow()
     const { course } = await setup()
     await expect(db.query(`update public.learning_courses set price_minor = 50000 where id = $1`, [course.courseId])).rejects.toThrow()
+  }, 120_000)
+
+  it('the database refuses private training switched on without its limits and end date, and an audience that contradicts the setting', async () => {
+    const org = await organization()
+    await expect(db.query(`insert into public.company_private_training (company_id, enabled) values ($1, true)`, [org.companyId])).rejects.toThrow()
+    await expect(db.query(
+      `insert into public.company_private_training (company_id, enabled, staff_limit, video_hours_limit) values ($1, true, 100, 25)`, [org.companyId],
+    )).rejects.toThrow()
+    // Off, nothing is required yet.
+    await db.query(`insert into public.company_private_training (company_id, enabled) values ($1, false)`, [org.companyId])
+    const { course } = await setup()
+    const [row] = await db.query(`select audience from public.learning_courses where id = $1`, [course.courseId])
+    expect(row?.audience).toBe('staff')
+    await expect(db.query(`update public.learning_courses set audience = 'everyone' where id = $1`, [course.courseId])).rejects.toThrow()
+    const trainer = await createActiveMentor(db.query)
+    const personal = await createPublishedCourse(db.query, trainer, { priceMinor: 0 })
+    await expect(db.query(`update public.learning_courses set public_review_requested_at = now() where id = $1`, [personal.courseId])).rejects.toThrow()
   }, 120_000)
 })

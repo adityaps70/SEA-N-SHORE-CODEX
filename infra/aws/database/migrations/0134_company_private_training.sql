@@ -1,7 +1,8 @@
 -- Company private training, Part 1 (owner, 29 Dec 2026): an organization publishes courses for its own staff only.
 --
 -- 1. public.company_private_training: one row per organization a site admin has switched private training on for,
---    with an optional end date and the limits the admin sets:
+--    with the end date and the limits the admin sets. The staff limit, the video hours limit and the end date have no
+--    defaults: switching it on requires all three (owner, 29 Dec: never filled in silently).
 --    - staff limit (active and invited staff);
 --    - video hours limit (converted video in its staff-only courses);
 --    - active course limit (published courses, default 40; archived ones don't count);
@@ -10,6 +11,11 @@
 --    end date has passed, the organization's staff-only courses close and reminders stop; certificates stay.
 -- 2. public.learning_courses.staff_only, default false, so every existing course stays exactly as it is. A staff-only
 --    course must belong to an organization and be free (staff never pay for their employer's training).
+-- 2b. public.learning_courses.audience: the answer to "Who is this course for?" (owner, 29 Dec). Organizations with
+--    private training on choose it when they create a course, with no default, and can't send a course for review
+--    without it. 'staff' always goes with staff_only, 'everyone' with a normal course; null means not asked yet.
+-- 2c. public.learning_courses.public_review_requested_at/by: a published staff-only course that its organization wants
+--    to make public waits for Sea N Shore's review and stays staff only until it is approved.
 -- 3. Site search never indexes a staff-only course as visible: search_refresh_courses marks it hidden, and the
 --    search_learning_courses trigger now also fires when staff_only changes. No backfill is needed: no course is
 --    staff-only before this file runs.
@@ -20,8 +26,8 @@ create table if not exists public.company_private_training (
   company_id uuid primary key references public.companies(id) on delete cascade,
   enabled boolean not null default false,
   ends_at timestamptz,
-  staff_limit integer not null default 100,
-  video_hours_limit integer not null default 25,
+  staff_limit integer,
+  video_hours_limit integer,
   active_course_limit integer not null default 40,
   daily_invite_limit integer not null default 300,
   updated_by uuid references public.profiles(id) on delete set null,
@@ -30,13 +36,32 @@ create table if not exists public.company_private_training (
   constraint company_private_training_staff_limit_check check (staff_limit between 1 and 10000),
   constraint company_private_training_video_hours_check check (video_hours_limit between 1 and 1000),
   constraint company_private_training_course_limit_check check (active_course_limit between 1 and 1000),
-  constraint company_private_training_invite_limit_check check (daily_invite_limit between 1 and 500)
+  constraint company_private_training_invite_limit_check check (daily_invite_limit between 1 and 500),
+  constraint company_private_training_on_needs_limits_check
+    check (not enabled or (staff_limit is not null and video_hours_limit is not null and ends_at is not null))
 );
 -- statement-breakpoint
 alter table public.learning_courses
   add column if not exists staff_only boolean not null default false
     constraint learning_courses_staff_only_check
     check (not staff_only or (company_id is not null and price_minor = 0));
+-- statement-breakpoint
+alter table public.learning_courses
+  add column if not exists audience text,
+  add column if not exists public_review_requested_at timestamptz,
+  add column if not exists public_review_requested_by uuid references public.profiles(id) on delete set null;
+-- statement-breakpoint
+alter table public.learning_courses drop constraint if exists learning_courses_audience_check;
+-- statement-breakpoint
+alter table public.learning_courses
+  add constraint learning_courses_audience_check
+    check (audience is null or (audience in ('staff', 'everyone') and (audience = 'staff') = staff_only));
+-- statement-breakpoint
+alter table public.learning_courses drop constraint if exists learning_courses_public_review_check;
+-- statement-breakpoint
+alter table public.learning_courses
+  add constraint learning_courses_public_review_check
+    check (public_review_requested_at is null or staff_only);
 -- statement-breakpoint
 create index if not exists learning_courses_staff_only_company_idx
   on public.learning_courses (company_id)

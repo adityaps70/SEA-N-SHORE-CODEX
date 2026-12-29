@@ -9,10 +9,11 @@ export const PRIVATE_TRAINING_CONSENT_VERSION = 'company-training-v2'
 /** Consent versions that open staff-only courses (later versions are added here, never removed). */
 export const STAFF_COURSE_CONSENT_VERSIONS = [PRIVATE_TRAINING_CONSENT_VERSION] as const
 
-/** Defaults for a new organization; a site admin sets the real limits per organization. */
+/**
+ * Defaults for the two limits that have one. The staff limit, the video hours limit and the end date have none: a site
+ * admin enters them when switching private training on (owner, 29 Dec 2026).
+ */
 export const PRIVATE_TRAINING_DEFAULTS = {
-  staffLimit: 100,
-  videoHoursLimit: 25,
   activeCourseLimit: 40,
   dailyInviteLimit: 300,
 } as const
