@@ -107,6 +107,7 @@ export default async function AdminBillingPage({ searchParams }: { searchParams?
       />
 
       <p className="text-sm"><Link href="/admin/billing/coupons" className="font-semibold text-ocean-700 hover:underline">Coupons →</Link></p>
+      <p className="text-sm"><Link href="/admin/billing/founding-members" className="font-semibold text-ocean-700 hover:underline">Founding Members →</Link></p>
 
       <AdminPanel className="p-4">
         <ul className="flex flex-wrap gap-2">

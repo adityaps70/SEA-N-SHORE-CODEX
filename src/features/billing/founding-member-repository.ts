@@ -700,6 +700,96 @@ export async function listLifetimeOrdersAwaitingAccess(client: Client, limit = 2
   return found.map(mapLifetimeOrder)
 }
 
+/** The buyer's own kept order, as Plan & billing shows it. */
+export type FoundingMemberOwnOrder = {
+  id: string
+  paidAt: string
+  accessStarted: boolean
+  /** True while the member may still ask for their own full refund (within the window, none in progress). */
+  refundable: boolean
+  refundUntil: string
+  refundStatus: string | null
+  invoiceId: string | null
+}
+
+/**
+ * What the Founding Member card shows (pricing page and Plan & billing):
+ * - hidden: the switch is off, there is no end date or it has passed (and the viewer bought nothing);
+ * - open / sold_out: the real places left out of the limit;
+ * - member: the viewer has the plan or a kept paid order (shown even after the offer closes, with refund and invoice).
+ */
+export type FoundingCardState =
+  | { visible: false }
+  | { visible: true; status: 'open' | 'sold_out'; seatLimit: number; seatsLeft: number; endsAt: string }
+  | { visible: true; status: 'member'; seatLimit: number; seatsLeft: number; endsAt: string | null; order: FoundingMemberOwnOrder | null }
+
+export async function readFoundingCard(client: Client, input: { profileId: string | null; now: Date }): Promise<FoundingCardState> {
+  const settings = await readFoundingSettings(client)
+  const seatsTaken = await countSeatsTaken(client, input.now)
+  const seatsLeft = Math.max(0, settings.seatLimit - seatsTaken)
+  if (input.profileId && (await hasPlanOrPaidOrder(client, input.profileId, input.now))) {
+    const [row] = await rows(
+      client,
+      `select o.*, (select invoice.id from public.tax_invoices invoice where invoice.lifetime_order_id = o.id) as invoice_id
+       from public.lifetime_plan_orders o
+       where o.profile_id = $1::uuid and o.status = 'paid' and o.refund_due_reason is null
+       order by o.paid_at desc
+       limit 1`,
+      [input.profileId],
+    )
+    const order = row ? mapLifetimeOrder(row) : null
+    return {
+      visible: true,
+      status: 'member',
+      seatLimit: settings.seatLimit,
+      seatsLeft,
+      endsAt: settings.endsAt,
+      order: order && order.paidAt
+        ? {
+            id: order.id,
+            paidAt: order.paidAt,
+            accessStarted: Boolean(order.accessGrantedAt && !order.accessRevokedAt),
+            refundable: lifetimeRefundWindowOpen(order, input.now) && (order.refundStatus === null || order.refundStatus === 'failed'),
+            refundUntil: new Date(new Date(order.paidAt).getTime() + FOUNDING_MEMBER_REFUND_DAYS * 24 * 60 * 60_000).toISOString(),
+            refundStatus: order.refundStatus,
+            invoiceId: text(row!.invoice_id),
+          }
+        : null,
+    }
+  }
+  if (!settings.enabled || !settings.endsAt) return { visible: false }
+  if (input.now.getTime() >= new Date(settings.endsAt).getTime()) return { visible: false }
+  return { visible: true, status: seatsLeft > 0 ? 'open' : 'sold_out', seatLimit: settings.seatLimit, seatsLeft, endsAt: settings.endsAt }
+}
+
+/** Admin › Billing › Founding Members: one row per order that was paid (kept, returned or refunded), newest first. */
+export type FoundingAdminOrder = LifetimeOrder & { buyerName: string | null; buyerSlug: string | null; invoiceNumber: string | null; secondPayment: boolean }
+
+export async function listFoundingOrdersForAdmin(client: Client, limit = 200): Promise<FoundingAdminOrder[]> {
+  const found = await rows(
+    client,
+    `select o.*, profile.full_name as buyer_name, profile.slug as buyer_slug,
+            (select invoice.invoice_number from public.tax_invoices invoice where invoice.lifetime_order_id = o.id) as invoice_number,
+            exists (
+              select 1 from public.payment_audit_events event
+              where event.subject_type = 'lifetime_plan_order' and event.subject_id = o.id::text and event.action = 'second_payment_received'
+            ) as second_payment
+     from public.lifetime_plan_orders o
+     left join public.profiles profile on profile.id = o.profile_id
+     where o.status in ('paid', 'refunded')
+     order by o.paid_at desc nulls last
+     limit $1::int`,
+    [Math.max(1, Math.min(500, Math.trunc(limit)))],
+  )
+  return found.map((row) => ({
+    ...mapLifetimeOrder(row),
+    buyerName: text(row.buyer_name),
+    buyerSlug: text(row.buyer_slug),
+    invoiceNumber: text(row.invoice_number),
+    secondPayment: row.second_payment === true,
+  }))
+}
+
 /** The settings for pages: the default (off) when they cannot be read or migration 0118 has not run. */
 export async function loadFoundingSettings(query: (text: string, values?: readonly unknown[]) => Promise<QueryResultRow[]> = (sql, values) => databaseQuery<QueryResultRow>(sql, values)): Promise<FoundingMemberPlanSetting> {
   try {
@@ -738,6 +828,20 @@ export function createFoundingMemberRepository(input: { transaction?: Transactio
         return { open: false, reason: 'unavailable' }
       }
     },
+    /** The card for a member or visitor; hidden when it cannot be read (or before 0118), so a failure never sells. */
+    card: async (profileId: string | null, now: Date): Promise<FoundingCardState> => {
+      try {
+        return await transaction(async (client) => {
+          const [ready] = await rows(client, `select to_regclass('public.lifetime_plan_orders') is not null as ready`)
+          if (ready?.ready !== true) return { visible: false } as const
+          return readFoundingCard(client, { profileId, now })
+        })
+      } catch (error) {
+        console.warn('[founding_member_card_unreadable]', { code: (error as { code?: string } | null)?.code ?? null })
+        return { visible: false }
+      }
+    },
+    adminOrders: (limit?: number) => transaction((client) => listFoundingOrdersForAdmin(client, limit)),
     isLifetimeMember: (profileId: string, now: Date) => transaction((client) => isLifetimeMember(client, profileId, now)),
     createOrder: (order: CreateLifetimeOrderInput) => transaction((client) => createLifetimeOrder(client, order)),
     releaseHold: (release: Parameters<typeof releaseLifetimeHold>[1]) => transaction((client) => releaseLifetimeHold(client, release)),
