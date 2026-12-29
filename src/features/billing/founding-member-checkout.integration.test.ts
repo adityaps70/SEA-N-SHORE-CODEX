@@ -324,6 +324,82 @@ describe('the payment', () => {
   })
 })
 
+describe('a member with Creator Pro keeps it unless the ₹50,000 payment is kept (owner, 29 Dec 2026)', () => {
+  async function yearlyMember() {
+    const profileId = member()
+    await db.query(
+      `insert into public.account_subscriptions (profile_id, plan_code, status, billing_provider, provider_subscription_id, current_period_started_at, current_period_ends_at)
+       values ($1, 'creator_pro', 'active', 'cashfree', $2, $3, $4)`,
+      [profileId, `snss_placeholder_${profileId.slice(0, 8)}`, NOW.toISOString(), days(300).toISOString()],
+    )
+    return profileId
+  }
+  async function trialMember() {
+    const profileId = member()
+    await db.query(
+      `insert into public.account_subscriptions (profile_id, plan_code, status, billing_provider, current_period_started_at, current_period_ends_at)
+       values ($1, 'creator_pro', 'trialing', 'trial', $2, $3)`,
+      [profileId, NOW.toISOString(), days(20).toISOString()],
+    )
+    return profileId
+  }
+  /** The member's Creator Pro rows, as they were before checkout: status and end date unchanged. */
+  const plans = (profileId: string) =>
+    db.query(`select billing_provider, status, current_period_ends_at from public.account_subscriptions where profile_id = $1 order by created_at`, [profileId])
+
+  it.each([['yearly', yearlyMember], ['trial', trialMember]] as const)('a failed payment leaves the %s plan alone', async (_label, make) => {
+    await switchOn()
+    const profileId = await make()
+    const before = await plans(profileId)
+    const { orderId } = await start(profileId)
+    await webhook({ kind: 'payment_failed', provider: 'cashfree', providerOrderId: await providerOrderId(orderId), providerPaymentId: null, reason: 'declined', dropped: false })
+    await webhook({ kind: 'payment_failed', provider: 'cashfree', providerOrderId: await providerOrderId(orderId), providerPaymentId: null, reason: 'checkout_dropped', dropped: true })
+    expect(await plans(profileId)).toEqual(before)
+    expect(stopAutoPay).not.toHaveBeenCalled()
+    expect(await lifetimeAccess(profileId)).toHaveLength(0)
+  })
+
+  it.each([['yearly', yearlyMember], ['trial', trialMember]] as const)('a cancelled checkout (return page) leaves the %s plan alone', async (_label, make) => {
+    await switchOn()
+    const profileId = await make()
+    const before = await plans(profileId)
+    const { orderId } = await start(profileId)
+    const reference = await providerOrderId(orderId)
+    gateway.confirmOrder.mockResolvedValueOnce({ status: 'cancelled', providerOrderId: reference, providerPaymentId: null, amountMinor: null, currency: null, lastAttempt: 'dropped', failureMessage: null })
+    await expect(service().confirmByProviderOrderId({ profileId, providerOrderId: reference })).resolves.toMatchObject({ state: 'expired' })
+    expect(await plans(profileId)).toEqual(before)
+    expect(stopAutoPay).not.toHaveBeenCalled()
+    expect(await lifetimeAccess(profileId)).toHaveLength(0)
+  })
+
+  it('a hold that runs out without payment leaves the plan alone', async () => {
+    await switchOn()
+    const profileId = await yearlyMember()
+    const before = await plans(profileId)
+    const { orderId } = await start(profileId)
+    clock = new Date(NOW.getTime() + 31 * 60_000)
+    await start(member())
+    expect((await orderRow(orderId)).status).toBe('expired')
+    expect(await plans(profileId)).toEqual(before)
+    expect(stopAutoPay).not.toHaveBeenCalled()
+  })
+
+  it.each([['yearly', yearlyMember], ['trial', trialMember]] as const)('after a 7-day refund the earlier %s plan does not come back', async (_label, make) => {
+    await switchOn()
+    const profileId = await make()
+    const { orderId } = await start(profileId)
+    await paid(orderId)
+    expect(await lifetimeAccess(profileId)).toHaveLength(1)
+    await service().refund({ orderId, actor: { type: 'member', profileId }, reason: 'member_requested_within_window', memberProfileId: profileId })
+    const current = await db.query(
+      `select billing_provider from public.account_subscriptions
+       where profile_id = $1 and status in ('trialing', 'active', 'past_due') and (current_period_ends_at is null or current_period_ends_at > $2)`,
+      [profileId, clock.toISOString()],
+    )
+    expect(current).toEqual([])
+  })
+})
+
 describe('refunds', () => {
   async function boughtBy(profileId: string) {
     await switchOn()
