@@ -703,6 +703,7 @@ export function managedJobLifecycle(job: ManagedHiringJobSummary): JobLifecycleS
     moderationRemoved: job.moderationRemoved,
     applyUntil: job.applyUntil,
     joiningUntil: job.joiningUntil,
+    joiningFrom: job.joiningFrom ?? null,
     applicantCount: job.applicantCount,
     canDelete: job.canDelete,
   }

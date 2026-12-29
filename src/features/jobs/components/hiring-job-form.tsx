@@ -10,8 +10,10 @@ import { AcceptedRolesPicker, type AcceptedRolesValue, type SharedExtraRanks } f
 import { DEFAULT_MIN_MATCH_TO_APPLY } from '@/features/roles/job-role-input'
 import { domainForDepartment, normaliseLegacyRank, roleByKey } from '@/features/roles/taxonomy'
 import {
+  APPLY_AFTER_JOINING_MESSAGE,
   JOB_DESCRIPTION_MIN_LENGTH,
   JOB_FORM_FIELD_ORDER,
+  JOINING_DATE_HINT,
   JOB_TITLE_MAX_LENGTH,
   jobDraftTitle,
   thingsToFix,
@@ -68,6 +70,8 @@ const FIELD_LABELS: Record<JobFormField, string> = {
 }
 
 const fieldId = (field: JobFormField) => `hiring-job-${field}`
+/** The date fields a link may open the form at (job-lifecycle.ts jobDateFieldAnchor). */
+const DATE_FIELD_IDS: ReadonlySet<string> = new Set([fieldId('joiningFrom'), fieldId('applyUntil')])
 
 function text(formData: FormData, key: string) {
   return String(formData.get(key) ?? '').trim()
@@ -304,12 +308,16 @@ function HiringJobFormFields(props: HiringJobFormProps & {
     const publish = validateJobPublish(input, {
       today,
       savedJoiningFrom: draftContext ? null : savedJoiningFrom,
+      // Owner, 29 Dec 2026: dates saved before the "no applying after the joining date" check stay editable.
+      ...(draftContext ? {} : { savedApplyUntil: initial?.applyUntil ?? null }),
+      joiningUntil: initial?.joiningUntil ?? null,
+      live: initial?.status === 'published',
       requireDepartment: draftContext,
       checkApplyUntil: intent === 'publish' || draftContext || initial?.status === 'published',
     })
     if (intent === 'save' && draftContext) return { errors: validateJobDraft(input), warnings: publish.warnings }
     return publish
-  }, [draftContext, initial?.status, savedJoiningFrom, today])
+  }, [draftContext, initial?.applyUntil, initial?.joiningUntil, initial?.status, savedJoiningFrom, today])
 
   const live = withRoles(current)
   const descriptionLength = live.description.length
@@ -327,6 +335,20 @@ function HiringJobFormFields(props: HiringJobFormProps & {
     const first = formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')
     if (first) focusFormField(first)
   }, [arrivedAsDraft, formRef])
+
+  // Owner, 29 Dec 2026: "Change the joining date" on the job status (here or on Your jobs) opens the form at that
+  // field: /hiring/jobs/<id>/edit#hiring-job-joiningFrom.
+  useEffect(() => {
+    const focusHashField = () => {
+      const id = decodeURIComponent(window.location.hash.slice(1))
+      if (!DATE_FIELD_IDS.has(id)) return
+      const field = formRef.current?.querySelector<HTMLElement>(`#${id}`)
+      if (field) focusFormField(field)
+    }
+    focusHashField()
+    window.addEventListener('hashchange', focusHashField)
+    return () => window.removeEventListener('hashchange', focusHashField)
+  }, [formRef])
 
   useEffect(() => {
     if (!focusRequest.count) return
@@ -466,7 +488,13 @@ function HiringJobFormFields(props: HiringJobFormProps & {
           ? jobId ? `/hiring/jobs?notice=published&share=${jobId}` : '/hiring/jobs?notice=published'
           : jobId ? `/hiring/jobs/${jobId}/edit?notice=draft` : '/hiring/jobs?notice=draft')
       } else {
-        setMessage(intent === 'publish' ? 'Changes saved and the job is live.' : draftContext ? 'Draft saved.' : 'Changes saved.')
+        // Owner, 29 Dec 2026: saved, but a passed joining date still keeps a live job closed; say so when saving.
+        const joiningWarning = initial?.status === 'published' && intent === 'save'
+          ? checked.warnings.find((issue) => issue.field === 'joiningFrom' && issue.message !== APPLY_AFTER_JOINING_MESSAGE)
+          : undefined
+        setMessage(intent === 'publish'
+          ? 'Changes saved and the job is live.'
+          : draftContext ? 'Draft saved.' : joiningWarning ? `Changes saved. ${joiningWarning.message}` : 'Changes saved.')
         if (intent === 'save' && draftContext) setFocusRequest((value) => ({ count: value.count + 1, target: 'field' }))
       }
     })
@@ -770,8 +798,9 @@ function HiringJobFormFields(props: HiringJobFormProps & {
           <div className="space-y-1.5">
             <label className={`block ${labelClass}`}>
               Joining date
-              <input className={inputClass} type="date" name="joiningFrom" min={minJoiningDate} defaultValue={values.joiningFrom ?? ''} {...fieldProps('joiningFrom')} />
+              <input className={inputClass} type="date" name="joiningFrom" min={minJoiningDate} defaultValue={values.joiningFrom ?? ''} {...fieldProps('joiningFrom', 'hiring-job-joiningFrom-hint')} />
             </label>
+            <span id="hiring-job-joiningFrom-hint" className="block text-xs font-normal text-muted">{JOINING_DATE_HINT}</span>
             <FieldIssue id="hiring-job-joiningFrom-issue" issue={fieldIssue('joiningFrom')} />
           </div>
           <div className="space-y-1.5">
