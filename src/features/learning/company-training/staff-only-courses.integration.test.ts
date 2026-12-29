@@ -219,13 +219,22 @@ describe('the "Staff only" setting', () => {
     await db.query(`delete from public.learning_enrollments where id = $1`, [enrollmentId])
 
     expect(await repository.setStaffOnly(org.owner, course.courseId, true)).toEqual({ changed: true })
-    expect(await repository.staffOnlyPanel(org.owner, course.courseId)).toEqual({ courseId: course.courseId, staffOnly: true, privateTrainingOn: true })
+    expect(await repository.staffOnlyPanel(org.owner, course.courseId)).toEqual({
+      courseId: course.courseId,
+      staffOnly: true,
+      privateTrainingOn: true,
+      audience: 'staff',
+      publicReviewRequestedAt: null,
+      everPublished: true,
+      inReview: false,
+    })
     expect(await repository.staffOnlyPanel(member, course.courseId)).toBeNull()
     const [audit] = await db.query(`select action, metadata from public.audit_events where target_id = $1 and action = 'course.staff_only_changed'`, [course.courseId])
     expect(audit?.metadata).toMatchObject({ staffOnly: true })
-    // Turning it off makes it a normal course again.
-    expect(await repository.setStaffOnly(org.owner, course.courseId, false)).toEqual({ changed: true })
-    expect(await marketplace().getPublishedCourseBySlug(course.slug)).not.toBeNull()
+    // Part 3c (owner, 29 Dec): turning it off on a published course asks Sea N Shore's review; it stays staff only
+    // until then (course-audience.integration.test.ts covers the review).
+    expect(await repository.setStaffOnly(org.owner, course.courseId, false)).toEqual({ changed: false, publicReviewRequested: true })
+    expect(await marketplace().getPublishedCourseBySlug(course.slug)).toBeNull()
   }, 120_000)
 
   it('the database refuses a paid staff-only course and a personal one', async () => {

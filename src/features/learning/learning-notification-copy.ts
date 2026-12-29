@@ -77,6 +77,14 @@ export function learningNotificationCopy(kind: LearningNotificationKind, details
         action: 'View your certificate',
       }
     case 'course_approved':
+      if (details.publicReview) {
+        return {
+          message: `Sea N Shore approved making ${course} public. Anyone on Sea N Shore can find and join it now.`,
+          path: studioPath(details),
+          subject: `${course} is now public`,
+          action: 'Open in Studio',
+        }
+      }
       return details.revision
         ? {
           message: `Sea N Shore approved your changes to ${course}. Learners see them now.`,
@@ -91,6 +99,15 @@ export function learningNotificationCopy(kind: LearningNotificationKind, details
           action: 'Open in Studio',
         }
     case 'course_changes_requested':
+      if (details.publicReview) {
+        return {
+          message: `Sea N Shore didn’t approve making ${course} public. It stays for your staff only.`,
+          path: studioPath(details),
+          subject: `${course} stays staff only`,
+          action: 'Open in Studio',
+          ...(details.reviewerNote ? { detail: details.reviewerNote } : {}),
+        }
+      }
       return {
         message: details.revision
           ? `Sea N Shore asked for changes to your edits of ${course}. The published course is unchanged; see the reviewer’s note.`

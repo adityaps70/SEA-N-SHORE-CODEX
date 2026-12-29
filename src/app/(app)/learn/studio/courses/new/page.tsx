@@ -15,6 +15,7 @@ import type { CourseDraftInput } from '@/features/learning/course-repository'
 import { learningRepository } from '@/features/learning/repository'
 import { organizationRepository } from '@/features/organizations/repository'
 import { getOwnProfileFromAurora } from '@/features/profiles/repository'
+import { privateTrainingRepository } from '@/features/learning/company-training/private-training-repository'
 
 export const metadata: Metadata = { title: 'Create a course' }
 
@@ -59,11 +60,18 @@ export default async function NewMentorCoursePage() {
     return redirect('/learn/teach')
   }
 
-  const publisherOptions = buildCoursePublisherOptions(
+  const builtOptions = buildCoursePublisherOptions(
     access,
     { profileId: profile.id, name: profile.fullName },
     eligibleOrganizations,
   ).filter((option) => hasActiveMentor || option.kind === 'organization')
+  // Private training 3c: organizations with private training on ask "Who is this course for?" when a course is made.
+  const privateTrainingOpen = await privateTrainingRepository
+    .privateTrainingOpenFor(builtOptions.filter((option) => option.kind === 'organization').map((option) => option.id))
+    .catch(() => new Set<string>())
+  const publisherOptions = builtOptions.map((option) => (
+    option.kind === 'organization' && privateTrainingOpen.has(option.id) ? { ...option, privateTraining: true } : option
+  ))
   const feeEntries = await Promise.all(publisherOptions.map(async (option) => [
     option.key,
     await loadSellerFeeTerms(option.kind === 'organization' ? { companyId: option.id } : { profileId: option.id }),

@@ -31,6 +31,7 @@ export type StaffOnlyRefusal =
   | 'staff_only_not_organization'
   | 'staff_only_paid'
   | 'staff_only_outside_learners'
+  | 'audience_in_review'
 
 export function staffOnlyRefusalMessage(code: StaffOnlyRefusal) {
   switch (code) {
@@ -42,5 +43,59 @@ export function staffOnlyRefusalMessage(code: StaffOnlyRefusal) {
       return 'A staff-only course must be free. Set the price to free first.'
     case 'staff_only_outside_learners':
       return 'This course already has learners who are not on your staff list, so it cannot become staff only. Make a new course for your staff instead.'
+    case 'audience_in_review':
+      return 'This course is in review. Withdraw it from review to change who it is for, then send it again.'
   }
 }
+
+/**
+ * "Who is this course for?" (owner, 29 Dec 2026). Organizations with private training on answer it when they create a
+ * course, with nothing pre-selected, and can't send a course for review without it. 'staff' is the "Staff only"
+ * setting; 'everyone' is a normal course.
+ */
+export const COURSE_AUDIENCES = ['staff', 'everyone'] as const
+export type CourseAudience = (typeof COURSE_AUDIENCES)[number]
+
+export const COURSE_AUDIENCE_QUESTION = 'Who is this course for?'
+
+export const COURSE_AUDIENCE_OPTIONS: ReadonlyArray<{ value: CourseAudience; label: string; help: string }> = [
+  {
+    value: 'staff',
+    label: 'Only our staff',
+    help: 'Only your staff on the Crew training list can find and open it. It is free for them and not in the catalogue or search.',
+  },
+  {
+    value: 'everyone',
+    label: 'Everyone on Sea N Shore',
+    help: 'Once Sea N Shore approves it, anyone can find it in the catalogue and join it.',
+  },
+]
+
+export function isCourseAudience(value: unknown): value is CourseAudience {
+  return value === 'staff' || value === 'everyone'
+}
+
+/** The answer a course shows: the "Staff only" setting wins, then the stored answer; null when it was never asked. */
+export function effectiveCourseAudience(input: { staffOnly: boolean; audience: string | null | undefined }): CourseAudience | null {
+  if (input.staffOnly) return 'staff'
+  return input.audience === 'everyone' ? 'everyone' : null
+}
+
+/** The line on Sea N Shore's review page. Personal courses and organizations without private training: "Not asked". */
+export function courseAudienceReviewLabel(audience: CourseAudience | null) {
+  if (audience === 'staff') return 'For: Only the organization’s staff'
+  if (audience === 'everyone') return 'For: Everyone on Sea N Shore'
+  return 'Not asked'
+}
+
+/** The small badge on a course in the Studio list. */
+export function courseAudienceBadgeLabel(audience: CourseAudience | null) {
+  if (audience === 'staff') return STAFF_ONLY_LABEL
+  if (audience === 'everyone') return 'Everyone'
+  return null
+}
+
+export const COURSE_AUDIENCE_REQUIRED_MESSAGE =
+  'Choose who this course is for (“Only our staff” or “Everyone on Sea N Shore”) under “Who is this course for?” on the course page, then send it for review.'
+
+export const PUBLIC_REVIEW_WAITING = 'Waiting for Sea N Shore’s review to become public'

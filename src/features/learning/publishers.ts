@@ -13,6 +13,8 @@ export type CoursePublisherOption = {
   role: OrganizationAccessRole | null
   canPublish: boolean
   blocker: CoursePublisherBlocker | null
+  /** Private training 3c: the organization has private training on, so a new course asks "Who is this course for?". */
+  privateTraining?: boolean
 }
 
 export type CoursePersonalPublisherIdentity = {

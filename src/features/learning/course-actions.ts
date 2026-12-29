@@ -20,6 +20,8 @@ import { slugifyCourseTitle } from './course-slug'
 import { verifyLearningMediaObject } from './media'
 import { learningMediaRepository } from './media-repository'
 import { firstPlainIssue } from '@/lib/validation/plain-messages'
+import { CourseAudienceCheckError } from './company-training/course-audience-check'
+import { COURSE_AUDIENCE_REQUIRED_MESSAGE, staffOnlyRefusalMessage } from './company-training/private-training-rules'
 
 const courseIdSchema = z.string().uuid()
 const revisionSchema = z.number().int().min(1).nullable()
@@ -28,6 +30,8 @@ const coursePublisherSchema = z.discriminatedUnion('publisherType', [
   z.object({ publisherType: z.literal('organization'), companyId: z.string().uuid() }),
 ])
 const courseCategories = new Set<string>(COURSE_CATEGORIES)
+/** Private training 3c: "Who is this course for?" (no default; the repository decides when it is required). */
+const courseAudienceSchema = z.enum(['staff', 'everyone']).nullable().optional()
 
 function normalizedList(maxItems: number, label: string) {
   return z.array(z.string(), { error: `${label}: add one item per line.` }).max(maxItems * 2, `${label}: use no more than ${maxItems} items.`).transform((values, context) => {
@@ -166,6 +170,16 @@ function readinessErrorCopy(error: CourseSubmissionReadinessError) {
 
 function mutationError(error: unknown, context: 'save' | 'submit' | 'withdraw' = 'save') {
   if (error instanceof CourseSubmissionReadinessError) return readinessErrorCopy(error)
+  if (error instanceof CourseAudienceCheckError) {
+    if (error.code === 'course_staff_only_paid') return staffOnlyRefusalMessage('staff_only_paid')
+    return context === 'submit'
+      ? COURSE_AUDIENCE_REQUIRED_MESSAGE
+      : 'Choose who this course is for: “Only our staff” or “Everyone on Sea N Shore”.'
+  }
+  // The database keeps a staff-only course free (learning_courses_staff_only_check).
+  if (typeof error === 'object' && error !== null && 'constraint' in error && error.constraint === 'learning_courses_staff_only_check') {
+    return staffOnlyRefusalMessage('staff_only_paid')
+  }
   if (error instanceof CourseEditLockedError) return courseEditLockedCopy(error.status)
   if (error instanceof CourseEditConflictError) {
     return context === 'submit'
@@ -227,10 +241,14 @@ export async function createCourseDraft(input: CourseDraftInput | CourseCreateIn
       ? coursePublisherSchema.safeParse({ publisherType: input.publisherType, companyId: input.companyId })
       : null
     if (publisher && !publisher.success) return { ok: false, error: 'Choose a valid course publishing identity.' }
+    const audience = 'audience' in input ? courseAudienceSchema.safeParse(input.audience) : null
+    if (audience && !audience.success) return { ok: false, error: 'Choose who this course is for: “Only our staff” or “Everyone on Sea N Shore”.' }
 
     const result = await courseRepository.createCourse(
       user.id,
-      publisher?.success ? { ...parsed.data, ...publisher.data } : parsed.data,
+      publisher?.success
+        ? { ...parsed.data, ...publisher.data, ...(audience?.success && audience.data ? { audience: audience.data } : {}) }
+        : parsed.data,
     )
     refreshStudio()
     return { ok: true, courseId: result.courseId }
