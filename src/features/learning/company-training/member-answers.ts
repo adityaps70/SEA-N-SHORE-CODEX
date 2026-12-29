@@ -9,7 +9,7 @@ import { SeatError, seatRefusalMessage } from './seat-rules'
  * the same way. Errors never echo raw input.
  */
 export function companyTrainingErrorMessage(error: unknown, fallback: string) {
-  if (error instanceof CrewError) return crewRefusalMessage(error.code)
+  if (error instanceof CrewError) return crewRefusalMessage(error.code, error.limit)
   if (error instanceof SeatError) return seatRefusalMessage(error.code)
   if (error instanceof BatchError) return batchRefusalMessage(error.code) ?? fallback
   console.error('company_training_action_failed', { message: error instanceof Error ? error.message : null })

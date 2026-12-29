@@ -48,26 +48,40 @@ export type CrewRefusal =
   | 'invite_none'
   | 'invite_too_many'
   | 'invite_daily_limit'
+  | 'invite_staff_limit'
   | 'invitation_not_found'
   | 'invitation_other_email'
   | 'invitation_closed'
   | 'crew_member_not_found'
 
 export class CrewError extends Error {
-  constructor(readonly code: CrewRefusal) {
+  /** For the limit refusals: the organization's own limit, so the message names it. */
+  constructor(readonly code: CrewRefusal, readonly limit?: number) {
     super(code)
     this.name = 'CrewError'
   }
 }
 
-export function crewRefusalMessage(code: CrewRefusal) {
+/** Staff limit refusal (private training, part 3b), shared by the paste box and the CSV import. */
+export function staffLimitMessage(limit: number) {
+  return `Your staff limit is ${limit}. Remove people or ask Sea N Shore to raise it.`
+}
+
+/** Daily invitation limit refusal: 300 normally, or the organization's own limit (private training, part 3b). */
+export function dailyInviteLimitMessage(limit: number) {
+  return `Your organization can send ${limit} invitations in 24 hours, and that would go over it. Invite fewer people, or try again tomorrow.`
+}
+
+export function crewRefusalMessage(code: CrewRefusal, limit?: number) {
   switch (code) {
     case 'invite_none':
       return 'Enter at least one email address.'
     case 'invite_too_many':
       return `Invite up to ${INVITE_BATCH_MAX} people at a time.`
     case 'invite_daily_limit':
-      return `This organization has sent ${INVITES_PER_DAY} invitations in the last 24 hours. Try again tomorrow.`
+      return dailyInviteLimitMessage(limit ?? INVITES_PER_DAY)
+    case 'invite_staff_limit':
+      return limit ? staffLimitMessage(limit) : 'Your staff limit is reached. Remove people or ask Sea N Shore to raise it.'
     case 'invitation_not_found':
       return 'We could not find this invitation. It may have been cancelled.'
     case 'invitation_other_email':

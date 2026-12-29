@@ -1,5 +1,7 @@
 import type { QueryResultRow } from 'pg'
 import { query as databaseQuery, withTransaction, type DatabaseQueryClient } from '@/lib/db/client'
+import { privateTrainingOpenSql } from '../course-publication'
+import { CREW_CSV_MAX_ROWS } from './crew-csv'
 import { loadTrainingCompany, type Query, type TrainingActor } from './company-access'
 import { CONSENT_VERSION, CrewError, INVITATION_DAYS, INVITE_BATCH_MAX, INVITES_PER_DAY } from './crew-rules'
 
@@ -70,6 +72,133 @@ export type MemberSharing = {
 
 export type InviteOutcome = { invited: number; alreadyInCrew: number; alreadyInvited: number }
 
+/** One address with its own vessel and rank (CSV import); a plain string takes the request's vessel and rank. */
+export type InviteEntry = { email: string; vessel?: string | null; rank?: string | null }
+
+export type InviteRequest = { emails: Array<string | InviteEntry>; vessel?: string | null; rank?: string | null }
+
+export type InviteLimitReached = 'daily_limit' | 'staff_limit'
+
+export type CsvInviteOutcome = InviteOutcome & {
+  /** Insert batches of up to 50 that were run. */
+  batches: number
+  /** New addresses not sent because a limit was reached. */
+  left: number
+  stoppedBy: InviteLimitReached | null
+  /** The limit that stopped it. */
+  limit: number | null
+}
+
+export type InviteLimits = { dailyLimit: number; dailyLeft: number; staffLimit: number | null; staffLeft: number | null }
+
+export type InvitePreview = { staff: string[]; invited: string[]; limits: InviteLimits }
+
+/**
+ * The organization's invitation limits (private training, part 3b). Daily: its own limit when a site admin has set up
+ * private training for it (up to 500), otherwise 300. Staff: only while private training is on, active and withdrawn
+ * staff plus open invitations count against it.
+ */
+async function loadInviteLimits(run: Query, companyId: string) {
+  const rows = await run(
+    `select private_training.daily_invite_limit, private_training.staff_limit,
+            ${privateTrainingOpenSql('$1::uuid')} as private_training_on,
+            (select count(*)::int from public.company_training_invitations sent
+              where sent.company_id = $1::uuid and sent.created_at > now() - interval '24 hours') as sent_today,
+            (select count(*)::int from public.company_training_learners staff
+              where staff.company_id = $1::uuid and staff.status in ('active', 'withdrawn'))
+            + (select count(*)::int from public.company_training_invitations open_invitation
+              where open_invitation.company_id = $1::uuid and open_invitation.status = 'pending' and open_invitation.expires_at > now()) as staff_used
+     from (select 1) as one
+     left join public.company_private_training private_training on private_training.company_id = $1::uuid`,
+    [companyId],
+  )
+  const row = rows[0] ?? {}
+  const dailyLimit = row.daily_invite_limit === null || row.daily_invite_limit === undefined ? INVITES_PER_DAY : Number(row.daily_invite_limit)
+  return {
+    dailyLimit,
+    sentToday: Number(row.sent_today ?? 0),
+    staffLimit: row.private_training_on === true && row.staff_limit !== null && row.staff_limit !== undefined ? Number(row.staff_limit) : null,
+    staffUsed: Number(row.staff_used ?? 0),
+  }
+}
+
+/** Addresses (lower case) that are already active staff, or already have a pending invitation. */
+async function knownAddresses(run: Query, companyId: string, emails: string[]) {
+  if (!emails.length) return { staff: new Set<string>(), invited: new Set<string>() }
+  const [staff, invited] = await Promise.all([
+    run(
+      `select distinct lower(account.email) as email
+       from public.company_training_learners learner
+       inner join public.identity_accounts account on account.profile_id = learner.profile_id and account.email_verified = true
+       where learner.company_id = $1::uuid and learner.status = 'active' and lower(account.email) = any($2::text[])`,
+      [companyId, emails],
+    ),
+    run(
+      `select email from public.company_training_invitations where company_id = $1::uuid and status = 'pending' and email = any($2::text[])`,
+      [companyId, emails],
+    ),
+  ])
+  return { staff: new Set(staff.map((row) => String(row.email))), invited: new Set(invited.map((row) => String(row.email))) }
+}
+
+/**
+ * Inserts the invitations, 50 per statement, under the caller's company lock. 'all' refuses the whole request when the
+ * new ones pass a limit (the paste box); 'fit' sends what fits and counts the rest as left (the CSV import).
+ */
+async function inviteEntries(
+  tx: Query,
+  actor: TrainingActor,
+  companyId: string,
+  entries: Array<{ email: string; vessel: string | null; rank: string | null }>,
+  mode: 'all' | 'fit',
+) {
+  const limits = await loadInviteLimits(tx, companyId)
+  const known = await knownAddresses(tx, companyId, entries.map((entry) => entry.email))
+  const outcome: InviteOutcome = { invited: 0, alreadyInCrew: 0, alreadyInvited: 0 }
+  const fresh: typeof entries = []
+  const queued = new Set<string>()
+  for (const entry of entries) {
+    if (known.staff.has(entry.email)) outcome.alreadyInCrew += 1
+    else if (known.invited.has(entry.email) || queued.has(entry.email)) outcome.alreadyInvited += 1
+    else {
+      queued.add(entry.email)
+      fresh.push(entry)
+    }
+  }
+  const dailyRoom = Math.max(0, limits.dailyLimit - limits.sentToday)
+  const staffRoom = limits.staffLimit === null ? Number.POSITIVE_INFINITY : Math.max(0, limits.staffLimit - limits.staffUsed)
+  let stoppedBy: InviteLimitReached | null = null
+  if (fresh.length > dailyRoom || fresh.length > staffRoom) {
+    stoppedBy = staffRoom < dailyRoom ? 'staff_limit' : 'daily_limit'
+    if (mode === 'all') {
+      throw stoppedBy === 'staff_limit' ? new CrewError('invite_staff_limit', limits.staffLimit ?? undefined) : new CrewError('invite_daily_limit', limits.dailyLimit)
+    }
+  }
+  const send = fresh.slice(0, Math.min(fresh.length, dailyRoom, staffRoom))
+  let batches = 0
+  for (let start = 0; start < send.length; start += INVITE_BATCH_MAX) {
+    const batch = send.slice(start, start + INVITE_BATCH_MAX)
+    batches += 1
+    const rows = await tx(
+      `insert into public.company_training_invitations (company_id, email, vessel, rank, invited_by, expires_at)
+       select $1::uuid, entry.email, entry.vessel, entry.rank, $5::uuid, now() + make_interval(days => $6::integer)
+       from unnest($2::text[], $3::text[], $4::text[]) as entry(email, vessel, rank)
+       on conflict (company_id, email) where status = 'pending' do nothing
+       returning id`,
+      [companyId, batch.map((entry) => entry.email), batch.map((entry) => entry.vessel), batch.map((entry) => entry.rank), actor.actorId, INVITATION_DAYS],
+    )
+    outcome.invited += rows.length
+    outcome.alreadyInvited += batch.length - rows.length
+  }
+  return {
+    outcome,
+    batches,
+    left: fresh.length - send.length,
+    stoppedBy,
+    limit: stoppedBy === 'staff_limit' ? limits.staffLimit : stoppedBy === 'daily_limit' ? limits.dailyLimit : null,
+  }
+}
+
 /** A member's verified sign-in email addresses. */
 const MEMBER_EMAILS_SQL = `select lower(account.email) from public.identity_accounts account
   where account.profile_id = $1::uuid and account.email_verified = true and account.email is not null`
@@ -92,44 +221,57 @@ export function createCrewRepository(input: { query?: Query; transaction?: Trans
   const query: Query = input.query ?? ((text, values) => databaseQuery<QueryResultRow>(text, values))
   const transaction: Transaction = input.transaction ?? (<T>(work: (query: Query) => Promise<T>) => withTransaction((client) => work(clientQuery(client))))
 
-  /** Invites up to 50 addresses. Members already in the crew and addresses already invited are skipped. */
-  async function invite(actor: TrainingActor, companyId: string, request: { emails: string[]; vessel?: string | null; rank?: string | null }): Promise<InviteOutcome> {
+  /**
+   * Invites up to 50 addresses (the paste box), each with the batch's vessel and rank, or with its own when an entry
+   * carries them. Members already in the crew and addresses already invited are skipped. Refused as a whole when the
+   * new invitations would pass the organization's daily or staff limit.
+   */
+  async function invite(actor: TrainingActor, companyId: string, request: InviteRequest): Promise<InviteOutcome> {
     if (!request.emails.length) throw new CrewError('invite_none')
     if (request.emails.length > INVITE_BATCH_MAX) throw new CrewError('invite_too_many')
+    const entries = request.emails.map((entry) => (typeof entry === 'string'
+      ? { email: entry, vessel: request.vessel ?? null, rank: request.rank ?? null }
+      : { email: entry.email, vessel: entry.vessel ?? null, rank: entry.rank ?? null }))
     return transaction(async (tx) => {
       await loadTrainingCompany(tx, actor, companyId, { manage: true, lock: true })
-      const recent = await tx(
-        `select count(*)::int as count from public.company_training_invitations where company_id = $1::uuid and created_at > now() - interval '24 hours'`,
-        [companyId],
-      )
-      if (Number(recent[0]?.count ?? 0) + request.emails.length > INVITES_PER_DAY) throw new CrewError('invite_daily_limit')
-      const inCrew = await tx(
-        `select lower(account.email) as email
-         from public.company_training_learners learner
-         inner join public.identity_accounts account on account.profile_id = learner.profile_id and account.email_verified = true
-         where learner.company_id = $1::uuid and learner.status = 'active' and lower(account.email) = any($2::text[])`,
-        [companyId, request.emails],
-      )
-      const crewEmails = new Set(inCrew.map((row) => String(row.email)))
-      const outcome: InviteOutcome = { invited: 0, alreadyInCrew: 0, alreadyInvited: 0 }
-      for (const email of request.emails) {
-        if (crewEmails.has(email)) {
-          outcome.alreadyInCrew += 1
-          continue
-        }
-        const rows = await tx(
-          `insert into public.company_training_invitations (company_id, email, vessel, rank, invited_by, expires_at)
-           values ($1::uuid, $2, $3, $4, $5::uuid, now() + make_interval(days => $6::integer))
-           on conflict (company_id, email) where status = 'pending' do nothing
-           returning id`,
-          [companyId, email, request.vessel ?? null, request.rank ?? null, actor.actorId, INVITATION_DAYS],
-        )
-        if (rows[0]) outcome.invited += 1
-        else outcome.alreadyInvited += 1
-      }
+      const { outcome } = await inviteEntries(tx, actor, companyId, entries, 'all')
       await audit(tx, actor.actorId, 'company_training.invited', companyId, { ...outcome })
       return outcome
     })
+  }
+
+  /**
+   * The CSV import (private training, part 3b): up to 500 checked rows, each with its own vessel and rank, sent in
+   * batches of 50 inside one transaction. When the daily or staff limit is reached part way, the rows that fit are sent
+   * and the rest are counted as left. One audit event with counts only (never addresses).
+   */
+  async function inviteFromCsv(actor: TrainingActor, companyId: string, request: { entries: InviteEntry[]; rows: number }): Promise<CsvInviteOutcome> {
+    if (!request.entries.length) throw new CrewError('invite_none')
+    if (request.entries.length > CREW_CSV_MAX_ROWS) throw new CrewError('invite_too_many')
+    const entries = request.entries.map((entry) => ({ email: entry.email, vessel: entry.vessel ?? null, rank: entry.rank ?? null }))
+    return transaction(async (tx) => {
+      await loadTrainingCompany(tx, actor, companyId, { manage: true, lock: true })
+      const sent = await inviteEntries(tx, actor, companyId, entries, 'fit')
+      const rows = Math.max(request.rows, request.entries.length)
+      await audit(tx, actor.actorId, 'company_training.invited', companyId, { source: 'csv', rows, invited: sent.outcome.invited, skipped: rows - sent.outcome.invited })
+      return { ...sent.outcome, batches: sent.batches, left: sent.left, stoppedBy: sent.stoppedBy, limit: sent.limit }
+    })
+  }
+
+  /** Which of these addresses are on the staff list or already invited, and the room left, for the CSV preview. */
+  async function previewInvites(actor: TrainingActor, companyId: string, emails: string[]): Promise<InvitePreview> {
+    await loadTrainingCompany(query, actor, companyId, { manage: true })
+    const [known, limits] = await Promise.all([knownAddresses(query, companyId, emails), loadInviteLimits(query, companyId)])
+    return {
+      staff: [...known.staff],
+      invited: [...known.invited],
+      limits: {
+        dailyLimit: limits.dailyLimit,
+        dailyLeft: Math.max(0, limits.dailyLimit - limits.sentToday),
+        staffLimit: limits.staffLimit,
+        staffLeft: limits.staffLimit === null ? null : Math.max(0, limits.staffLimit - limits.staffUsed),
+      },
+    }
   }
 
   async function cancelInvitation(actor: TrainingActor, companyId: string, invitationId: string) {
@@ -368,7 +510,7 @@ export function createCrewRepository(input: { query?: Query; transaction?: Trans
     })
   }
 
-  return { invite, cancelInvitation, list, updateTags, remove, invitationsForMember, invitationForMember: (profileId: string, invitationId: string) => invitationForMember(profileId, invitationId), accept, decline, sharingForMember, withdraw }
+  return { invite, inviteFromCsv, previewInvites, cancelInvitation, list, updateTags, remove, invitationsForMember, invitationForMember: (profileId: string, invitationId: string) => invitationForMember(profileId, invitationId), accept, decline, sharingForMember, withdraw }
 }
 
 export const crewRepository = createCrewRepository()
