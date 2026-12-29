@@ -6,6 +6,7 @@ import { GatewayCheckoutButton } from '@/features/payments/components/gateway-ch
 import { CheckoutBillingFields } from '@/features/tax/components/checkout-billing-fields'
 import { billingRefusalMessage, resolveOrderBilling, type BillingInput } from '@/features/tax/billing'
 import { confirmFoundingMemberPaymentAction, startFoundingMemberCheckoutAction } from '../founding-member-actions'
+import { FOUNDING_CURRENT_PLAN_NOTE, foundingCurrentPlanLine, type FoundingCurrentPlan } from '../founding-member-current-plan'
 import {
   FOUNDING_MEMBER_TERMS,
   FOUNDING_MEMBER_TERMS_ACCEPT_LABEL,
@@ -19,7 +20,16 @@ import {
  * means and the refund rule) with a box to tick, then Cashfree's checkout. Pay stays disabled until the box is ticked;
  * the server checks the box and the terms version again.
  */
-export function FoundingMemberCheckout({ paymentsConfigured, blockedMessage = null }: { paymentsConfigured: boolean; blockedMessage?: string | null }) {
+export function FoundingMemberCheckout({
+  paymentsConfigured,
+  blockedMessage = null,
+  currentPlan = null,
+}: {
+  paymentsConfigured: boolean
+  blockedMessage?: string | null
+  /** The member's Creator Pro plan now, if any: named above Pay (owner, 29 Dec 2026). None for members without a plan. */
+  currentPlan?: FoundingCurrentPlan | null
+}) {
   const router = useRouter()
   const id = useId()
   const [billing, setBilling] = useState<BillingInput>({})
@@ -56,6 +66,13 @@ export function FoundingMemberCheckout({ paymentsConfigured, blockedMessage = nu
           {FOUNDING_MEMBER_TERMS_ACCEPT_LABEL}
         </label>
       </section>
+
+      {currentPlan ? (
+        <div role="note" aria-label="Your current plan" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm leading-6 text-amber-950">
+          <p className="font-bold">{FOUNDING_CURRENT_PLAN_NOTE}</p>
+          <p className="mt-1">{foundingCurrentPlanLine(currentPlan)}</p>
+        </div>
+      ) : null}
 
       <GatewayCheckoutButton
         actionLabel="Pay ₹50,000 and become a Founding Member"

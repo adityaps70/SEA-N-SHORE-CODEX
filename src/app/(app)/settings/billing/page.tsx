@@ -4,6 +4,7 @@ import { FoundingBadgeVisibility } from '@/features/billing/components/founding-
 import { FoundingMemberCard } from '@/features/billing/components/founding-member-card'
 import { FoundingMemberCheckout } from '@/features/billing/components/founding-member-checkout'
 import { FoundingMemberPlanStatus } from '@/features/billing/components/founding-member-plan-status'
+import { foundingCurrentPlan } from '@/features/billing/founding-member-current-plan'
 import { createFoundingMemberRepository, type FoundingCardState } from '@/features/billing/founding-member-repository'
 import { getGatewayByName } from '@/features/payments/provider'
 import Link from 'next/link'
@@ -133,7 +134,7 @@ export default async function BillingSettingsPage({ searchParams }: { searchPara
       state={founding}
       action={founding.status === 'member'
         ? <FoundingMemberPlanStatus order={founding.order} />
-        : <FoundingMemberCheckout paymentsConfigured={cashfreeReady} blockedMessage={access.accountActive ? null : 'Your account is restricted right now, so plans can’t be bought. Contact the Sea N Shore team for help.'} />}
+        : <FoundingMemberCheckout paymentsConfigured={cashfreeReady} currentPlan={foundingCurrentPlan(view)} blockedMessage={access.accountActive ? null : 'Your account is restricted right now, so plans can’t be bought. Contact the Sea N Shore team for help.'} />}
     />
   ) : null
   const foundingFirst = Boolean(founding.visible && (wantsFounding || founding.status === 'member'))

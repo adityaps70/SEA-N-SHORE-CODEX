@@ -318,6 +318,45 @@ describe('Plan & billing: Founding Member card (owner, 29 Dec 2026)', () => {
     expect(sectionOrder()[0]).toBe('Founding Member')
   })
 
+  const NOTE = 'Your current Creator Pro plan ends when Founding Member starts. Unused time is not refunded. If you later take the 7-day refund, your old plan does not come back.'
+  const planNote = () => within(founding()).queryByRole('note', { name: 'Your current plan' })
+  const TERMS_LINE = 'If you had another Creator Pro plan before, it does not come back after a refund. You can subscribe again.'
+
+  it('names a yearly member’s plan and its end date above Pay', async () => {
+    mocks.foundingCard.mockResolvedValue(OPEN)
+    mocks.loadPlanBillingView.mockResolvedValue({
+      ...freeCreatorView,
+      state: 'active',
+      autoPayTrial: null,
+      current: { interval: 'year', priceLabel: '₹999 per year', renewsOn: '1 Nov 2027', accessUntil: '1 Nov 2027', paidThrough: '1 Nov 2027', paidUntil: '1 Nov 2027', paymentMethod: 'UPI', autoRenew: true },
+    })
+    render(await BillingSettingsPage({ searchParams: params('founding_member') }))
+    expect(planNote()).toHaveTextContent(NOTE)
+    expect(planNote()).toHaveTextContent('Your plan now: Creator Pro yearly, until 1 Nov 2027.')
+    expect(within(founding()).getByRole('region', { name: 'Founding Member terms' })).toHaveTextContent(TERMS_LINE)
+    // Above the Pay button.
+    const pay = within(founding()).getByRole('button', { name: 'Accept the terms to continue' })
+    expect(planNote()!.compareDocumentPosition(pay)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+  })
+
+  it('names a trial member’s free trial and the day it ends', async () => {
+    mocks.foundingCard.mockResolvedValue(OPEN)
+    mocks.loadPlanBillingView.mockResolvedValue({ ...freeCreatorView, state: 'trialing', autoPayTrial: null, trial: { ...freeCreatorView.trial, endsOn: '20 Jan 2027' } })
+    render(await BillingSettingsPage({ searchParams: params('founding_member') }))
+    expect(planNote()).toHaveTextContent(NOTE)
+    expect(planNote()).toHaveTextContent('Your plan now: Creator Pro free trial, until 20 Jan 2027.')
+    expect(within(founding()).getByRole('region', { name: 'Founding Member terms' })).toHaveTextContent(TERMS_LINE)
+  })
+
+  it('shows no note to a member without a plan', async () => {
+    mocks.foundingCard.mockResolvedValue(OPEN)
+    render(await BillingSettingsPage({ searchParams: params('founding_member') }))
+    expect(planNote()).toBeNull()
+    expect(founding()).not.toHaveTextContent('Unused time is not refunded')
+    // The terms (the same for everyone) still carry the refund line.
+    expect(within(founding()).getByRole('region', { name: 'Founding Member terms' })).toHaveTextContent(TERMS_LINE)
+  })
+
   it('says Sold out with no checkout when every place is taken', async () => {
     mocks.foundingCard.mockResolvedValue({ ...OPEN, status: 'sold_out', seatsLeft: 0 })
     render(await BillingSettingsPage({ searchParams: params() }))
