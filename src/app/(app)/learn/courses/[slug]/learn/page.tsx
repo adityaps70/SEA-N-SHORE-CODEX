@@ -162,7 +162,7 @@ export default async function LearnerCoursePage({ params, searchParams }: Learne
   // Round P3: a video with a ready rendition gets its signed MP4 and HLS playlist instead.
   const selectedMedia: { url: string; expiresAt: string | null; stream?: { hls: string } } | null = selectedLesson?.assetPath && shouldSignLessonAsset(selectedLesson)
     ? selectedLesson.lessonType === 'video' || selectedLesson.lessonType === 'audio'
-      ? await courseVideoSource(selectedLesson.assetPath, selectedLesson.lessonType === 'video' ? 'lesson' : 'audio')
+      ? await courseVideoSource(selectedLesson.assetPath, selectedLesson.lessonType === 'video' ? 'lesson' : 'audio', { staffOnly: course.staffOnly === true })
       // Round P3 (B7): lesson images from their CDN size once the media CDN is configured.
       : { url: (selectedLesson.lessonType === 'image' ? cdnImageSrc(selectedLesson.assetPath, 1600) : null) ?? await createMediaReadUrl(selectedLesson.assetPath), expiresAt: null }
     : null

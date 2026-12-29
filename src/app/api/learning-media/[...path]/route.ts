@@ -29,6 +29,10 @@ export async function GET(
   const user = await getVerifiedUser()
   const publicCover = user ? false : await publicCourseRepository.isPublicCourseThumbnail(key).catch(() => false)
   if (!user && !publicCover) return new Response('Unauthorized', { status: 401 })
+  // Private training: a staff-only course's cover only for people allowed into the course.
+  if (user && !(await publicCourseRepository.memberMayViewCourseThumbnail(key, user.id).catch(() => false))) {
+    return new Response('Not found', { status: 404 })
+  }
 
   // Round P3 (B7): the cover's CDN size once the media CDN is configured.
   const redirect = cdnImageRedirect(key, { width: 768, cacheControl: publicCover ? 'public, max-age=600' : 'private, max-age=3600' })

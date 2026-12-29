@@ -50,10 +50,10 @@ export type RenditionSources = {
  * Signed URLs of a ready rendition. Trailers are public promotion (30-day windows); lesson videos use 1-hour
  * windows, and the player refreshes them before they expire.
  */
-export function renditionSources(sourcePath: string, now = Date.now()): RenditionSources | null {
+export function renditionSources(sourcePath: string, now = Date.now(), options: { staffOnly?: boolean } = {}): RenditionSources | null {
   const kind = renditionKindForPath(sourcePath)
   if (!kind) return null
-  const access: MediaCdnAccess = kind === 'course_trailer' ? 'public' : 'lesson'
+  const access: MediaCdnAccess = kind === 'course_trailer' ? 'public' : options.staffOnly ? 'staff' : 'lesson'
   const folder = renditionFolder(sourcePath)
   const query = signMediaCdnFolder(folder, access, { now })
   if (!query) return null
