@@ -19,6 +19,7 @@ vi.mock('@/lib/db/client', () => ({
 }))
 
 const { batchRepository, BatchError } = await import('../batches/batch-repository')
+const { enrollmentRepository } = await import('../enrollment-repository')
 const { courseRosterRepository, courseInvitationClaims, StaffRosterError } = await import('../course-roster-repository')
 const { sessionRepository } = await import('../sessions/session-repository')
 const { sweepSessionReminders } = await import('../sessions/session-reminders')
@@ -130,9 +131,11 @@ async function oneOff(actorId: string, batchId: string, startsAt: Date, title: s
 
 describe('staff-only batch courses', () => {
   it('a batch course can be staff only; staff wait for a class and cannot start it themselves', async () => {
-    const { org, course, staffOnly } = await world()
+    const { org, course, staffOnly, batchA } = await world()
     expect(staffOnly).toEqual({ changed: true })
     const crew = await staff(org.companyId, 'Placeholder Crew Member')
+    // Choosing a class through the public course page is closed too.
+    await expect(enrollmentRepository.enrollFreeCourse(crew.profileId, course.courseId, batchA)).rejects.toThrow('course_not_enrollable')
 
     const [entry] = await staffCoursesRepository.staffTrainingForMember(crew.profileId)
     expect(entry!.courses).toEqual([{ courseId: course.courseId, slug: course.slug, title: expect.any(String), state: 'not_started', batchMode: 'batches', batch: null }])
