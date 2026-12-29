@@ -324,7 +324,7 @@ describe('lifetime access and refunds', () => {
     })
   })
 
-  it('does not start while another plan or trial is current (the handover comes in PR 3)', async () => {
+  it('does not start while a Creator Pro plan on Cashfree auto-pay is current (the service stops it first)', async () => {
     const profileId = member()
     await db.query(
       `insert into public.account_subscriptions (profile_id, plan_code, status, billing_provider, provider_subscription_id, current_period_started_at, current_period_ends_at)

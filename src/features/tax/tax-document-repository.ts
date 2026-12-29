@@ -19,7 +19,7 @@ import { seatPackInvoiceDescription } from '@/features/learning/company-training
 import { lutForDate } from './tax-settings'
 
 /**
- * GST tax invoices and credit notes for course sales (C4): public.tax_invoices and public.tax_credit_notes.
+ * GST tax invoices and credit notes for course sales (C4) and the Founding Member lifetime plan (migration 0118): public.tax_invoices and public.tax_credit_notes.
  *
  * An invoice is issued in the same transaction that confirms a paid course order (the learner got access); a credit
  * note in the same transaction that first marks that order refunded. Numbers come from a counter row per series and
@@ -33,7 +33,10 @@ export type TaxInvoice = {
   id: string
   invoiceNumber: string
   financialYear: string
-  orderId: string
+  /** The course order this invoice belongs to; null for a lifetime plan invoice. */
+  orderId: string | null
+  /** Founding Member: the lifetime plan order (public.lifetime_plan_orders, migration 0118); null for a course. */
+  lifetimeOrderId: string | null
   buyerProfileId: string | null
   invoiceDate: string
   issuedAt: string
@@ -91,20 +94,41 @@ function parseSupplier(value: unknown): GstSupplier {
   return (parsed && typeof parsed === 'object' ? parsed : GST_SUPPLIER) as GstSupplier
 }
 
+/**
+ * The lifetime order id of an invoice row, read through to_jsonb so these reads keep working before migration 0118 adds
+ * the column (null there, as for every course invoice).
+ */
+const LIFETIME_ORDER_ID_SQL = `(to_jsonb(invoice) ->> 'lifetime_order_id')`
+
+/**
+ * The order reference printed on a document: the Cashfree order id of the course order, or of the lifetime order
+ * ("pln_" + its id without dashes, as order-ids.ts gatewayOrderId builds it), else our own order id.
+ */
+export const INVOICE_ORDER_REFERENCE_SQL = `coalesce(
+    (select o.provider_order_id from public.course_payment_orders o where o.id = invoice.order_id),
+    case when ${LIFETIME_ORDER_ID_SQL} is not null then 'pln_' || replace(${LIFETIME_ORDER_ID_SQL}, '-', '') end,
+    invoice.order_id::text
+  )`
+
+/** SAC for the lifetime Creator Pro plan. The same as courses until the accountant confirms the code (owner to confirm). */
+export const LIFETIME_PLAN_SAC = COURSE_SAC
+
 export const INVOICE_COLUMNS = `
   invoice.id, invoice.invoice_number, invoice.financial_year, invoice.order_id, invoice.buyer_profile_id, invoice.invoice_date,
   invoice.issued_at, invoice.supplier, invoice.buyer_name, invoice.buyer_company, invoice.buyer_gstin,
   invoice.place_of_supply_code, invoice.place_of_supply_name, invoice.supply_type, invoice.lut_arn, invoice.sac,
   invoice.description, invoice.currency, invoice.gst_rate_basis_points, invoice.taxable_minor, invoice.cgst_minor,
   invoice.sgst_minor, invoice.igst_minor, invoice.total_minor,
-  coalesce((select o.provider_order_id from public.course_payment_orders o where o.id = invoice.order_id), invoice.order_id::text) as order_reference`
+  ${LIFETIME_ORDER_ID_SQL} as lifetime_order_id,
+  ${INVOICE_ORDER_REFERENCE_SQL} as order_reference`
 
 export function mapInvoice(row: QueryResultRow): TaxInvoice {
   return {
     id: String(row.id),
     invoiceNumber: String(row.invoice_number),
     financialYear: String(row.financial_year),
-    orderId: String(row.order_id),
+    orderId: row.order_id ? String(row.order_id) : null,
+    lifetimeOrderId: row.lifetime_order_id ? String(row.lifetime_order_id) : null,
     buyerProfileId: row.buyer_profile_id ? String(row.buyer_profile_id) : null,
     invoiceDate: dateOnly(row.invoice_date),
     issuedAt: iso(row.issued_at),
@@ -125,7 +149,7 @@ export function mapInvoice(row: QueryResultRow): TaxInvoice {
     sgstMinor: money(row.sgst_minor),
     igstMinor: money(row.igst_minor),
     totalMinor: money(row.total_minor),
-    orderReference: String(row.order_reference ?? row.order_id),
+    orderReference: String(row.order_reference ?? row.order_id ?? row.lifetime_order_id),
   }
 }
 
@@ -280,7 +304,25 @@ export async function issueCreditNoteForOrder(client: Client, orderId: string, i
     [orderId],
   )
   if (!invoiceRows.rows[0]) return null
-  const invoice = mapInvoice(invoiceRows.rows[0])
+  return issueCreditNoteForInvoice(client, mapInvoice(invoiceRows.rows[0]), { type: 'course_payment_order', id: orderId }, input)
+}
+
+/** Founding Member: the credit note for a refunded lifetime order's invoice, in full. Idempotent; null without an invoice. */
+export async function issueCreditNoteForLifetimeOrder(client: Client, orderId: string, input: { reason: string; at?: Date; actorProfileId?: string | null }) {
+  const invoiceRows = await client.query<QueryResultRow>(
+    `select ${INVOICE_COLUMNS} from public.tax_invoices invoice where invoice.lifetime_order_id = $1::uuid`,
+    [orderId],
+  )
+  if (!invoiceRows.rows[0]) return null
+  return issueCreditNoteForInvoice(client, mapInvoice(invoiceRows.rows[0]), { type: 'lifetime_plan_order', id: orderId }, input)
+}
+
+async function issueCreditNoteForInvoice(
+  client: Client,
+  invoice: TaxInvoice,
+  subject: { type: 'course_payment_order' | 'lifetime_plan_order'; id: string },
+  input: { reason: string; at?: Date; actorProfileId?: string | null; amountMinor?: number },
+) {
   const existing = await client.query<QueryResultRow>(`select ${CREDIT_NOTE_COLUMNS} from public.tax_credit_notes note where note.invoice_id = $1::uuid`, [invoice.id])
   if (existing.rows[0]) return mapCreditNote(existing.rows[0])
 
@@ -309,14 +351,96 @@ export async function issueCreditNoteForOrder(client: Client, orderId: string, i
   await recordPaymentAudit(client as DatabaseQueryClient, {
     actorType: input.actorProfileId ? 'admin' : 'system',
     actorProfileId: input.actorProfileId ?? null,
-    subjectType: 'course_payment_order',
-    subjectId: orderId,
+    subjectType: subject.type,
+    subjectId: subject.id,
     action: 'tax_credit_note_issued',
     amountMinor: part.totalMinor,
     currency: invoice.currency,
     details: { creditNoteNumber: number, invoiceNumber: invoice.invoiceNumber },
   })
   return note
+}
+
+type LifetimeOrderForInvoice = QueryResultRow & {
+  id: string
+  profile_id: string | null
+  status: string
+  amount_minor: string | number
+  paid_at: string | Date | null
+  refund_due_reason: string | null
+  access_granted_at: string | Date | null
+  billing_state_code: string | null
+  billing_company: string | null
+  billing_gstin: string | null
+  buyer_name: string | null
+}
+
+export const LIFETIME_PLAN_INVOICE_DESCRIPTION = 'Creator Pro, lifetime (Founding Member): Sea N Shore membership'
+
+/**
+ * Founding Member: the tax invoice for a paid lifetime order whose access has started. Idempotent (an order with an
+ * invoice gets it back). INR only, so always an intra-state or inter-state supply by the billing state.
+ */
+export async function issueInvoiceForLifetimeOrder(client: Client, orderId: string, input: { actorProfileId?: string | null } = {}): Promise<InvoiceIssueOutcome> {
+  const existing = await client.query<QueryResultRow>(
+    `select ${INVOICE_COLUMNS} from public.tax_invoices invoice where invoice.lifetime_order_id = $1::uuid`,
+    [orderId],
+  )
+  if (existing.rows[0]) return { issued: true, invoice: mapInvoice(existing.rows[0]), created: false }
+
+  const orderRows = await client.query<LifetimeOrderForInvoice>(
+    `select o.id, o.profile_id, o.status, o.amount_minor, o.paid_at, o.refund_due_reason, o.access_granted_at,
+            o.billing_state_code, o.billing_company, o.billing_gstin, profile.full_name as buyer_name
+     from public.lifetime_plan_orders o
+     left join public.profiles profile on profile.id = o.profile_id
+     where o.id = $1::uuid`,
+    [orderId],
+  )
+  const order = orderRows.rows[0]
+  if (!order || order.status !== 'paid' || order.refund_due_reason || !order.access_granted_at || !order.paid_at) {
+    return { issued: false, reason: 'order_not_invoiceable' }
+  }
+  const stateName = gstStateName(order.billing_state_code)
+  if (!stateName) return { issued: false, reason: 'billing_details_missing' }
+
+  const paidAt = new Date(order.paid_at instanceof Date ? order.paid_at.getTime() : String(order.paid_at))
+  const supplyType = supplyTypeFor({ currency: 'INR', billingStateCode: order.billing_state_code })
+  const totalMinor = Number(order.amount_minor)
+  const breakup = gstBreakup(totalMinor, supplyType)
+  const financialYear = financialYearOf(paidAt)
+  const sequence = await nextSequence(client, 'invoice', financialYear)
+  const number = invoiceNumber(financialYear, sequence)
+  const inserted = await client.query<QueryResultRow>(
+    `insert into public.tax_invoices as invoice (
+       invoice_number, financial_year, sequence_number, order_id, lifetime_order_id, buyer_profile_id, invoice_date,
+       supplier, buyer_name, buyer_company, buyer_gstin, place_of_supply_code, place_of_supply_name, supply_type, lut_arn,
+       sac, description, currency, gst_rate_basis_points, taxable_minor, cgst_minor, sgst_minor, igst_minor, total_minor
+     ) values ($1, $2, $3, null, $4::uuid, $5::uuid, $6::date, $7::jsonb, $8, $9, $10, $11, $12, $13, null, $14, $15, 'INR',
+       $16, $17, $18, $19, $20, $21)
+     returning ${INVOICE_COLUMNS}`,
+    [
+      number, financialYear, sequence, order.id, order.profile_id, indiaDate(paidAt), JSON.stringify(GST_SUPPLIER),
+      (order.buyer_name ?? '').trim().slice(0, 180) || 'Sea N Shore member', order.billing_company, order.billing_gstin,
+      order.billing_state_code, stateName, supplyType, LIFETIME_PLAN_SAC, LIFETIME_PLAN_INVOICE_DESCRIPTION,
+      breakup.rateBasisPoints, breakup.taxableMinor, breakup.cgstMinor, breakup.sgstMinor, breakup.igstMinor, breakup.totalMinor,
+    ],
+  )
+  const invoice = mapInvoice(inserted.rows[0]!)
+  await client.query(
+    `insert into public.tax_document_emails (document_type, document_id) values ('invoice', $1::uuid) on conflict do nothing`,
+    [invoice.id],
+  )
+  await recordPaymentAudit(client as DatabaseQueryClient, {
+    actorType: input.actorProfileId ? 'admin' : 'system',
+    actorProfileId: input.actorProfileId ?? null,
+    subjectType: 'lifetime_plan_order',
+    subjectId: order.id,
+    action: 'tax_invoice_issued',
+    amountMinor: totalMinor,
+    currency: 'INR',
+    details: { invoiceNumber: number, supplyType },
+  })
+  return { issued: true, invoice, created: true }
 }
 
 /**
@@ -361,6 +485,41 @@ export async function issueMissingTaxDocuments(transaction: <T>(work: (client: C
         if (outcome.issued && outcome.created) invoices += 1
       } else {
         const note = await issueCreditNoteForOrder(client, String(row.id), { reason: 'Course purchase refunded' })
+        if (note) creditNotes += 1
+      }
+    })
+  }
+  const lifetime = await issueMissingLifetimeTaxDocuments(transaction, limit)
+  return { checked: pending.length + lifetime.checked, invoices: invoices + lifetime.invoices, creditNotes: creditNotes + lifetime.creditNotes }
+}
+
+/** Founding Member: the same for lifetime orders. Nothing to do before migration 0118 (no table yet). */
+async function issueMissingLifetimeTaxDocuments(transaction: <T>(work: (client: Client) => Promise<T>) => Promise<T>, limit: number) {
+  const pending = await transaction(async (client) => {
+    const [ready] = (await client.query<QueryResultRow>(`select to_regclass('public.lifetime_plan_orders') is not null as ready`)).rows
+    if (ready?.ready !== true) return []
+    return (await client.query<QueryResultRow>(
+      `select o.id, o.status
+       from public.lifetime_plan_orders o
+       left join public.tax_invoices invoice on invoice.lifetime_order_id = o.id
+       left join public.tax_credit_notes note on note.invoice_id = invoice.id
+       where o.access_granted_at is not null and o.billing_state_code is not null
+         and ((o.status = 'paid' and invoice.id is null) or (o.status = 'refunded' and invoice.id is not null and note.id is null))
+       order by o.paid_at asc
+       limit $1`,
+      [limit],
+    )).rows
+  })
+  let invoices = 0
+  let creditNotes = 0
+  for (const row of pending) {
+    await transaction(async (client) => {
+      await client.query(`select 1 from public.lifetime_plan_orders where id = $1::uuid for update`, [row.id])
+      if (row.status === 'paid') {
+        const outcome = await issueInvoiceForLifetimeOrder(client, String(row.id))
+        if (outcome.issued && outcome.created) invoices += 1
+      } else {
+        const note = await issueCreditNoteForLifetimeOrder(client, String(row.id), { reason: 'Founding Member plan refunded' })
         if (note) creditNotes += 1
       }
     })

@@ -24,6 +24,8 @@ export function isTaxDocumentId(value: string) {
 
 async function allowed(viewer: TaxDocumentViewer, invoice: TaxInvoice, query: Query) {
   if (invoice.buyerProfileId && invoice.buyerProfileId === viewer.profileId) return true
+  // A lifetime plan invoice is the buyer's alone (or an administrator's); only course seat packs have a company.
+  if (!invoice.orderId) return viewer.canViewAll()
   // D3: a company's seat pack invoice is for every person who runs the company's training, not only the one who paid.
   const [pack] = await query(
     `select ${companyTrainingAdminSql('company', '$2::uuid')} as allowed
