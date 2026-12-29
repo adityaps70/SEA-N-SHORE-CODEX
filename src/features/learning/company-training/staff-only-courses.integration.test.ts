@@ -251,5 +251,8 @@ describe('the "Staff only" setting', () => {
     const trainer = await createActiveMentor(db.query)
     const personal = await createPublishedCourse(db.query, trainer, { priceMinor: 0 })
     await expect(db.query(`update public.learning_courses set public_review_requested_at = now() where id = $1`, [personal.courseId])).rejects.toThrow()
+    // 0016's older rule of a similar name (at most 30 target-audience tags) is untouched by 0134.
+    const tags = Array.from({ length: 31 }, (_, index) => `tag-${index}`)
+    await expect(db.query(`update public.learning_courses set target_audience = $2 where id = $1`, [personal.courseId, tags])).rejects.toThrow()
   }, 120_000)
 })
