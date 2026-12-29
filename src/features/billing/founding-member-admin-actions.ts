@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { requirePlatformAdministratorUser } from '@/features/admin/access'
 import { PaymentsNotConfiguredError, RefundFailedError } from '@/features/payments/event-payment-service'
 import { siteSettingsRepository, SiteSettingValidationError } from '@/features/site-settings/repository'
+import { plainIssueMessage } from '@/lib/validation/plain-messages'
 import { FOUNDING_MEMBER_PATHS } from './founding-member-service'
 import { foundingCheckoutErrorMessage } from './founding-member-messages'
 import { foundingMemberService } from './founding-member-runtime'
@@ -62,7 +63,7 @@ export async function refundFoundingMemberOrderAction(input: { orderId: unknown;
   const id = orderId.safeParse(input.orderId)
   if (!id.success) return { ok: false, error: 'That order could not be found.' }
   const reason = reasonInput.safeParse(input.reason)
-  if (!reason.success) return { ok: false, error: reason.error.issues[0]?.message ?? 'Write a short reason.' }
+  if (!reason.success) return { ok: false, error: reason.error.issues[0] ? plainIssueMessage(reason.error.issues[0], { reason: 'Reason' }) : 'Write a short reason.' }
   try {
     const outcome = await foundingMemberService.refund({ orderId: id.data, actor: { type: 'admin', profileId: admin.id }, reason: `admin: ${reason.data}` })
     refresh()

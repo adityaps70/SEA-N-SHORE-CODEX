@@ -65,7 +65,7 @@ export function FoundingMemberSettingsForm({ initial }: { initial: { enabled: bo
         </label>
       </div>
       <div className="flex flex-wrap items-center gap-3">
-        <button type="submit" disabled={pending} className={`${BUTTON} bg-navy-950 text-white`}>{pending ? 'Saving…' : 'Save'}</button>
+        <button type="submit" disabled={pending} className={`${BUTTON} bg-navy-950 text-white hover:bg-navy-900`}>{pending ? 'Saving…' : 'Save'}</button>
         <Feedback result={result} />
       </div>
     </form>
@@ -83,7 +83,7 @@ export function FoundingMemberAdminRefund({ orderId }: { orderId: string }) {
 
   if (result?.ok) return <Feedback result={result} />
   if (!open) {
-    return <button type="button" className={`${BUTTON} border border-mist-200 bg-white text-navy-950`} onClick={() => setOpen(true)}>Refund…</button>
+    return <button type="button" className={`${BUTTON} border border-mist-200 bg-white text-navy-950 hover:bg-mist-50`} onClick={() => setOpen(true)}>Refund…</button>
   }
   return (
     <div className="space-y-2 rounded-xl border border-red-200 bg-red-50 p-3">
@@ -95,7 +95,7 @@ export function FoundingMemberAdminRefund({ orderId }: { orderId: string }) {
         <button
           type="button"
           disabled={pending}
-          className={`${BUTTON} bg-red-700 text-white`}
+          className={`${BUTTON} bg-red-700 text-white hover:bg-red-800`}
           onClick={() => startTransition(async () => {
             const done = await refundFoundingMemberOrderAction({ orderId, reason })
             setResult(done)
@@ -104,7 +104,7 @@ export function FoundingMemberAdminRefund({ orderId }: { orderId: string }) {
         >
           {pending ? 'Refunding…' : 'Refund ₹50,000 in full'}
         </button>
-        <button type="button" disabled={pending} className={`${BUTTON} border border-mist-200 bg-white text-navy-950`} onClick={() => setOpen(false)}>Cancel</button>
+        <button type="button" disabled={pending} className={`${BUTTON} border border-mist-200 bg-white text-navy-950 hover:bg-mist-50`} onClick={() => setOpen(false)}>Cancel</button>
       </div>
       <Feedback result={result} />
     </div>
@@ -122,7 +122,7 @@ export function FoundingMemberAdminFinish({ orderId }: { orderId: string }) {
       <button
         type="button"
         disabled={pending}
-        className={`${BUTTON} bg-navy-950 text-white`}
+        className={`${BUTTON} bg-navy-950 text-white hover:bg-navy-900`}
         onClick={() => startTransition(async () => {
           const done = await finishFoundingMemberOrderAction({ orderId })
           setResult(done)

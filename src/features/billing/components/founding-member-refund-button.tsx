@@ -22,7 +22,7 @@ export function FoundingMemberRefundButton({ orderId, refundUntilLabel }: { orde
             <button
               type="button"
               disabled={pending}
-              className="min-h-11 cursor-pointer rounded-xl bg-red-700 px-4 text-sm font-bold text-white disabled:opacity-60"
+              className="min-h-11 cursor-pointer rounded-xl bg-red-700 px-4 text-sm font-bold text-white hover:bg-red-800 disabled:opacity-60"
               onClick={() => startTransition(async () => {
                 const result = await requestFoundingMemberRefundAction(orderId)
                 setMessage(result.ok ? { tone: 'ok', text: result.message } : { tone: 'error', text: result.error })
@@ -32,7 +32,7 @@ export function FoundingMemberRefundButton({ orderId, refundUntilLabel }: { orde
             >
               {pending ? 'Refunding…' : 'Yes, refund in full'}
             </button>
-            <button type="button" disabled={pending} className="min-h-11 cursor-pointer rounded-xl border border-mist-200 bg-white px-4 text-sm font-bold text-navy-950" onClick={() => setConfirming(false)}>
+            <button type="button" disabled={pending} className="min-h-11 cursor-pointer rounded-xl border border-mist-200 bg-white px-4 text-sm font-bold text-navy-950 hover:bg-mist-50" onClick={() => setConfirming(false)}>
               Keep my plan
             </button>
           </div>
