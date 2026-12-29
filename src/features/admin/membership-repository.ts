@@ -16,6 +16,7 @@ import {
   ADMIN_PERSONAL_GRANTABLE_CAPABILITIES,
   type AdminEntitlementGrantInput,
   type AdminEntitlementSubjectType,
+  type OrganizationProGrantOutcome,
 } from './membership-policy'
 
 type AdminMembershipQuery = (text: string, values?: readonly unknown[]) => Promise<QueryResultRow[]>
@@ -453,6 +454,101 @@ export function createAdminMembershipRepository(input: {
     })
   }
 
+  /**
+   * "Give Organization Pro until <date>" (owner, 29 Dec 2026): every Organization Pro capability, exactly as the plan
+   * defines them (public.plan_entitlements for organization_pro), as admin grants that end on the chosen date, with a
+   * required reason, in one transaction, audited.
+   *
+   * Never a payment: it writes entitlement grants and one audit event only. It never creates a checkout, an
+   * account_subscriptions row or a mandate, and never calls payment code.
+   *
+   * When the organization already has a plan (a current subscription, which includes trials; auto-pay that has not
+   * been cancelled or is still being set up; or a running free trial), nothing is changed and the reason is returned.
+   * A capability already granted without an end, or until a later date, is kept as it is.
+   */
+  async function grantOrganizationProUntil(adminId: string, input: { companyId: string; until: string; reason: string }): Promise<OrganizationProGrantOutcome> {
+    const reason = input.reason.trim()
+    if (!reason) throw new Error('admin_entitlement_reason_required')
+
+    return transaction(async (txQuery) => {
+      await requireAdministrator(txQuery, adminId, true)
+      const companies = await txQuery(`select id from public.companies where id = $1 for update`, [input.companyId])
+      if (!companies[0]) throw new Error('admin_entitlement_subject_invalid')
+
+      // Whatever the billing page shows as a plan: a current subscription (trials included), auto-pay that is set up
+      // and not cancelled (or still waiting for approval), or a running free trial.
+      const [billing] = await txQuery(
+        `select
+           exists (
+             select 1 from public.account_subscriptions subscription
+             where subscription.company_id = $1
+               and subscription.status in ('trialing', 'active', 'past_due')
+               and (subscription.current_period_ends_at is null or subscription.current_period_ends_at > now())
+           ) as current_plan,
+           exists (
+             select 1 from public.subscription_checkouts checkout
+             where checkout.company_id = $1
+               and (checkout.status in ('active', 'on_hold', 'paused')
+                 or (checkout.status in ('created', 'pending_approval') and checkout.created_at > now() - interval '7 days'))
+           ) as auto_pay,
+           exists (
+             select 1 from public.plan_trials trial
+             where trial.company_id = $1 and trial.ended_at is null and trial.ends_at > now()
+           ) as running_trial`,
+        [input.companyId],
+      ) as Array<QueryResultRow & { current_plan: boolean; auto_pay: boolean; running_trial: boolean }>
+      if (billing?.current_plan || billing?.auto_pay || billing?.running_trial) return { changed: false, reason: 'paid_plan' }
+
+      const [expiry] = await txQuery(
+        `select ((($1::date) + 1)::timestamp at time zone 'Asia/Kolkata') as expires_at`,
+        [input.until],
+      ) as Array<QueryResultRow & { expires_at: string | Date }>
+      const expiresAt = expiry?.expires_at instanceof Date ? expiry.expires_at : new Date(String(expiry?.expires_at))
+      if (!(expiresAt.getTime() > Date.now())) throw new Error('admin_pro_until_past')
+
+      const capabilityRows = await txQuery(
+        `select capability from public.plan_entitlements where plan_code = 'organization_pro' order by capability`,
+      ) as Array<QueryResultRow & { capability: string }>
+      const capabilities = capabilityRows.map((row) => asCapability(row.capability))
+      if (!capabilities.length) throw new Error('admin_pro_plan_undefined')
+
+      const granted: Capability[] = []
+      const kept: Capability[] = []
+      let replaced = 0
+      for (const capability of capabilities) {
+        const existing = await txQuery(
+          `select id, expires_at from public.entitlement_grants
+           where company_id = $1 and capability = $2 and revoked_at is null
+           for update`,
+          [input.companyId, capability],
+        ) as Array<QueryResultRow & { id: string; expires_at: string | Date | null }>
+        const current = existing[0]
+        if (current && (current.expires_at === null || new Date(current.expires_at).getTime() >= expiresAt.getTime())) {
+          kept.push(capability)
+          continue
+        }
+        if (current) {
+          // A grant that ended, or ends before the chosen date, makes way for the new one (one open grant each).
+          await txQuery(`update public.entitlement_grants set revoked_at = now() where id = $1`, [current.id])
+          replaced += 1
+        }
+        await txQuery(
+          `insert into public.entitlement_grants (company_id, capability, source, reason, granted_by, expires_at, created_at)
+           values ($1, $2, 'admin', $3, $4, $5, now())`,
+          [input.companyId, capability, reason, adminId, expiresAt.toISOString()],
+        )
+        granted.push(capability)
+      }
+
+      await txQuery(
+        `insert into public.audit_events (actor_id, action, target_type, target_id, metadata)
+         values ($1, 'entitlement.organization_pro_granted', 'company', $2, $3::jsonb)`,
+        [adminId, input.companyId, JSON.stringify({ until: input.until, expiresAt: expiresAt.toISOString(), granted, kept, replaced, source: 'admin', reason })],
+      )
+      return { changed: true, until: input.until, expiresAt: expiresAt.toISOString(), granted, kept }
+    })
+  }
+
   async function revokeEntitlement(adminId: string, grantId: string, reasonInput: string) {
     const reason = reasonInput.trim()
     if (!reason) throw new Error('admin_entitlement_reason_required')
@@ -500,6 +596,7 @@ export function createAdminMembershipRepository(input: {
     getUserAccessOverview,
     getOrganizationAccessOverview,
     grantEntitlement,
+    grantOrganizationProUntil,
     revokeEntitlement,
   }
 }

@@ -15,6 +15,7 @@ import {
 } from './mentor-application'
 import { applyCourseRevisionWithQuery, revisionChangesFromLiveCourse } from './course-revision-repository'
 import { notifyCourseReviewed } from './learning-notifications'
+import { assertActiveCourseRoom } from './company-training/private-training-admin-repository'
 
 type LearningAdminQuery = (text: string, values?: readonly unknown[]) => Promise<QueryResultRow[]>
 type LearningAdminTransaction = <T>(work: (query: LearningAdminQuery) => Promise<T>) => Promise<T>
@@ -775,6 +776,9 @@ export function createLearningAdminRepository(input: {
       }
 
       const persistedStatus: CourseStatus = decision === 'approved' ? 'published' : decision
+      // Private training (owner, 29 Dec 2026): a new live published course of an organization with private training
+      // open must fit its active course limit. Nothing is unpublished; revisions of live courses never get here.
+      if (persistedStatus === 'published' && current !== 'published') await assertActiveCourseRoom(txQuery, courseId)
 
       let updateSql = `update public.learning_courses
          set status = $2,

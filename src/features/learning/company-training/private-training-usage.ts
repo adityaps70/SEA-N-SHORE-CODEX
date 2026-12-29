@@ -82,6 +82,16 @@ const VIDEO_SECONDS_SQL = `with staff_videos as (${STAFF_VIDEOS_SQL}),
   from sources
   join public.learning_media_renditions rendition on rendition.source_path = sources.source_path`
 
+/** The organization's live published courses (archived, removed, draft and draft revisions don't count). */
+export function activeCoursesCountSql(companyIdExpression: string) {
+  return `(select count(*)::int
+    from public.learning_courses active_course
+    where active_course.company_id = ${companyIdExpression}
+      and active_course.revision_of_course_id is null
+      and active_course.status = 'published'
+      and active_course.removed_at is null)`
+}
+
 function asNumber(value: unknown) {
   const number = Number(value ?? 0)
   return Number.isFinite(number) ? number : 0
@@ -112,15 +122,7 @@ export function createPrivateTrainingUsageRepository(input: { query?: Query } = 
   }
 
   async function activeCourses(companyId: string) {
-    const rows = await query(
-      `select count(*)::int as active_courses
-       from public.learning_courses course
-       where course.company_id = $1::uuid
-         and course.revision_of_course_id is null
-         and course.status = 'published'
-         and course.removed_at is null`,
-      [companyId],
-    )
+    const rows = await query(`select ${activeCoursesCountSql('$1::uuid')} as active_courses`, [companyId])
     return asNumber(rows[0]?.active_courses)
   }
 

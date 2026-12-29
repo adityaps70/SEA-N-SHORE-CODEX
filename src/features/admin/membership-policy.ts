@@ -24,3 +24,10 @@ export type AdminEntitlementGrantInput = {
   capability: Capability
   reason: string
 }
+
+/** "Give Organization Pro until <date>" (owner, 29 Dec 2026): the warning when the organization already has a plan. */
+export const ALREADY_PAYS_MESSAGE = 'This organization already pays for a plan. Nothing was changed.'
+
+export type OrganizationProGrantOutcome =
+  | { changed: false; reason: 'paid_plan' }
+  | { changed: true; until: string; expiresAt: string; granted: Capability[]; kept: Capability[] }
