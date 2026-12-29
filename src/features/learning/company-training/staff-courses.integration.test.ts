@@ -35,7 +35,7 @@ async function setup() {
   )
   const companyId = String(company!.id)
   await db.query(`insert into public.company_members (company_id, user_id, role, approved_at) values ($1, $2, 'owner', now())`, [companyId, owner])
-  await db.query(`insert into public.company_private_training (company_id, enabled) values ($1, true)`, [companyId])
+  await db.query(`insert into public.company_private_training (company_id, enabled, staff_limit, video_hours_limit, ends_at) values ($1, true, 100, 25, now() + interval '1 year')`, [companyId])
   const trainer = await createActiveMentor(db.query)
   const course = await createPublishedCourse(db.query, trainer)
   await db.query(
