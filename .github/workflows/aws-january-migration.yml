@@ -8,6 +8,7 @@ on:
       - infra/aws/database/migrations/0130_search_org_posts_without_writer.sql
       - infra/aws/database/migrations/0133_job_closing_soon_notification_type.sql
       - infra/aws/database/migrations/0134_company_private_training.sql
+      - infra/aws/database/migrations/0135_private_training_included_courses.sql
       - scripts/aws/january-migration.sh
       - scripts/aws/january-migration-action.txt
       - scripts/aws/january-migration.test.mjs
@@ -15,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       requested_action:
-        description: "Plan only or apply the January migration (0130, 0133, 0134)"
+        description: "Plan only or apply the January migration (0130, 0133, 0134, 0135)"
         required: true
         type: choice
         options:
@@ -103,7 +104,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GUARD_FILE: scripts/aws/january-migration-action.txt
-          RUNNER_FILES: "infra/aws/database/migrations/0130_search_org_posts_without_writer.sql infra/aws/database/migrations/0133_job_closing_soon_notification_type.sql infra/aws/database/migrations/0134_company_private_training.sql scripts/aws/january-migration.sh scripts/aws/january-migration.test.mjs"
+          RUNNER_FILES: "infra/aws/database/migrations/0130_search_org_posts_without_writer.sql infra/aws/database/migrations/0133_job_closing_soon_notification_type.sql infra/aws/database/migrations/0134_company_private_training.sql infra/aws/database/migrations/0135_private_training_included_courses.sql scripts/aws/january-migration.sh scripts/aws/january-migration.test.mjs"
         shell: bash
         run: |
           set -euo pipefail
