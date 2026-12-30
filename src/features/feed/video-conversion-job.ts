@@ -7,9 +7,11 @@ import { POST_VIDEO_MAX_SECONDS } from './media-policy'
  * single-pass H.264, QVBR quality 7, AAC 128 kbit/s, MP4 with the index at the front) and adds what iPhone videos need:
  * - the phone's rotation is applied (portrait stays portrait);
  * - HDR and Dolby Vision (HLG, PQ) are tone mapped to SDR Rec.709 (PRESERVE_DETAILS), so the colours look right in
- *   every browser;
+ *   every browser. This uses the output Color corrector, which AWS's pricing page lists as a Professional-tier
+ *   feature, so feed jobs are billed at the Professional rate (Mumbai US$0.012 per normalized minute, against
+ *   US$0.0075 for Basic);
  * - one 720p-class MP4 only (the feed plays MP4; no HLS ladder), at most 30 frames a second, so each minute is one HD
- *   output minute;
+ *   output minute (2 normalized minutes);
  * - the input is cut at 3 minutes, so a video can never cost more than 3 minutes whatever the device said.
  * The output is written next to the upload with `.mp4` (the path the post stores), so the poster
  * (`<object>.poster.jpg`) and every player work as for any MP4.
