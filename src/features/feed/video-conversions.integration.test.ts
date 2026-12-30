@@ -17,7 +17,7 @@ import { FEED_VIDEO_ALERT_ACTION, alertAtEightyPercent, runFeedVideoConversionSw
 import { feedVideoAlertRecipients } from './video-conversion-runtime'
 
 /**
- * iPhone videos in the feed, against the real schema (PGlite, every migration including 0135): the 5-a-day limit, the
+ * iPhone videos in the feed, against the real schema (PGlite, every migration including 0136 and 0137): the 5-a-day limit, the
  * separate 300-minute monthly cap (the course cap untouched), the worker's start, check, stuck and failed paths and
  * the 80% email once a month. Placeholder data only.
  */
