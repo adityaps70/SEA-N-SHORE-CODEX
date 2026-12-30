@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { POST_DOCUMENT_MAX_PAGES, POST_IMAGE_MAX_COUNT } from './media-policy'
 import { POST_AUDIENCES, POST_CATEGORIES, POST_REACTIONS } from './types'
+import { feedVideoConversionEnabled } from './video-conversion-switch'
 
 const normalizePollOptions = (value: unknown) => {
   const source = Array.isArray(value) ? value : []
@@ -61,7 +62,10 @@ export const reactionDetailsSchema = z.object({
 export const postMediaReferenceSchema = z.object({
   postId: z.string().uuid(),
   storagePath: z.string().min(1).max(500),
-  mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp', 'video/mp4', 'video/webm', 'application/pdf']),
+  // 'video/quicktime': an iPhone video, accepted only while feed video conversion is switched on (refused, as before,
+  // while it is off).
+  mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp', 'video/mp4', 'video/webm', 'application/pdf', 'video/quicktime'])
+    .refine((mimeType) => mimeType !== 'video/quicktime' || feedVideoConversionEnabled(), 'Choose a JPEG, PNG, WebP, MP4, WebM, or PDF file.'),
   size: z.coerce.number().int().positive(),
   altText: z.string().trim().max(300).optional().default(''),
   position: z.coerce.number().int().min(0).max(POST_IMAGE_MAX_COUNT - 1),

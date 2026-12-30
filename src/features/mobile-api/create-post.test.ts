@@ -27,6 +27,7 @@ function setup(options: {
   shown?: boolean
   createUploads?: () => Promise<{ ok: false; error: string }>
   discard?: () => Promise<{ ok: false; error: string }>
+  videoConversion?: boolean
 } = {}) {
   const deps = {
     feedQueriesFor: vi.fn(() => ({ getPostById: vi.fn(async (id: string) => options.shown === false ? null : feedPost(id)) })),
@@ -50,6 +51,7 @@ function setup(options: {
     flagForReview: vi.fn(async () => undefined),
     messageForErrorCode: (code: string) => `Website words for ${code}.`,
     newId: () => UPLOAD_POST,
+    ...(options.videoConversion === undefined ? {} : { videoConversionEnabled: () => options.videoConversion === true }),
   }
   return { deps, api: createMobileCreatePost(deps) }
 }
@@ -384,5 +386,48 @@ describe('mobile video and document posts (batch 6)', () => {
     expect(status).toBe(400)
     expect(body.error?.message).toBe('Your video or document didn’t finish uploading. Add it again and post.')
     expect(deps.createStandardPost).not.toHaveBeenCalled()
+  })
+})
+
+describe('mobile iPhone video uploads (Dec 2026, behind FEED_VIDEO_CONVERSION_ENABLED)', () => {
+  const mov = { mimeType: 'video/quicktime', size: 150 * MB, durationSeconds: 95.2, width: 1080, height: 1920 }
+
+  it('switch off (or not given): refuses a MOV with the website’s words and signs nothing', async () => {
+    for (const videoConversion of [undefined, false]) {
+      const { api, deps } = setup(videoConversion === undefined ? {} : { videoConversion })
+      const { status, body } = await read(await api.uploads(member, json('posts/uploads', { files: [mov] })))
+      expect(status).toBe(400)
+      expect(body.error).toEqual({ code: 'invalid_request', message: 'Choose a JPEG, PNG, WebP, MP4, WebM, or PDF file.' })
+      expect(deps.createUploads).not.toHaveBeenCalled()
+    }
+  })
+
+  it('switch on: signs one MOV up to 200 MB and passes on what the app read from it', async () => {
+    const { api, deps } = setup({ videoConversion: true })
+    const { status } = await read(await api.uploads(member, json('posts/uploads', { files: [mov] })))
+    expect(status).toBe(200)
+    expect(deps.createUploads).toHaveBeenCalledWith(member.id, {
+      ok: true,
+      postId: undefined,
+      files: [{ mimeType: 'video/quicktime', size: 150 * MB, video: { durationSeconds: 95.2, width: 1080, height: 1920 } }],
+    })
+  })
+
+  it('switch on: refuses over 200 MB, over 3 minutes, and MP4 over 100 MB, with the website’s words', async () => {
+    const { api, deps } = setup({ videoConversion: true })
+    const refused = async (file: unknown) => (await read(await api.uploads(member, json('posts/uploads', { files: [file] })))).body.error?.message
+    expect(await refused({ ...mov, size: 200 * MB + 1 })).toBe('iPhone (MOV) videos must be 200 MB or smaller. MP4 and WebM videos must be 100 MB or smaller.')
+    expect(await refused({ ...mov, durationSeconds: 200 })).toBe('Videos can be up to 3 minutes long. Trim this one and try again.')
+    expect(await refused({ mimeType: 'video/mp4', size: 100 * MB + 1 })).toBe('Videos must be 100 MB or smaller.')
+    expect(deps.createUploads).not.toHaveBeenCalled()
+  })
+
+  it('discards a MOV upload only while the switch is on', async () => {
+    const discard = { postId: UPLOAD_POST, storagePath: `${member.id}/${UPLOAD_POST}/${VIDEO_OBJECT}.mov`, mimeType: 'video/quicktime' }
+    const off = setup({ videoConversion: false })
+    expect((await off.api.discardUpload(member, json('posts/uploads/discard', discard))).status).toBe(400)
+    expect(off.deps.discardUpload).not.toHaveBeenCalled()
+    const on = setup({ videoConversion: true })
+    expect((await on.api.discardUpload(member, json('posts/uploads/discard', discard))).status).toBe(200)
   })
 })

@@ -2,6 +2,7 @@ import { flagAutomatedModeration } from '@/features/feed/automated-moderation-fl
 import { createPendingPostMediaUpload, verifyPendingPostMedia } from '@/features/feed/media'
 import { createPostMediaUploadsFor, createPostVideoPosterUploadFor, discardPendingPostMediaFor } from '@/features/feed/media-uploads'
 import { feedQueriesFor } from '@/features/feed/queries'
+import { feedVideoConversionEnabled } from '@/features/feed/video-conversion-switch'
 import { createPollPostWithAurora, createStandardPostWithAurora } from '@/features/feed/service'
 import { assessPlatformText, moderationBlockMessage } from '@/features/moderation/automated'
 import { messageForErrorCode } from '@/lib/errors/user-messages'
@@ -24,4 +25,5 @@ export const mobileCreatePost = createMobileCreatePost({
   flagForReview: flagAutomatedModeration,
   messageForErrorCode: (code) => messageForErrorCode(code),
   newId: () => crypto.randomUUID(),
+  videoConversionEnabled: () => feedVideoConversionEnabled(),
 })

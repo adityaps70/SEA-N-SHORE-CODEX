@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { getOwnProfile } from '@/features/profiles/queries'
 import { getFeedPage, getPostingOrganizations } from './queries'
 import type { ComposerProfile, FeedPage, PostingOrganization } from './types'
+import { feedVideoConversionEnabled } from './video-conversion-switch'
 
 export type PostingOrganizationsResult =
   | { ok: true; organizations: PostingOrganization[] }
@@ -15,7 +16,13 @@ export type OrganizationPostsTabResult =
     ok: true
     page: FeedPage
     /** Present only when the viewer may post as this organization. */
-    composer: { profile: ComposerProfile; organization: PostingOrganization; organizations: PostingOrganization[] } | null
+    composer: {
+      profile: ComposerProfile
+      organization: PostingOrganization
+      organizations: PostingOrganization[]
+      /** iPhone videos are accepted (FEED_VIDEO_CONVERSION_ENABLED); left out while the switch is off. */
+      videoConversion?: boolean
+    } | null
   }
   | { ok: false; error: string }
 
@@ -67,6 +74,7 @@ export async function loadOrganizationPostsTab(input: { companyId: string; limit
             },
             organization,
             organizations,
+            ...(feedVideoConversionEnabled() ? { videoConversion: true } : {}),
           }
           : null,
       }

@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { AwsVerifiedUser } from '@/features/auth/aws-queries'
 import type { createFeedQueries } from '@/features/feed/queries'
 import type { AutomatedModerationAssessment } from '@/features/moderation/automated'
-import { POST_IMAGE_MAX_BYTES, POST_IMAGE_MAX_COUNT, POST_MEDIA_MIME_EXTENSION, type PostMediaMime } from '@/features/feed/media-policy'
+import { POST_IMAGE_MAX_BYTES, POST_IMAGE_MAX_COUNT, POST_MEDIA_MIME_EXTENSION, postUploadExtension, type PostMediaMime, type PostUploadMime } from '@/features/feed/media-policy'
 import {
   POST_MEDIA_INVALID,
   checkDiscardPendingPostMedia,
@@ -35,6 +35,10 @@ import { mentionFields, mentionIssueMessage } from './mention-ids'
  *      (features/feed/media-upload-rules.ts): 1–10 photos (JPEG, PNG, WebP, 5 MiB each), or one video (MP4 or WebM,
  *      100 MB; the app keeps it to 3 minutes, as the website's composer does), or one PDF (25 MB, 1–50 pages, the
  *      `pageCount` the app read from the file). `postId` adds to an upload the app already started.
+ *      iPhone videos (Dec 2026, only while FEED_VIDEO_CONVERSION_ENABLED is on): one MOV (`video/quicktime`) of up to
+ *      200 MB, with the optional `durationSeconds`, `width` and `height` the app read from it (over 3 minutes is
+ *      refused). The post then shows the video once it has been converted to MP4. GET /config `feedMedia` says
+ *      which videos are accepted.
  *      → 200 { postId, uploads: [...] } as above
  * POST /posts/uploads/poster { videoStoragePath, size }   a video's poster frame: a JPEG of up to 512 KB, for the
  *      member's own video → 200 { uploadUrl, posterPath }; the app PUTs it with Content-Type image/jpeg.
@@ -103,6 +107,8 @@ export type MobileCreatePostDependencies = {
   flagForReview: (targetType: 'post', targetId: string, assessment: AutomatedModerationAssessment) => Promise<void>
   messageForErrorCode: (code: string) => string
   newId: () => string
+  /** iPhone videos (MOV) are accepted only while feed video conversion is switched on (off when left out). */
+  videoConversionEnabled?: () => boolean
 }
 
 /** A post's text may be 5,000 characters of up to 4 bytes each, with its JSON around it. */
@@ -111,9 +117,9 @@ export const MOBILE_POST_BODY_MAX_BYTES = 32 * 1024
 const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const
 const PHOTOS_DID_NOT_UPLOAD = 'Your photos didn’t finish uploading. Add them again and post.'
 const MEDIA_DID_NOT_UPLOAD = 'Your video or document didn’t finish uploading. Add it again and post.'
-const MEDIA_TYPES = Object.keys(POST_MEDIA_MIME_EXTENSION) as [PostMediaMime, ...PostMediaMime[]]
-const MEDIA_LABEL: Record<PostMediaMime, string> = {
-  'image/jpeg': 'photo', 'image/png': 'photo', 'image/webp': 'photo', 'video/mp4': 'video', 'video/webm': 'video', 'application/pdf': 'document',
+const MEDIA_TYPES: [PostUploadMime, ...PostUploadMime[]] = ['video/quicktime', ...(Object.keys(POST_MEDIA_MIME_EXTENSION) as PostMediaMime[])]
+const MEDIA_LABEL: Record<PostUploadMime, string> = {
+  'image/jpeg': 'photo', 'image/png': 'photo', 'image/webp': 'photo', 'video/mp4': 'video', 'video/webm': 'video', 'application/pdf': 'document', 'video/quicktime': 'video',
 }
 const QUOTA_CODES = new Set(['feed_post_rate_limited'])
 /** The website's words (features/feed/actions.ts ORGANIZATION_POST_FORBIDDEN_MESSAGE and schemas.ts postAsCompanySchema). */
@@ -134,6 +140,9 @@ const filesBody = z.object({
     mimeType: z.string().max(100),
     size: z.number(),
     pageCount: z.number().nullable().optional(),
+    durationSeconds: z.number().nullable().optional(),
+    width: z.number().nullable().optional(),
+    height: z.number().nullable().optional(),
   }).strict()).max(20),
 }).strict()
 
@@ -189,6 +198,7 @@ function errorCode(error: unknown) {
 }
 
 export function createMobileCreatePost(deps: MobileCreatePostDependencies) {
+  const mediaPolicy = () => ({ convertibleVideos: deps.videoConversionEnabled?.() ?? false })
   function serviceFailure(error: unknown) {
     const code = errorCode(error)
     if (QUOTA_CODES.has(code)) return mobileError(429, 'rate_limited', deps.messageForErrorCode(code))
@@ -233,8 +243,16 @@ export function createMobileCreatePost(deps: MobileCreatePostDependencies) {
       // The website's composer sends a file name the signing step never uses; the app's stays on the device.
       const batch = checkPostMediaUploadBatch({
         ...(shape.data.postId ? { postId: shape.data.postId } : {}),
-        files: shape.data.files.map((file) => ({ mimeType: file.mimeType, size: file.size, fileName: 'media', pageCount: file.pageCount ?? null })),
-      })
+        files: shape.data.files.map((file) => ({
+          mimeType: file.mimeType,
+          size: file.size,
+          fileName: 'media',
+          pageCount: file.pageCount ?? null,
+          ...(file.durationSeconds != null ? { durationSeconds: file.durationSeconds } : {}),
+          ...(file.width != null ? { width: file.width } : {}),
+          ...(file.height != null ? { height: file.height } : {}),
+        })),
+      }, mediaPolicy())
       if (!batch.ok) return mobileError(400, 'invalid_request', batch.error)
       const result = await deps.createUploads(user.id, batch)
       if (!result.ok) return mobileError(503, 'temporarily_unavailable', result.error)
@@ -260,7 +278,7 @@ export function createMobileCreatePost(deps: MobileCreatePostDependencies) {
     async discardUpload(user: AwsVerifiedUser, request: Request) {
       const body = await readMobileJsonBody(request)
       if (!body.ok) return body.response
-      const media = checkDiscardPendingPostMedia(body.body)
+      const media = checkDiscardPendingPostMedia(body.body, mediaPolicy())
       if (!media.ok) return mobileError(400, 'invalid_request', media.error)
       const result = await deps.discardUpload(user.id, media)
       if (!result.ok) {
@@ -300,7 +318,7 @@ export function createMobileCreatePost(deps: MobileCreatePostDependencies) {
           size: item.size,
           altText: item.altText ?? '',
           position,
-          fileName: item.fileName ?? `${MEDIA_LABEL[item.mimeType]}-${position + 1}.${POST_MEDIA_MIME_EXTENSION[item.mimeType]}`,
+          fileName: item.fileName ?? `${MEDIA_LABEL[item.mimeType]}-${position + 1}.${postUploadExtension(item.mimeType)}`,
           pageCount: item.pageCount ?? null,
           taggedProfileIds: item.taggedProfileIds,
         })),

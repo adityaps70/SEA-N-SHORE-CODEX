@@ -37,6 +37,7 @@ import { PageSection } from '@/features/organizations/components/organization-pa
 import { getOwnProfile } from '@/features/profiles/queries'
 import { createMediaImageSrc } from '@/lib/images/media-image-src'
 import { pluralize } from '@/lib/format'
+import { feedVideoConversionEnabled } from '@/features/feed/video-conversion-switch'
 
 /**
  * SEO round 1 (6b): the full community page for signed-in members, unchanged (posts, members, moderators,
@@ -227,7 +228,7 @@ export async function SignedInCommunityPage({ params, searchParams }: { params: 
             <div className="mx-auto w-full max-w-feed space-y-4 max-md:space-y-2" data-testid="community-posts-column">
               {showWelcomePrompt ? <WelcomePostPrompt group={{ id: group.id, name: group.name, description: group.description }} /> : null}
               {isMember && profile ? (
-                <PostComposer profile={profile} group={{ id: group.id, name: group.name }} />
+                <PostComposer profile={profile} group={{ id: group.id, name: group.name }} videoConversion={feedVideoConversionEnabled()} />
               ) : !isMember ? (
                 <div className="rounded-2xl border border-mist-100 bg-white px-4 py-3 text-sm text-muted shadow-[var(--shadow-card)] max-md:-mx-4 max-md:rounded-none max-md:border-x-0 max-md:shadow-none">
                   <ShieldCheck aria-hidden="true" className="mr-1.5 inline size-4 text-ocean-700" />

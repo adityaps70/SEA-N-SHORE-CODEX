@@ -26,6 +26,7 @@ import {
 } from './media-uploads'
 import { canUsePlatformAdminAuthority } from '@/features/admin/mfa-gate'
 import { feedRepository } from './repository'
+import { feedVideoConversionEnabled } from './video-conversion-switch'
 import { getAllPostComments, getFeedPage, getMyActivityPosts, getMyCommentActivity, getPostById, getRecentFeedPage, getTopFeedPage } from './queries'
 import { feedPreferences } from './preferences'
 import { feedCandidateRepository } from '@/features/ranking/feed-candidates'
@@ -209,9 +210,18 @@ async function hydrateComment(postId: string, commentId: string) {
 
 export async function createPostMediaUploads(input: {
   postId?: string
-  files: Array<{ mimeType: string; size: number; fileName: string; pageCount?: number | null }>
+  files: Array<{
+    mimeType: string
+    size: number
+    fileName: string
+    pageCount?: number | null
+    /** iPhone videos (conversion on): what the browser read from the file. */
+    durationSeconds?: number | null
+    width?: number | null
+    height?: number | null
+  }>
 }): Promise<PostMediaUploadsActionResult> {
-  const batch = checkPostMediaUploadBatch(input)
+  const batch = checkPostMediaUploadBatch(input, { convertibleVideos: feedVideoConversionEnabled() })
   if (!batch.ok) return batch
 
   const user = await actionUser()
@@ -239,7 +249,7 @@ export async function createPostMediaUpload(input: {
 }
 
 export async function discardPendingPostMedia(input: { postId: string; storagePath: string; mimeType: string }): Promise<FeedActionResult> {
-  const media = checkDiscardPendingPostMedia(input)
+  const media = checkDiscardPendingPostMedia(input, { convertibleVideos: feedVideoConversionEnabled() })
   if (!media.ok) return media
   const user = await actionUser()
   if (!user) return { ok: false, error: SESSION_CHECK_FAILED }

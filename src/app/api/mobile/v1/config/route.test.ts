@@ -1,6 +1,6 @@
 import { generateKeyPairSync } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mobileSignInConfig } from '@/features/mobile-api/config'
+import { mobileFeedMediaConfig, mobileSignInConfig } from '@/features/mobile-api/config'
 
 vi.mock('@/lib/site-url', () => ({ siteOrigin: () => 'https://seanshore.net' }))
 
@@ -103,5 +103,38 @@ describe('mobileSignInConfig: Sign in with Apple', () => {
     expect(mobileSignInConfig({ ...ready, APPLE_SIGN_IN_PROOF_KEY: 'p'.repeat(20) }).apple).toBe(false)
     const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
     expect(mobileSignInConfig({ ...ready, APPLE_SIGN_IN_PRIVATE_KEY: rsa }).apple).toBe(false)
+  })
+})
+
+describe('feedMedia: which videos the app’s composer accepts (Dec 2026)', () => {
+  afterEach(() => vi.unstubAllEnvs())
+  const MB = 1024 * 1024
+
+  it('switch off: today’s rules and the website composer’s own words (MP4 or WebM, 100 MB, 3 minutes)', async () => {
+    const routePath = './route'
+    const { GET } = await import(routePath) as { GET: () => Promise<Response> }
+    const payload = await (await GET()).json() as Record<string, unknown>
+    expect(payload.feedMedia).toEqual({
+      videoHint: 'Up to 10 photos · MP4 or WebM video, up to 100 MB',
+      videoTypes: ['video/mp4', 'video/webm'],
+      videoMaxBytes: 100 * MB,
+      convertedVideoMaxBytes: null,
+      videoMaxSeconds: 180,
+    })
+  })
+
+  it('switch on: adds iPhone videos (MOV) up to 200 MB, with the same hint as the website', async () => {
+    vi.stubEnv('FEED_VIDEO_CONVERSION_ENABLED', 'true')
+    const routePath = './route'
+    const { GET } = await import(routePath) as { GET: () => Promise<Response> }
+    const payload = await (await GET()).json() as Record<string, unknown>
+    expect(payload.feedMedia).toEqual({
+      videoHint: 'Up to 10 photos · MP4 or WebM video up to 100 MB · iPhone (MOV) video up to 200 MB · videos up to 3 minutes',
+      videoTypes: ['video/mp4', 'video/webm', 'video/quicktime'],
+      videoMaxBytes: 100 * MB,
+      convertedVideoMaxBytes: 200 * MB,
+      videoMaxSeconds: 180,
+    })
+    expect(mobileFeedMediaConfig({ FEED_VIDEO_CONVERSION_ENABLED: 'false' }).convertedVideoMaxBytes).toBeNull()
   })
 })
