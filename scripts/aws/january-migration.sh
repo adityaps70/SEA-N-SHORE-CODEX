@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
-# Applies the January migration to the staging Aurora cluster through the RDS Data API, three files in one arm
-# (owner, 29 Dec 2026):
+# Applies the January migration to the staging Aurora cluster through the RDS Data API, four files in one arm
+# (owner, 29 Dec 2026; 0135 added 30 Dec):
 #   0130 search: an organization's posts are no longer found by the name of the member who wrote them (#878);
 #   0133 job posting: the job_closing_soon notification type (#922);
-#   0134 company private training: its settings table and the staff-only course columns (#923).
+#   0134 company private training: its settings table and the staff-only course columns (#923);
+#   0135 company private training: free seats for our own public courses (switch, free-seat table, enrollment link).
 # Copied from the 0130 runner (search-org-posts-migration.sh, which it replaces); the file list, the prerequisites, the
-# sizing lines and the checks after apply differ. None of the three needs an approved exception: 0130 replaces two
+# sizing lines and the checks after apply differ. None of the four needs an approved exception: 0130 replaces two
 # functions (create or replace, as 0085 created them) and re-indexes organization posts through one of them; 0133 adds
 # one enum value; 0134 adds a table, columns with defaults, checks that ride on their new columns, one partial index,
-# and replaces the course search function and its trigger (0085's definitions plus staff_only). The only existing rows
+# and replaces the course search function and its trigger (0085's definitions plus staff_only); 0135 adds one column with
+# a default, one table with its checks and indexes, and one nullable enrollment column with its index. The only existing rows
 # written are the derived search index rows (public.search_documents) of organization posts.
 # Each file is split on "-- statement-breakpoint", checked against the additive-only rules (plus any statement listed
 # word for word in APPROVED below), and applied in its own transaction under an advisory lock. Every file is
@@ -38,6 +40,7 @@ MIGRATIONS=(
   "infra/aws/database/migrations/0130_search_org_posts_without_writer.sql"
   "infra/aws/database/migrations/0133_job_closing_soon_notification_type.sql"
   "infra/aws/database/migrations/0134_company_private_training.sql"
+  "infra/aws/database/migrations/0135_private_training_included_courses.sql"
 )
 # Files the plan run previews in a rolled-back transaction. Leave out a file whose new enum values a later file in
 # the same preview uses (Postgres refuses a new enum value inside the transaction that added it).
@@ -47,11 +50,12 @@ MIGRATIONS=(
 # short and members never queue behind it for long.
 LOCK_TIMEOUT='2s'
 
-# 0133's new enum value is used by no later file here, so all three are previewed together.
+# 0133's new enum value is used by no later file here, so all four are previewed together.
 PREVIEW_MIGRATIONS=(
   "infra/aws/database/migrations/0130_search_org_posts_without_writer.sql"
   "infra/aws/database/migrations/0133_job_closing_soon_notification_type.sql"
   "infra/aws/database/migrations/0134_company_private_training.sql"
+  "infra/aws/database/migrations/0135_private_training_included_courses.sql"
 )
 # Files that each hold one CREATE INDEX CONCURRENTLY (the concurrent-index step above). Never previewed.
 CONCURRENT_INDEX_MIGRATIONS=(
@@ -100,7 +104,7 @@ if kind == 'concurrent':
     print(f'JANUARY_MIGRATION_SQL_GUARD=CONCURRENT_INDEX file={path} statements=1')
     raise SystemExit(0)
 # The only statements allowed to relax a rule or rewrite rows, word for word. Each needs the owner's approval and
-# the same entry in the contract test's APPROVED list. 0130, 0133 and 0134 need none.
+# the same entry in the contract test's APPROVED list. 0130, 0133, 0134 and 0135 need none.
 ALLOWED = {norm(s) for s in [
 ]}
 for index, statement in enumerate(parts):
@@ -373,5 +377,21 @@ COURSE_TRIGGER="$(read_count "SELECT count(*)::bigint FROM pg_trigger WHERE NOT 
 TRAINING_APP_ACCESS="$(read_count "SELECT count(*)::bigint FROM pg_roles r WHERE r.rolname = 'sea_n_shore_app' AND has_table_privilege(r.oid, 'public.company_private_training', 'SELECT') AND has_table_privilege(r.oid, 'public.company_private_training', 'INSERT') AND has_table_privilege(r.oid, 'public.company_private_training', 'UPDATE') AND has_function_privilege(r.oid, 'public.search_refresh_courses(uuid[])', 'EXECUTE')")"
 [[ "$TRAINING_APP_ACCESS" == "1" ]] || { echo "Expected the app role to read and write company_private_training after apply, found $TRAINING_APP_ACCESS." >&2; exit 1; }
 echo "JANUARY_MIGRATION_SCHEMA job_closing_soon=$JOB_CLOSING_SOON training_table=$TRAINING_TABLE course_columns=$COURSE_COLUMNS course_checks=$COURSE_CHECKS tag_limit=$TAG_LIMIT index=$STAFF_ONLY_INDEX course_search=$COURSE_SEARCH_HIDES course_trigger=$COURSE_TRIGGER app_access=$TRAINING_APP_ACCESS"
+
+# 0135: the per-organization switch (default off), the free-seat table with its three checks and four indexes, the
+# enrollment link column with its index, and the app role's access to the new table.
+INCLUDED_SWITCH="$(read_count "SELECT count(*)::bigint FROM pg_attribute a JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum WHERE a.attrelid = to_regclass('public.company_private_training') AND a.attname = 'includes_platform_courses' AND NOT a.attisdropped AND a.attnotnull AND pg_get_expr(d.adbin, d.adrelid) = 'false'")"
+[[ "$INCLUDED_SWITCH" == "1" ]] || { echo "Expected company_private_training.includes_platform_courses (not null, default false) after apply, found $INCLUDED_SWITCH." >&2; exit 1; }
+INCLUDED_TABLE="$(read_count "SELECT count(*)::bigint FROM pg_class WHERE oid = to_regclass('public.company_training_included_seats')")"
+[[ "$INCLUDED_TABLE" == "1" ]] || { echo "Expected public.company_training_included_seats after apply, found $INCLUDED_TABLE." >&2; exit 1; }
+INCLUDED_CHECKS="$(read_count "SELECT count(*)::bigint FROM pg_constraint WHERE conrelid = to_regclass('public.company_training_included_seats') AND conname IN ('company_training_included_seats_status_check', 'company_training_included_seats_end_reason_check', 'company_training_included_seats_state_check')")"
+[[ "$INCLUDED_CHECKS" == "3" ]] || { echo "Expected the three free-seat checks after apply, found $INCLUDED_CHECKS." >&2; exit 1; }
+INCLUDED_INDEXES="$(read_count "SELECT count(*)::bigint FROM pg_class WHERE oid IN (to_regclass('public.company_training_included_seats_assigned_key'), to_regclass('public.company_training_included_seats_enrollment_key'), to_regclass('public.company_training_included_seats_company_idx'), to_regclass('public.company_training_included_seats_learner_idx'), to_regclass('public.learning_enrollments_company_included_seat_idx'))")"
+[[ "$INCLUDED_INDEXES" == "5" ]] || { echo "Expected the four free-seat indexes and the enrollment link index after apply, found $INCLUDED_INDEXES." >&2; exit 1; }
+INCLUDED_LINK="$(read_count "SELECT count(*)::bigint FROM pg_attribute WHERE attrelid = to_regclass('public.learning_enrollments') AND attname = 'company_included_seat_id' AND NOT attisdropped AND NOT attnotnull")"
+[[ "$INCLUDED_LINK" == "1" ]] || { echo "Expected the nullable learning_enrollments.company_included_seat_id after apply, found $INCLUDED_LINK." >&2; exit 1; }
+INCLUDED_APP_ACCESS="$(read_count "SELECT count(*)::bigint FROM pg_roles r WHERE r.rolname = 'sea_n_shore_app' AND has_table_privilege(r.oid, 'public.company_training_included_seats', 'SELECT') AND has_table_privilege(r.oid, 'public.company_training_included_seats', 'INSERT') AND has_table_privilege(r.oid, 'public.company_training_included_seats', 'UPDATE')")"
+[[ "$INCLUDED_APP_ACCESS" == "1" ]] || { echo "Expected the app role to read and write company_training_included_seats after apply, found $INCLUDED_APP_ACCESS." >&2; exit 1; }
+echo "JANUARY_MIGRATION_SCHEMA included_switch=$INCLUDED_SWITCH included_table=$INCLUDED_TABLE included_checks=$INCLUDED_CHECKS included_indexes=$INCLUDED_INDEXES enrollment_link=$INCLUDED_LINK included_app_access=$INCLUDED_APP_ACCESS"
 
 echo "JANUARY_MIGRATION_APPLY_VERIFIED=true"
