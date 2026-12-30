@@ -218,3 +218,6 @@ export function feedVideoConversionFromUrl(url: string | null | undefined): Feed
 export const FEED_VIDEO_PREPARING_MESSAGE = 'This video is being prepared. It usually takes a few minutes.'
 export const FEED_VIDEO_FAILED_AUTHOR_MESSAGE = 'This video couldn’t be prepared. Delete this post and post the video again, or post it as an MP4 or WebM video of up to 100 MB.'
 export const FEED_VIDEO_FAILED_VIEWER_MESSAGE = 'This video isn’t available.'
+
+/** The in-app notice (type 'feed_video_failed') to the member whose iPhone video could not be prepared. */
+export const FEED_VIDEO_FAILED_NOTIFICATION_MESSAGE = 'Your video couldn’t be prepared. Open the post to post it again.'

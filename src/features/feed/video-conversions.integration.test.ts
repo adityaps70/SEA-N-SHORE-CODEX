@@ -13,7 +13,7 @@ import {
   type Query,
   type Transaction,
 } from './video-conversions'
-import { FEED_VIDEO_ALERT_ACTION, alertAtEightyPercent, runFeedVideoConversionSweep, type FeedVideoSweepDeps } from './video-conversion-worker'
+import { FEED_VIDEO_ALERT_ACTION, alertAtEightyPercent, notifyFailedFeedVideos, runFeedVideoConversionSweep, type FeedVideoSweepDeps } from './video-conversion-worker'
 import { feedVideoAlertRecipients } from './video-conversion-runtime'
 
 /**
@@ -131,6 +131,7 @@ beforeAll(async () => {
 afterAll(async () => { await db?.close() })
 beforeEach(async () => {
   await db.query(`delete from public.feed_video_conversions`)
+  await db.query(`delete from public.notifications where notification_type::text = 'feed_video_failed'`)
   await db.query(`delete from public.audit_events where action = $1`, [FEED_VIDEO_ALERT_ACTION])
 })
 
@@ -315,6 +316,52 @@ describe('the worker’s conversion sweep', () => {
     await runFeedVideoConversionSweep(deps)
     expect(deps.createJob).not.toHaveBeenCalled()
     expect(await row(late.sourcePath)).toMatchObject({ status: 'failed', error_code: 'monthly_cap' })
+  })
+})
+
+describe('telling the member their video failed', () => {
+  const notices = (profileId: string) => db.query(
+    `select notification_type::text as type, post_id, actor_id, dedupe_key from public.notifications where recipient_id = $1 and notification_type::text = 'feed_video_failed'`,
+    [profileId],
+  )
+
+  it('sends one in-app notice to the author when a video is stuck for more than 30 minutes, and never again', async () => {
+    const profileId = await member()
+    const stuck = await queued(profileId, { status: 'processing', jobId: 'job-told', queuedMinutesAgo: 45, startedThisMonth: true })
+    const deps = sweepDeps()
+    expect(await runFeedVideoConversionSweep(deps)).toMatchObject({ timedOut: 1, notified: 1 })
+    const [notice] = await notices(profileId)
+    expect(notice).toMatchObject({ type: 'feed_video_failed', post_id: stuck.postId, actor_id: null })
+    expect(String(notice!.dedupe_key)).toMatch(/^feed_video_failed:[0-9a-f]{32}$/)
+    expect((await row(stuck.sourcePath)).failure_notified_at).not.toBeNull()
+
+    expect(await runFeedVideoConversionSweep(deps)).toMatchObject({ notified: 0 })
+    // Deleting the notice does not bring it back.
+    await db.query(`delete from public.notifications where recipient_id = $1`, [profileId])
+    expect(await notifyFailedFeedVideos(query)).toBe(0)
+    expect(await notices(profileId)).toHaveLength(0)
+  })
+
+  it('sends one when MediaConvert fails a video, to its author only', async () => {
+    const profileId = await member()
+    const other = await member()
+    const video = await queued(profileId)
+    const deps = sweepDeps()
+    await runFeedVideoConversionSweep(deps)
+    deps.jobs.set(String((await row(video.sourcePath)).job_id), { status: 'ERROR', errorMessage: 'Unsupported codec' })
+    expect(await runFeedVideoConversionSweep(deps)).toMatchObject({ failed: 1, notified: 1 })
+    expect(await notices(profileId)).toHaveLength(1)
+    expect(await notices(other)).toHaveLength(0)
+  })
+
+  it('sends nothing for a ready or converting video, or a failed one whose post was deleted', async () => {
+    const profileId = await member()
+    await queued(profileId, { status: 'ready' })
+    await queued(profileId, { status: 'processing', jobId: 'job-running', startedThisMonth: true })
+    const gone = await queued(profileId, { deleted: true, status: 'failed' })
+    expect(await notifyFailedFeedVideos(query)).toBe(0)
+    expect(await notices(profileId)).toHaveLength(0)
+    expect((await row(gone.sourcePath)).failure_notified_at).toBeNull()
   })
 })
 

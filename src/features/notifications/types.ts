@@ -53,6 +53,8 @@ export type NetworkNotificationType =
   | 'opportunity_changes_requested'
   | 'opportunity_listing_rejected'
   | 'opportunity_listing_taken_down'
+  /** Dec 2026: the recipient's iPhone video could not be prepared (feed video conversion). No actor; opens the post. */
+  | 'feed_video_failed'
 
 export type NotificationActor = {
   id: string
