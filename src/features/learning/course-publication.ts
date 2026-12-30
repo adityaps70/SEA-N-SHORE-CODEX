@@ -235,3 +235,27 @@ export function includedEnrollmentAccessSql(enrollmentAlias = 'enrollment') {
       )
   ))`
 }
+
+/**
+ * Change A (owner, 30 Dec 2026): a person's OWN enrolment whose access period has run out opens again while a free
+ * seat for this person and course is open (includedSeatOpenSql: the seat, the plan and its switch, our own
+ * organization, the staff list), and closes again when any of those ends. The enrolment row is never changed: no
+ * dates, no seat id. Only a period that ran out is covered: an enrolment we revoked (an administrator's removal or a
+ * refund sets status 'revoked') never opens this way. `enrollmentAlias` is a public.learning_enrollments row.
+ */
+export function includedSeatKeepsOwnEnrollmentOpenSql(enrollmentAlias = 'enrollment') {
+  return `(${enrollmentAlias}.company_included_seat_id is null
+    and ${enrollmentAlias}.status in ('active', 'completed')
+    and ${includedSeatOpenSql(`${enrollmentAlias}.course_id`, `${enrollmentAlias}.learner_id`)})`
+}
+
+/**
+ * The access end a read shows for an enrolment: its own access_expires_at, except that a period that has run out
+ * reads as open (null) while a free seat keeps it open (includedSeatKeepsOwnEnrollmentOpenSql). The stored date is
+ * never changed.
+ */
+export function effectiveAccessExpiresSql(enrollmentAlias = 'enrollment') {
+  return `(case when ${enrollmentAlias}.access_expires_at is not null and ${enrollmentAlias}.access_expires_at <= now()
+      and ${includedSeatKeepsOwnEnrollmentOpenSql(enrollmentAlias)}
+    then null else ${enrollmentAlias}.access_expires_at end)`
+}

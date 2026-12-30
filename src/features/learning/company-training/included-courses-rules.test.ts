@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { checkoutBlocker, type LockedCourse } from '../course-payment-repository'
-import { includedEnrollmentAccessSql, includedSeatOpenSql, learnerCourseAccessSql, PLATFORM_COURSES_SETTING_KEY } from '../course-publication'
+import { effectiveAccessExpiresSql, includedEnrollmentAccessSql, includedSeatKeepsOwnEnrollmentOpenSql, includedSeatOpenSql, learnerCourseAccessSql, PLATFORM_COURSES_SETTING_KEY } from '../course-publication'
 import { enrollmentAccessOpenSql } from '../course-access'
 import { parseSiteSetting, SITE_SETTING_DEFAULTS } from '@/features/site-settings/schemas'
 import { includedGivenMessage, includedRefusalMessage, platformCoursesStatus } from './included-courses-rules'
@@ -41,6 +41,16 @@ describe('access is checked in the shared helpers every path uses (rule 2)', () 
     expect(sql).not.toMatch(/included_course\.(status|access_type|price_minor)/)
   })
 
+  it('change A: opens an own enrolment whose period ran out only through an open seat, never a revoked one', () => {
+    expect(enrollmentAccessOpenSql()).toContain(includedSeatKeepsOwnEnrollmentOpenSql('enrollment'))
+    const sql = includedSeatKeepsOwnEnrollmentOpenSql('enrollment')
+    expect(sql).toContain("enrollment.status in ('active', 'completed')")
+    expect(sql).toContain('enrollment.company_included_seat_id is null')
+    expect(sql).toContain(includedSeatOpenSql('enrollment.course_id', 'enrollment.learner_id'))
+    // Reads show no end date only while the seat keeps a period that ran out open; nothing is written.
+    expect(effectiveAccessExpiresSql('enrollment')).toMatch(/^\(case when enrollment\.access_expires_at is not null and enrollment\.access_expires_at <= now\(\)/)
+  })
+
   it('leaves a free course open whatever the seat (the price test is outside the seat check)', () => {
     expect(includedEnrollmentAccessSql('enrollment')).toContain("not (included_access_course.access_type = 'paid' and included_access_course.price_minor > 0)")
   })
@@ -61,6 +71,7 @@ describe('wording', () => {
       'Given to 1 person. They can open it now. 1 person already had the course. Their own access is unchanged; your report shows their progress from today. 1 person skipped: This person is not on your staff list, or has not accepted the current sharing terms yet.',
     )
     expect(platformCoursesStatus('none')).toBe('Not set. Nothing is included.')
+    expect(includedRefusalMessage('included_enrollment_closed')).toBe('This person’s access to this course was removed earlier, so it can’t be given from your plan.')
     expect(includedRefusalMessage('included_off')).toBe('Sea N Shore’s courses are not included in your plan right now. Contact Sea N Shore to include them.')
   })
 })

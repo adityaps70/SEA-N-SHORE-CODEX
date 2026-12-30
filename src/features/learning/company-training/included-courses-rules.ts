@@ -49,7 +49,7 @@ export function includedRefusalMessage(code: IncludedRefusal) {
     case 'included_already_given':
       return 'This person already has this course from your organization.'
     case 'included_enrollment_closed':
-      return 'This person had this course before and their own access has ended. Their own enrolment is never changed, so it can’t be given from your plan. They can renew it themselves.'
+      return 'This person’s access to this course was removed earlier, so it can’t be given from your plan.'
     case 'included_batch_required':
       return 'This course runs in classes. Choose a class for the learner.'
     case 'included_batch_unavailable':

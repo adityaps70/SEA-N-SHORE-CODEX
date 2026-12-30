@@ -28,7 +28,8 @@ import { PRIVATE_TRAINING_CONSENT_VERSION, STAFF_COURSE_CONSENT_VERSIONS } from 
  *   drafts, archived or removed courses, never another trainer's or organization's course.
  * - A person who already has the course (bought it, or any enrolment a free seat did not create) keeps it exactly as
  *   it is: the seat records no enrolment, and the company report shows the course only from the day it was given
- *   (rule 3).
+ *   (rule 3). If their own access period ran out, the seat opens that enrolment again while it is open, without
+ *   changing it; if we ended it (revoked: an administrator's removal or a refund), it cannot be given.
  * - Access is checked every time a course is opened (course-publication.ts includedEnrollmentAccessSql, rule 2). The
  *   sweep here only tidies seats up for the report, after INCLUDED_SWEEP_GRACE_DAYS.
  */
@@ -306,9 +307,15 @@ export function createIncludedCoursesRepository(input: { query?: Query; transact
     }
 
     // Rule 3: the person's own enrolment (bought, free, a paid company seat, team access) is never changed.
-    const own = (enrollment.status === 'active' || enrollment.status === 'completed') && enrollment.period_open === true
-    if (!own) throw new IncludedCourseError('included_enrollment_closed')
-    return ok(await insertSeat(tx, { ...input, enrollmentId: null }), null, true)
+    // Change A (owner, 30 Dec 2026): a status of 'revoked' means we ended it (an administrator's removal, a refund, or
+    // the paid company seat that held it moving on): refused. An access period that only ran out keeps its status
+    // ('active' or 'completed'): the seat records no enrolment, and the shared access checks open the person's own
+    // enrolment again while this seat is open (includedSeatKeepsOwnEnrollmentOpenSql). Their row, order and dates stay.
+    if (enrollment.status !== 'active' && enrollment.status !== 'completed') throw new IncludedCourseError('included_enrollment_closed')
+    const seatId = await insertSeat(tx, { ...input, enrollmentId: null })
+    if (enrollment.period_open === true) return ok(seatId, null, true)
+    await notifyEnrolled(tx, { learnerId: input.profileId, courseId: input.courseId, enrollmentId: String(enrollment.id), occasion: `company-included-${seatId}` }, { inTransaction: true })
+    return ok(seatId, null, false)
   }
 
   /**

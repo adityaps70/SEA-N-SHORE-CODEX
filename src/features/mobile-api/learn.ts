@@ -32,6 +32,10 @@ import { mobileError, mobileJson, readMobileJsonBody } from './http'
  * GET  /learn/courses/:slug/lessons/:id { lesson: MobileLesson }   what the app shows for one lesson
  * POST /learn/progress { slug, lessonId, action: 'complete' | 'position', ... }
  *
+ * Private training (owner, 30 Dec 2026): a course the member's organization gave them from its plan that is not in the
+ * app answers the course, lesson and progress routes with the same 404, the message "Open this course on the website"
+ * and two added fields, openOnWebsite: true and url (the course page on the website).
+ *
  * Every access rule is the website's own: the learner course (getLearnerCourse) decides which lessons are open
  * (release, drip, prerequisites, access end), lesson media is signed only for an open lesson, and a lesson is
  * completed by hand only when its rule is manual or view (SCORM stays on the website; quizzes and assignments: learn-work.ts).
@@ -176,6 +180,12 @@ export type MobileLearnDependencies = {
   getOverview: (courseId: string) => Promise<PublishedCourseOverview>
   listEnrollments: (learnerId: string) => Promise<LearnerCourseEnrollment[]>
   getLearnerCourse: (learnerId: string, slug: string) => Promise<LearnerCourse | null>
+  /**
+   * Private training (owner, 30 Dec 2026), change B: true when the member holds an open free seat from their
+   * organization's plan for this course. Such a course that is not in the app (paid, live, archived) answers
+   * "Open this course on the website" instead of "not available in the app". Optional: left out, nothing changes.
+   */
+  includedOnWebsite?: (learnerId: string, slug: string) => Promise<boolean>
   canEnroll: (profileId: string) => Promise<boolean>
   enrollFree: (profileId: string, courseId: string) => Promise<{ enrollmentId: string; alreadyEnrolled: boolean }>
   completeLesson: (learnerId: string, slug: string, lessonId: string) => Promise<{ progressPercent: number; enrollmentCompleted: boolean }>
@@ -221,6 +231,8 @@ const DISCUSSION_ERRORS: Record<string, { status: 403 | 404; message: string }> 
 const slugSchema = z.string().min(1).max(120).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
 const uuid = z.string().uuid()
 const NOT_IN_APP = 'This course isn’t available in the app.'
+/** Change B (owner, 30 Dec 2026): a course an organization gave its staff that is not in the app. */
+export const OPEN_ON_WEBSITE = 'Open this course on the website'
 const NOT_ENROLLED = 'Start this course to open its lessons.'
 const progressBody = z.discriminatedUnion('action', [
   z.object({ action: z.literal('complete'), slug: slugSchema, lessonId: uuid }).strict(),
@@ -391,6 +403,24 @@ export function createMobileLearn(deps: MobileLearnDependencies) {
   }
 
   /**
+   * The answer for a course that is not in the app. Change B (owner, 30 Dec 2026): when the member's organization gave
+   * it to them free from its plan (an open free seat), the same 404 with the message "Open this course on the website"
+   * and two added fields, openOnWebsite and url (the course page on the website). Every other course: unchanged.
+   */
+  async function notInApp(user: AwsVerifiedUser, slug: string) {
+    const given = deps.includedOnWebsite && slugSchema.safeParse(slug).success
+      ? await deps.includedOnWebsite(user.id, slug).catch(() => false)
+      : false
+    if (!given) return mobileError(404, 'not_found', NOT_IN_APP)
+    return mobileJson({
+      error: { code: 'not_found', message: OPEN_ON_WEBSITE },
+      openOnWebsite: true,
+      message: OPEN_ON_WEBSITE,
+      url: new URL(`/learn/courses/${slug}`, origin()).toString(),
+    }, { status: 404 })
+  }
+
+  /**
    * 25 Dec: "About the trainer" for a trainer's course, as the website's course page shows it (a convenience: null when
    * it cannot be read, as the website then shows no card). Organization courses: null.
    */
@@ -477,7 +507,7 @@ export function createMobileLearn(deps: MobileLearnDependencies) {
 
     async course(user: AwsVerifiedUser, slug: string) {
       const course = await appCourse(slug)
-      if (!course) return mobileError(404, 'not_found', NOT_IN_APP)
+      if (!course) return notInApp(user, slug)
       // Parity F1/F3: the trailer, reviews, "Learners also took" and the discussion are conveniences, as on the
       // website's course page and player: each one is left out when it cannot be loaded.
       const [overview, learner, trailer, reviews, alsoTook, trainer] = await Promise.all([
@@ -618,7 +648,7 @@ export function createMobileLearn(deps: MobileLearnDependencies) {
     async lesson(user: AwsVerifiedUser, slug: string, lessonId: string) {
       if (!uuid.safeParse(lessonId).success) return mobileError(404, 'not_found', 'This lesson isn’t available.')
       const course = await appCourse(slug)
-      if (!course) return mobileError(404, 'not_found', NOT_IN_APP)
+      if (!course) return notInApp(user, slug)
       const learner = await deps.getLearnerCourse(user.id, slug)
       if (!learner) return mobileError(403, 'not_permitted', NOT_ENROLLED)
       const lesson = curriculumLessons(learner).find((item) => item.id === lessonId)
@@ -667,7 +697,7 @@ export function createMobileLearn(deps: MobileLearnDependencies) {
       const parsed = progressBody.safeParse(body.body)
       if (!parsed.success) return mobileError(400, 'invalid_request', 'Invalid course or lesson.')
       const input = parsed.data
-      if (!await appCourse(input.slug)) return mobileError(404, 'not_found', NOT_IN_APP)
+      if (!await appCourse(input.slug)) return notInApp(user, input.slug)
       try {
         if (input.action === 'complete') {
           const result = await deps.completeLesson(user.id, input.slug, input.lessonId)

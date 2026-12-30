@@ -4,6 +4,7 @@ import { courseCommunityRepository } from '@/features/learning/course-community-
 import { coursePageRepository } from '@/features/learning/course-page-repository'
 import { courseRatingRepository } from '@/features/learning/course-rating-repository'
 import { enrollmentRepository } from '@/features/learning/enrollment-repository'
+import { includedCourseOnWebsite } from '@/features/learning/company-training/included-course-website'
 import { learnerCourseRepository } from '@/features/learning/learner-course-repository'
 import { learnerHomeRepository } from '@/features/learning/learner-home-repository'
 import { learnerProgressRepository } from '@/features/learning/learner-progress-repository'
@@ -23,6 +24,8 @@ export const mobileLearn = createMobileLearn({
   getOverview: (courseId) => marketplaceRepository.getPublishedCourseOverview(courseId),
   listEnrollments: (learnerId) => enrollmentRepository.listLearnerEnrollments(learnerId),
   getLearnerCourse: (learnerId, slug) => learnerCourseRepository.getLearnerCourse(learnerId, slug),
+  // Change B (owner, 30 Dec 2026): a course the member's organization gave them from its plan, not in the app.
+  includedOnWebsite: (learnerId, slug) => includedCourseOnWebsite(learnerId, slug),
   canEnroll: (profileId) => userCan(profileId, 'course.enroll'),
   enrollFree: (profileId, courseId) => enrollmentRepository.enrollFreeCourse(profileId, courseId, null),
   completeLesson: (learnerId, slug, lessonId) => learnerProgressRepository.completeLesson(learnerId, slug, lessonId),

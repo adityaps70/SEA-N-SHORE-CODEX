@@ -4,10 +4,12 @@ import { createMobileLearn, type MobileLearnDependencies } from '@/features/mobi
 import type { MarketplaceCourse } from '../marketplace-repository'
 import { createTestDatabase, type TestDatabase } from '@/lib/db/test-database'
 import { createCertificateRepository } from '../certificate-repository'
+import { coursePaymentRepository } from '../course-payment-repository'
 import { createEnrollmentRepository } from '../enrollment-repository'
 import { createLearnerCourseRepository } from '../learner-course-repository'
 import { createLearnerProgressRepository } from '../learner-progress-repository'
 import { createActiveMentor, createAdministrator, createProfile, createPublishedCourse, type FixtureCourse } from '../learning-test-fixtures'
+import { createIncludedCourseWebsiteCheck } from './included-course-website'
 import { createIncludedCoursesRepository, IncludedAdminError } from './included-courses-repository'
 import { INCLUDED_SWEEP_GRACE_DAYS } from './included-courses-rules'
 import { createPrivateTrainingUsageRepository } from './private-training-usage'
@@ -104,6 +106,12 @@ async function give(manager: { actorId: string }, companyId: string, courseId: s
 
 async function opens(profileId: string, course: FixtureCourse) {
   return (await learner().getLearnerCourse(profileId, course.slug)) !== null
+}
+
+/** The course loads with its lessons open (an expired own enrolment loads with every lesson closed). */
+async function usable(profileId: string, course: FixtureCourse) {
+  const loaded = await learner().getLearnerCourse(profileId, course.slug)
+  return loaded !== null && loaded.accessExpired !== true
 }
 
 async function canRecord(profileId: string, course: FixtureCourse) {
@@ -370,14 +378,112 @@ describe('rule 3: a course someone already has is never changed', () => {
     expect(still).toEqual(bought)
   }, 120_000)
 
-  it('refuses when their own access has ended, rather than change their enrolment', async () => {
-    const { customer, course, person, manager } = await setup()
-    await db.query(
+  it('change A: gives a course whose own access period ran out; it opens only while the seat is open, and their row never changes', async () => {
+    const { admin, ours, customer, course, person, manager } = await setup()
+    const [expired] = await db.query(
       `insert into public.learning_enrollments (course_id, learner_id, enrollment_source, status, enrolled_at, access_expires_at)
-       values ($1, $2, 'purchase', 'active', now() - interval '400 days', now() - interval '1 day')`,
+       values ($1, $2, 'purchase', 'active', now() - interval '400 days', now() - interval '1 day') returning *`,
+      [course.courseId, person],
+    )
+    const row = async () => (await db.query(`select * from public.learning_enrollments where id = $1`, [expired!.id]))[0]
+    expect(await usable(person, course)).toBe(false)
+
+    const [outcome] = await give(manager, customer.companyId, course.courseId, [person])
+    expect(outcome).toMatchObject({ ok: true, enrollmentId: null, alreadyHad: false })
+    expect(await seatOf(customer.companyId, course.courseId, person)).toMatchObject({ status: 'assigned', enrollment_id: null })
+    expect(await usable(person, course)).toBe(true)
+    expect((await learner().getLearnerCourse(person, course.slug))!.accessExpired).toBe(false)
+    expect((await enrollments().getLearnerEnrollment(person, course.courseId))!.accessExpiresAt).toBeNull()
+    // Progress continues on their own enrolment.
+    expect(await canRecord(person, course)).toBe(true)
+    const [recorded] = await db.query(`select enrollment_id from public.learning_progress where lesson_id = $1`, [course.lessons.intro])
+    expect(recorded!.enrollment_id).toBe(expired!.id)
+    // Their purchase, enrolment row and dates are unchanged (updated_at included).
+    expect(await row()).toEqual(expired)
+
+    // Closes when the seat ends, and again when the plan ends, the switch goes off, they leave the staff list or the
+    // setting changes.
+    const seat = await seatOf(customer.companyId, course.courseId, person)
+    await included().unassign(manager, customer.companyId, String(seat!.id))
+    expect(await usable(person, course)).toBe(false)
+    expect(await canRecord(person, course)).toBe(false)
+    expect((await learner().getLearnerCourse(person, course.slug))?.accessExpired ?? true).toBe(true)
+    // Their own end date shows again once the seat no longer keeps it open.
+    const shown = (await enrollments().getLearnerEnrollment(person, course.courseId))!.accessExpiresAt
+    expect(Math.abs(Date.parse(shown!) - Date.parse(new Date(expired!.access_expires_at as string).toISOString()))).toBeLessThan(1000)
+
+    await give(manager, customer.companyId, course.courseId, [person])
+    expect(await usable(person, course)).toBe(true)
+    await privateTraining(customer.companyId, { enabled: false })
+    expect(await usable(person, course)).toBe(false)
+    await privateTraining(customer.companyId, { includes: false })
+    expect(await usable(person, course)).toBe(false)
+    await privateTraining(customer.companyId)
+    expect(await usable(person, course)).toBe(true)
+    await included().setPlatformCoursesCompany(admin, null)
+    expect(await usable(person, course)).toBe(false)
+    await included().setPlatformCoursesCompany(admin, ours.companyId)
+    expect(await usable(person, course)).toBe(true)
+    await db.query(`update public.company_training_learners set status = 'removed', removed_at = now() where company_id = $1 and profile_id = $2`, [customer.companyId, person])
+    expect(await usable(person, course)).toBe(false)
+
+    expect(await row()).toEqual(expired)
+  }, 120_000)
+
+  it('change A: refuses when we removed their access (status revoked), and changes nothing', async () => {
+    const { customer, course, person, manager } = await setup()
+    const [removed] = await db.query(
+      `insert into public.learning_enrollments (course_id, learner_id, enrollment_source, status, enrolled_at, revoked_at)
+       values ($1, $2, 'admin', 'revoked', now() - interval '40 days', now() - interval '2 days') returning *`,
       [course.courseId, person],
     )
     expect((await give(manager, customer.companyId, course.courseId, [person]))[0]).toMatchObject({ ok: false, code: 'included_enrollment_closed' })
+    expect(await seatOf(customer.companyId, course.courseId, person)).toBeUndefined()
+    expect(await usable(person, course)).toBe(false)
+    expect((await db.query(`select * from public.learning_enrollments where id = $1`, [removed!.id]))[0]).toEqual(removed)
+  }, 120_000)
+
+  it('change A: refuses when they were refunded (the refund revokes the enrolment), even if the period had also run out', async () => {
+    const { customer, course, person, manager } = await setup()
+    const [order] = await db.query(
+      `insert into public.course_payment_orders (course_id, profile_id, course_title, list_price_minor, amount_minor, currency, provider, status, paid_at, enrollment_confirmed_at)
+       values ($1, $2, 'Fixture SIRE Readiness', 49900, 49900, 'INR', 'cashfree', 'paid', now() - interval '400 days', now() - interval '400 days')
+       returning id`,
+      [course.courseId, person],
+    )
+    await db.query(
+      `insert into public.learning_enrollments (course_id, learner_id, enrollment_source, status, enrolled_at, access_expires_at, payment_order_id)
+       values ($1, $2, 'purchase', 'active', now() - interval '400 days', now() - interval '1 day', $3)`,
+      [course.courseId, person, order!.id],
+    )
+    await db.transaction((query) => coursePaymentRepository.markOrderRefunded({ query: async (text: string, values?: unknown[]) => ({ rows: await query(text, values) }) } as never, String(order!.id)))
+    const [refunded] = await db.query(`select * from public.learning_enrollments where payment_order_id = $1`, [order!.id])
+    expect(refunded).toMatchObject({ status: 'revoked' })
+
+    expect((await give(manager, customer.companyId, course.courseId, [person]))[0]).toMatchObject({ ok: false, code: 'included_enrollment_closed' })
+    expect(await usable(person, course)).toBe(false)
+    expect((await db.query(`select * from public.learning_enrollments where id = $1`, [refunded!.id]))[0]).toEqual(refunded)
+  }, 120_000)
+
+  it('change A: the report shows a person whose own access ran out only from the day the course was given', async () => {
+    const { customer, course, person, manager } = await setup()
+    const [expired] = await db.query(
+      `insert into public.learning_enrollments (course_id, learner_id, enrollment_source, status, enrolled_at, access_expires_at)
+       values ($1, $2, 'purchase', 'active', now() - interval '400 days', now() - interval '1 day') returning id`,
+      [course.courseId, person],
+    )
+    await db.query(
+      `insert into public.learning_progress (enrollment_id, lesson_id, completed, completed_at, viewed_at) values ($1, $2, true, now() - interval '30 days', now() - interval '30 days')`,
+      [expired!.id, course.lessons.intro],
+    )
+    await give(manager, customer.companyId, course.courseId, [person])
+    const before = (await report().report(manager, customer.companyId, NO_REPORT_FILTERS)).rows.find((row) => row.profileId === person)
+    expect(before).toMatchObject({ courseKind: 'included', status: 'not_started', progress: 0 })
+
+    await progress().completeLesson(person, course.slug, course.lessons.checklist!)
+    const after = (await report().report(manager, customer.companyId, NO_REPORT_FILTERS)).rows.find((row) => row.profileId === person)
+    expect(after!.status).toBe('in_progress')
+    expect(after!.progress).toBeGreaterThan(0)
   }, 120_000)
 
   it('shows the company their progress, scores, completion and certificate only from the day it gave the course', async () => {
@@ -530,11 +636,11 @@ describe('the tidy-up sweep', () => {
 
 describe('the mobile app’s lesson route follows the same access (Bearer user, the website’s learner course)', () => {
   /** The app's learn API with the real learner course read; the catalogue entry is a stub that says "free, recorded". */
-  function app(slug: string) {
+  function app(slug: string, listed: { accessType: 'free' | 'paid'; priceMinor: number } = { accessType: 'free', priceMinor: 0 }) {
     const entry = {
       id: 'placeholder', mentorId: null, mentorName: 'Placeholder', slug, title: 'Placeholder Course', subtitle: null, description: '',
       category: 'Safety', level: 'beginner', language: 'English', thumbnailPath: null, trailerPath: null, learningOutcomes: [],
-      requirements: [], targetAudience: [], certificateEnabled: true, courseFormat: 'recorded', accessType: 'free', priceMinor: 0,
+      requirements: [], targetAudience: [], certificateEnabled: true, courseFormat: 'recorded', ...listed,
       currency: 'INR', publishedAt: new Date().toISOString(),
     } as unknown as MarketplaceCourse
     const deps = {
@@ -542,6 +648,7 @@ describe('the mobile app’s lesson route follows the same access (Bearer user, 
       getLearnerCourse: (learnerId: string, value: string) => learner().getLearnerCourse(learnerId, value),
       readUrl: vi.fn(async () => 'https://media.example/placeholder'),
       siteOrigin: () => 'https://placeholder.example',
+      includedOnWebsite: createIncludedCourseWebsiteCheck({ query: db.query }),
     } as unknown as MobileLearnDependencies
     return createMobileLearn(deps)
   }
@@ -559,5 +666,26 @@ describe('the mobile app’s lesson route follows the same access (Bearer user, 
     await privateTraining(customer.companyId, { enabled: false })
     const closed = await app(course.slug).lesson(user(person), course.slug, course.lessons.intro!)
     expect(closed.status).toBe(403)
+  }, 120_000)
+
+  it('change B: a paid course given from the plan answers "Open this course on the website" while the seat is open', async () => {
+    const { customer, course, person, manager } = await setup()
+    await give(manager, customer.companyId, course.courseId, [person])
+    const paid = { accessType: 'paid' as const, priceMinor: 49_900 }
+
+    const open = await app(course.slug, paid).lesson(user(person), course.slug, course.lessons.intro!)
+    expect(open.status).toBe(404)
+    expect(await open.json()).toEqual({
+      error: { code: 'not_found', message: 'Open this course on the website' },
+      openOnWebsite: true,
+      message: 'Open this course on the website',
+      url: `https://placeholder.example/learn/courses/${course.slug}`,
+    })
+
+    // Someone else, and the same person once the plan ends: the app's usual answer.
+    const other = await staff(customer.companyId)
+    expect(await (await app(course.slug, paid).course(user(other), course.slug)).json()).toEqual({ error: { code: 'not_found', message: 'This course isn’t available in the app.' } })
+    await privateTraining(customer.companyId, { enabled: false })
+    expect(await (await app(course.slug, paid).course(user(person), course.slug)).json()).toEqual({ error: { code: 'not_found', message: 'This course isn’t available in the app.' } })
   }, 120_000)
 })
