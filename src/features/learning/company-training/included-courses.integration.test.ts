@@ -4,7 +4,6 @@ import { createMobileLearn, type MobileLearnDependencies } from '@/features/mobi
 import type { MarketplaceCourse } from '../marketplace-repository'
 import { createTestDatabase, type TestDatabase } from '@/lib/db/test-database'
 import { createCertificateRepository } from '../certificate-repository'
-import { coursePaymentRepository } from '../course-payment-repository'
 import { createEnrollmentRepository } from '../enrollment-repository'
 import { createLearnerCourseRepository } from '../learner-course-repository'
 import { createLearnerProgressRepository } from '../learner-progress-repository'
@@ -430,39 +429,23 @@ describe('rule 3: a course someone already has is never changed', () => {
     expect(await row()).toEqual(expired)
   }, 120_000)
 
-  it('change A: refuses when we removed their access (status revoked), and changes nothing', async () => {
+  it('final rule: an enrolment we ended (status revoked) is let back in under the free seat only, with nothing of the old access', async () => {
     const { customer, course, person, manager } = await setup()
     const [removed] = await db.query(
-      `insert into public.learning_enrollments (course_id, learner_id, enrollment_source, status, enrolled_at, revoked_at)
-       values ($1, $2, 'admin', 'revoked', now() - interval '40 days', now() - interval '2 days') returning *`,
+      `insert into public.learning_enrollments (course_id, learner_id, enrollment_source, status, enrolled_at, revoked_at, access_expires_at)
+       values ($1, $2, 'purchase', 'revoked', now() - interval '40 days', now() - interval '2 days', now() + interval '200 days') returning *`,
       [course.courseId, person],
     )
-    expect((await give(manager, customer.companyId, course.courseId, [person]))[0]).toMatchObject({ ok: false, code: 'included_enrollment_closed' })
-    expect(await seatOf(customer.companyId, course.courseId, person)).toBeUndefined()
+    const [outcome] = await give(manager, customer.companyId, course.courseId, [person])
+    expect(outcome).toMatchObject({ ok: true, enrollmentId: removed!.id, alreadyHad: false })
+    expect((await db.query(`select status, enrollment_source, access_expires_at, revoked_at from public.learning_enrollments where id = $1`, [removed!.id]))[0])
+      .toEqual({ status: 'active', enrollment_source: 'trainer', access_expires_at: null, revoked_at: removed!.revoked_at })
+    expect(await usable(person, course)).toBe(true)
+    const seat = await seatOf(customer.companyId, course.courseId, person)
+    expect(seat).toMatchObject({ status: 'assigned', enrollment_id: removed!.id })
+    await included().unassign(manager, customer.companyId, String(seat!.id))
+    // The old end date (still in the future) does not come back.
     expect(await usable(person, course)).toBe(false)
-    expect((await db.query(`select * from public.learning_enrollments where id = $1`, [removed!.id]))[0]).toEqual(removed)
-  }, 120_000)
-
-  it('change A: refuses when they were refunded (the refund revokes the enrolment), even if the period had also run out', async () => {
-    const { customer, course, person, manager } = await setup()
-    const [order] = await db.query(
-      `insert into public.course_payment_orders (course_id, profile_id, course_title, list_price_minor, amount_minor, currency, provider, status, paid_at, enrollment_confirmed_at)
-       values ($1, $2, 'Fixture SIRE Readiness', 49900, 49900, 'INR', 'cashfree', 'paid', now() - interval '400 days', now() - interval '400 days')
-       returning id`,
-      [course.courseId, person],
-    )
-    await db.query(
-      `insert into public.learning_enrollments (course_id, learner_id, enrollment_source, status, enrolled_at, access_expires_at, payment_order_id)
-       values ($1, $2, 'purchase', 'active', now() - interval '400 days', now() - interval '1 day', $3)`,
-      [course.courseId, person, order!.id],
-    )
-    await db.transaction((query) => coursePaymentRepository.markOrderRefunded({ query: async (text: string, values?: unknown[]) => ({ rows: await query(text, values) }) } as never, String(order!.id)))
-    const [refunded] = await db.query(`select * from public.learning_enrollments where payment_order_id = $1`, [order!.id])
-    expect(refunded).toMatchObject({ status: 'revoked' })
-
-    expect((await give(manager, customer.companyId, course.courseId, [person]))[0]).toMatchObject({ ok: false, code: 'included_enrollment_closed' })
-    expect(await usable(person, course)).toBe(false)
-    expect((await db.query(`select * from public.learning_enrollments where id = $1`, [refunded!.id]))[0]).toEqual(refunded)
   }, 120_000)
 
   it('change A: the report shows a person whose own access ran out only from the day the course was given', async () => {

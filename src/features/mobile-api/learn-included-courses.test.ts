@@ -3,6 +3,7 @@ import type { AwsVerifiedUser } from '@/features/auth/aws-queries'
 import type { LearnerCourse } from '@/features/learning/learner-course-repository'
 import type { MarketplaceCourse } from '@/features/learning/marketplace-repository'
 import { createMobileLearn, OPEN_ON_WEBSITE, type MobileLearnDependencies } from './learn'
+import { createMobileLearnWork, type MobileLearnWorkDependencies } from './learn-work'
 
 /**
  * Change B (owner, 30 Dec 2026): a course the member's organization gave them from its private training plan that is
@@ -77,5 +78,49 @@ describe('a course given from a private training plan that is not in the app', (
     const failing = setup([])
     failing.includedOnWebsite.mockRejectedValueOnce(new Error('down'))
     expect(await (await failing.learn.course(viewer, 'paid-one')).json()).toEqual(BEFORE)
+  })
+})
+
+describe('the app’s quiz and assignment routes for such a course', () => {
+  function work(given: string[], withCheck = true) {
+    const catalog = [course('free-one'), course('paid-one', { accessType: 'paid', priceMinor: 99900 })]
+    const includedOnWebsite = vi.fn(async (_learnerId: string, slug: string) => given.includes(slug))
+    const deps = {
+      getPublishedCourseBySlug: vi.fn(async (slug: string) => catalog.find((item) => item.slug === slug) ?? null),
+      getQuiz: vi.fn(async () => null),
+      getAssignment: vi.fn(async () => null),
+      getLearnerCourse: vi.fn(async () => null),
+      ...(withCheck ? { includedOnWebsite, siteOrigin: () => 'https://placeholder.example' } : {}),
+    } as unknown as MobileLearnWorkDependencies
+    return { learnWork: createMobileLearnWork(deps), includedOnWebsite }
+  }
+  const answers = (slug: string) => new Request('https://placeholder.example/api/mobile/v1/learn/answers', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'quiz_start', slug, lessonId: LESSON }),
+  })
+  const upload = new Request('https://placeholder.example/api/mobile/v1/learn/courses/paid-one/lessons/x/assignment/uploads', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({}),
+  })
+
+  it('answer "Open this course on the website" on the quiz, assignment, upload and answers routes, with the same 404', async () => {
+    const { learnWork } = work(['paid-one'])
+    for (const response of [
+      await learnWork.quiz(viewer, 'paid-one', LESSON),
+      await learnWork.assignment(viewer, 'paid-one', LESSON),
+      await learnWork.upload(viewer, 'paid-one', LESSON, upload),
+      await learnWork.answers(viewer, answers('paid-one')),
+    ]) {
+      expect(response.status).toBe(404)
+      expect(await response.json()).toEqual(AFTER)
+    }
+  })
+
+  it('leave every other course as before', async () => {
+    const { learnWork } = work([])
+    expect(await (await learnWork.quiz(viewer, 'paid-one', LESSON)).json()).toEqual(BEFORE)
+    const without = work(['paid-one'], false)
+    expect(await (await without.learnWork.assignment(viewer, 'paid-one', LESSON)).json()).toEqual(BEFORE)
+    const free = work(['free-one'])
+    expect((await free.learnWork.quiz(viewer, 'free-one', LESSON)).status).toBe(403)
+    expect(free.includedOnWebsite).not.toHaveBeenCalled()
   })
 })

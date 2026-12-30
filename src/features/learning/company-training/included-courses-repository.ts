@@ -12,6 +12,7 @@ import {
 } from '../course-publication'
 import { notifyEnrolled } from '../learning-notifications'
 import { loadTrainingCompany, type Query, type TrainingActor } from './company-access'
+import { reopenRevokedUnderIncludedSeats } from './included-seat-reopen'
 import { INCLUDED_ASSIGN_MAX, INCLUDED_SWEEP_GRACE_DAYS, IncludedCourseError, type IncludedRefusal } from './included-courses-rules'
 import { PRIVATE_TRAINING_CONSENT_VERSION, STAFF_COURSE_CONSENT_VERSIONS } from './private-training-rules'
 
@@ -29,7 +30,8 @@ import { PRIVATE_TRAINING_CONSENT_VERSION, STAFF_COURSE_CONSENT_VERSIONS } from 
  * - A person who already has the course (bought it, or any enrolment a free seat did not create) keeps it exactly as
  *   it is: the seat records no enrolment, and the company report shows the course only from the day it was given
  *   (rule 3). If their own access period ran out, the seat opens that enrolment again while it is open, without
- *   changing it; if we ended it (revoked: an administrator's removal or a refund), it cannot be given.
+ *   changing it. If we ended it (revoked: a refund, or their company paid seat moved on), it comes back under the free
+ *   seat only (included-seat-reopen.ts); no payment or tax record is touched.
  * - Access is checked every time a course is opened (course-publication.ts includedEnrollmentAccessSql, rule 2). The
  *   sweep here only tidies seats up for the report, after INCLUDED_SWEEP_GRACE_DAYS.
  */
@@ -289,10 +291,21 @@ export function createIncludedCoursesRepository(input: { query?: Query; transact
       return ok(seatId, enrollmentId, false)
     }
 
+    if (enrollment.status === 'revoked') {
+      // Final rule (owner, 30 Dec 2026): an enrolment we ended (a refund, or the company paid seat that held it moved
+      // on) comes back under this free seat only, as company paid seats let a revoked enrolment back in. Nothing from
+      // the old purchase comes back, and no payment or tax record is touched (included-seat-reopen.ts).
+      const batchId = enrollment.batch_id ? null : await batchFor(tx, input.courseId, input.batchId)
+      const seatId = await insertSeat(tx, { ...input, enrollmentId: null })
+      await reopenRevokedUnderIncludedSeats(tx, [String(enrollment.id)])
+      if (batchId) await tx(`update public.learning_enrollments set batch_id = $2::uuid, updated_at = now() where id = $1::uuid`, [enrollment.id, batchId])
+      await notifyEnrolled(tx, { learnerId: input.profileId, courseId: input.courseId, enrollmentId: String(enrollment.id), occasion: `company-included-${seatId}` }, { inTransaction: true })
+      return ok(seatId, String(enrollment.id), false)
+    }
+
     if (enrollment.company_included_seat_id) {
       // An enrolment an earlier free seat created. While another organization's seat still holds it, this seat opens
       // the course too but does not take the enrolment over.
-      if (enrollment.status === 'revoked') throw new IncludedCourseError('included_enrollment_closed')
       if (enrollment.seat_held === true) return ok(await insertSeat(tx, { ...input, enrollmentId: null }), null, false)
       const batchId = enrollment.batch_id ? null : await batchFor(tx, input.courseId, input.batchId)
       const seatId = await insertSeat(tx, { ...input, enrollmentId: String(enrollment.id) })
@@ -306,12 +319,10 @@ export function createIncludedCoursesRepository(input: { query?: Query; transact
       return ok(seatId, String(enrollment.id), false)
     }
 
-    // Rule 3: the person's own enrolment (bought, free, a paid company seat, team access) is never changed.
-    // Change A (owner, 30 Dec 2026): a status of 'revoked' means we ended it (an administrator's removal, a refund, or
-    // the paid company seat that held it moving on): refused. An access period that only ran out keeps its status
-    // ('active' or 'completed'): the seat records no enrolment, and the shared access checks open the person's own
-    // enrolment again while this seat is open (includedSeatKeepsOwnEnrollmentOpenSql). Their row, order and dates stay.
-    if (enrollment.status !== 'active' && enrollment.status !== 'completed') throw new IncludedCourseError('included_enrollment_closed')
+    // Rule 3: the person's own enrolment (bought, free, a paid company seat, team access) is never changed. An access
+    // period that only ran out (change A, owner 30 Dec 2026) keeps its status: the seat records no enrolment, and the
+    // shared access checks open their own enrolment again while this seat is open (includedSeatKeepsOwnEnrollmentOpenSql).
+    // Their row, order and dates stay.
     const seatId = await insertSeat(tx, { ...input, enrollmentId: null })
     if (enrollment.period_open === true) return ok(seatId, null, true)
     await notifyEnrolled(tx, { learnerId: input.profileId, courseId: input.courseId, enrollmentId: String(enrollment.id), occasion: `company-included-${seatId}` }, { inTransaction: true })

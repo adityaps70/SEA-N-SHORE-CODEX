@@ -29,6 +29,7 @@ import { notifyEnrolled } from './learning-notifications'
 import { resolveOrderBilling, sameBilling, type BillingInput, type BillingRefusal, type OrderBilling } from '@/features/tax/billing'
 import { issueCreditNoteForOrder, issueInvoiceForOrder, withTaxSavepoint } from '@/features/tax/tax-document-repository'
 import { loadTrainingCompany } from './company-training/company-access'
+import { reopenRevokedUnderIncludedSeats } from './company-training/included-seat-reopen'
 import { isSeatQuantity, SeatError, seatPackQuote, seatValidUntil, type SeatPackQuote } from './company-training/seat-rules'
 import { COURSE_CHECKOUT_REUSE_MINUTES, COURSE_PENDING_CHECK_MINUTES, type CoursePurchaseBlocker, type CourseRefundDueReason } from './course-payment-rules'
 
@@ -174,7 +175,7 @@ type CourseRow = QueryResultRow & {
   is_manager: boolean
 }
 
-type EnrollmentRow = QueryResultRow & { id: string; status: string; enrollment_source: string; access_expires_at?: string | Date | null; company_included_seat_id?: string | null }
+type EnrollmentRow = QueryResultRow & { id: string; status: string; enrollment_source: string; access_expires_at?: string | Date | null; company_included_seat_id?: string | null; revoked_at?: string | Date | null }
 
 export type LockedCourse = {
   id: string
@@ -345,7 +346,7 @@ export async function lockCourseForPurchase(client: DatabaseQueryClient, courseI
 
 async function lockEnrollment(client: DatabaseQueryClient, courseId: string, profileId: string) {
   const result = await client.query<EnrollmentRow>(`
-    select id, status, enrollment_source, access_expires_at, company_included_seat_id
+    select id, status, enrollment_source, access_expires_at, company_included_seat_id, revoked_at
     from public.learning_enrollments
     where course_id = $1::uuid and learner_id = $2::uuid
     for update
@@ -497,6 +498,9 @@ async function quoteCheckout(client: DatabaseQueryClient, input: {
 function freeCodeEnrollmentBlocker(enrollment: EnrollmentRow | null, now: Date): 'already_enrolled' | 'enrollment_revoked' | null {
   if (!enrollment) return null
   if (enrollment.status === 'revoked') return 'enrollment_revoked'
+  // Private training (30 Dec 2026): an enrolment we ended that a free seat let back in keeps revoked_at, so the rule
+  // above still holds for it (the free seat is the organization's, not a way back in with a code).
+  if (enrollment.company_included_seat_id && enrollment.revoked_at) return 'enrollment_revoked'
   if (enrollment.enrollment_source === 'admin') return null
   if (enrollment.company_included_seat_id) return null
   const expiresAt = enrollment.access_expires_at ? new Date(enrollment.access_expires_at).getTime() : null
@@ -1401,6 +1405,13 @@ async function markOrderRefunded(
       where payment_order_id = $1::uuid and status <> 'revoked'
       returning id
     `, [orderId])
+    // Private training (owner, 30 Dec 2026): someone whose organization already gave them this course free from its
+    // plan keeps it under that free seat only (nothing from this purchase comes back). Learning rows only: this order,
+    // its earning and its tax records stay exactly as the refund leaves them.
+    await reopenRevokedUnderIncludedSeats(
+      async (text, values) => (await client.query(text, values ? [...values] : undefined)).rows,
+      revoked.rows.map((row) => String(row.id)),
+    )
     await audit(client, order, 'refunded', {
       actor,
       fromStatus: before.status,

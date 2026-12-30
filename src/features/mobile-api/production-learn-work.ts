@@ -1,9 +1,11 @@
 import { createAssignmentAttachmentDownloadUrl, createPendingAssignmentUpload, verifyAssignmentUpload } from '@/features/learning/assignment-attachments'
 import { courseRatingRepository } from '@/features/learning/course-rating-repository'
+import { includedCourseOnWebsite } from '@/features/learning/company-training/included-course-website'
 import { learnerAssignmentRepository } from '@/features/learning/learner-assignment-repository'
 import { learnerCourseRepository } from '@/features/learning/learner-course-repository'
 import { learnerQuizRepository } from '@/features/learning/learner-quiz-repository'
 import { marketplaceRepository } from '@/features/learning/marketplace-repository'
+import { siteOrigin } from '@/lib/site-url'
 import { createMobileLearnWork } from './learn-work'
 
 type SubmissionUuid = `${string}-${string}-${string}-${string}-${string}`
@@ -11,6 +13,9 @@ type SubmissionUuid = `${string}-${string}-${string}-${string}-${string}`
 /** Bearer-bound: every repository call takes the id of the member behind the app's token (never the cookie session). */
 export const mobileLearnWork = createMobileLearnWork({
   getPublishedCourseBySlug: (slug) => marketplaceRepository.getPublishedCourseBySlug(slug),
+  // Private training (owner, 30 Dec 2026): a course the member's organization gave them, not in the app.
+  includedOnWebsite: (learnerId, slug) => includedCourseOnWebsite(learnerId, slug),
+  siteOrigin,
   getQuiz: (learnerId, slug, lessonId) => learnerQuizRepository.getQuizForLearner(learnerId, slug, lessonId),
   startQuiz: (learnerId, slug, lessonId) => learnerQuizRepository.startQuizAttempt(learnerId, slug, lessonId),
   saveQuizAnswers: (learnerId, slug, lessonId, sessionId, answers) => learnerQuizRepository.saveQuizAnswers(learnerId, slug, lessonId, sessionId, answers),

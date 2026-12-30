@@ -14,6 +14,7 @@ import { lessonTypeLabel } from '@/features/learning/lesson-type-labels'
 import type { LessonMediaSource } from '@/features/learning/lesson-media-source'
 import type { MarketplaceCourse, PublishedCourseOverview } from '@/features/learning/marketplace-repository'
 import { curriculumLessons } from '@/features/learning/next-lesson'
+import { notInAppAnswer } from './included-on-website'
 import { mobileError, mobileJson, readMobileJsonBody } from './http'
 
 /**
@@ -231,8 +232,7 @@ const DISCUSSION_ERRORS: Record<string, { status: 403 | 404; message: string }> 
 const slugSchema = z.string().min(1).max(120).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
 const uuid = z.string().uuid()
 const NOT_IN_APP = 'This course isn’t available in the app.'
-/** Change B (owner, 30 Dec 2026): a course an organization gave its staff that is not in the app. */
-export const OPEN_ON_WEBSITE = 'Open this course on the website'
+export { OPEN_ON_WEBSITE } from './included-on-website'
 const NOT_ENROLLED = 'Start this course to open its lessons.'
 const progressBody = z.discriminatedUnion('action', [
   z.object({ action: z.literal('complete'), slug: slugSchema, lessonId: uuid }).strict(),
@@ -407,17 +407,8 @@ export function createMobileLearn(deps: MobileLearnDependencies) {
    * it to them free from its plan (an open free seat), the same 404 with the message "Open this course on the website"
    * and two added fields, openOnWebsite and url (the course page on the website). Every other course: unchanged.
    */
-  async function notInApp(user: AwsVerifiedUser, slug: string) {
-    const given = deps.includedOnWebsite && slugSchema.safeParse(slug).success
-      ? await deps.includedOnWebsite(user.id, slug).catch(() => false)
-      : false
-    if (!given) return mobileError(404, 'not_found', NOT_IN_APP)
-    return mobileJson({
-      error: { code: 'not_found', message: OPEN_ON_WEBSITE },
-      openOnWebsite: true,
-      message: OPEN_ON_WEBSITE,
-      url: new URL(`/learn/courses/${slug}`, origin()).toString(),
-    }, { status: 404 })
+  function notInApp(user: AwsVerifiedUser, slug: string) {
+    return notInAppAnswer({ check: deps.includedOnWebsite, user, slug, origin, notInAppMessage: NOT_IN_APP })
   }
 
   /**

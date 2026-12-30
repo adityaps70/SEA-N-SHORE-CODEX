@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 
 /**
  * No-cookie-session contract (owner, 22 Dec) for change B of the private training free courses (owner, 30 Dec 2026):
- * the app's course, lesson and progress routes answer "Open this course on the website" for a course the member's
+ * the app's course, lesson, progress, quiz and assignment routes answer "Open this course on the website" for a course the member's
  * organization gave them from its plan. Each route stays Bearer only (withMobileAuth), and the files behind it never
  * import a server-action ('use server') module or name a cookie-bound read; the free-seat check takes the member's id.
  */
@@ -12,11 +12,18 @@ const ROUTES = [
   'src/app/api/mobile/v1/learn/courses/[slug]/route.ts',
   'src/app/api/mobile/v1/learn/courses/[slug]/lessons/[lessonId]/route.ts',
   'src/app/api/mobile/v1/learn/progress/route.ts',
+  'src/app/api/mobile/v1/learn/courses/[slug]/lessons/[lessonId]/quiz/route.ts',
+  'src/app/api/mobile/v1/learn/courses/[slug]/lessons/[lessonId]/assignment/route.ts',
+  'src/app/api/mobile/v1/learn/courses/[slug]/lessons/[lessonId]/assignment/uploads/route.ts',
+  'src/app/api/mobile/v1/learn/answers/route.ts',
 ]
 const FILES = [
   ...ROUTES,
   'src/features/mobile-api/learn.ts',
   'src/features/mobile-api/production-learn.ts',
+  'src/features/mobile-api/learn-work.ts',
+  'src/features/mobile-api/production-learn-work.ts',
+  'src/features/mobile-api/included-on-website.ts',
   'src/features/learning/company-training/included-course-website.ts',
   'src/features/learning/course-publication.ts',
 ]
@@ -51,9 +58,13 @@ describe('the app’s answer for a course given from a private training plan nev
       const source = readFileSync(route, 'utf8')
       expect(source).toContain('withMobileAuth')
       expect(source).toContain('verifyMobileRequest')
-      expect(source).toMatch(/mobileLearn\.(course|lesson|progress)\(user,/)
+      expect(source).toMatch(/mobileLearn(Work)?\.(course|lesson|progress|quiz|assignment|upload|answers)\(user,/)
     }
     expect(readFileSync('src/features/mobile-api/production-learn.ts', 'utf8')).toContain('includedOnWebsite: (learnerId, slug) => includedCourseOnWebsite(learnerId, slug)')
-    expect(readFileSync('src/features/mobile-api/learn.ts', 'utf8')).toContain('deps.includedOnWebsite(user.id, slug)')
+    expect(readFileSync('src/features/mobile-api/production-learn-work.ts', 'utf8')).toContain('includedOnWebsite: (learnerId, slug) => includedCourseOnWebsite(learnerId, slug)')
+    for (const file of ['src/features/mobile-api/learn.ts', 'src/features/mobile-api/learn-work.ts']) {
+      expect(readFileSync(file, 'utf8')).toContain('check: deps.includedOnWebsite, user,')
+    }
+    expect(readFileSync('src/features/mobile-api/included-on-website.ts', 'utf8')).toContain('input.check(input.user.id, input.slug)')
   })
 })

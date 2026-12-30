@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { checkoutBlocker, type LockedCourse } from '../course-payment-repository'
 import { effectiveAccessExpiresSql, includedEnrollmentAccessSql, includedSeatKeepsOwnEnrollmentOpenSql, includedSeatOpenSql, learnerCourseAccessSql, PLATFORM_COURSES_SETTING_KEY } from '../course-publication'
@@ -71,7 +72,15 @@ describe('wording', () => {
       'Given to 1 person. They can open it now. 1 person already had the course. Their own access is unchanged; your report shows their progress from today. 1 person skipped: This person is not on your staff list, or has not accepted the current sharing terms yet.',
     )
     expect(platformCoursesStatus('none')).toBe('Not set. Nothing is included.')
-    expect(includedRefusalMessage('included_enrollment_closed')).toBe('This person’s access to this course was removed earlier, so it can’t be given from your plan.')
     expect(includedRefusalMessage('included_off')).toBe('Sea N Shore’s courses are not included in your plan right now. Contact Sea N Shore to include them.')
+  })
+})
+
+describe('letting an ended enrolment back in under a free seat (final rule, 30 Dec 2026)', () => {
+  it('writes only the enrolment and the free seat, never a payment, refund, earning or tax table', () => {
+    const source = readFileSync('src/features/learning/company-training/included-seat-reopen.ts', 'utf8').replace(/^\s*(\*|\/\/).*$/gm, '')
+    expect(source.match(/update public\.(\w+)/g)).toEqual(['update public.learning_enrollments', 'update public.company_training_included_seats'])
+    expect(source).not.toMatch(/course_payment_orders|tax_|seller_earnings|payout|refund/)
+    expect(source).toContain('payment_order_id = null, plan_id = null, access_expires_at = null')
   })
 })

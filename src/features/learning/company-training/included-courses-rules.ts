@@ -24,7 +24,6 @@ export type IncludedRefusal =
   | 'included_learner_not_staff'
   | 'included_learner_is_course_team'
   | 'included_already_given'
-  | 'included_enrollment_closed'
   | 'included_batch_required'
   | 'included_batch_unavailable'
   | 'included_seat_not_found'
@@ -48,8 +47,6 @@ export function includedRefusalMessage(code: IncludedRefusal) {
       return 'This person is on the course team and already has access.'
     case 'included_already_given':
       return 'This person already has this course from your organization.'
-    case 'included_enrollment_closed':
-      return 'This person’s access to this course was removed earlier, so it can’t be given from your plan.'
     case 'included_batch_required':
       return 'This course runs in classes. Choose a class for the learner.'
     case 'included_batch_unavailable':

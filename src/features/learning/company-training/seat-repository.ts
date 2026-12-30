@@ -4,6 +4,7 @@ import { courseManagerAccessSql } from '../course-access'
 import { includedEnrollmentAccessSql } from '../course-publication'
 import { notifyEnrolled } from '../learning-notifications'
 import { loadTrainingCompany, type Query, type TrainingActor } from './company-access'
+import { reopenRevokedUnderIncludedSeats } from './included-seat-reopen'
 import { SEAT_REASSIGN_MAX_PROGRESS, SeatError, type SeatRefusal } from './seat-rules'
 
 /**
@@ -194,6 +195,8 @@ export function createSeatRepository(input: { transaction?: Transaction } = {}) 
            where id = $1::uuid and company_seat_id = $2::uuid`,
           [seat.enrollment_id, seat.id],
         )
+        // Private training (owner, 30 Dec 2026): a free seat they already hold for this course keeps it open for them.
+        await reopenRevokedUnderIncludedSeats(tx, [String(seat.enrollment_id)])
       }
       await tx(
         `update public.company_training_seats set status = 'available', learner_id = null, enrollment_id = null, updated_at = now()
