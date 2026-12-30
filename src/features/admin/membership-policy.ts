@@ -45,15 +45,36 @@ export type TeamGivenFreePlan = {
   grants: number
   /** The latest end of that plan row and those grants; null when one has no end date (or there are none). */
   endsAt: string | null
-  /** A running free trial with no payment details: when it ends. Null when there is none. */
+  /** A running free trial with no payment details, or whose auto-pay was cancelled: when it ends. Null when none. */
   trialEndsAt: string | null
+  /** That trial's auto-pay was cancelled, and Cashfree showed no payment waiting on it (owner, 30 Dec). */
+  trialAutoPayCancelled: boolean
   /** The latest end of everything above; null when something has no end date. */
   currentEndsAt: string | null
 }
 
+/** Owner, 30 Dec 2026: a cancelled auto-pay on a trial with a payment still waiting at the payment provider. */
+export const AUTO_PAY_PAYMENT_WAITING_MESSAGE = 'Cashfree shows a payment still waiting on this cancelled auto-pay. Wait until it clears, then try again.'
+
+/** Owner, 30 Dec 2026: the confirm step for a trial whose cancelled auto-pay was checked. */
+export const CANCELLED_AUTO_PAY_CLEAR_LINE = 'Its auto-pay was cancelled and Cashfree shows no payment waiting.'
+
+/** Owner, 30 Dec 2026: the payment provider could not be asked, or did not answer clearly. Nothing is changed. */
+export const AUTO_PAY_UNCHECKED_MESSAGE = 'We couldn’t check with Cashfree that no payment is waiting on this cancelled auto-pay, so nothing was changed. Try again in a few minutes.'
+
+/**
+ * What the payment provider says about cancelled auto-pay mandates (read only): 'clear' when every mandate is in a
+ * final state with no payment waiting and none taken; 'waiting' when a payment is still waiting; 'paid' when a charge
+ * went through; 'unknown' when it could not be asked or did not answer clearly.
+ */
+export type CancelledAutoPayStatus = 'clear' | 'waiting' | 'paid' | 'unknown'
+export type CancelledAutoPayCheck = (mandates: Array<{ providerSubscriptionId: string; environment: string }>) => Promise<CancelledAutoPayStatus>
+
 export type OrganizationProGrantOutcome =
   | { changed: false; reason: 'paid_plan' }
   | { changed: false; reason: 'trial_auto_pay' }
+  | { changed: false; reason: 'auto_pay_payment_waiting' }
+  | { changed: false; reason: 'auto_pay_unchecked' }
   | {
       changed: false
       reason: 'confirm_replace'

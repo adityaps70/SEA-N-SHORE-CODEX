@@ -262,4 +262,42 @@ describe('Give Organization Pro until a date', () => {
     expect(message.getAttribute('role')).toBe('alert')
     expect(screen.queryByRole('group')).toBeNull()
   })
+
+  it('shows that a cancelled auto-pay was checked with Cashfree before the confirm', async () => {
+    mocks.giveOrganizationProUntil.mockResolvedValueOnce({
+      ok: false,
+      confirmReplace: {
+        what: 'free trial',
+        current: 'This organization has a free trial ending 2099-02-27. Its auto-pay was cancelled and Cashfree shows no payment waiting. Replacing it uses up the organization’s one free trial: it can’t start another.',
+        question: 'Replace the free trial with Organization Pro until 2099-03-31?',
+        warning: null,
+      },
+    })
+    render(<AdminOrganizationProGrant companyId={companyId} />)
+
+    fireEvent.change(screen.getByLabelText('Until'), { target: { value: '2099-03-31' } })
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Placeholder pilot agreement' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Give Organization Pro' }))
+
+    const confirm = await screen.findByRole('group', { name: 'Confirm replacing the free trial' })
+    expect(confirm.textContent).toContain('Its auto-pay was cancelled and Cashfree shows no payment waiting.')
+    expect(screen.getByRole('button', { name: 'Yes, replace the free trial' })).toBeTruthy()
+  })
+
+  it('shows the payment-waiting and could-not-check messages with no confirm step', async () => {
+    for (const error of [
+      'Cashfree shows a payment still waiting on this cancelled auto-pay. Wait until it clears, then try again.',
+      'We couldn’t check with Cashfree that no payment is waiting on this cancelled auto-pay, so nothing was changed. Try again in a few minutes.',
+    ]) {
+      mocks.giveOrganizationProUntil.mockResolvedValueOnce({ ok: false, warning: true, error })
+      render(<AdminOrganizationProGrant companyId={companyId} />)
+      fireEvent.change(screen.getByLabelText('Until'), { target: { value: '2099-03-31' } })
+      fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Placeholder pilot agreement' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Give Organization Pro' }))
+      const message = await screen.findByText(error)
+      expect(message.getAttribute('role')).toBe('alert')
+      expect(screen.queryByRole('group')).toBeNull()
+      cleanup()
+    }
+  })
 })

@@ -6,7 +6,16 @@ import { requireAwsUser } from '@/features/auth/aws-queries'
 import { ADMIN_MFA_REQUIRED_MESSAGE, adminActionMfaMissing } from './mfa-gate'
 import { firstPlainIssue } from '@/lib/validation/plain-messages'
 import { adminMembershipRepository } from './membership-repository'
-import { ALREADY_PAYS_MESSAGE, TRIAL_AUTO_PAY_MESSAGE, type TeamGivenFreePlan } from './membership-policy'
+import {
+  ALREADY_PAYS_MESSAGE,
+  AUTO_PAY_PAYMENT_WAITING_MESSAGE,
+  AUTO_PAY_UNCHECKED_MESSAGE,
+  CANCELLED_AUTO_PAY_CLEAR_LINE,
+  TRIAL_AUTO_PAY_MESSAGE,
+  type TeamGivenFreePlan,
+} from './membership-policy'
+// Owner, 30 Dec 2026: the one payment-provider call here, read only (a cancelled auto-pay has no payment waiting).
+import { checkCancelledAutoPay } from './auto-pay-status-check'
 import { futureDateProblem, indiaEndsOn, parsePrivateTrainingForm, type PrivateTrainingForm, type PrivateTrainingFormField } from '@/features/learning/company-training/private-training-admin-rules'
 import { PrivateTrainingAdminError, privateTrainingAdminRepository } from '@/features/learning/company-training/private-training-admin-repository'
 
@@ -117,7 +126,10 @@ function replaceConfirm(freePlan: TeamGivenFreePlan, until: string, endsSooner: 
     ]
     sentences.push(`This organization has a free plan given by the Sea N Shore team: ${parts.join(' and ')}, ${ends}.`)
   }
-  if (freePlan.trialEndsAt) {
+  if (freePlan.trialEndsAt && freePlan.trialAutoPayCancelled) {
+    sentences.push(`This organization has a free trial ending ${indiaEndsOn(freePlan.trialEndsAt)}. ${CANCELLED_AUTO_PAY_CLEAR_LINE}`)
+    sentences.push('Replacing it uses up the organization’s one free trial: it can’t start another.')
+  } else if (freePlan.trialEndsAt) {
     sentences.push(`This organization has a free trial (no auto-pay) ending ${indiaEndsOn(freePlan.trialEndsAt)}.`)
     sentences.push('Replacing it uses up the organization’s one free trial: it can’t start another.')
   }
@@ -153,11 +165,13 @@ export async function giveOrganizationProUntil(input: { companyId: string; until
       until,
       reason: reason.data,
       replaceFreePlan: input.replaceFreePlan === true,
-    })
+    }, { checkCancelledAutoPay })
     if (!result.changed && result.reason === 'confirm_replace') {
       return { ok: false, confirmReplace: replaceConfirm(result.freePlan, until, result.endsSooner) }
     }
     if (!result.changed && result.reason === 'trial_auto_pay') return { ok: false, warning: true, error: TRIAL_AUTO_PAY_MESSAGE }
+    if (!result.changed && result.reason === 'auto_pay_payment_waiting') return { ok: false, warning: true, error: AUTO_PAY_PAYMENT_WAITING_MESSAGE }
+    if (!result.changed && result.reason === 'auto_pay_unchecked') return { ok: false, warning: true, error: AUTO_PAY_UNCHECKED_MESSAGE }
     if (!result.changed) return { ok: false, warning: true, error: ALREADY_PAYS_MESSAGE }
     refresh()
     return {

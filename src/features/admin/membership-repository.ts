@@ -16,6 +16,7 @@ import {
   ADMIN_PERSONAL_GRANTABLE_CAPABILITIES,
   type AdminEntitlementGrantInput,
   type AdminEntitlementSubjectType,
+  type CancelledAutoPayCheck,
   type OrganizationProGrantOutcome,
 } from './membership-policy'
 
@@ -501,6 +502,11 @@ export function createAdminMembershipRepository(input: {
    *   it: the team-given plan row is set to end on the date (nothing else on the row changes), the trial ends now (its
    *   plan_trials row is kept and closed, so the organization's one trial stays used; its own access row ends now), and
    *   the team grants are revoked and written again with the date, so nothing from them outlives the date.
+   * - A running trial whose auto-pay was cancelled (owner, 30 Dec): its own mandate, or a plan mandate set up during the
+   *   trial, is in a final state ('cancelled' or 'ended'). It may be replaced like the no-payment trial, but only when
+   *   no payment is pending or taken in our records and the read-only check (`options.checkCancelledAutoPay`) says
+   *   the payment provider shows the mandate final with nothing waiting: at both steps. Waiting: 'auto_pay_payment_waiting'; no
+   *   clear answer (or no check given): 'auto_pay_unchecked'; a charge taken: 'paid_plan'. Nothing is written.
    * - Nothing of the above: the dated grants are written.
    * Grants from the membership migration (legacy_migration, kept access that predates plans) are not a plan: one without
    * an end, or ending after the date, is kept as it is.
@@ -508,6 +514,8 @@ export function createAdminMembershipRepository(input: {
   async function grantOrganizationProUntil(
     adminId: string,
     input: { companyId: string; until: string; reason: string; replaceFreePlan?: boolean },
+    /** Read-only check of cancelled auto-pay at the payment provider, passed in by the action. Missing: unknown. */
+    options: { checkCancelledAutoPay?: CancelledAutoPayCheck } = {},
   ): Promise<OrganizationProGrantOutcome> {
     const reason = input.reason.trim()
     if (!reason) throw new Error('admin_entitlement_reason_required')
@@ -519,12 +527,12 @@ export function createAdminMembershipRepository(input: {
 
       // A running free trial. One per organization, ever (plan_trials_company_uq).
       const [trial] = await txQuery(
-        `select trial.id, trial.terms, trial.checkout_id, trial.ends_at
+        `select trial.id, trial.terms, trial.checkout_id, trial.started_at, trial.ends_at
          from public.plan_trials trial
          where trial.company_id = $1 and trial.ended_at is null and trial.ends_at > now()
          for update`,
         [input.companyId],
-      ) as Array<QueryResultRow & { id: string; terms: string; checkout_id: string | null; ends_at: string | Date }>
+      ) as Array<QueryResultRow & { id: string; terms: string; checkout_id: string | null; started_at: string | Date; ends_at: string | Date }>
 
       // Auto-pay: `open` is any mandate that can still charge, at any age; `live` is the same rule as
       // billing/live-checkout-sql.ts (a mandate being set up counts for 7 days).
@@ -556,26 +564,47 @@ export function createAdminMembershipRepository(input: {
         [input.companyId],
       ) as Array<QueryResultRow & { open: boolean; trial_checkout: boolean; live: boolean }>
       if (!autoPay) return { changed: false, reason: 'paid_plan' }
-      // An auto-pay trial (its plan_trials row is written only once the bank approves the mandate, so a trial checkout
-      // that is still being set up counts too), or a no-payment trial with a mandate that can charge.
-      if (autoPay.trial_checkout || (trial && (trial.terms !== 'no_payment' || trial.checkout_id !== null || autoPay.open))) {
-        return { changed: false, reason: 'trial_auto_pay' }
-      }
+      // An auto-pay trial whose mandate can still charge (its plan_trials row is written only once the bank approves the
+      // mandate, so a trial checkout that is still being set up counts too), or any trial next to a mandate that can.
+      if (autoPay.trial_checkout || (trial && autoPay.open)) return { changed: false, reason: 'trial_auto_pay' }
       if (autoPay.live) return { changed: false, reason: 'paid_plan' }
 
-      // The no-payment trial's own access row (billing/trials.ts: provider 'trial', reference 'trial_<id>').
-      const trialRows = trial
-        ? await txQuery(
-          `select subscription.id from public.account_subscriptions subscription
-           where subscription.company_id = $1
-             and subscription.status = 'trialing'
-             and (subscription.current_period_ends_at is null or subscription.current_period_ends_at > now())
-             and subscription.billing_provider = 'trial'
-             and subscription.provider_subscription_id = 'trial_' || $2::text
-           for update`,
-          [input.companyId, trial.id],
-        ) as Array<QueryResultRow & { id: string }>
-        : []
+      // An auto-pay trial whose auto-pay was cancelled (owner, 30 Dec): only a mandate in a final state qualifies.
+      if (trial && trial.checkout_id !== null) {
+        const [own] = await txQuery(
+          `select checkout.status from public.subscription_checkouts checkout where checkout.id = $1 and checkout.company_id = $2 for update`,
+          [trial.checkout_id, input.companyId],
+        ) as Array<QueryResultRow & { status: string }>
+        if (!own || !['cancelled', 'ended'].includes(own.status)) return { changed: false, reason: 'paid_plan' }
+      }
+
+      // The trial's own access row: a no-payment trial's (billing/trials.ts: provider 'trial', reference
+      // 'trial_<id>'), or an auto-pay trial's, which is its mandate's own row.
+      const trialRows = !trial
+        ? []
+        : trial.checkout_id === null
+          ? await txQuery(
+            `select subscription.id from public.account_subscriptions subscription
+             where subscription.company_id = $1
+               and subscription.status = 'trialing'
+               and (subscription.current_period_ends_at is null or subscription.current_period_ends_at > now())
+               and subscription.billing_provider = 'trial'
+               and subscription.provider_subscription_id = 'trial_' || $2::text
+             for update`,
+            [input.companyId, trial.id],
+          ) as Array<QueryResultRow & { id: string }>
+          : await txQuery(
+            `select subscription.id from public.account_subscriptions subscription
+             join public.subscription_checkouts checkout
+               on checkout.id = $2 and checkout.company_id = subscription.company_id
+              and checkout.provider = subscription.billing_provider
+              and checkout.provider_subscription_id = subscription.provider_subscription_id
+             where subscription.company_id = $1
+               and subscription.status in ('trialing', 'active', 'past_due')
+               and (subscription.current_period_ends_at is null or subscription.current_period_ends_at > now())
+             for update of subscription`,
+            [input.companyId, trial.checkout_id],
+          ) as Array<QueryResultRow & { id: string }>
       // A running trial that does not give its own access is not something this can tell apart: paying.
       if (trial && !trialRows[0]) return { changed: false, reason: 'paid_plan' }
 
@@ -636,32 +665,77 @@ export function createAdminMembershipRepository(input: {
             grants: freePlanGrants.length,
             endsAt: teamEnds.length ? latestEnd(teamEnds) : null,
             trialEndsAt,
+            trialAutoPayCancelled: false,
             currentEndsAt: latestEnd([...teamEnds, ...(trial ? [trial.ends_at] : [])]),
           }
         : null
+      // A trial whose auto-pay was cancelled (owner, 30 Dec): its own mandate, or a plan mandate set up during the trial
+      // and cancelled. Replaced only when the payment provider confirms nothing is waiting, checked at both steps (before the
+      // confirm is shown, and here again in the confirmed request before anything is written). Read only.
+      if (trial && freePlan) {
+        const cancelled = await txQuery(
+          `select checkout.provider_subscription_id, checkout.provider_environment,
+             exists (select 1 from public.subscription_payments payment where payment.checkout_id = checkout.id and payment.status = 'pending') as payment_pending,
+             exists (select 1 from public.subscription_payments payment where payment.checkout_id = checkout.id and payment.status = 'success' and payment.payment_type = 'CHARGE') as charged
+           from public.subscription_checkouts checkout
+           where checkout.company_id = $1
+             and (checkout.id = $2::uuid or checkout.created_at >= $3::timestamptz)
+             and checkout.status in ('cancelled', 'ended', 'replaced')
+           order by checkout.created_at, checkout.id
+           for update of checkout`,
+          [input.companyId, trial.checkout_id, new Date(trial.started_at).toISOString()],
+        ) as Array<QueryResultRow & { provider_subscription_id: string; provider_environment: string; payment_pending: boolean; charged: boolean }>
+        if (cancelled.length) {
+          if (cancelled.some((row) => row.charged)) return { changed: false, reason: 'paid_plan' }
+          if (cancelled.some((row) => row.payment_pending)) return { changed: false, reason: 'auto_pay_payment_waiting' }
+          const check = options.checkCancelledAutoPay
+          const answer = check
+            ? await check(cancelled.map((row) => ({ providerSubscriptionId: row.provider_subscription_id, environment: row.provider_environment })))
+            : 'unknown'
+          if (answer === 'paid') return { changed: false, reason: 'paid_plan' }
+          if (answer === 'waiting') return { changed: false, reason: 'auto_pay_payment_waiting' }
+          if (answer !== 'clear') return { changed: false, reason: 'auto_pay_unchecked' }
+          freePlan.trialAutoPayCancelled = true
+        }
+      }
+
       // The confirm step is enforced here: without the explicit flag, nothing is replaced.
       if (freePlan && input.replaceFreePlan !== true) {
         const endsSooner = freePlan.currentEndsAt !== null && expiresAt.getTime() < Date.parse(freePlan.currentEndsAt)
         return { changed: false, reason: 'confirm_replace', freePlan, newEndsAt: expiresAt.toISOString(), endsSooner }
       }
 
-      // Replace a no-payment trial: it ends now and is kept as used (one trial per organization, ever). Only its end
-      // is written, only on a trial with no auto-pay; its own access row ends now too (nothing else on it changes).
+      // Replace a trial: it ends now and is kept as used (one trial per organization, ever). Only its end is written,
+      // only on a trial with no auto-pay or whose own mandate is cancelled; its own access row ends now too (nothing
+      // else on it changes).
       if (trial) {
         await txQuery(
           `update public.plan_trials trial
            set ends_at = now(), ended_at = now(), ended_reason = 'admin_ended', updated_at = now()
            where trial.id = $1 and trial.company_id = $2 and trial.ended_at is null
-             and trial.terms = 'no_payment' and trial.checkout_id is null`,
+             and (trial.checkout_id is null or exists (
+               select 1 from public.subscription_checkouts checkout where checkout.id = trial.checkout_id and checkout.status in ('cancelled', 'ended')))`,
           [trial.id, input.companyId],
         )
-        await txQuery(
-          `update public.account_subscriptions subscription
-           set current_period_ends_at = now(), updated_at = now()
-           where subscription.id = $1 and subscription.company_id = $2 and subscription.status = 'trialing'
-             and subscription.billing_provider = 'trial' and subscription.provider_subscription_id = 'trial_' || $3::text`,
-          [trialRows[0]!.id, input.companyId, trial.id],
-        )
+        if (trial.checkout_id === null) {
+          await txQuery(
+            `update public.account_subscriptions subscription
+             set current_period_ends_at = now(), updated_at = now()
+             where subscription.id = $1 and subscription.company_id = $2 and subscription.status = 'trialing'
+               and subscription.billing_provider = 'trial' and subscription.provider_subscription_id = 'trial_' || $3::text`,
+            [trialRows[0]!.id, input.companyId, trial.id],
+          )
+        } else {
+          await txQuery(
+            `update public.account_subscriptions subscription
+             set current_period_ends_at = now(), updated_at = now()
+             where subscription.id = $1 and subscription.company_id = $2
+               and exists (select 1 from public.subscription_checkouts checkout where checkout.id = $3 and checkout.company_id = $2
+                 and checkout.status in ('cancelled', 'ended')
+                 and checkout.provider = subscription.billing_provider and checkout.provider_subscription_id = subscription.provider_subscription_id)`,
+            [trialRows[0]!.id, input.companyId, trial.checkout_id],
+          )
+        }
       }
 
       // Replace: the team-given plan row now ends on the chosen date too. Only its end changes (no payment fields).
