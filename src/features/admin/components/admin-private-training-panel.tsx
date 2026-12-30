@@ -1,7 +1,18 @@
 'use client'
 
 import { useState, useTransition } from 'react'
-import { savePrivateTraining, switchOffPrivateTraining } from '../private-training-admin-actions'
+import { savePrivateTraining, setIncludedPlatformCourses, setPlatformCoursesOrganization, switchOffPrivateTraining } from '../private-training-admin-actions'
+import {
+  INCLUDED_NEEDS_OWN_ORGANIZATION,
+  INCLUDED_SWITCH_HELP,
+  INCLUDED_SWITCH_LABEL,
+  INCLUDED_SWITCH_OFF_QUESTION,
+  PLATFORM_COURSES_ADMIN_HELP,
+  PLATFORM_COURSES_ADMIN_TITLE,
+  PLATFORM_COURSES_CLEAR_QUESTION,
+  PLATFORM_COURSES_SET_QUESTION,
+  platformCoursesStatus,
+} from '@/features/learning/company-training/included-courses-rules'
 import {
   PRIVATE_TRAINING_FIELD_LABELS,
   PRIVATE_TRAINING_RANGES,
@@ -38,6 +49,113 @@ export type AdminPrivateTrainingUsage = {
   activeCourses: number
   videoSeconds: number
   viewingSeconds: { thisMonth: number; total: number }
+}
+
+/**
+ * Our own public courses free for staff (owner, 30 Dec 2026): whether this organization is "our own" (the site setting),
+ * and this organization's switch (null when private training was never set up for it).
+ */
+export type AdminIncludedCourses = {
+  platformCourses: 'this' | 'other' | 'none'
+  includesPlatformCourses: boolean | null
+}
+
+type Confirming = 'set_platform' | 'clear_platform' | 'included_off' | null
+
+function ConfirmBox({ label, question, yes, onYes, onNo, pending }: { label: string; question: string; yes: string; onYes: () => void; onNo: () => void; pending: boolean }) {
+  return (
+    <div role="group" aria-label={label} className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-4">
+      <p className="text-sm leading-6 text-amber-950">{question}</p>
+      <div className="mt-3 flex flex-wrap gap-3">
+        <button type="button" onClick={onYes} disabled={pending} className={primaryButtonClass}>{yes}</button>
+        <button type="button" onClick={onNo} className={secondaryButtonClass}>Cancel</button>
+      </div>
+    </div>
+  )
+}
+
+/** "Sea N Shore's own organization" and this organization's "Sea N Shore's courses" switch. */
+function IncludedCoursesAdmin({ companyId, included }: { companyId: string; included: AdminIncludedCourses }) {
+  const [message, setMessage] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [confirming, setConfirming] = useState<Confirming>(null)
+  const [pending, startTransition] = useTransition()
+
+  function run(work: () => ReturnType<typeof setIncludedPlatformCourses>) {
+    setError(null)
+    setMessage(null)
+    startTransition(async () => {
+      const result = await work()
+      setConfirming(null)
+      if (!result.ok) {
+        setError(result.error)
+        return
+      }
+      setMessage(result.message)
+    })
+  }
+
+  return (
+    <div className="mt-5 grid gap-5 border-t border-mist-100 pt-5">
+      {message ? <p role="status" className="text-sm text-emerald-800">{message}</p> : null}
+      {error ? <p role="alert" className="text-sm text-red-700">{error}</p> : null}
+
+      {included.includesPlatformCourses !== null ? (
+        <div>
+          <h3 className="text-sm font-bold text-navy-950">{INCLUDED_SWITCH_LABEL}</h3>
+          <p className="mt-1 text-sm leading-6 text-muted">{INCLUDED_SWITCH_HELP}</p>
+          <p className="mt-1 text-sm text-navy-950">
+            Status: <strong>{included.includesPlatformCourses ? 'Included' : 'Not included'}</strong>
+            {included.includesPlatformCourses && included.platformCourses === 'none' ? <span className="block text-xs text-amber-800">{INCLUDED_NEEDS_OWN_ORGANIZATION}</span> : null}
+          </p>
+          {confirming === 'included_off' ? (
+            <ConfirmBox
+              label="Confirm no longer including Sea N Shore’s courses"
+              question={INCLUDED_SWITCH_OFF_QUESTION}
+              yes="Yes, stop including them"
+              onYes={() => run(() => setIncludedPlatformCourses(companyId, false))}
+              onNo={() => setConfirming(null)}
+              pending={pending}
+            />
+          ) : (
+            <div className="mt-3">
+              {included.includesPlatformCourses ? (
+                <button type="button" onClick={() => setConfirming('included_off')} className={reportButtonClass}>Stop including Sea N Shore’s courses</button>
+              ) : (
+                <button type="button" disabled={pending} onClick={() => run(() => setIncludedPlatformCourses(companyId, true))} className={secondaryButtonClass}>
+                  Include Sea N Shore’s courses
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      ) : null}
+
+      <div>
+        <h3 className="text-sm font-bold text-navy-950">{PLATFORM_COURSES_ADMIN_TITLE}</h3>
+        <p className="mt-1 text-sm leading-6 text-muted">{PLATFORM_COURSES_ADMIN_HELP}</p>
+        <p className="mt-1 text-sm text-navy-950">Status: <strong>{platformCoursesStatus(included.platformCourses)}</strong></p>
+        {confirming === 'set_platform' || confirming === 'clear_platform' ? (
+          <ConfirmBox
+            label={confirming === 'set_platform' ? 'Confirm Sea N Shore’s own organization' : 'Confirm clearing Sea N Shore’s own organization'}
+            question={confirming === 'set_platform' ? PLATFORM_COURSES_SET_QUESTION : PLATFORM_COURSES_CLEAR_QUESTION}
+            yes={confirming === 'set_platform' ? 'Yes, make it Sea N Shore’s own' : 'Yes, clear it'}
+            onYes={() => run(() => setPlatformCoursesOrganization(companyId, confirming === 'set_platform' ? 'set' : 'clear'))}
+            onNo={() => setConfirming(null)}
+            pending={pending}
+          />
+        ) : (
+          <div className="mt-3">
+            {included.platformCourses === 'this' ? (
+              <button type="button" onClick={() => setConfirming('clear_platform')} className={reportButtonClass}>Clear</button>
+            ) : (
+              <button type="button" onClick={() => setConfirming('set_platform')} className={secondaryButtonClass}>Make this Sea N Shore’s own organization</button>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  )
 }
 
 /** Every field is required. Only the active course limit and the daily invitation limit start filled in. */
@@ -142,12 +260,15 @@ export function AdminPrivateTrainingPanel({
   closed,
   settings,
   usage,
+  included,
 }: {
   companyId: string
   verified: boolean
   closed: boolean
   settings: AdminPrivateTrainingSettings | null
   usage: AdminPrivateTrainingUsage
+  /** Our own public courses free for staff (owner, 30 Dec 2026); left out when it could not be read (before 0135). */
+  included?: AdminIncludedCourses | null
 }) {
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -218,7 +339,7 @@ export function AdminPrivateTrainingPanel({
               <dt className="text-sm font-bold text-navy-950">Viewing</dt>
               <dd className="mt-1 text-sm text-navy-950">
                 {formatVideoHours(usage.viewingSeconds.thisMonth)} hours this month · {formatVideoHours(usage.viewingSeconds.total)} hours in total
-                <span className="block text-xs text-muted">This month counts the whole watched time of each lesson someone watched this month.</span>
+                <span className="block text-xs text-muted">This month counts the whole watched time of each lesson someone watched this month. Includes Sea N Shore’s courses given to staff from the plan.</span>
               </dd>
             </div>
             <div className="py-3 last:pb-0">
@@ -283,6 +404,8 @@ export function AdminPrivateTrainingPanel({
           ) : null}
         </>
       )}
+
+      {included ? <IncludedCoursesAdmin companyId={companyId} included={included} /> : null}
     </section>
   )
 }

@@ -16,8 +16,10 @@ import { VideoHoursLimitError } from './private-training-rules'
  * - videoSeconds: converted video (learning_media_renditions.duration_seconds, known once MediaConvert has run) of
  *   the lesson videos and trailers of the organization's staff-only courses, their draft revisions included. Each
  *   stored file counts once, however many lessons or revisions use it. Removed lessons and sections don't count.
- * - viewingSeconds: watched time (learning_progress.watched_seconds) on the lessons of its staff-only courses, in
- *   total and on lessons watched this month. watched_seconds is a running total per learner and lesson with no
+ * - viewingSeconds: watched time (learning_progress.watched_seconds) on the lessons of its staff-only courses, and on
+ *   our own courses it gave its staff from the plan (through the enrolments those free seats created; owner, 30 Dec
+ *   2026), in total and on lessons watched this month. Our own courses never count towards its active courses or
+ *   video hours: those are the organization's own courses only. watched_seconds is a running total per learner and lesson with no
  *   monthly history, so "this month" is the whole watched time of every lesson someone watched this calendar month
  *   (UTC): an upper estimate, never an undercount.
  */
@@ -140,9 +142,17 @@ export function createPrivateTrainingUsageRepository(input: { query?: Query } = 
        join public.learning_lessons lesson on lesson.id = progress.lesson_id
        join public.learning_course_sections section on section.id = lesson.section_id
        join public.learning_courses course on course.id = section.course_id
-       where course.company_id = $1::uuid
-         and course.staff_only
-         and course.revision_of_course_id is null`,
+       where (
+           course.company_id = $1::uuid
+           and course.staff_only
+           and course.revision_of_course_id is null
+         )
+         -- Our own courses the organization gave its staff from the plan (owner, 30 Dec 2026): watched time through
+         -- the enrolments its free seats created counts too. Someone's own purchase never counts.
+         or progress.enrollment_id in (
+           select included.enrollment_id from public.company_training_included_seats included
+           where included.company_id = $1::uuid and included.enrollment_id is not null
+         )`,
       [companyId],
     )
     return { thisMonth: asNumber(rows[0]?.month_seconds), total: asNumber(rows[0]?.total_seconds) }

@@ -8,7 +8,7 @@ import { DEFAULT_BLOCKED_EMAIL_DOMAINS, DEFAULT_RESERVED_WORDS, nameWords, norma
  * content). Pure, safe to import from client and server code.
  */
 
-export const SITE_SETTING_KEYS = ['grievance_officer', 'about_page', 'social_handles', 'signup_protection', 'partial_discount_coupons', 'plan_trials_2027', 'opportunities'] as const
+export const SITE_SETTING_KEYS = ['grievance_officer', 'about_page', 'social_handles', 'signup_protection', 'partial_discount_coupons', 'plan_trials_2027', 'opportunities', 'platform_courses_company'] as const
 export type SiteSettingKey = (typeof SITE_SETTING_KEYS)[number]
 
 const optionalText = (max: number, message: string) => z.string().trim().max(max, { error: message })
@@ -210,6 +210,17 @@ export const planTrials2027Schema = z.object({
 })
 export type PlanTrials2027 = z.infer<typeof planTrials2027Schema>
 
+/**
+ * Private training, our own public courses free for staff (owner, 30 Dec 2026): which organization counts as "our
+ * own". Only a platform administrator sets or clears it, from Admin › Organizations (logged with the old and new id,
+ * never a name). Empty (the default): nothing is included for any organization. The database reads the same row
+ * (course-publication.ts platformCoursesCompanyIdSql).
+ */
+export const platformCoursesCompanySchema = z.object({
+  companyId: z.string().trim().toLowerCase().regex(UUID_TEXT, { error: 'Choose an organization.' }).nullable(),
+})
+export type PlatformCoursesCompany = z.infer<typeof platformCoursesCompanySchema>
+
 export const SITE_SETTING_SCHEMAS = {
   grievance_officer: grievanceOfficerSchema,
   about_page: aboutPageSchema,
@@ -218,6 +229,7 @@ export const SITE_SETTING_SCHEMAS = {
   partial_discount_coupons: partialDiscountCouponsSchema,
   plan_trials_2027: planTrials2027Schema,
   opportunities: opportunitiesSettingSchema,
+  platform_courses_company: platformCoursesCompanySchema,
 } as const satisfies Record<SiteSettingKey, z.ZodType>
 
 export type SiteSettingValue<K extends SiteSettingKey> = z.infer<(typeof SITE_SETTING_SCHEMAS)[K]>
@@ -239,6 +251,8 @@ export const SITE_SETTING_DEFAULTS: { [K in SiteSettingKey]: SiteSettingValue<K>
   plan_trials_2027: { earlyAccessProfileIds: [], earlyAccessCompanyIds: [], testTrialDays: null, refundWindow48h: false, trialsOutsideIndia: false },
   // Off until the owner switches it on, after the lawyer's review of its words.
   opportunities: { mode: 'off' },
+  // Empty until a platform administrator chooses the organization: nothing is included.
+  platform_courses_company: { companyId: null },
 }
 
 /** A stored value read through its schema; anything that no longer validates reads as the default. */

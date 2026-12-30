@@ -36,8 +36,11 @@ export type ReportRow = {
   vessel: string | null
   courseId: string
   courseTitle: string
-  /** 'staff_only': the organization's staff-only course; 'seat': a course it bought seats for. */
-  courseKind: 'staff_only' | 'seat'
+  /**
+   * 'staff_only': the organization's staff-only course; 'seat': a course it bought seats for; 'included': one of Sea N
+   * Shore's own courses it gave from its private training plan (owner, 30 Dec 2026).
+   */
+  courseKind: 'staff_only' | 'seat' | 'included'
   /** Always null until due dates arrive (Part 3). */
   dueDate: string | null
   status: ReportStatus
@@ -123,6 +126,13 @@ export const REPORT_CSV_HEADER = [
   'Certificate number',
   'Certificate expiry',
 ] as const
+
+/** The small line under a course in the report. */
+export function reportCourseKindLabel(kind: ReportRow['courseKind']) {
+  if (kind === 'staff_only') return 'Staff only'
+  if (kind === 'included') return 'Included in your plan'
+  return 'Seat'
+}
 
 /** The report as CSV: exactly the report columns, in order, with a header row; cells are formula-safe. */
 export function trainingReportCsv(rows: readonly ReportRow[]) {

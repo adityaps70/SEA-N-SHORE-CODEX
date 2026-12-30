@@ -13,6 +13,7 @@ import { AdminEntitlementControlPanel } from '@/features/admin/components/admin-
 import { AdminOrganizationProGrant } from '@/features/admin/components/admin-organization-pro-grant'
 import { AdminPrivateTrainingPanel } from '@/features/admin/components/admin-private-training-panel'
 import { privateTrainingAdminRepository } from '@/features/learning/company-training/private-training-admin-repository'
+import { includedCoursesRepository } from '@/features/learning/company-training/included-courses-repository'
 import { OrganizationReviewActions } from '@/features/admin/components/organization-review-actions'
 import { allows } from '@/features/country-admins/sections'
 import {
@@ -79,6 +80,10 @@ export default async function AdminOrganizationReviewPage({ params }: { params: 
   // breaking the page if the private training table is missing (before its migration has run).
   const privateTraining = access.kind === 'platform'
     ? await privateTrainingAdminRepository.panel(user.id, review.company.id).catch(() => undefined)
+    : null
+  // Our own public courses free for staff (owner, 30 Dec 2026): left out before migration 0135 has run.
+  const includedCourses = access.kind === 'platform'
+    ? await includedCoursesRepository.adminState(user.id, review.company.id).catch(() => null)
     : null
   const typeCode = review.company.typeCode
   const details = review.company.details
@@ -262,6 +267,7 @@ export default async function AdminOrganizationReviewPage({ params }: { params: 
           closed={privateTraining.closed}
           settings={privateTraining.settings}
           usage={privateTraining.usage}
+          included={includedCourses}
         />
       ) : (
         <p className="text-sm text-muted">Private training settings could not be loaded. Reload the page to try again.</p>

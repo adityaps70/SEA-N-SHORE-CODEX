@@ -1,6 +1,7 @@
 import { withTransaction, type DatabaseQueryClient } from '@/lib/db/client'
 import { BatchError, resolveEnrolmentBatch } from '../batches/batch-repository'
 import { courseManagerAccessSql } from '../course-access'
+import { includedEnrollmentAccessSql } from '../course-publication'
 import { notifyEnrolled } from '../learning-notifications'
 import { loadTrainingCompany, type Query, type TrainingActor } from './company-access'
 import { SEAT_REASSIGN_MAX_PROGRESS, SeatError, type SeatRefusal } from './seat-rules'
@@ -48,7 +49,9 @@ async function learnerRefusal(query: Query, input: { companyId: string; courseId
        ${courseManagerAccessSql('course', '$3::uuid')} as on_team,
        exists (select 1 from public.learning_enrollments enrollment
                where enrollment.course_id = course.id and enrollment.learner_id = $3::uuid and enrollment.status <> 'revoked'
-                 and (enrollment.access_expires_at is null or enrollment.access_expires_at > now())) as enrolled
+                 and (enrollment.access_expires_at is null or enrollment.access_expires_at > now())
+                 -- A free seat's enrolment that no longer opens this course does not count (private training, 30 Dec).
+                 and ${includedEnrollmentAccessSql('enrollment')}) as enrolled
      from public.learning_courses course
      where course.id = $2::uuid`,
     [input.companyId, input.courseId, input.profileId],
@@ -88,11 +91,13 @@ async function enrolOnSeat(query: Query, input: { seatId: string; companyId: str
            status = case when learning_enrollments.completed_at is not null then 'completed' else 'active' end,
            revoked_at = null, payment_order_id = null, plan_id = excluded.plan_id, access_expires_at = excluded.access_expires_at,
            enrolled_by = excluded.enrolled_by, batch_id = coalesce(excluded.batch_id, learning_enrollments.batch_id),
-           company_seat_id = excluded.company_seat_id,
+           company_seat_id = excluded.company_seat_id, company_included_seat_id = null,
            enrolled_at = case when learning_enrollments.status = 'revoked' then now() else learning_enrollments.enrolled_at end,
            updated_at = now()
        where learning_enrollments.status = 'revoked'
           or (learning_enrollments.access_expires_at is not null and learning_enrollments.access_expires_at <= now())
+          -- A free seat's enrolment (learnerRefusal already refused one that is still open): the bought seat replaces it.
+          or learning_enrollments.company_included_seat_id is not null
      returning id`,
     [input.courseId, input.profileId, input.actorId, batchId, seat.plan_id ?? null, seat.access_months ?? null, input.seatId],
   )

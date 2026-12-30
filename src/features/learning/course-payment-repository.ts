@@ -174,7 +174,7 @@ type CourseRow = QueryResultRow & {
   is_manager: boolean
 }
 
-type EnrollmentRow = QueryResultRow & { id: string; status: string; enrollment_source: string; access_expires_at?: string | Date | null }
+type EnrollmentRow = QueryResultRow & { id: string; status: string; enrollment_source: string; access_expires_at?: string | Date | null; company_included_seat_id?: string | null }
 
 export type LockedCourse = {
   id: string
@@ -345,7 +345,7 @@ export async function lockCourseForPurchase(client: DatabaseQueryClient, courseI
 
 async function lockEnrollment(client: DatabaseQueryClient, courseId: string, profileId: string) {
   const result = await client.query<EnrollmentRow>(`
-    select id, status, enrollment_source, access_expires_at
+    select id, status, enrollment_source, access_expires_at, company_included_seat_id
     from public.learning_enrollments
     where course_id = $1::uuid and learner_id = $2::uuid
     for update
@@ -358,6 +358,9 @@ function enrollmentBlocker(enrollment: EnrollmentRow | null): 'already_enrolled'
   if (!enrollment) return null
   // Course team access is not a purchase: someone who left the team can buy the course.
   if (enrollment.enrollment_source === 'admin') return null
+  // Private training (30 Dec 2026): a free seat from an organization's plan is not the member's own purchase. They
+  // can buy the course (for when the seat ends); the purchase makes the enrolment theirs.
+  if (enrollment.company_included_seat_id) return null
   if (enrollment.status === 'active' || enrollment.status === 'completed') {
     // Round C (C3): time-limited access can be renewed (or extended early); lifetime access cannot be bought twice.
     return enrollment.access_expires_at ? null : 'already_enrolled'
@@ -495,6 +498,7 @@ function freeCodeEnrollmentBlocker(enrollment: EnrollmentRow | null, now: Date):
   if (!enrollment) return null
   if (enrollment.status === 'revoked') return 'enrollment_revoked'
   if (enrollment.enrollment_source === 'admin') return null
+  if (enrollment.company_included_seat_id) return null
   const expiresAt = enrollment.access_expires_at ? new Date(enrollment.access_expires_at).getTime() : null
   return expiresAt === null || expiresAt > now.getTime() ? 'already_enrolled' : null
 }
@@ -1056,7 +1060,7 @@ async function enrolForPlan(client: DatabaseQueryClient, input: {
       set access_expires_at = ${accessExpiresSql},
         status = case when completed_at is not null then 'completed' else 'active' end,
         enrollment_source = '${source}', revoked_at = null, payment_order_id = $2::uuid, plan_id = $5::uuid,
-        enrolled_at = case when status = 'revoked' then now() else enrolled_at end, updated_at = now()
+        enrolled_at = case when status = 'revoked' then now() else enrolled_at end, company_included_seat_id = null, updated_at = now()
       where id = $1::uuid
       returning id
     `, [enrollment.id, input.paymentOrderId, now.toISOString(), input.accessMonths, input.planId])

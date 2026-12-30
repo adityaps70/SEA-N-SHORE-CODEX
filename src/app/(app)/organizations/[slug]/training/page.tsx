@@ -16,10 +16,13 @@ import {
   ReassignSeatControl,
   SeatRefundControl,
 } from '@/features/learning/company-training/components/training-controls'
+import { GiveIncludedCourseForm, RemoveIncludedCourseButton } from '@/features/learning/company-training/components/included-courses-controls'
 import { crewRepository } from '@/features/learning/company-training/crew-repository'
+import { includedCoursesRepository } from '@/features/learning/company-training/included-courses-repository'
+import { INCLUDED_SECTION_HELP, INCLUDED_SECTION_TITLE } from '@/features/learning/company-training/included-courses-rules'
 import { CERTIFICATE_EXPIRY_WINDOW_DAYS, trainingDashboardRepository, type AssignedSeat, type GroupProgress } from '@/features/learning/company-training/dashboard-repository'
 import { trainingReportRepository } from '@/features/learning/company-training/report-repository'
-import { REPORT_STATUSES, reportCsvHref, reportFiltersFrom, reportPageFrom, reportPageHref, reportStatusLabel, type ReportFilters, type ReportRow } from '@/features/learning/company-training/report-rules'
+import { REPORT_STATUSES, reportCourseKindLabel, reportCsvHref, reportFiltersFrom, reportPageFrom, reportPageHref, reportStatusLabel, type ReportFilters, type ReportRow } from '@/features/learning/company-training/report-rules'
 import { SEAT_REASSIGN_MAX_PROGRESS, SEAT_REFUND_DAYS, SEAT_VALIDITY_MONTHS, volumeDiscountLabel } from '@/features/learning/company-training/seat-rules'
 import { trainingRepository } from '@/features/learning/company-training/training-repository'
 import { accessPeriodLabel, planPriceLabel } from '@/features/learning/course-plans'
@@ -169,7 +172,7 @@ export default async function CompanyTrainingPage({ params, searchParams }: { pa
   const writable = canManage && workspace.verified
   const blocked = !workspace.verified ? 'Crew training opens once Sea N Shore has verified this organization.' : !canManage ? 'You are viewing this as the Sea N Shore team, so it is read only.' : null
 
-  const [shell, dashboard, packs, summary, buyable, crew, assignOptions, payments, report] = await Promise.all([
+  const [shell, dashboard, packs, summary, buyable, crew, assignOptions, payments, report, includedCourses] = await Promise.all([
     loadManageShellContext(user.id, workspace.id, access),
     view === 'overview' ? trainingDashboardRepository.dashboard(actor, workspace.id) : null,
     view === 'seats' ? trainingRepository.seatPacks(actor, workspace.id) : null,
@@ -180,6 +183,8 @@ export default async function CompanyTrainingPage({ params, searchParams }: { pa
     view === 'seats' && writable ? getPaymentCapabilities() : null,
     // The training report is for the organization's own training managers only (not the Sea N Shore team).
     view === 'report' && writable ? trainingReportRepository.report(actor, workspace.id, reportFilters, reportPage) : null,
+    // Our own public courses free for staff (owner, 30 Dec 2026). Missing before migration 0135: the section is hidden.
+    view === 'crew' ? includedCoursesRepository.overview(actor, workspace.id).catch(() => null) : null,
   ])
   const crewNames = assignOptions?.flatMap((course) => course.eligible.map((person) => ({ ...person, courseId: course.courseId }))) ?? []
   const now = new Date().getTime()
@@ -281,7 +286,7 @@ export default async function CompanyTrainingPage({ params, searchParams }: { pa
             <div>
               <h2 id="report-heading" className="text-base font-bold text-navy-950">Training report</h2>
               <p className="mt-0.5 max-w-3xl text-sm text-muted">
-                Every staff member on every live staff-only course, and the courses you assigned seats for. A course someone has not opened shows “Not started”; a live class course shows “Not in a class yet” until you add them to a class. Staff who do not share their progress show as “Not sharing”, with nothing else.
+                Every staff member on every live staff-only course, the courses you assigned seats for, and the Sea N Shore courses you gave from your plan (from the day you gave them). A course someone has not opened shows “Not started”; a live class course shows “Not in a class yet” until you add them to a class. Staff who do not share their progress show as “Not sharing”, with nothing else.
               </p>
             </div>
             {report.matching ? (
@@ -319,7 +324,7 @@ export default async function CompanyTrainingPage({ params, searchParams }: { pa
                         </td>
                         <td className="py-2.5 pr-3">
                           <span className="block font-semibold text-navy-900">{row.courseTitle}</span>
-                          <span className="block text-xs text-muted">{row.courseKind === 'staff_only' ? 'Staff only' : 'Seat'}</span>
+                          <span className="block text-xs text-muted">{reportCourseKindLabel(row.courseKind)}</span>
                         </td>
                         <td className="py-2.5 pr-3 text-muted">{date(row.dueDate) ?? '—'}</td>
                         <td className="py-2.5 pr-3"><ReportStateChip row={row} /></td>
@@ -468,6 +473,34 @@ export default async function CompanyTrainingPage({ params, searchParams }: { pa
                 <CrewCsvImport companyId={workspace.id} />
               </section>
             </div>
+          ) : null}
+
+          {includedCourses && (includedCourses.open || includedCourses.seats.length) ? (
+            <section aria-labelledby="included-heading" className={card}>
+              <h2 id="included-heading" className="text-base font-bold text-navy-950">{INCLUDED_SECTION_TITLE}</h2>
+              <p className="mt-0.5 mb-4 max-w-3xl text-sm text-muted">{INCLUDED_SECTION_HELP}</p>
+              {includedCourses.open && writable ? (
+                <GiveIncludedCourseForm companyId={workspace.id} courses={includedCourses.courses} staff={includedCourses.staff} />
+              ) : null}
+              {includedCourses.seats.length ? (
+                <>
+                  <h3 className="mt-5 text-sm font-bold text-navy-950">Given from your plan ({includedCourses.seats.length})</h3>
+                  <ul className="mt-2 divide-y divide-mist-100">
+                    {includedCourses.seats.map((seat) => (
+                      <li key={seat.seatId} className="flex flex-wrap items-center justify-between gap-3 py-2.5">
+                        <span className="min-w-0">
+                          <span className="block truncate text-sm font-semibold text-navy-950">{seat.learner.name} · {seat.courseTitle}</span>
+                          <span className="block text-xs text-muted">
+                            {seat.learner.detail ? `${seat.learner.detail} · ` : ''}Given {date(seat.assignedAt)}{seat.ownAccess ? ' · already had the course' : ''}
+                          </span>
+                        </span>
+                        {writable ? <RemoveIncludedCourseButton companyId={workspace.id} seatId={seat.seatId} courseTitle={seat.courseTitle} learnerName={seat.learner.name} /> : null}
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              ) : null}
+            </section>
           ) : null}
 
           {crew.invitations.length ? (

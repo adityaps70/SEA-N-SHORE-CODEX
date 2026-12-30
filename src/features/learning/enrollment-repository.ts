@@ -1,7 +1,7 @@
 import type { QueryResultRow } from 'pg'
 import { query as databaseQuery, withTransaction, type DatabaseQueryClient } from '@/lib/db/client'
 import { courseBatchMode, resolveEnrolmentBatch } from './batches/batch-repository'
-import { courseOpenToNewLearnersSql, coursePublisherNameSql, learnerCourseAccessSql, publishedCourseVisibilitySql } from './course-publication'
+import { courseOpenToNewLearnersSql, coursePublisherNameSql, includedEnrollmentAccessSql, learnerCourseAccessSql, publishedCourseVisibilitySql } from './course-publication'
 import { notifyEnrolled } from './learning-notifications'
 
 type EnrollmentQuery = (text: string, values?: readonly unknown[]) => Promise<QueryResultRow[]>
@@ -142,6 +142,9 @@ export function createEnrollmentRepository(input: { query?: EnrollmentQuery; tra
        from public.learning_enrollments enrollment
        where enrollment.learner_id = $1
          and enrollment.course_id = $2
+         -- Private training (30 Dec 2026): a free seat's enrolment whose seat no longer opens this paid course is not
+         -- the member's own: the course page offers it to buy, and buying makes it theirs.
+         and ${includedEnrollmentAccessSql('enrollment')}
        limit 1`,
       [learnerId, courseId],
     ) as EnrollmentRow[]
