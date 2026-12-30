@@ -8,10 +8,14 @@
 #   the original 7 days later once the MP4 has been checked, and cancel a feed job stuck for more than 30 minutes.
 # Nothing here starts anything: the worker converts only when its task also has FEED_VIDEO_CONVERSION_ENABLED=true.
 #
-# Cost (AWS Elemental MediaConvert, Basic tier, Mumbai, US$0.0075 per normalized minute): the app caps feed videos at
-# 300 minutes a month; a 720p output at up to 30 frames a second counts as 2 normalized minutes per minute, so at most
-# 300 x 2 x 0.0075 = US$4.50 (about Rs 396) a month, plus about Rs 10 a month of S3 for originals kept 7 days.
-# If AWS bills HDR tone mapping at the Professional tier, the most is about twice that (about Rs 790).
+# Cost (AWS Elemental MediaConvert, Mumbai, AWS public price list for ap-south-1): HDR to SDR tone mapping uses the
+# output Color corrector, which the pricing page lists as Professional tier only, so feed jobs are billed at the
+# Professional rate, US$0.012 per normalized minute (Basic is US$0.0075). The app caps feed videos at 300 minutes a
+# month (a video under 10 seconds counts as 10, as billed); a 720p H.264 output at up to 30 frames a second counts as
+# 2 normalized minutes per minute, so at most 300 x 2 x 0.012 = US$7.20 (about Rs 634) a month, plus about Rs 10 a
+# month of S3 for originals kept 7 days. Not confirmed from public pages: whether the Dolby Vision add-on
+# (US$0.12 per HD output minute in Mumbai) applies to Dolby Vision INPUT converted to SDR; if it did, add up to
+# 300 x 0.12 = US$36 (about Rs 3,168). Check with one test job before switching on.
 
 resource "aws_iam_role_policy" "mediaconvert_feed_video" {
   name = "${local.name_prefix}-mediaconvert-feed-video"

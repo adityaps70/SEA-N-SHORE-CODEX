@@ -39,7 +39,8 @@ describe('feed video conversion permissions', () => {
     expect(course).not.toMatch(/\.mov|feed/i)
   })
 
-  it('states the monthly cost in rupees', () => {
-    expect(feed).toMatch(/US\$4\.50 \(about Rs 396\) a month/)
+  it('states the monthly cost in rupees, at the Professional rate HDR tone mapping needs', () => {
+    expect(feed).toMatch(/300 x 2 x 0\.012 = US\$7\.20 \(about Rs 634\) a month/)
+    expect(feed).toMatch(/Dolby Vision add-on/)
   })
 })

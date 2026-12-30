@@ -226,13 +226,14 @@ for r in changes:
     if r['address'] == 'aws_budgets_budget.mediaconvert' and r['change']['actions'] == ['update']:
         before, after = r['change']['before'] or {}, r['change']['after'] or {}
         changed = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k) and k not in ('tags', 'tags_all'))
-        if changed != ['notification'] or any(sorted(n.get('subscriber_email_addresses') or []) != ['hunupunu@gmail.com', 'info@beaufortmarine.in'] for n in after.get('notification') or []):
+        # Dec 2026 (iPhone videos in the feed): the limit may also move to US$24.00 (checked below).
+        if not changed or set(changed) - {'notification', 'limit_amount'} or any(sorted(n.get('subscriber_email_addresses') or []) != ['hunupunu@gmail.com', 'info@beaufortmarine.in'] for n in after.get('notification') or []):
             raise SystemExit('MediaConvert budget update may only move its emails to info@beaufortmarine.in')
     if r['address'] == 'aws_budgets_budget.mediaconvert':
         after = r['change']['after'] or {}
         filters = after.get('cost_filter') or []
-        if float(after.get('limit_amount') or 0) != 11.4 or (after.get('limit_unit'), after.get('time_unit'), after.get('budget_type')) != ('USD', 'MONTHLY', 'COST'):
-            raise SystemExit('MediaConvert budget must be US$11.40 a month')
+        if float(after.get('limit_amount') or 0) != 24.0 or (after.get('limit_unit'), after.get('time_unit'), after.get('budget_type')) != ('USD', 'MONTHLY', 'COST'):
+            raise SystemExit('MediaConvert budget must be US$24.00 a month')
         if [(f.get('name'), f.get('values')) for f in filters] != [('Service', ['AWS Elemental MediaConvert'])]:
             raise SystemExit('MediaConvert budget must filter on the MediaConvert service only')
 PY
@@ -304,8 +305,8 @@ for alarm in web-requests-burst web-cpu-burst; do
   echo "BURST_ALARM_VERIFIED=sea-n-shore-staging-$alarm"
 done
 aws budgets describe-budget --account-id "$EXPECTED_ACCOUNT" --budget-name sea-n-shore-staging-mediaconvert-monthly --output json \
-  | jq -e '.Budget | (.BudgetLimit.Amount | tonumber) == 11.4 and .BudgetLimit.Unit == "USD" and .TimeUnit == "MONTHLY" and .CostFilters.Service == ["AWS Elemental MediaConvert"]' >/dev/null
-echo "MEDIACONVERT_BUDGET_VERIFIED limit=USD11.40/month"
+  | jq -e '.Budget | (.BudgetLimit.Amount | tonumber) == 24 and .BudgetLimit.Unit == "USD" and .TimeUnit == "MONTHLY" and .CostFilters.Service == ["AWS Elemental MediaConvert"]' >/dev/null
+echo "MEDIACONVERT_BUDGET_VERIFIED limit=USD24.00/month"
 
 # Autoscaling min 2 raises the service if it was below; wait until two tasks are running.
 SETTLED=false
