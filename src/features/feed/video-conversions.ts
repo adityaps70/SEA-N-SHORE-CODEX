@@ -1,7 +1,7 @@
 import { POST_VIDEO_MAX_SECONDS, convertedVideoStoragePath } from './media-policy'
 
 /**
- * iPhone videos in the feed (owner-approved rules, Dec 2026), the database side (migration 0135,
+ * iPhone videos in the feed (owner-approved rules, Dec 2026), the database side (migration 0136,
  * public.feed_video_conversions). Every rule here applies only while FEED_VIDEO_CONVERSION_ENABLED is on.
  *
  * - Monthly cap: 300 conversion minutes a calendar month (UTC, as AWS bills) for feed videos, separate from the

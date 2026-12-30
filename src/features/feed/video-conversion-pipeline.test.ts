@@ -208,3 +208,13 @@ describe('the 80% email', () => {
     expect(email.html).toContain('href="https://example.test/admin"')
   })
 })
+
+describe('the failed-video notice before migration 0137', () => {
+  it('writes nothing until the notice type exists', async () => {
+    const { notifyFailedFeedVideos } = await import('./video-conversion-worker')
+    const query = vi.fn(async () => [{ present: false }] as Array<Record<string, unknown>>)
+    expect(await notifyFailedFeedVideos(query)).toBe(0)
+    expect(query).toHaveBeenCalledTimes(1)
+    expect(String((query.mock.calls[0] as unknown[])[0])).toContain('pg_enum')
+  })
+})

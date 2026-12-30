@@ -78,6 +78,8 @@ export const MOBILE_NOTIFICATION_TYPES = [
   'learning_certificate_expiring',
   'learning_announcement',
   'learning_session_reminder',
+  // Dec 2026, iPhone videos: the member's own video could not be prepared; opens the post.
+  'feed_video_failed',
 ] as const satisfies readonly NetworkNotificationType[]
 
 const allowed: ReadonlySet<string> = new Set(MOBILE_NOTIFICATION_TYPES)

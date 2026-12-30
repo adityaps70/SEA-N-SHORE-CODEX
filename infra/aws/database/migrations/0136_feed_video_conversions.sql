@@ -8,7 +8,8 @@
 --     read) until MediaConvert reports `output_seconds`;
 --   - at most 5 conversions per member per day (`profile_id`, `created_at`);
 --   - a video still converting 30 minutes after it was posted counts as failed (`queued_at`, `status`), and the post
---     shows the member what to do;
+--     shows the member what to do; the member gets one in-app notice per failed video (`failure_notified_at`, type
+--     added by 0137);
 --   - the original upload is kept for 7 days and deleted only after the converted MP4 was checked (`checked_at`,
 --     `original_deleted_at`).
 -- Statuses: reserved (upload signed, not posted yet), queued (posted), processing (MediaConvert job running), ready
@@ -40,6 +41,7 @@ create table if not exists public.feed_video_conversions (
   finished_at timestamptz,
   checked_at timestamptz,
   original_deleted_at timestamptz,
+  failure_notified_at timestamptz,
   updated_at timestamptz not null default now(),
   constraint feed_video_conversions_source_check check (source_path ~ '^[0-9a-f-]{36}/[0-9a-f-]{36}/[0-9a-f-]{36}\.mov$'),
   constraint feed_video_conversions_output_check check (output_path = regexp_replace(source_path, '\.mov$', '.mp4')),
