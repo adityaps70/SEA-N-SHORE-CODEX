@@ -15,6 +15,8 @@ const GROUP_FAMILY: Partial<Record<NetworkNotificationType, { family: string; ve
 
 export const IMPORTANT_TYPES: ReadonlySet<NetworkNotificationType> = new Set([
   'post_mention', 'comment_mention', 'photo_tag', 'organization_mention', 'connection_request', 'job_alert_match', 'event_cancelled',
+  // iPhone videos: the member's video could not be prepared (they need to post it again).
+  'feed_video_failed',
 ])
 
 /** Rows must be newest first (as the repository returns them). */

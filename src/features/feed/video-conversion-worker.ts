@@ -23,7 +23,9 @@ import {
  *    audio track is tried once more without audio; any other failure fails the video.
  * 3. Queued videos start, two at a time, while the month's started minutes stay within the 300-minute cap. A video
  *    whose post was deleted is not converted.
- * 4. At 80% of the month's 300 minutes the owner and the platform administrators are emailed, once a month.
+ * 4. Each member whose video failed (any of the above, stuck included) gets one in-app notice for it (type
+ *    'feed_video_failed', migration 0137; nothing is written until that type exists). It opens the post.
+ * 5. At 80% of the month's 300 minutes the owner and the platform administrators are emailed, once a month.
  * Logs counts and codes only.
  */
 export const FEED_VIDEO_STUCK_MINUTES = 30
@@ -65,7 +67,7 @@ async function fail(deps: FeedVideoSweepDeps, sourcePath: string, code: string, 
 }
 
 export async function runFeedVideoConversionSweep(deps: FeedVideoSweepDeps) {
-  const counts = { timedOut: 0, completed: 0, failed: 0, started: 0, skipped: 0 }
+  const counts = { timedOut: 0, completed: 0, failed: 0, started: 0, skipped: 0, notified: 0 }
 
   // 1. Stuck for more than 30 minutes since it was posted: failed.
   const stuck = await deps.query(
@@ -191,13 +193,66 @@ export async function runFeedVideoConversionSweep(deps: FeedVideoSweepDeps) {
     }
   }
 
-  // 4. The 80% email, once a month.
+  // 4. Tell each member whose video failed, once per video.
+  counts.notified = await notifyFailedFeedVideos(deps.query)
+
+  // 5. The 80% email, once a month.
   const alert = deps.alert ? await alertAtEightyPercent(deps.query, deps.alert) : 'off'
 
-  if (counts.timedOut || counts.completed || counts.failed || counts.started || counts.skipped || alert === 'sent' || alert === 'failed') {
-    deps.log(`FEED_VIDEO_CONVERSION_SWEEP started=${counts.started} completed=${counts.completed} failed=${counts.failed} timed_out=${counts.timedOut} skipped=${counts.skipped} alert=${alert}`)
+  if (counts.timedOut || counts.completed || counts.failed || counts.started || counts.skipped || counts.notified || alert === 'sent' || alert === 'failed') {
+    deps.log(`FEED_VIDEO_CONVERSION_SWEEP started=${counts.started} completed=${counts.completed} failed=${counts.failed} timed_out=${counts.timedOut} skipped=${counts.skipped} notified=${counts.notified} alert=${alert}`)
   }
   return { ...counts, alert }
+}
+
+export const FEED_VIDEO_FAILED_NOTIFICATION_TYPE = 'feed_video_failed'
+
+/** Whether migration 0137 has added the notice's type (the notice is written only once it has). */
+async function failedNoticeTypeExists(query: Query) {
+  const [row] = await query(
+    `select exists (
+       select 1 from pg_catalog.pg_enum e
+         join pg_catalog.pg_type t on t.oid = e.enumtypid
+         join pg_catalog.pg_namespace n on n.oid = t.typnamespace
+        where n.nspname = 'public' and t.typname = 'network_notification_type' and e.enumlabel = $1
+     ) as present`,
+    [FEED_VIDEO_FAILED_NOTIFICATION_TYPE],
+  )
+  return row?.present === true
+}
+
+/**
+ * One in-app notice per failed video, to the member who posted it (only while the post is live), in one statement:
+ * the video is marked as told and the notice written together, so it is never sent twice, even if the member deletes
+ * the notice. The notice has no actor; it opens the post. Push: the app's push kinds (messages, connection requests,
+ * comments, mentions) do not include this kind of notice, so it stays in the app's and website's notifications.
+ */
+export async function notifyFailedFeedVideos(query: Query, limit = 20): Promise<number> {
+  if (!await failedNoticeTypeExists(query)) return 0
+  const rows = await query(
+    `with due as (
+       update public.feed_video_conversions told
+          set failure_notified_at = now(), updated_at = now()
+        where told.source_path in (
+          select failed.source_path
+            from public.feed_video_conversions failed
+            join public.posts post on post.id = failed.post_id and post.author_id = failed.profile_id and post.deleted_at is null
+           where failed.status = 'failed' and failed.failure_notified_at is null
+           order by failed.finished_at nulls first
+           limit $1
+           for update of failed skip locked
+        )
+        returning told.profile_id, told.post_id, told.source_path
+     )
+     insert into public.notifications (recipient_id, actor_id, notification_type, post_id, dedupe_key)
+     select due.profile_id, null, '${FEED_VIDEO_FAILED_NOTIFICATION_TYPE}'::public.network_notification_type, due.post_id,
+            'feed_video_failed:' || md5(due.source_path)
+       from due
+     on conflict (recipient_id, dedupe_key) where dedupe_key is not null do nothing
+     returning id`,
+    [limit],
+  )
+  return rows.length
 }
 
 /** 'YYYY-MM' of the current UTC month (the audit marker's id). */

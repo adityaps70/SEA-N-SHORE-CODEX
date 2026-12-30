@@ -2,6 +2,7 @@ import { collapseRepeatedNotifications, groupNotifications } from './grouping'
 import { isRankingEnabled } from '@/features/ranking/switches'
 import { requireAwsUser } from '@/features/auth/aws-queries'
 import { resolveFeedMediaUrls } from '@/features/feed/media'
+import { FEED_VIDEO_FAILED_NOTIFICATION_MESSAGE, feedVideoConversionFromUrl } from '@/features/feed/media-policy'
 import { POST_REACTION_META } from '@/features/feed/types'
 import { getAwsPublicProfilesByIds } from '@/features/profiles/aws-queries'
 import { createNotificationRepository, type NotificationPostPreviewRow, type NotificationRow } from './repository'
@@ -50,6 +51,8 @@ const copyByType: Record<NetworkNotificationType, string> = {
   opportunity_changes_requested: 'asked for changes to your listing',
   opportunity_listing_rejected: 'reviewed your listing',
   opportunity_listing_taken_down: 'took down your listing',
+  // iPhone videos: no actor; the words are FEED_VIDEO_FAILED_NOTIFICATION_MESSAGE.
+  feed_video_failed: 'your video couldn’t be prepared',
 }
 
 /** Round GP (Part C): "Sea N Shore verified Harbour Crew." and the like; the reason stays on the email and the page. */
@@ -124,7 +127,9 @@ function mapPostPreviews(rows: readonly NotificationPostPreviewRow[], signedUrls
   const tagged = new Map<string, NotificationPostPreview & { mediaId: string | null }>()
   for (const row of rows) {
     const mediaType = previewMediaType(row.media_mime_type)
-    const mediaUrl = mediaType && row.media_path ? signedUrls.get(row.media_path) ?? null : null
+    const signed = mediaType && row.media_path ? signedUrls.get(row.media_path) ?? null : null
+    // iPhone videos: one still being prepared, or that failed, has nothing to show yet; the preview is text only.
+    const mediaUrl = feedVideoConversionFromUrl(signed) ? null : signed
     const preview: NotificationPostPreview = {
       postId: row.post_id,
       mediaUrl,
@@ -223,6 +228,8 @@ function mapNotifications(
             ? jobAlertMatchMessage(row.details)
           : row.notification_type === 'organization_review_decided'
             ? organizationReviewMessage(row.details)
+          : row.notification_type === 'feed_video_failed'
+            ? FEED_VIDEO_FAILED_NOTIFICATION_MESSAGE
           : opportunityNotification(row)?.message ?? (
             learningKindOf(row.notification_type)
               ? learningCopy(row)?.message ?? 'There is news about one of your courses.'

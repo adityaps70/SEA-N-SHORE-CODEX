@@ -1,0 +1,12 @@
+-- iPhone videos in the feed (owner, 30 Dec 2026): the in-app notice to a member whose iPhone video could not be
+-- converted (MediaConvert failed, or it was still not ready 30 minutes after posting). It opens the post. Kept on its
+-- own because a new enum value cannot be used in the transaction that adds it; 0136 (feed_video_conversions) does not
+-- use it, so both can run in the same migrate arm.
+--
+-- The outbox worker's feed video sweep (features/feed/video-conversion-worker.ts) checks for this value and writes
+-- nothing until it exists, so code deployed before or after this file keeps working.
+--
+-- Additive and safe to run more than once. No existing row changes. An enum value cannot be removed; an unused one is
+-- harmless.
+-- statement-breakpoint
+alter type public.network_notification_type add value if not exists 'feed_video_failed';
