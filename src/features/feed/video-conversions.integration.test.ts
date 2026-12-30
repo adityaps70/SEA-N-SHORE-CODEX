@@ -169,6 +169,14 @@ describe('the separate 300-minute monthly cap', () => {
     expect(FEED_VIDEO_MONTHLY_CAP_MESSAGE).toBe('iPhone videos can’t be converted for the rest of this month: the monthly video conversion limit has been reached. You can still post an MP4 or WebM video of up to 100 MB.')
   })
 
+  it('counts a video shorter than 10 seconds as 10 seconds, as MediaConvert bills it', async () => {
+    const profileId = await member()
+    await reserve(profileId, 2)
+    await reserve(profileId, 9.2)
+    await reserve(profileId, 11)
+    expect(await feedVideoMonthSeconds(query)).toBe(10 + 10 + 11)
+  })
+
   it('stops counting a reservation never posted after 24 hours, and last month’s videos', async () => {
     const profileId = await member()
     const old = await reserve(profileId, 100)

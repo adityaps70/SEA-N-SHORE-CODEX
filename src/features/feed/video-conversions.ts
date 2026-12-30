@@ -22,6 +22,8 @@ export const FEED_VIDEO_DAILY_CONVERSIONS_PER_MEMBER = 5
 /** Seconds counted for a video whose length the device could not read (the conversion is cut at 3 minutes). */
 export const FEED_VIDEO_UNKNOWN_LENGTH_SECONDS = POST_VIDEO_MAX_SECONDS
 export const FEED_VIDEO_RESERVATION_HOURS = 24
+/** MediaConvert bills at least 10 seconds per output, so a shorter video counts as 10 seconds against the cap. */
+export const FEED_VIDEO_BILLED_MIN_SECONDS = 10
 export const FEED_VIDEO_TIME_ZONE = 'Asia/Kolkata'
 
 export const FEED_VIDEO_MONTHLY_CAP_MESSAGE = 'iPhone videos can’t be converted for the rest of this month: the monthly video conversion limit has been reached. You can still post an MP4 or WebM video of up to 100 MB.'
@@ -36,14 +38,15 @@ const COUNTED = `(status in ('queued', 'processing', 'ready')
   or (status = 'reserved' and created_at > now() - make_interval(hours => ${FEED_VIDEO_RESERVATION_HOURS})))`
 
 /** Seconds a row counts for: what MediaConvert reported, else what the device read, else 3 minutes. */
-const COUNTED_SECONDS = `coalesce(output_seconds, expected_seconds, ${FEED_VIDEO_UNKNOWN_LENGTH_SECONDS})`
+export const FEED_VIDEO_COUNTED_SECONDS_SQL = `greatest(${FEED_VIDEO_BILLED_MIN_SECONDS}, coalesce(output_seconds, expected_seconds, ${FEED_VIDEO_UNKNOWN_LENGTH_SECONDS}))`
+const COUNTED_SECONDS = FEED_VIDEO_COUNTED_SECONDS_SQL
 
 export const MONTH_START_SQL = `date_trunc('month', now(), 'UTC')`
 
 /** Whole seconds to count for what the device read: 1 to 180 (longer videos are refused, and cut at 3 minutes). */
 export function countedSeconds(durationSeconds: number | null | undefined): number | null {
   if (durationSeconds == null || !Number.isFinite(durationSeconds) || durationSeconds <= 0) return null
-  return Math.min(POST_VIDEO_MAX_SECONDS, Math.max(1, Math.ceil(durationSeconds)))
+  return Math.min(POST_VIDEO_MAX_SECONDS, Math.max(FEED_VIDEO_BILLED_MIN_SECONDS, Math.ceil(durationSeconds)))
 }
 
 export async function feedVideoMonthSeconds(query: Query): Promise<number> {

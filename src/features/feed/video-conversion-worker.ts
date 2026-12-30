@@ -6,6 +6,8 @@ import {
 } from './video-conversion-job'
 import {
   FEED_VIDEO_MONTHLY_CONVERSION_MINUTES,
+  FEED_VIDEO_BILLED_MIN_SECONDS,
+  FEED_VIDEO_COUNTED_SECONDS_SQL,
   FEED_VIDEO_UNKNOWN_LENGTH_SECONDS,
   MONTH_START_SQL,
   feedVideoMonthSeconds,
@@ -156,11 +158,11 @@ export async function runFeedVideoConversionSweep(deps: FeedVideoSweepDeps) {
         continue
       }
       const [started] = await deps.query(
-        `select coalesce(sum(coalesce(output_seconds, expected_seconds, ${FEED_VIDEO_UNKNOWN_LENGTH_SECONDS})), 0)::int as seconds
+        `select coalesce(sum(${FEED_VIDEO_COUNTED_SECONDS_SQL}), 0)::int as seconds
            from public.feed_video_conversions where started_at >= ${MONTH_START_SQL} and source_path <> $1`,
         [sourcePath],
       )
-      const thisVideo = row.expected_seconds == null ? FEED_VIDEO_UNKNOWN_LENGTH_SECONDS : Number(row.expected_seconds)
+      const thisVideo = row.expected_seconds == null ? FEED_VIDEO_UNKNOWN_LENGTH_SECONDS : Math.max(FEED_VIDEO_BILLED_MIN_SECONDS, Number(row.expected_seconds))
       if (Number(started?.seconds ?? 0) + thisVideo > FEED_VIDEO_MONTHLY_CONVERSION_MINUTES * 60) {
         await fail(deps, sourcePath, 'monthly_cap')
         counts.failed += 1
