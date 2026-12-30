@@ -36,6 +36,7 @@ vi.mock('./course-repository', async (importOriginal) => {
 
 import { createCourseDraft, submitCourseForReview, updateCourseDraft, withdrawCourseFromReview } from './course-actions'
 import { COURSE_CATEGORIES } from './course-categories'
+import { CourseAudienceCheckError } from './company-training/course-audience-check'
 
 const courseId = '33333333-3333-4333-8333-333333333333'
 
@@ -378,6 +379,36 @@ describe('learning course server actions', () => {
     await expect(submitCourseForReview(courseId)).resolves.toEqual({
       ok: false,
       error: expectedCopy,
+    })
+  })
+
+  describe('who the course is for (private training 3c)', () => {
+    const companyId = '44444444-4444-4444-8444-444444444444'
+
+    it('passes the answer with an organization course and refuses an unknown one', async () => {
+      await expect(createCourseDraft({ ...validInput(), publisherType: 'organization', companyId, audience: 'staff' })).resolves.toEqual({ ok: true, courseId })
+      expect(mocks.createCourse).toHaveBeenCalledWith('user-1', expect.objectContaining({ publisherType: 'organization', companyId, audience: 'staff' }))
+
+      mocks.createCourse.mockClear()
+      const unknown = { ...validInput(), publisherType: 'organization' as const, companyId, audience: 'crew' as unknown as 'staff' }
+      await expect(createCourseDraft(unknown)).resolves.toMatchObject({ ok: false, error: expect.stringContaining('Choose who this course is for') })
+      expect(mocks.createCourse).not.toHaveBeenCalled()
+    })
+
+    it('explains a missing answer on create and on submit, and a paid staff-only course', async () => {
+      mocks.createCourse.mockRejectedValueOnce(new CourseAudienceCheckError('course_audience_required'))
+      await expect(createCourseDraft({ ...validInput(), publisherType: 'organization', companyId })).resolves.toEqual({
+        ok: false,
+        error: 'Choose who this course is for: “Only our staff” or “Everyone on Sea N Shore”.',
+      })
+
+      mocks.getManagedCoursePublisher.mockResolvedValueOnce({ companyId })
+      mocks.submitCourse.mockRejectedValueOnce(new CourseAudienceCheckError('course_audience_required'))
+      await expect(submitCourseForReview(courseId)).resolves.toMatchObject({ ok: false, error: expect.stringContaining('Who is this course for?') })
+
+      mocks.getManagedCoursePublisher.mockResolvedValueOnce({ companyId })
+      mocks.submitCourse.mockRejectedValueOnce(new CourseAudienceCheckError('course_staff_only_paid'))
+      await expect(submitCourseForReview(courseId)).resolves.toEqual({ ok: false, error: 'A staff-only course must be free. Set the price to free first.' })
     })
   })
 })

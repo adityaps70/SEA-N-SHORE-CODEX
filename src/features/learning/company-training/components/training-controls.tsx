@@ -15,6 +15,7 @@ import {
   updateCrewTagsAction,
   type CrewActionResult,
 } from '../crew-actions'
+import { stopSharingWording } from '../crew-rules'
 
 /**
  * D3 company training controls. Every control shows the server's plain-words answer next to it and refreshes the
@@ -304,7 +305,7 @@ export function StopSharingButton({ companyId, companyName }: { companyId: strin
         className={secondaryButton}
         disabled={pending}
         onClick={() => {
-          if (window.confirm(`Stop sharing your progress and certificates with ${companyName}? Your courses stay yours. To share again, ${companyName} has to invite you again.`)) run(() => stopSharingAction(companyId))
+          if (window.confirm(stopSharingWording(companyName))) run(() => stopSharingAction(companyId))
         }}
       >
         {pending ? 'Stopping…' : 'Stop sharing'}

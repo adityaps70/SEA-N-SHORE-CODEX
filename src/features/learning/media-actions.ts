@@ -9,6 +9,8 @@ import {
   resolveLearningMediaReadUrl,
 } from './media'
 import { learningMediaRepository } from './media-repository'
+import { privateTrainingUsage } from './company-training/private-training-usage'
+import { VideoHoursLimitError } from './company-training/private-training-rules'
 import {
   isOwnedLearningMediaStoragePath,
   validateLearningMediaMetadata,
@@ -39,6 +41,7 @@ type UploadResult = {
 type ReadResult = { ok: true; url: string } | { ok: false; error: string }
 
 function authorizationError(error: unknown) {
+  if (error instanceof VideoHoursLimitError) return error.userMessage
   if (error instanceof Error) {
     if (error.message === 'course_not_found') return 'Approved mentor access to this course is required.'
     if (error.message === 'course_edit_forbidden') return courseEditLockedCopy(null, 'Your uploaded files')
@@ -62,6 +65,11 @@ export async function createLearningMediaUpload(input: {
   try {
     const user = await requireAwsUser()
     await learningMediaRepository.assertEditableOwnedCourse(user.id, parsedCourse.data)
+    // Private training, part 4: no upload starts once a staff-only course's organization has used its video hours
+    // (the length is not known yet; the save checks again with it).
+    if (parsedKind.data === 'lesson_video' || parsedKind.data === 'course_trailer') {
+      await privateTrainingUsage.assertVideoHoursRoom(parsedCourse.data, null)
+    }
     const upload = await createPendingLearningMediaUpload({
       userId: user.id,
       courseId: parsedCourse.data,

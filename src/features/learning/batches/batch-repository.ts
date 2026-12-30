@@ -1,6 +1,6 @@
 import type { QueryResultRow } from 'pg'
 import { query as databaseQuery, withTransaction, type DatabaseQueryClient } from '@/lib/db/client'
-import { batchStaffAccessSql, courseManagerAccessSql } from '../course-access'
+import { batchRunnerAllowedSql, batchStaffAccessSql, courseManagerAccessSql } from '../course-access'
 import { liveCourseSql } from '../course-publication'
 import {
   BATCH_SEAT_HOLD_MINUTES,
@@ -34,6 +34,7 @@ export class BatchError extends Error {
     | 'batch_required'
     | 'batch_mode_off'
     | 'member_not_found'
+    | 'runner_not_team_member'
     | 'enrollment_not_found'
     | BatchClosedReason) {
     super(code)
@@ -164,6 +165,16 @@ async function loadStaffBatch(query: Query, actor: BatchActor, batchId: string):
 }
 
 /** The member a verified email address belongs to, when exactly one does. */
+/** Staff-only courses: a class's trainer or manager must be an approved member of the course's organization. */
+async function assertRunnerAllowed(query: Query, batchId: string, profileId: string) {
+  const rows = await query(
+    `select ${batchRunnerAllowedSql('batch', '$2::uuid')} as allowed
+     from public.learning_course_batches batch where batch.id = $1::uuid`,
+    [batchId, profileId],
+  )
+  if (rows[0]?.allowed !== true) throw new BatchError('runner_not_team_member')
+}
+
 async function memberByVerifiedEmail(query: Query, email: string) {
   const rows = await query(
     `select distinct account.profile_id
@@ -319,6 +330,7 @@ export function createBatchRepository(input: { query?: Query; transaction?: Tran
       if (!staff.canManageCourse) throw new BatchError('batch_not_found')
       const profileId = email ? await memberByVerifiedEmail(tx, email) : null
       if (email && !profileId) throw new BatchError('member_not_found')
+      if (profileId) await assertRunnerAllowed(tx, batchId, profileId)
       await tx(`update public.learning_course_batches set manager_profile_id = $2::uuid, updated_at = now() where id = $1::uuid`, [batchId, profileId])
       await audit(tx, actor.actorId, 'learning.batch_manager_set', staff.course.id, { batchId, cleared: !profileId })
     })
@@ -330,6 +342,7 @@ export function createBatchRepository(input: { query?: Query; transaction?: Tran
       if (!staff.canManageCourse) throw new BatchError('batch_not_found')
       const profileId = await memberByVerifiedEmail(tx, email)
       if (!profileId) throw new BatchError('member_not_found')
+      await assertRunnerAllowed(tx, batchId, profileId)
       const rows = await tx(
         `insert into public.learning_batch_instructors (batch_id, profile_id, added_by)
          values ($1::uuid, $2::uuid, $3::uuid)
@@ -386,6 +399,7 @@ export function createBatchRepository(input: { query?: Query; transaction?: Tran
          and (batch.manager_profile_id = $1::uuid
               or exists (select 1 from public.learning_batch_instructors instructor
                          where instructor.batch_id = batch.id and instructor.profile_id = $1::uuid))
+         and ${batchRunnerAllowedSql('batch', '$1::uuid')}
        order by batch.starts_at desc
        limit 50`,
       [profileId],

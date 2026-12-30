@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { requireAwsUser } from '@/features/auth/aws-queries'
 import { courseEditLockedCopy } from './course-workflow'
 import { verifyLearningMediaObject } from './media'
+import { VideoHoursLimitError } from './company-training/private-training-rules'
 import { learningMediaRepository } from './media-repository'
 import { ASSIGNMENT_DEFAULTS } from './assignment-policy'
 import { articleImagePaths, articlePlainText, sanitizeArticleHtml } from './article-html'
@@ -112,6 +113,7 @@ type MutationResult = { ok: true } | { ok: false; error: string }
 type CreateResult = { ok: true; materialId: string } | { ok: false; error: string }
 
 function errorMessage(error: unknown) {
+  if (error instanceof VideoHoursLimitError) return error.userMessage
   if (error instanceof Error) {
     if (error.message === 'course_not_found') return 'We could not find this course in your Mentor Studio.'
     if (error.message === 'course_edit_forbidden') return courseEditLockedCopy(null, 'Your material changes')
@@ -191,6 +193,7 @@ async function verifyAsset(userId: string, courseId: string, draft: MentorMateri
     kind,
     storagePath: draft.assetPath,
     alreadyAttached: await learningMediaRepository.isMediaReferenced(userId, courseId, draft.assetPath),
+    durationSeconds: draft.durationSeconds,
   })
 }
 

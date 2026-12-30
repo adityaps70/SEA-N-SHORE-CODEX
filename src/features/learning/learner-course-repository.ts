@@ -36,6 +36,7 @@ export type LearnerCourseRow = QueryResultRow & {
   enrollment_id: string
   enrollment_status: string
   enrollment_source?: string | null
+  staff_only?: boolean | null
   enrolled_at: string | Date
   drip_anchor_at?: string | Date | null
   access_expires_at?: string | Date | null
@@ -155,6 +156,8 @@ export type LearnerCourse = {
   enrollmentStatus: EnrollmentStatus
   /** 'admin' = course team access (owner, organization learning manager, platform admin); 'trainer' = enrolled by a trainer. */
   enrollmentSource?: 'free' | 'purchase' | 'admin' | 'trainer'
+  /** Private training: a course for its organization's staff only (shorter video links). */
+  staffOnly?: boolean
   /** Round C (C3): when time-limited access ends (null = lifetime), and whether it already has. */
   accessExpiresAt?: string | null
   accessExpired?: boolean
@@ -261,6 +264,7 @@ export function createLearnerCourseRepository(input: {
          enrollment.id as enrollment_id,
          enrollment.status as enrollment_status,
          enrollment.enrollment_source,
+         course.staff_only,
          enrollment.enrolled_at,
          ${dripAnchorSql()} as drip_anchor_at,
          enrollment.access_expires_at,
@@ -487,6 +491,7 @@ export function createLearnerCourseRepository(input: {
     return {
       enrollmentId: first.enrollment_id,
       enrollmentStatus: asEnrollmentStatus(first.enrollment_status),
+      staffOnly: first.staff_only === true,
       enrollmentSource: first.enrollment_source === 'purchase' || first.enrollment_source === 'admin' || first.enrollment_source === 'trainer'
         ? first.enrollment_source
         : 'free',

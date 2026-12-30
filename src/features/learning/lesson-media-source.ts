@@ -8,12 +8,17 @@ export type LessonMediaSource = { url: string; expiresAt: string | null; stream?
 /**
  * Round P3 (Part D): what a player gets for a course video the viewer may already watch. A ready MediaConvert
  * rendition gives its signed 720p MP4 plus the adaptive HLS playlist; otherwise the uploaded file as before (lesson
- * video and audio on the 20-minute lesson URL, trailers and previews on the windowed read URL).
+ * video and audio on the 20-minute lesson URL, trailers and previews on the windowed read URL). A staff-only course's
+ * rendition is signed on the 15-minute staff window (private training).
  */
-export async function courseVideoSource(assetPath: string, use: 'lesson' | 'audio' | 'trailer' | 'preview'): Promise<LessonMediaSource> {
+export async function courseVideoSource(
+  assetPath: string,
+  use: 'lesson' | 'audio' | 'trailer' | 'preview',
+  options: { staffOnly?: boolean } = {},
+): Promise<LessonMediaSource> {
   if (use !== 'audio') {
     const ready = await readyRenditionPaths(databaseQuery, [assetPath])
-    const rendition = ready.has(assetPath) ? renditionSources(assetPath) : null
+    const rendition = ready.has(assetPath) ? renditionSources(assetPath, Date.now(), { staffOnly: options.staffOnly }) : null
     if (rendition) return { url: rendition.mp4, expiresAt: rendition.expiresAt, stream: { hls: rendition.hls } }
   }
   if (use === 'lesson' || use === 'audio') return createLessonMediaUrl(assetPath)

@@ -12,6 +12,8 @@ import type { CourseDraftInput } from '../course-repository'
 import { coursePrice, courseSellerNet, formatCourseAmount, formatFeePercent, type SellerFeeTerms } from '../course-pricing'
 import type { CoursePublisherOption } from '../publishers'
 import { LearningMediaUploadField } from './learning-media-upload-field'
+import { CourseAudienceQuestion } from './course-audience-question'
+import type { CourseAudience } from '../company-training/private-training-rules'
 import {
   SaveStatus,
   useCourseEditSession,
@@ -183,6 +185,16 @@ export function CourseForm({ initialValue, courseId, publisherOptions = [], publ
     : null
   const [publisherKey, setPublisherKey] = useState(initialPublisher?.key ?? '')
   const selectedPublisher = publisherOptions.find((option) => option.key === publisherKey) ?? null
+  // Private training 3c: "Who is this course for?", asked only for an organization with private training on. No default.
+  const [audience, setAudience] = useState<CourseAudience | null>(null)
+  const asksAudience = !isEditing && selectedPublisher?.kind === 'organization' && selectedPublisher.privateTraining === true
+  const staffOnlyChosen = asksAudience && audience === 'staff'
+
+  function chooseAudience(next: CourseAudience) {
+    setAudience(next)
+    // A staff-only course is free for the organization's staff.
+    if (next === 'staff') setForm((current) => ({ ...current, accessType: 'free' }))
+  }
 
   function update<K extends keyof FormState>(key: K, value: FormState[K]) {
     setForm((current) => ({ ...current, [key]: value }))
@@ -278,12 +290,18 @@ export function CourseForm({ initialValue, courseId, publisherOptions = [], publ
         return
       }
 
+      if (asksAudience && !audience) {
+        setMessage({ tone: 'error', copy: 'Choose who this course is for: “Only our staff” or “Everyone on Sea N Shore”.' })
+        return
+      }
+
       const draft = payloadOf(form)
       const result = selectedPublisher
         ? await createCourseDraft({
             ...draft,
             publisherType: selectedPublisher.kind,
             companyId: selectedPublisher.kind === 'organization' ? selectedPublisher.id : null,
+            ...(asksAudience && audience ? { audience } : {}),
           })
         : await createCourseDraft(draft)
       if (!result.ok) {
@@ -367,6 +385,17 @@ export function CourseForm({ initialValue, courseId, publisherOptions = [], publ
               )
             })}
           </div>
+        </section>
+      ) : null}
+
+      {asksAudience ? (
+        <section className="rounded-[1.5rem] border border-mist-100 bg-white p-5 shadow-[var(--shadow-card)] sm:p-6">
+          <CourseAudienceQuestion
+            name="courseAudience"
+            value={audience}
+            onChange={chooseAudience}
+            description={`${selectedPublisher?.name ?? 'Your organization'} has private training. Choose one; you can’t send the course for review without an answer.`}
+          />
         </section>
       ) : null}
 
@@ -497,8 +526,9 @@ export function CourseForm({ initialValue, courseId, publisherOptions = [], publ
           <label className="text-sm font-semibold text-navy-950">Access type
             <select aria-label="Access type" className={inputClassName()} value={form.accessType} onChange={(event) => update('accessType', event.target.value as FormState['accessType'])}>
               <option value="free">Free</option>
-              <option value="paid">Paid</option>
+              <option value="paid" disabled={staffOnlyChosen}>Paid</option>
             </select>
+            {staffOnlyChosen ? <span className="mt-1.5 block text-xs font-normal text-muted">Staff-only courses are free for your staff.</span> : null}
           </label>
           {form.accessType === 'paid' ? (
             <>

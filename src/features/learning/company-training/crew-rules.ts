@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { PRIVATE_TRAINING_CONSENT_VERSION } from './private-training-rules'
 
 /**
  * Company training crew (round D, part 3): who a company may give seats to. Only Sea N Shore members who accepted the
@@ -6,7 +7,12 @@ import { z } from 'zod'
  * progress and the certificate for that course, and nothing else. Safe to import from client components.
  */
 
-export const CONSENT_VERSION = 'company-training-v1'
+/**
+ * The consent a member gives a company (private training, owner, 29 Dec 2026): v2 adds the company's own staff
+ * courses, which of them it requires, their due dates and the best quiz score. v1 covered seat courses only. Staff who
+ * accepted v1 keep sharing seat courses; they accept v2 once before they first open a staff-only course.
+ */
+export const CONSENT_VERSION = PRIVATE_TRAINING_CONSENT_VERSION
 export const INVITATION_DAYS = 30
 export const INVITE_BATCH_MAX = 50
 export const INVITES_PER_DAY = 300
@@ -15,15 +21,23 @@ export function consentWording(companyName: string) {
   return {
     shares: [
       `The courses ${companyName} assigns you with a seat`,
-      'Your progress and completion in those courses',
+      `The training courses ${companyName} publishes for its own staff, which ones it requires you to do, and their due dates`,
+      'Your progress, completion and best quiz score in those courses',
       'The certificate for each of those courses (number, issue date and expiry)',
+      `The rank and vessel ${companyName} records for you`,
+      `Trainers from ${companyName} who run your class can see your progress in that class`,
     ],
     neverShares: [
       'Your other courses, purchases and certificates',
       'Your quiz answers, messages, posts and the rest of your profile',
     ],
-    summary: `${companyName} will see your progress and certificates for the courses it assigns you, and nothing else. You can stop sharing at any time from My Learning.`,
+    summary: `${companyName} will see your progress, quiz scores and certificates for its courses, and nothing else. You can stop sharing at any time from My Learning. Reports ${companyName} has already downloaded stay with it. Your certificates stay yours.`,
   }
+}
+
+/** Shown before a member stops sharing (owner, 29 Dec 2026). */
+export function stopSharingWording(companyName: string) {
+  return `Stop sharing with ${companyName}? ${companyName} will see "Not sharing" instead of your progress. You can still open its courses unless it removes you from its staff list. Your progress is kept, and your certificates stay on your profile.`
 }
 
 const tag = z.string().trim().max(80).transform((value) => value.replace(/\s+/g, ' ')).transform((value) => value || null)
@@ -48,26 +62,40 @@ export type CrewRefusal =
   | 'invite_none'
   | 'invite_too_many'
   | 'invite_daily_limit'
+  | 'invite_staff_limit'
   | 'invitation_not_found'
   | 'invitation_other_email'
   | 'invitation_closed'
   | 'crew_member_not_found'
 
 export class CrewError extends Error {
-  constructor(readonly code: CrewRefusal) {
+  /** For the limit refusals: the organization's own limit, so the message names it. */
+  constructor(readonly code: CrewRefusal, readonly limit?: number) {
     super(code)
     this.name = 'CrewError'
   }
 }
 
-export function crewRefusalMessage(code: CrewRefusal) {
+/** Staff limit refusal (private training, part 3b), shared by the paste box and the CSV import. */
+export function staffLimitMessage(limit: number) {
+  return `Your staff limit is ${limit}. Remove people or ask Sea N Shore to raise it.`
+}
+
+/** Daily invitation limit refusal: 300 normally, or the organization's own limit (private training, part 3b). */
+export function dailyInviteLimitMessage(limit: number) {
+  return `Your organization can send ${limit} invitations in 24 hours, and that would go over it. Invite fewer people, or try again tomorrow.`
+}
+
+export function crewRefusalMessage(code: CrewRefusal, limit?: number) {
   switch (code) {
     case 'invite_none':
       return 'Enter at least one email address.'
     case 'invite_too_many':
       return `Invite up to ${INVITE_BATCH_MAX} people at a time.`
     case 'invite_daily_limit':
-      return `This organization has sent ${INVITES_PER_DAY} invitations in the last 24 hours. Try again tomorrow.`
+      return dailyInviteLimitMessage(limit ?? INVITES_PER_DAY)
+    case 'invite_staff_limit':
+      return limit ? staffLimitMessage(limit) : 'Your staff limit is reached. Remove people or ask Sea N Shore to raise it.'
     case 'invitation_not_found':
       return 'We could not find this invitation. It may have been cancelled.'
     case 'invitation_other_email':

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mediaCdnId } from '@/lib/media-cdn/cdn-keys'
 import {
   buildTranscodeJob,
+  privateTrainingTranscodeAllowanceMinutes,
   enqueueRendition,
   readyRenditionPaths,
   renditionFolder,
@@ -164,5 +165,11 @@ describe('transcode sweep', () => {
     const result = await runTranscodeSweep(deps)
     expect(result.failed).toBe(1)
     expect(writes[0]!.values).toEqual([LESSON, 'ForbiddenException'])
+  })
+})
+
+describe('private training conversion allowance (seam only)', () => {
+  it('is 0 until the owner approves the separate allowance: no infra or budget change in part 4', () => {
+    expect(privateTrainingTranscodeAllowanceMinutes()).toBe(0)
   })
 })

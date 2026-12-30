@@ -39,6 +39,6 @@ describe('company training CSV (D3)', () => {
     const [header, first, second] = csv.trim().split('\r\n')
     expect(header!.startsWith('Name,Vessel,Rank,Course')).toBe(true)
     expect(first).toBe(`"'=HYPERLINK(""x"")","MT ""Star""",Master,"Tanker, Basics",2026-09-02,Yes,100,Completed,2026-09-20,SNS-2026-ABCDEF123456,2026-09-20,,`)
-    expect(second).toBe('Fixture Two,"MT ""Star""",Master,"Tanker, Basics",2026-09-02,Stopped sharing,,,,,,,')
+    expect(second).toBe('Fixture Two,"MT ""Star""",Master,"Tanker, Basics",2026-09-02,Not sharing,,,,,,,')
   })
 })

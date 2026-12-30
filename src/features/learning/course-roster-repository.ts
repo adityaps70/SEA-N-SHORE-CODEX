@@ -3,7 +3,9 @@ import { query as databaseQuery, withTransaction, type DatabaseQueryClient } fro
 import { roleDisplayLabel } from '@/features/roles/taxonomy'
 import { batchStaffAccessSql, courseManagerAccessSql } from './course-access'
 import { BatchError, lockBatchForEnrolment } from './batches/batch-repository'
-import { courseOpenToNewLearnersSql, liveCourseSql } from './course-publication'
+import { seatsLeft } from './batches/batch-rules'
+import { STAFF_COURSE_CONSENT_VERSIONS } from './company-training/private-training-rules'
+import { courseOpenToNewLearnersSql, liveCourseSql, privateTrainingOpenSql, publishedCourseVisibilitySql } from './course-publication'
 import { ROSTER_ENROL_LIMITS, type RosterEnrolOutcome, type RosterInvitation, type RosterLearner, type RosterQuizScore } from './course-roster'
 import { notifyEnrolled } from './learning-notifications'
 
@@ -29,7 +31,68 @@ export type RosterCourse = {
   /** Round D: true for the course's managers (and platform admins); false for batch staff, who may only read. */
   canManage: boolean
   batchMode: 'self_paced' | 'batches'
+  /** Private training: a staff-only course takes only the organization's own staff (never invitations). */
+  staffOnly: boolean
+  /** A staff-only course that is published and whose organization's private training is open: staff can be added. */
+  openToStaff: boolean
+  companyId: string | null
 }
+
+/**
+ * Live classes in staff-only courses (owner, 29 Dec 2026). `not_staff`: the person is not on the organization's staff
+ * list (active or "Not sharing") with the private-training consent accepted, or has no Sea N Shore account (the same
+ * answer either way). `seats`: more people chosen than the batch has seats left.
+ */
+export class StaffRosterError extends Error {
+  constructor(readonly code: 'not_staff' | 'not_staff_only' | 'seats', readonly seatsLeft: number | null = null) {
+    super(code)
+    this.name = 'StaffRosterError'
+  }
+}
+
+/** Someone on the course organization's staff list (active or "Not sharing") who accepted the private-training consent. */
+function eligibleStaffSql(companyExpression: string, profileExpression: string) {
+  const versions = STAFF_COURSE_CONSENT_VERSIONS.map((version) => `'${version}'`).join(', ')
+  return `exists (
+    select 1 from public.company_training_learners eligible_staff
+    where eligible_staff.company_id = ${companyExpression}
+      and eligible_staff.profile_id = ${profileExpression}
+      and eligible_staff.status in ('active', 'withdrawn')
+      and eligible_staff.consent_version in (${versions})
+  )`
+}
+
+/** An open enrolment (active or completed, access not ended): the learner is already on the course. */
+function openEnrolmentSql(courseExpression: string, profileExpression: string) {
+  return `exists (
+    select 1 from public.learning_enrollments open_enrollment
+    where open_enrollment.course_id = ${courseExpression}
+      and open_enrollment.learner_id = ${profileExpression}
+      and open_enrollment.status in ('active', 'completed')
+      and (open_enrollment.access_expires_at is null or open_enrollment.access_expires_at > now())
+  )`
+}
+
+export type StaffCandidate = {
+  profileId: string
+  name: string
+  /** The organization's own tags on its staff list. */
+  vessel: string | null
+  rank: string | null
+  sharing: 'active' | 'withdrawn'
+}
+
+export type StaffCandidates = {
+  candidates: StaffCandidate[]
+  /** More matches than shown: search to narrow. */
+  more: boolean
+  /** Staff not on the course who have not accepted the sharing terms yet (they cannot be added until they do). */
+  waitingForConsent: number
+}
+
+export type StaffAddOutcome = { added: number; alreadyEnrolled: number; notStaff: number }
+
+export const STAFF_CANDIDATES_SHOWN = 100
 
 function clientQuery(client: DatabaseQueryClient): Query {
   return async (text, values) => (await client.query(text, values ? [...values] : undefined)).rows
@@ -59,8 +122,11 @@ function parseJson<T>(value: unknown, fallback: T): T {
 }
 
 const COURSE_SQL = `
-  select course.id, course.title, course.slug, course.batch_mode,
+  select course.id, course.title, course.slug, course.batch_mode, course.staff_only, course.company_id,
          (${courseOpenToNewLearnersSql('course', 'mentor', 'application', 'company')}) as open_to_new_learners,
+         (course.staff_only and course.removed_at is null
+          and ${publishedCourseVisibilitySql('course', 'mentor', 'application', 'company')}
+          and ${privateTrainingOpenSql('course.company_id')}) as open_to_staff,
          ($3::boolean or ${courseManagerAccessSql('course', '$1::uuid')}) as can_manage
   from public.learning_courses course
   left join public.learning_mentors mentor on mentor.id = course.mentor_id
@@ -86,6 +152,9 @@ async function loadCourse(query: Query, access: RosterAccess, lock = false): Pro
     openToNewLearners: row.open_to_new_learners === true,
     canManage: row.can_manage === true,
     batchMode: row.batch_mode === 'batches' ? 'batches' : 'self_paced',
+    staffOnly: row.staff_only === true,
+    openToStaff: row.open_to_staff === true,
+    companyId: row.company_id ? String(row.company_id) : null,
   }
 }
 
@@ -295,11 +364,14 @@ export function createCourseRosterRepository(input: { query?: Query; transaction
   /**
    * Adds one learner by email. A member (a verified email address on Sea N Shore) is enrolled now and notified; anyone
    * else gets an invitation email and is enrolled when they sign up with that address.
+   *
+   * A staff-only course (private training) takes only the organization's own staff who accepted the sharing terms; no
+   * invitation is ever sent for it, and anyone else gets the same refusal (whether or not they have an account).
    */
   async function enrolByEmail(access: RosterAccess, email: string): Promise<RosterEnrolOutcome> {
     return transaction(async (tx) => {
       const managed = await loadManagedRosterCourse(tx, access, true)
-      if (!managed.openToNewLearners) throw new Error('course_not_enrollable')
+      if (managed.staffOnly ? !managed.openToStaff : !managed.openToNewLearners) throw new Error('course_not_enrollable')
       await assertUnderEnrolLimit(tx, access.actorId)
       // Round D: on a batch course the trainer adds the learner to a batch (locked; it must be open with a seat free).
       const batchId = managed.batchMode === 'batches' ? access.batchId ?? null : null
@@ -309,6 +381,12 @@ export function createCourseRosterRepository(input: { query?: Query; transaction
       }
 
       const member = await memberByVerifiedEmail(tx, email)
+      if (managed.staffOnly) {
+        const eligible = member
+          ? (await tx(`select ${eligibleStaffSql('$1::uuid', '$2::uuid')} as eligible`, [managed.companyId, member.profileId]))[0]?.eligible === true
+          : false
+        if (!member || !eligible) throw new StaffRosterError('not_staff')
+      }
       let outcome: RosterEnrolOutcome
       if (member) {
         const enrollmentId = await enrolMember(tx, { courseId: managed.id, learnerId: member.profileId, enrolledBy: access.actorId, batchId })
@@ -353,7 +431,90 @@ export function createCourseRosterRepository(input: { query?: Query; transaction
     })
   }
 
-  return { course, list, enrolByEmail, cancelInvitation, exportRoster }
+  /**
+   * "Add from staff list" (private training): the organization's staff who can join this staff-only course and are
+   * not on it yet, by name, vessel or rank. Course managers only (and platform admins). Null for any other course.
+   */
+  async function staffCandidates(access: RosterAccess, search = ''): Promise<StaffCandidates | null> {
+    const managed = await loadManagedRosterCourse(query, access)
+    if (!managed.staffOnly || !managed.companyId) return null
+    const term = search.trim().slice(0, 80).replace(/[\\%_]/g, (character) => `\\${character}`)
+    const [rows, waiting] = await Promise.all([
+      query(
+        `select learner.profile_id, profile.full_name, learner.vessel, learner.rank, learner.status
+         from public.company_training_learners learner
+         inner join public.profiles profile on profile.id = learner.profile_id
+         where learner.company_id = $1::uuid
+           and ${eligibleStaffSql('learner.company_id', 'learner.profile_id')}
+           and not ${openEnrolmentSql('$2::uuid', 'learner.profile_id')}
+           and ($3::text = '' or profile.full_name ilike '%' || $3::text || '%' or learner.vessel ilike '%' || $3::text || '%' or learner.rank ilike '%' || $3::text || '%')
+         order by lower(coalesce(profile.full_name, '')), learner.profile_id
+         limit $4`,
+        [managed.companyId, managed.id, term, STAFF_CANDIDATES_SHOWN + 1],
+      ),
+      query(
+        `select count(*)::int as count
+         from public.company_training_learners learner
+         where learner.company_id = $1::uuid and learner.status in ('active', 'withdrawn')
+           and not ${eligibleStaffSql('learner.company_id', 'learner.profile_id')}
+           and not ${openEnrolmentSql('$2::uuid', 'learner.profile_id')}`,
+        [managed.companyId, managed.id],
+      ),
+    ])
+    return {
+      candidates: rows.slice(0, STAFF_CANDIDATES_SHOWN).map((row) => ({
+        profileId: String(row.profile_id),
+        name: String(row.full_name ?? '').trim() || 'Sea N Shore member',
+        vessel: row.vessel ? String(row.vessel) : null,
+        rank: row.rank ? String(row.rank) : null,
+        sharing: row.status === 'withdrawn' ? 'withdrawn' : 'active',
+      })),
+      more: rows.length > STAFF_CANDIDATES_SHOWN,
+      waitingForConsent: count(waiting[0]?.count),
+    }
+  }
+
+  /**
+   * Adds several of the organization's staff to a staff-only course in one go (into the chosen batch on a batch
+   * course), through the same enrolment as adding one by email. People who are not eligible staff are skipped and
+   * counted; people already on the course are left as they are. The batch must be open with enough seats for everyone
+   * being added, or nobody is added. Audited with counts only.
+   */
+  async function addStaff(access: RosterAccess, profileIds: readonly string[]): Promise<StaffAddOutcome> {
+    const unique = [...new Set(profileIds)]
+    return transaction(async (tx) => {
+      const managed = await loadManagedRosterCourse(tx, access, true)
+      if (!managed.staffOnly || !managed.companyId) throw new StaffRosterError('not_staff_only')
+      if (!managed.openToStaff) throw new Error('course_not_enrollable')
+      const batchId = managed.batchMode === 'batches' ? access.batchId ?? null : null
+      if (managed.batchMode === 'batches' && !batchId) throw new BatchError('batch_required')
+      const batch = batchId ? await lockBatchForEnrolment(tx, { courseId: managed.id, batchId }) : null
+
+      const rows = await tx(
+        `select candidate.profile_id,
+                ${eligibleStaffSql('$1::uuid', 'candidate.profile_id')} as eligible,
+                ${openEnrolmentSql('$2::uuid', 'candidate.profile_id')} as enrolled
+         from unnest($3::uuid[]) as candidate(profile_id)`,
+        [managed.companyId, managed.id, unique],
+      )
+      const notStaff = rows.filter((row) => row.eligible !== true).length
+      const toAdd = rows.filter((row) => row.eligible === true && row.enrolled !== true).map((row) => String(row.profile_id))
+      let alreadyEnrolled = rows.filter((row) => row.eligible === true && row.enrolled === true).length
+      const left = batch ? seatsLeft(batch) : null
+      if (left !== null && toAdd.length > left) throw new StaffRosterError('seats', left)
+
+      let added = 0
+      for (const learnerId of toAdd) {
+        const enrollmentId = await enrolMember(tx, { courseId: managed.id, learnerId, enrolledBy: access.actorId, batchId })
+        if (enrollmentId) added += 1
+        else alreadyEnrolled += 1
+      }
+      await audit(tx, access.actorId, 'learning.roster_staff_added', managed.id, { added, alreadyEnrolled, notStaff })
+      return { added, alreadyEnrolled, notStaff }
+    })
+  }
+
+  return { course, list, enrolByEmail, cancelInvitation, exportRoster, staffCandidates, addStaff }
 }
 
 export const courseRosterRepository = createCourseRosterRepository()
