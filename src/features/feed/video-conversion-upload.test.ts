@@ -13,8 +13,10 @@ const cdn = vi.hoisted(() => ({ prepareMediaForCdn: vi.fn(async () => undefined)
 vi.mock('@/lib/aws/storage', () => storage)
 vi.mock('@/lib/uploads/verify-stored-upload', () => signature)
 vi.mock('@/lib/media-cdn/prepare-media', () => cdn)
+const database = vi.hoisted(() => ({ query: vi.fn(async () => [] as Array<Record<string, unknown>>) }))
+vi.mock('@/lib/db/client', () => database)
 
-import { createPendingPostMediaUpload, verifyPendingPostMedia } from './media'
+import { createPendingPostMediaUpload, resolveFeedMediaUrls, verifyPendingPostMedia } from './media'
 
 const MB = 1024 * 1024
 const profileId = '11111111-1111-4111-8111-111111111111'
@@ -63,5 +65,26 @@ describe('iPhone video uploads', () => {
     await verifyPendingPostMedia({ profileId, postId, storagePath: mp4Path, mimeType: 'video/mp4', size: 90 * MB })
     expect(cdn.prepareMediaForCdn).toHaveBeenCalledTimes(2)
     expect(cdn.prepareMediaForCdn).toHaveBeenCalledWith({ key: mp4Path, contentType: 'video/mp4' })
+  })
+})
+
+describe('the feed’s media URLs for converting iPhone videos', () => {
+  beforeEach(() => vi.clearAllMocks())
+  afterEach(() => vi.unstubAllEnvs())
+  const mp4Path = `${profileId}/${postId}/${objectId}.mp4`
+
+  it('switch off: reads nothing more and returns today’s URLs', async () => {
+    const urls = await resolveFeedMediaUrls([mp4Path])
+    expect(database.query).not.toHaveBeenCalled()
+    expect(urls.get(mp4Path)).not.toContain('conversion=')
+  })
+
+  it('switch on: adds the state of a video still converting or failed, and nothing to a ready one', async () => {
+    vi.stubEnv('FEED_VIDEO_CONVERSION_ENABLED', 'true')
+    database.query.mockResolvedValueOnce([{ output_path: mp4Path, status: 'processing' }])
+    const urls = await resolveFeedMediaUrls([mp4Path, `${profileId}/${postId}/other.mp4`])
+    expect(database.query).toHaveBeenCalledTimes(1)
+    expect(urls.get(mp4Path)).toMatch(/[?&]conversion=preparing$/)
+    expect(urls.get(`${profileId}/${postId}/other.mp4`)).not.toContain('conversion=')
   })
 })

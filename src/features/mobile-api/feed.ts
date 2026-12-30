@@ -60,6 +60,12 @@ export type MobileMedia = {
    * as the website's "{title} · {n} pages"; null when none was saved. Always null for photos and videos.
    */
   pageCount: number | null
+  /**
+   * Dec 2026, iPhone videos (only while FEED_VIDEO_CONVERSION_ENABLED is on): 'preparing' while the video is being
+   * converted (show "This video is being prepared"; `url` does not play yet), 'failed' when it could not be (the
+   * author should delete the post and post the video again, or post an MP4 or WebM). Absent for every other video.
+   */
+  videoStatus?: 'preparing' | 'failed'
 }
 export type MobilePostCore = {
   id: string
@@ -172,7 +178,8 @@ function media(items: FeedMedia[] | undefined, single: FeedMedia | null, context
     if (!url) return []
     const posterUrl = kind === 'video' ? context.posters.get(item.storagePath) ?? null : null
     const pageCount = kind === 'document' && typeof item.pageCount === 'number' && Number.isFinite(item.pageCount) && item.pageCount > 0 ? item.pageCount : null
-    return [{ id: item.id ?? null, kind, url, mimeType: item.mimeType, altText: item.altText, fileName: item.fileName ?? null, posterUrl, pageCount }]
+    const videoStatus = kind === 'video' && item.videoConversion ? { videoStatus: item.videoConversion } : {}
+    return [{ id: item.id ?? null, kind, url, mimeType: item.mimeType, altText: item.altText, fileName: item.fileName ?? null, posterUrl, pageCount, ...videoStatus }]
   })
 }
 

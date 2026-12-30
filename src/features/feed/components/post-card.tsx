@@ -668,6 +668,7 @@ export function PostCard({
                   photoTags={post.photoTags}
                   focus={focusPhoto}
                   canMakePoster={isOwner && !readOnly}
+                  viewerIsAuthor={isOwner}
                 />
               ) : null}
               {post.photoTags?.length ? <PhotoTagsLine tags={post.photoTags} highlightProfileId={focusPhoto?.profileId ?? null} /> : null}

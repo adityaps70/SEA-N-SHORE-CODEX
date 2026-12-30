@@ -118,6 +118,8 @@ export type FeedMedia = {
   position?: number
   fileName?: string | null
   pageCount?: number | null
+  /** iPhone videos: still being converted, or the conversion failed (absent for every other video). */
+  videoConversion?: 'preparing' | 'failed' | null
 }
 
 export type FeedPollOption = {

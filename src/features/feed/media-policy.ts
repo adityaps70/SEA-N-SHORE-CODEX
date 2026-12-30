@@ -197,3 +197,24 @@ export function postMediaAcceptTypes(options: PostMediaPolicyOptions = {}): stri
   const base = 'image/jpeg,image/png,image/webp,video/mp4,video/webm'
   return options.convertibleVideos ? `${base},video/quicktime,.mov` : base
 }
+
+/**
+ * iPhone videos: a post's video that is still being converted, or whose conversion failed. The feed's media URL for it
+ * carries the state (`?conversion=preparing|failed`), so every place that already gets the post's media URLs (feed,
+ * profile, post page, notifications, the app) gets the state with it.
+ */
+export type FeedVideoConversionState = 'preparing' | 'failed'
+export const FEED_VIDEO_CONVERSION_PARAM = 'conversion'
+
+export function withFeedVideoConversion(url: string, state: FeedVideoConversionState): string {
+  return `${url}${url.includes('?') ? '&' : '?'}${FEED_VIDEO_CONVERSION_PARAM}=${state}`
+}
+
+export function feedVideoConversionFromUrl(url: string | null | undefined): FeedVideoConversionState | null {
+  const match = url?.match(/[?&]conversion=(preparing|failed)(?:&|$)/)
+  return match ? match[1] as FeedVideoConversionState : null
+}
+
+export const FEED_VIDEO_PREPARING_MESSAGE = 'This video is being prepared. It usually takes a few minutes.'
+export const FEED_VIDEO_FAILED_AUTHOR_MESSAGE = 'This video couldn’t be prepared. Delete this post and post the video again, or post it as an MP4 or WebM video of up to 100 MB.'
+export const FEED_VIDEO_FAILED_VIEWER_MESSAGE = 'This video isn’t available.'

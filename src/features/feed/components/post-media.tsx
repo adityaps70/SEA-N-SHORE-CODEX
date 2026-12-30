@@ -9,6 +9,12 @@ import { removeMyPhotoTag } from '../photo-tag-actions'
 import type { FeedMedia, FeedPhotoTag } from '../types'
 import { initials, profileHref } from './author-avatar'
 import { FeedVideo } from './feed-video'
+import {
+  FEED_VIDEO_FAILED_AUTHOR_MESSAGE,
+  FEED_VIDEO_FAILED_VIEWER_MESSAGE,
+  FEED_VIDEO_PREPARING_MESSAGE,
+  type FeedVideoConversionState,
+} from '../media-policy'
 
 function orderedMedia(value: FeedMedia | FeedMedia[]) {
   return (Array.isArray(value) ? value : [value])
@@ -484,9 +490,12 @@ export function PostMedia({
   photoTags,
   focus,
   canMakePoster = false,
+  viewerIsAuthor = canMakePoster,
 }: {
   media: FeedMedia | FeedMedia[]
   authorName: string
+  /** iPhone videos: the viewer wrote this post, so a failed conversion tells them what to do. */
+  viewerIsAuthor?: boolean
   /** Round H (H1): the viewer wrote this post, so their browser may add a missing video poster. */
   canMakePoster?: boolean
   /** Edge to edge on phones (Home feed and post page). */
@@ -508,6 +517,10 @@ export function PostMedia({
     return <PdfDocumentCarousel key={first.storagePath} media={first} flush={flush} />
   }
 
+  if (isVideo && first.videoConversion) {
+    return <FeedVideoConversionNotice state={first.videoConversion} viewerIsAuthor={viewerIsAuthor} flush={flush} />
+  }
+
   if (isVideo) {
     return (
       <FeedVideo
@@ -523,4 +536,22 @@ export function PostMedia({
   return images.length
     ? <PhotoGallery media={images} authorName={authorName} flush={flush} loading={loading} fetchPriority={fetchPriority} postId={postId} photoTags={photoTags} focus={focus} />
     : null
+}
+
+/**
+ * iPhone videos: a post's video that is still being converted, or could not be. The author is told what to do when it
+ * failed; everyone else just sees that it isn't available.
+ */
+export function FeedVideoConversionNotice({ state, viewerIsAuthor, flush = false }: { state: FeedVideoConversionState; viewerIsAuthor: boolean; flush?: boolean }) {
+  const message = state === 'preparing' ? FEED_VIDEO_PREPARING_MESSAGE : viewerIsAuthor ? FEED_VIDEO_FAILED_AUTHOR_MESSAGE : FEED_VIDEO_FAILED_VIEWER_MESSAGE
+  return (
+    <div
+      data-testid="feed-video-conversion"
+      data-state={state}
+      role={state === 'failed' && viewerIsAuthor ? 'alert' : 'status'}
+      className={`mt-4 grid min-h-40 place-items-center rounded-2xl border border-mist-100 bg-mist-50 p-6 text-center ${flush ? FLUSH_CLASS : ''}`}
+    >
+      <p className={`max-w-md text-sm ${state === 'failed' ? 'font-semibold text-red-800' : 'text-navy-900'}`}>{message}</p>
+    </div>
+  )
 }

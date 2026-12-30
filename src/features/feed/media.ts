@@ -16,10 +16,13 @@ import {
   isOwnedPostMediaStoragePath,
   isConvertibleVideoMime,
   validatePostMediaMetadata,
+  withFeedVideoConversion,
   type PostUploadMime,
 } from './media-policy'
 import { verifyStoredUploadSignature } from '@/lib/uploads/verify-stored-upload'
+import { query as databaseQuery } from '@/lib/db/client'
 import { feedVideoConversionEnabled } from './video-conversion-switch'
+import { feedVideoConversionStates } from './video-conversions'
 
 function buildFirstPartyMediaUrl(path: string): string {
   const encodedPath = path
@@ -42,13 +45,22 @@ const POST_PHOTO = /\.(?:jpe?g|png|webp)$/i
 export async function resolveFeedMediaUrls(paths: string[]): Promise<Map<string, string>> {
   if (!paths.length) return new Map()
 
+  // iPhone videos (only while FEED_VIDEO_CONVERSION_ENABLED is on): a video still being converted, or whose conversion
+  // failed, gets its state on its URL (one read for the page; none at all while the switch is off).
+  const conversions = feedVideoConversionEnabled()
+    ? await feedVideoConversionStates((text, values) => databaseQuery(text, values), paths.filter((path) => !path.startsWith('profiles/')))
+    : new Map()
+
   const entries = await Promise.all(
-    [...new Set(paths)].map(async (path) => [
-      path,
-      path.startsWith('profiles/')
-        ? await createMediaImageSrc(path)
-        : (POST_PHOTO.test(path) ? cdnImageSrc(path) : null) ?? buildFirstPartyMediaUrl(path),
-    ] as const),
+    [...new Set(paths)].map(async (path) => {
+      const conversion = conversions.get(path)
+      return [
+        path,
+        path.startsWith('profiles/')
+          ? await createMediaImageSrc(path)
+          : (POST_PHOTO.test(path) ? cdnImageSrc(path) : null) ?? (conversion ? withFeedVideoConversion(buildFirstPartyMediaUrl(path), conversion) : buildFirstPartyMediaUrl(path)),
+      ] as const
+    }),
   )
 
   return new Map(entries)

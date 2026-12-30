@@ -20,6 +20,7 @@ import type {
 import { EMPTY_REACTION_SUMMARY, POST_REACTIONS, reactionCount } from './types'
 import { roleDisplayLabel } from '@/features/roles/taxonomy'
 import { communityImageUrl } from '@/features/community/repository'
+import { feedVideoConversionFromUrl } from './media-policy'
 
 type MaritimeSummaryRow = {
   rank: string | null
@@ -320,6 +321,12 @@ function mapComment(row: FeedCommentRow, signedUrls: Map<string, string>): FeedC
   }
 }
 
+/** iPhone videos: the conversion state their media URL carries (media.ts resolveFeedMediaUrls). */
+function videoConversionOf(url: string | undefined) {
+  const state = feedVideoConversionFromUrl(url)
+  return state ? { videoConversion: state } : {}
+}
+
 function mapMediaItems(row: FeedPostRow, signedUrls: Map<string, string>) {
   return mediaRows(row.post_media).map((media, index) => ({
     id: media.id ?? null,
@@ -330,6 +337,7 @@ function mapMediaItems(row: FeedPostRow, signedUrls: Map<string, string>) {
     position: Number(media.position ?? index),
     fileName: media.file_name ?? null,
     pageCount: media.page_count == null ? null : Number(media.page_count),
+    ...videoConversionOf(signedUrls.get(media.storage_path)),
   }))
 }
 
