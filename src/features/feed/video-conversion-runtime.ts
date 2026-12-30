@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { CancelJobCommand, CreateJobCommand, GetJobCommand, MediaConvertClient } from '@aws-sdk/client-mediaconvert'
 import type { QueryResultRow } from 'pg'
 import { query as databaseQuery } from '@/lib/db/client'
-import { headMediaObject, readMediaObjectPrefix } from '@/lib/aws/storage'
+import { deleteMediaObject, headMediaObject, readMediaObjectPrefix } from '@/lib/aws/storage'
 import { createResendEmailClient, loadResendApiKey, type ResendEmailClient } from '@/lib/email/resend'
 import { withEmailSuppression } from '@/lib/email/suppression'
 import { prepareMediaForCdn } from '@/lib/media-cdn/prepare-media'
@@ -11,6 +11,7 @@ import { SUPPORT_OPERATIONS_EMAIL } from '@/features/support/topics'
 import { feedVideoConversionEnabled } from './video-conversion-switch'
 import { renderFeedVideoCapEmail, runFeedVideoConversionSweep, type FeedVideoCapAlert } from './video-conversion-worker'
 import type { Query } from './video-conversions'
+import { runFeedVideoRetentionSweep } from './video-retention'
 
 type Environment = Record<string, string | undefined>
 type Sender = Pick<ResendEmailClient, 'sendEmail'>
@@ -29,33 +30,43 @@ export function createFeedVideoConversionSweep(environment: Environment = proces
   const client = new MediaConvertClient({ region: environment.AWS_REGION || 'ap-south-1' })
   const query: Query = async (text, values) => (await databaseQuery<QueryResultRow>(text, values)) as QueryResultRow[]
   const alert = createFeedVideoCapAlert({ query })
-  return () => runFeedVideoConversionSweep({
-    query,
-    bucket,
-    roleArn,
-    createJob: async (job) => {
-      const result = await client.send(new CreateJobCommand(job))
-      const jobId = result.Job?.Id
-      if (!jobId) throw new Error('mediaconvert_job_missing')
-      return { jobId }
-    },
-    getJob: async (jobId) => {
-      const { Job: job } = await client.send(new GetJobCommand({ Id: jobId }))
-      const durations = (job?.OutputGroupDetails ?? []).flatMap((group) => (group.OutputDetails ?? []).map((detail) => detail.DurationInMs ?? 0))
-      return {
-        status: job?.Status ?? 'UNKNOWN',
-        errorCode: job?.ErrorCode ?? null,
-        errorMessage: job?.ErrorMessage ?? null,
-        durationMs: durations.length ? Math.max(...durations) : null,
-      }
-    },
-    cancelJob: async (jobId) => { await client.send(new CancelJobCommand({ Id: jobId })) },
-    head: headMediaObject,
-    readPrefix: readMediaObjectPrefix,
-    prepareCdnCopy: (key) => prepareMediaForCdn({ key, contentType: 'video/mp4', skipIfPresent: true }),
-    alert,
-    log: (line) => console.info(line),
-  })
+  const log = (line: string) => console.info(line)
+  // The originals' 7-day keep and delete (video-retention.ts): at most once an hour.
+  let nextRetentionAt = 0
+  return async () => {
+    const result = await runFeedVideoConversionSweep({
+      query,
+      bucket,
+      roleArn,
+      createJob: async (job) => {
+        const result = await client.send(new CreateJobCommand(job))
+        const jobId = result.Job?.Id
+        if (!jobId) throw new Error('mediaconvert_job_missing')
+        return { jobId }
+      },
+      getJob: async (jobId) => {
+        const { Job: job } = await client.send(new GetJobCommand({ Id: jobId }))
+        const durations = (job?.OutputGroupDetails ?? []).flatMap((group) => (group.OutputDetails ?? []).map((detail) => detail.DurationInMs ?? 0))
+        return {
+          status: job?.Status ?? 'UNKNOWN',
+          errorCode: job?.ErrorCode ?? null,
+          errorMessage: job?.ErrorMessage ?? null,
+          durationMs: durations.length ? Math.max(...durations) : null,
+        }
+      },
+      cancelJob: async (jobId) => { await client.send(new CancelJobCommand({ Id: jobId })) },
+      head: headMediaObject,
+      readPrefix: readMediaObjectPrefix,
+      prepareCdnCopy: (key) => prepareMediaForCdn({ key, contentType: 'video/mp4', skipIfPresent: true }),
+      alert,
+      log,
+    })
+    if (Date.now() >= nextRetentionAt) {
+      nextRetentionAt = Date.now() + 60 * 60 * 1000
+      await runFeedVideoRetentionSweep({ query, head: headMediaObject, readPrefix: readMediaObjectPrefix, deleteObject: deleteMediaObject, log })
+    }
+    return result
+  }
 }
 
 /** The owner (operations address) and every platform administrator with an email address, each once. */
