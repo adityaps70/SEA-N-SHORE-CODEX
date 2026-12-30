@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({
   update: vi.fn(),
   switchOff: vi.fn(),
   grantOrganizationProUntil: vi.fn(),
-  checkCancelledAutoPay: vi.fn(),
+  checkAutoPayStatus: vi.fn(),
 }))
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
@@ -22,7 +22,7 @@ vi.mock('@/features/learning/company-training/private-training-admin-repository'
   }
 })
 vi.mock('@/lib/db/client', () => ({ query: vi.fn(), withTransaction: vi.fn() }))
-vi.mock('./auto-pay-status-check', () => ({ checkCancelledAutoPay: mocks.checkCancelledAutoPay }))
+vi.mock('./auto-pay-status-check', () => ({ checkAutoPayStatus: mocks.checkAutoPayStatus }))
 
 import { giveOrganizationProUntil, savePrivateTraining, switchOffPrivateTraining } from './private-training-admin-actions'
 import { PrivateTrainingAdminError } from '@/features/learning/company-training/private-training-admin-repository'
@@ -99,7 +99,7 @@ describe('giveOrganizationProUntil', () => {
   it('gives Organization Pro until the date', async () => {
     mocks.grantOrganizationProUntil.mockResolvedValue({ changed: true, until: later, expiresAt: 'x', granted: [], kept: [], replacedFreePlan: null })
     await expect(giveOrganizationProUntil({ companyId, until: later, reason: 'Placeholder pilot agreement' })).resolves.toMatchObject({ ok: true })
-    expect(mocks.grantOrganizationProUntil).toHaveBeenCalledWith('admin-1', { companyId, until: later, reason: 'Placeholder pilot agreement', replaceFreePlan: false }, { checkCancelledAutoPay: mocks.checkCancelledAutoPay })
+    expect(mocks.grantOrganizationProUntil).toHaveBeenCalledWith('admin-1', { companyId, until: later, reason: 'Placeholder pilot agreement', replaceFreePlan: false }, { checkAutoPayStatus: mocks.checkAutoPayStatus })
   })
 
   it('asks to confirm before replacing a free plan the team gave, and says what is there now', async () => {
@@ -175,7 +175,7 @@ describe('giveOrganizationProUntil', () => {
       freePlan: { plan: true, grants: 0, endsAt: null, trialEndsAt: null, trialAutoPayCancelled: false, currentEndsAt: null },
     })
     await giveOrganizationProUntil({ companyId, until: later, reason: 'Placeholder pilot agreement', replaceFreePlan: 'yes' as unknown as boolean })
-    expect(mocks.grantOrganizationProUntil).toHaveBeenLastCalledWith('admin-1', expect.objectContaining({ replaceFreePlan: false }), { checkCancelledAutoPay: mocks.checkCancelledAutoPay })
+    expect(mocks.grantOrganizationProUntil).toHaveBeenLastCalledWith('admin-1', expect.objectContaining({ replaceFreePlan: false }), { checkAutoPayStatus: mocks.checkAutoPayStatus })
 
     mocks.grantOrganizationProUntil.mockResolvedValue({
       changed: true, until: later, expiresAt: 'x', granted: [], kept: [], replacedFreePlan: { plan: true, grants: 0, endsAt: null, trialEndsAt: null, trialAutoPayCancelled: false, currentEndsAt: null },
@@ -184,7 +184,7 @@ describe('giveOrganizationProUntil', () => {
       ok: true,
       message: `The free plan was replaced: Organization Pro until ${later}. It ends by itself; no payment or auto-pay was set up.`,
     })
-    expect(mocks.grantOrganizationProUntil).toHaveBeenLastCalledWith('admin-1', { companyId, until: later, reason: 'Placeholder pilot agreement', replaceFreePlan: true }, { checkCancelledAutoPay: mocks.checkCancelledAutoPay })
+    expect(mocks.grantOrganizationProUntil).toHaveBeenLastCalledWith('admin-1', { companyId, until: later, reason: 'Placeholder pilot agreement', replaceFreePlan: true }, { checkAutoPayStatus: mocks.checkAutoPayStatus })
   })
 
   it('says the free trial was replaced', async () => {
@@ -216,17 +216,62 @@ describe('giveOrganizationProUntil', () => {
 
   it('blocks a cancelled auto-pay with a payment waiting, or when Cashfree could not be checked, with or without the confirm', async () => {
     for (const replaceFreePlan of [undefined, true]) {
-      mocks.grantOrganizationProUntil.mockResolvedValue({ changed: false, reason: 'auto_pay_payment_waiting' })
+      mocks.grantOrganizationProUntil.mockResolvedValue({ changed: false, reason: 'auto_pay_payment_waiting', setup: 'cancelled' })
       await expect(giveOrganizationProUntil({ companyId, until: later, reason: 'Placeholder pilot agreement', replaceFreePlan })).resolves.toEqual({
         ok: false,
         warning: true,
         error: 'Cashfree shows a payment still waiting on this cancelled auto-pay. Wait until it clears, then try again.',
       })
-      mocks.grantOrganizationProUntil.mockResolvedValue({ changed: false, reason: 'auto_pay_unchecked' })
+      mocks.grantOrganizationProUntil.mockResolvedValue({ changed: false, reason: 'auto_pay_unchecked', setup: 'cancelled' })
       await expect(giveOrganizationProUntil({ companyId, until: later, reason: 'Placeholder pilot agreement', replaceFreePlan })).resolves.toEqual({
         ok: false,
         warning: true,
         error: 'We couldn’t check with Cashfree that no payment is waiting on this cancelled auto-pay, so nothing was changed. Try again in a few minutes.',
+      })
+    }
+  })
+
+  it('says the unfinished auto-pay setup was checked with Cashfree in the confirm step', async () => {
+    mocks.grantOrganizationProUntil.mockResolvedValue({
+      changed: false, reason: 'confirm_replace', newEndsAt: 'x', endsSooner: false,
+      freePlan: { plan: false, grants: 0, endsAt: null, trialEndsAt: '2099-02-27T18:30:00.000Z', trialAutoPayCancelled: false, trialSetupEnded: true, currentEndsAt: '2099-02-27T18:30:00.000Z' },
+    })
+    await expect(giveOrganizationProUntil({ companyId, until: later, reason: 'Placeholder pilot agreement' })).resolves.toEqual({
+      ok: false,
+      confirmReplace: {
+        what: 'free trial',
+        current: 'This organization has a free trial ending 2099-02-27. An auto-pay setup was started and not finished; Cashfree shows it has ended with no payment waiting. Replacing it uses up the organization’s one free trial: it can’t start another.',
+        question: `Replace the free trial with Organization Pro until ${later}?`,
+        warning: null,
+      },
+    })
+  })
+
+  it('blocks an unfinished auto-pay setup still waiting at Cashfree, with its expiry when known, with or without the confirm', async () => {
+    for (const replaceFreePlan of [undefined, true]) {
+      mocks.grantOrganizationProUntil.mockResolvedValue({ changed: false, reason: 'auto_pay_setup_pending', expiresAt: '2099-01-05T10:00:00.000Z' })
+      await expect(giveOrganizationProUntil({ companyId, until: later, reason: 'Placeholder pilot agreement', replaceFreePlan })).resolves.toEqual({
+        ok: false,
+        warning: true,
+        error: 'An auto-pay setup was started and not finished. It is still waiting at Cashfree. Try again after it expires. It expires on 2099-01-05.',
+      })
+      mocks.grantOrganizationProUntil.mockResolvedValue({ changed: false, reason: 'auto_pay_setup_pending', expiresAt: null })
+      await expect(giveOrganizationProUntil({ companyId, until: later, reason: 'Placeholder pilot agreement', replaceFreePlan })).resolves.toEqual({
+        ok: false,
+        warning: true,
+        error: 'An auto-pay setup was started and not finished. It is still waiting at Cashfree. Try again after it expires.',
+      })
+      mocks.grantOrganizationProUntil.mockResolvedValue({ changed: false, reason: 'auto_pay_unchecked', setup: 'unfinished' })
+      await expect(giveOrganizationProUntil({ companyId, until: later, reason: 'Placeholder pilot agreement', replaceFreePlan })).resolves.toEqual({
+        ok: false,
+        warning: true,
+        error: 'We couldn’t check with Cashfree whether the unfinished auto-pay setup has ended, so nothing was changed. Try again in a few minutes.',
+      })
+      mocks.grantOrganizationProUntil.mockResolvedValue({ changed: false, reason: 'auto_pay_payment_waiting', setup: 'unfinished' })
+      await expect(giveOrganizationProUntil({ companyId, until: later, reason: 'Placeholder pilot agreement', replaceFreePlan })).resolves.toEqual({
+        ok: false,
+        warning: true,
+        error: 'Cashfree shows a payment still waiting on this unfinished auto-pay setup. Wait until it clears, then try again.',
       })
     }
   })
@@ -283,14 +328,14 @@ describe('Give Organization Pro never reaches payment code', () => {
     const { readFileSync } = await import('node:fs')
     const action = readFileSync('src/features/admin/private-training-admin-actions.ts', 'utf8')
     expect([...action.matchAll(/^import .* from '(.+)'$/gm)].map((match) => match[1])).not.toContain('@/features/billing/cashfree-subscriptions')
-    expect(action).toMatch(/^import \{ checkCancelledAutoPay \} from '\.\/auto-pay-status-check'$/m)
+    expect(action).toMatch(/^import \{ checkAutoPayStatus \} from '\.\/auto-pay-status-check'$/m)
     const check = readFileSync('src/features/admin/auto-pay-status-check.ts', 'utf8')
     const imports = [...check.matchAll(/^import (.*) from '(.+)'$/gm)].map((match) => [match[2], match[1]])
     expect(imports).toEqual([
       ['@/features/billing/cashfree-subscriptions', '{ createCashfreeSubscriptionsClient, type CashfreeSubscription, type CashfreeSubscriptionPayment }'],
       ['@/features/payments/cashfree-config', '{ loadCashfreeConfig, type CashfreeConfig }'],
       ['@/features/payments/cashfree-health', '{ cashfreeReportingFetch }'],
-      ['./membership-policy', 'type { CancelledAutoPayCheck, CancelledAutoPayStatus }'],
+      ['./membership-policy', 'type { AutoPayCheckResult, AutoPaySetupKind, AutoPayStatus, AutoPayStatusCheck }'],
     ])
     // Only the two reads are called or handed on; nothing that creates, charges, cancels or refunds, and no SQL.
     const clientCalls = [...check.matchAll(/client\.(\w+)/g)].map((match) => match[1])

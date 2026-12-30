@@ -8,15 +8,18 @@ import { firstPlainIssue } from '@/lib/validation/plain-messages'
 import { adminMembershipRepository } from './membership-repository'
 import {
   ALREADY_PAYS_MESSAGE,
-  AUTO_PAY_PAYMENT_WAITING_MESSAGE,
-  AUTO_PAY_UNCHECKED_MESSAGE,
+  AUTO_PAY_PAYMENT_WAITING_MESSAGES,
+  AUTO_PAY_SETUP_PENDING_MESSAGE,
+  AUTO_PAY_UNCHECKED_MESSAGES,
   CANCELLED_AUTO_PAY_CLEAR_LINE,
   TRIAL_AUTO_PAY_MESSAGE,
+  UNFINISHED_SETUP_ENDED_LINE,
   type TeamGivenFreePlan,
 } from './membership-policy'
-// Owner, 30 Dec 2026: the one payment-provider call here, read only (a cancelled auto-pay has no payment waiting).
-import { checkCancelledAutoPay } from './auto-pay-status-check'
-import { futureDateProblem, indiaEndsOn, parsePrivateTrainingForm, type PrivateTrainingForm, type PrivateTrainingFormField } from '@/features/learning/company-training/private-training-admin-rules'
+// Owner, 30 Dec 2026: the one payment-provider call here, read only (a cancelled auto-pay or an unfinished auto-pay
+// setup has ended, with no payment waiting).
+import { checkAutoPayStatus } from './auto-pay-status-check'
+import { futureDateProblem, indiaEndsOn, indiaToday, parsePrivateTrainingForm, type PrivateTrainingForm, type PrivateTrainingFormField } from '@/features/learning/company-training/private-training-admin-rules'
 import { PrivateTrainingAdminError, privateTrainingAdminRepository } from '@/features/learning/company-training/private-training-admin-repository'
 
 /**
@@ -126,8 +129,12 @@ function replaceConfirm(freePlan: TeamGivenFreePlan, until: string, endsSooner: 
     ]
     sentences.push(`This organization has a free plan given by the Sea N Shore team: ${parts.join(' and ')}, ${ends}.`)
   }
-  if (freePlan.trialEndsAt && freePlan.trialAutoPayCancelled) {
-    sentences.push(`This organization has a free trial ending ${indiaEndsOn(freePlan.trialEndsAt)}. ${CANCELLED_AUTO_PAY_CLEAR_LINE}`)
+  if (freePlan.trialEndsAt && (freePlan.trialAutoPayCancelled || freePlan.trialSetupEnded)) {
+    const lines = [
+      ...(freePlan.trialAutoPayCancelled ? [CANCELLED_AUTO_PAY_CLEAR_LINE] : []),
+      ...(freePlan.trialSetupEnded ? [UNFINISHED_SETUP_ENDED_LINE] : []),
+    ]
+    sentences.push(`This organization has a free trial ending ${indiaEndsOn(freePlan.trialEndsAt)}. ${lines.join(' ')}`)
     sentences.push('Replacing it uses up the organization’s one free trial: it can’t start another.')
   } else if (freePlan.trialEndsAt) {
     sentences.push(`This organization has a free trial (no auto-pay) ending ${indiaEndsOn(freePlan.trialEndsAt)}.`)
@@ -165,13 +172,17 @@ export async function giveOrganizationProUntil(input: { companyId: string; until
       until,
       reason: reason.data,
       replaceFreePlan: input.replaceFreePlan === true,
-    }, { checkCancelledAutoPay })
+    }, { checkAutoPayStatus })
     if (!result.changed && result.reason === 'confirm_replace') {
       return { ok: false, confirmReplace: replaceConfirm(result.freePlan, until, result.endsSooner) }
     }
     if (!result.changed && result.reason === 'trial_auto_pay') return { ok: false, warning: true, error: TRIAL_AUTO_PAY_MESSAGE }
-    if (!result.changed && result.reason === 'auto_pay_payment_waiting') return { ok: false, warning: true, error: AUTO_PAY_PAYMENT_WAITING_MESSAGE }
-    if (!result.changed && result.reason === 'auto_pay_unchecked') return { ok: false, warning: true, error: AUTO_PAY_UNCHECKED_MESSAGE }
+    if (!result.changed && result.reason === 'auto_pay_payment_waiting') return { ok: false, warning: true, error: AUTO_PAY_PAYMENT_WAITING_MESSAGES[result.setup] }
+    if (!result.changed && result.reason === 'auto_pay_unchecked') return { ok: false, warning: true, error: AUTO_PAY_UNCHECKED_MESSAGES[result.setup] }
+    if (!result.changed && result.reason === 'auto_pay_setup_pending') {
+      const expiresOn = result.expiresAt && !Number.isNaN(Date.parse(result.expiresAt)) ? indiaToday(new Date(result.expiresAt)) : null
+      return { ok: false, warning: true, error: expiresOn ? `${AUTO_PAY_SETUP_PENDING_MESSAGE} It expires on ${expiresOn}.` : AUTO_PAY_SETUP_PENDING_MESSAGE }
+    }
     if (!result.changed) return { ok: false, warning: true, error: ALREADY_PAYS_MESSAGE }
     refresh()
     return {

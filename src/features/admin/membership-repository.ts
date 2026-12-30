@@ -16,7 +16,8 @@ import {
   ADMIN_PERSONAL_GRANTABLE_CAPABILITIES,
   type AdminEntitlementGrantInput,
   type AdminEntitlementSubjectType,
-  type CancelledAutoPayCheck,
+  type AutoPaySetupKind,
+  type AutoPayStatusCheck,
   type OrganizationProGrantOutcome,
 } from './membership-policy'
 
@@ -503,10 +504,12 @@ export function createAdminMembershipRepository(input: {
    *   plan_trials row is kept and closed, so the organization's one trial stays used; its own access row ends now), and
    *   the team grants are revoked and written again with the date, so nothing from them outlives the date.
    * - A running trial whose auto-pay was cancelled (owner, 30 Dec): its own mandate, or a plan mandate set up during the
-   *   trial, is in a final state ('cancelled' or 'ended'). It may be replaced like the no-payment trial, but only when
-   *   no payment is pending or taken in our records and the read-only check (`options.checkCancelledAutoPay`) says
+   *   trial, is in a final state ('cancelled' or 'ended'); or whose auto-pay setup was started and not finished more
+   *   than 7 days ago (a newer one counts as live). It may be replaced like the no-payment trial, but only when
+   *   no payment is pending or taken in our records and the read-only check (`options.checkAutoPayStatus`) says
    *   the payment provider shows the mandate final with nothing waiting: at both steps. Waiting: 'auto_pay_payment_waiting'; no
-   *   clear answer (or no check given): 'auto_pay_unchecked'; a charge taken: 'paid_plan'. Nothing is written.
+   *   clear answer (or no check given): 'auto_pay_unchecked'; a charge taken: 'paid_plan'; an unfinished setup still
+   *   waiting there: 'auto_pay_setup_pending'. Nothing is written.
    * - Nothing of the above: the dated grants are written.
    * Grants from the membership migration (legacy_migration, kept access that predates plans) are not a plan: one without
    * an end, or ending after the date, is kept as it is.
@@ -514,8 +517,8 @@ export function createAdminMembershipRepository(input: {
   async function grantOrganizationProUntil(
     adminId: string,
     input: { companyId: string; until: string; reason: string; replaceFreePlan?: boolean },
-    /** Read-only check of cancelled auto-pay at the payment provider, passed in by the action. Missing: unknown. */
-    options: { checkCancelledAutoPay?: CancelledAutoPayCheck } = {},
+    /** Read-only check of auto-pay setups at the payment provider, passed in by the action. Missing: unknown. */
+    options: { checkAutoPayStatus?: AutoPayStatusCheck } = {},
   ): Promise<OrganizationProGrantOutcome> {
     const reason = input.reason.trim()
     if (!reason) throw new Error('admin_entitlement_reason_required')
@@ -534,23 +537,16 @@ export function createAdminMembershipRepository(input: {
         [input.companyId],
       ) as Array<QueryResultRow & { id: string; terms: string; checkout_id: string | null; started_at: string | Date; ends_at: string | Date }>
 
-      // Auto-pay: `open` is any mandate that can still charge, at any age; `live` is the same rule as
-      // billing/live-checkout-sql.ts (a mandate being set up counts for 7 days).
+      // Auto-pay that can still charge: `live` is the same rule as billing/live-checkout-sql.ts (a setup that was started
+      // counts for 7 days). An unfinished setup older than that is asked about at the payment provider below.
       const [autoPay] = await txQuery(
         `select
            exists (
              select 1 from public.subscription_checkouts checkout
              where checkout.company_id = $1
-               and (checkout.status in ('created', 'pending_approval', 'active', 'on_hold', 'paused')
-                 or (checkout.status = 'replaced'
-                   and coalesce(checkout.provider_status, '') not in ('CANCELLED', 'CUSTOMER_CANCELLED', 'COMPLETED', 'EXPIRED', 'CARD_EXPIRED')
-                   and checkout.updated_at > now() - interval '60 days'))
-           ) as open,
-           exists (
-             select 1 from public.subscription_checkouts checkout
-             where checkout.company_id = $1
                and checkout.trial_until > now()
                and checkout.status in ('created', 'pending_approval')
+               and checkout.created_at > now() - interval '7 days'
            ) as trial_checkout,
            exists (
              select 1 from public.subscription_checkouts checkout
@@ -562,11 +558,11 @@ export function createAdminMembershipRepository(input: {
                    and checkout.updated_at > now() - interval '60 days'))
            ) as live`,
         [input.companyId],
-      ) as Array<QueryResultRow & { open: boolean; trial_checkout: boolean; live: boolean }>
+      ) as Array<QueryResultRow & { trial_checkout: boolean; live: boolean }>
       if (!autoPay) return { changed: false, reason: 'paid_plan' }
       // An auto-pay trial whose mandate can still charge (its plan_trials row is written only once the bank approves the
       // mandate, so a trial checkout that is still being set up counts too), or any trial next to a mandate that can.
-      if (autoPay.trial_checkout || (trial && autoPay.open)) return { changed: false, reason: 'trial_auto_pay' }
+      if (autoPay.trial_checkout || (trial && autoPay.live)) return { changed: false, reason: 'trial_auto_pay' }
       if (autoPay.live) return { changed: false, reason: 'paid_plan' }
 
       // An auto-pay trial whose auto-pay was cancelled (owner, 30 Dec): only a mandate in a final state qualifies.
@@ -666,36 +662,49 @@ export function createAdminMembershipRepository(input: {
             endsAt: teamEnds.length ? latestEnd(teamEnds) : null,
             trialEndsAt,
             trialAutoPayCancelled: false,
+            trialSetupEnded: false,
             currentEndsAt: latestEnd([...teamEnds, ...(trial ? [trial.ends_at] : [])]),
           }
         : null
-      // A trial whose auto-pay was cancelled (owner, 30 Dec): its own mandate, or a plan mandate set up during the trial
-      // and cancelled. Replaced only when the payment provider confirms nothing is waiting, checked at both steps (before the
-      // confirm is shown, and here again in the confirmed request before anything is written). Read only.
-      if (trial && freePlan) {
-        const cancelled = await txQuery(
-          `select checkout.provider_subscription_id, checkout.provider_environment,
-             exists (select 1 from public.subscription_payments payment where payment.checkout_id = checkout.id and payment.status = 'pending') as payment_pending,
-             exists (select 1 from public.subscription_payments payment where payment.checkout_id = checkout.id and payment.status = 'success' and payment.payment_type = 'CHARGE') as charged
-           from public.subscription_checkouts checkout
-           where checkout.company_id = $1
-             and (checkout.id = $2::uuid or checkout.created_at >= $3::timestamptz)
-             and checkout.status in ('cancelled', 'ended', 'replaced')
-           order by checkout.created_at, checkout.id
-           for update of checkout`,
-          [input.companyId, trial.checkout_id, new Date(trial.started_at).toISOString()],
-        ) as Array<QueryResultRow & { provider_subscription_id: string; provider_environment: string; payment_pending: boolean; charged: boolean }>
-        if (cancelled.length) {
-          if (cancelled.some((row) => row.charged)) return { changed: false, reason: 'paid_plan' }
-          if (cancelled.some((row) => row.payment_pending)) return { changed: false, reason: 'auto_pay_payment_waiting' }
-          const check = options.checkCancelledAutoPay
-          const answer = check
-            ? await check(cancelled.map((row) => ({ providerSubscriptionId: row.provider_subscription_id, environment: row.provider_environment })))
-            : 'unknown'
-          if (answer === 'paid') return { changed: false, reason: 'paid_plan' }
-          if (answer === 'waiting') return { changed: false, reason: 'auto_pay_payment_waiting' }
-          if (answer !== 'clear') return { changed: false, reason: 'auto_pay_unchecked' }
-          freePlan.trialAutoPayCancelled = true
+      // Auto-pay setups that can no longer charge by our records, but only the payment provider can confirm it (owner,
+      // 30 Dec), checked at both steps (before the confirm is shown, and here again in the confirmed request before
+      // anything is written). Read only:
+      // - 'cancelled': with a running trial, its own mandate, or a plan mandate set up during the trial, that is
+      //   cancelled, ended or replaced;
+      // - 'unfinished': a setup started and never finished (created or waiting for bank approval) more than 7 days ago,
+      //   with a running trial, or a trial setup whose free-until date is still ahead.
+      const setups = await txQuery(
+        `select checkout.provider_subscription_id, checkout.provider_environment,
+           case when checkout.status in ('created', 'pending_approval') then 'unfinished' else 'cancelled' end as kind,
+           exists (select 1 from public.subscription_payments payment where payment.checkout_id = checkout.id and payment.status = 'pending') as payment_pending,
+           exists (select 1 from public.subscription_payments payment where payment.checkout_id = checkout.id and payment.status = 'success' and payment.payment_type = 'CHARGE') as charged
+         from public.subscription_checkouts checkout
+         where checkout.company_id = $1
+           and (
+             ($4::boolean and checkout.status in ('cancelled', 'ended', 'replaced')
+               and (checkout.id = $2::uuid or checkout.created_at >= $3::timestamptz))
+             or (checkout.status in ('created', 'pending_approval') and checkout.created_at <= now() - interval '7 days'
+               and ($4::boolean or checkout.trial_until > now()))
+           )
+         order by checkout.created_at, checkout.id
+         for update of checkout`,
+        [input.companyId, trial?.checkout_id ?? null, trial ? new Date(trial.started_at).toISOString() : null, Boolean(trial)],
+      ) as Array<QueryResultRow & { provider_subscription_id: string; provider_environment: string; kind: AutoPaySetupKind; payment_pending: boolean; charged: boolean }>
+      if (setups.length) {
+        if (setups.some((row) => row.charged)) return { changed: false, reason: 'paid_plan' }
+        const pending = setups.find((row) => row.payment_pending)
+        if (pending) return { changed: false, reason: 'auto_pay_payment_waiting', setup: pending.kind }
+        const check = options.checkAutoPayStatus
+        const answer = check
+          ? await check(setups.map((row) => ({ providerSubscriptionId: row.provider_subscription_id, environment: row.provider_environment, kind: row.kind })))
+          : { status: 'unknown' as const, kind: setups.some((row) => row.kind === 'unfinished') ? 'unfinished' as const : 'cancelled' as const, expiresAt: null }
+        if (answer.status === 'paid') return { changed: false, reason: 'paid_plan' }
+        if (answer.status === 'waiting') return { changed: false, reason: 'auto_pay_payment_waiting', setup: answer.kind }
+        if (answer.status === 'pending_setup') return { changed: false, reason: 'auto_pay_setup_pending', expiresAt: answer.expiresAt }
+        if (answer.status !== 'clear') return { changed: false, reason: 'auto_pay_unchecked', setup: answer.kind }
+        if (freePlan && trial) {
+          freePlan.trialAutoPayCancelled = setups.some((row) => row.kind === 'cancelled')
+          freePlan.trialSetupEnded = setups.some((row) => row.kind === 'unfinished')
         }
       }
 

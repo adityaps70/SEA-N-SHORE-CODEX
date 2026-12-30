@@ -3,6 +3,7 @@ import { createTestDatabase, type TestDatabase } from '@/lib/db/test-database'
 import { createAccessRepository } from '@/features/access/repository'
 import { canUseCapability } from '@/features/access/policy'
 import { createAdminMembershipRepository } from '@/features/admin/membership-repository'
+import type { AutoPayCheckResult, AutoPaySetupKind, AutoPayStatus, AutoPayStatusCheck } from '@/features/admin/membership-policy'
 import { planVisibleSql } from '@/features/billing/plan-visibility'
 import { createSqlBillingStore } from '@/features/billing/subscription-store'
 import { createSubscriptionRepository } from '@/features/billing/subscription-repository'
@@ -383,9 +384,9 @@ describe('Give Organization Pro: a free plan the team gave (owner, 29 Dec 2026)'
 
     // The new end (30 days) is earlier than the dated free plan's (80 days): endsSooner. Never for a plan with no end.
     const expected = [
-      [withPlan, { plan: true, grants: 0, endsAt: null, trialEndsAt: null, trialAutoPayCancelled: false, currentEndsAt: null }, false],
-      [withGrants, { plan: false, grants: 2, endsAt: null, trialEndsAt: null, trialAutoPayCancelled: false, currentEndsAt: null }, false],
-      [dated, { plan: true, grants: 1, endsAt: expect.any(String), trialEndsAt: null, trialAutoPayCancelled: false, currentEndsAt: expect.any(String) }, true],
+      [withPlan, { plan: true, grants: 0, endsAt: null, trialEndsAt: null, trialAutoPayCancelled: false, trialSetupEnded: false, currentEndsAt: null }, false],
+      [withGrants, { plan: false, grants: 2, endsAt: null, trialEndsAt: null, trialAutoPayCancelled: false, trialSetupEnded: false, currentEndsAt: null }, false],
+      [dated, { plan: true, grants: 1, endsAt: expect.any(String), trialEndsAt: null, trialAutoPayCancelled: false, trialSetupEnded: false, currentEndsAt: expect.any(String) }, true],
     ] as const
     for (const [org, freePlan, endsSooner] of expected) {
       const before = await state(org.companyId)
@@ -576,7 +577,7 @@ describe('Give Organization Pro: free trials (owner, 29 Dec 2026)', () => {
     expect(asked).toEqual({
       changed: false,
       reason: 'confirm_replace',
-      freePlan: { plan: false, grants: 0, endsAt: null, trialEndsAt: trial.endsAt, trialAutoPayCancelled: false, currentEndsAt: trial.endsAt },
+      freePlan: { plan: false, grants: 0, endsAt: null, trialEndsAt: trial.endsAt, trialAutoPayCancelled: false, trialSetupEnded: false, currentEndsAt: trial.endsAt },
       newEndsAt: expect.any(String),
       endsSooner: false,
     })
@@ -662,10 +663,11 @@ describe('Give Organization Pro: free trials (owner, 29 Dec 2026)', () => {
     // An auto-pay trial whose mandate is waiting for bank approval (no plan_trials row until it is approved).
     const waiting = await organization()
     await checkout(waiting.companyId, 'pending_approval', { trialUntilDays: 31 })
-    // A no-payment trial whose organization chose a plan: a mandate being set up, even an old one.
+    // A no-payment trial whose organization chose a plan: a mandate being set up in the last 7 days (an older one is
+    // asked about at Cashfree: see part B below).
     const trialWithPlan = await organization()
     await noPaymentTrial(trialWithPlan.companyId, 30)
-    await checkout(trialWithPlan.companyId, 'pending_approval', { ageDays: 30 })
+    await checkout(trialWithPlan.companyId, 'pending_approval', { ageDays: 6 })
     // A no-payment trial next to a replaced mandate that may still charge.
     const trialWithReplaced = await organization()
     await noPaymentTrial(trialWithReplaced.companyId, 30)
@@ -701,14 +703,16 @@ describe('Give Organization Pro: free trials (owner, 29 Dec 2026)', () => {
     return { trialId: String(trial!.id), endsAt: new Date(trial!.ends_at as string | Date).toISOString(), accessId: String(access!.id), checkoutId: mandate.id }
   }
 
-  const checker = (...answers: Array<'clear' | 'waiting' | 'paid' | 'unknown'>) => {
-    const calls: Array<Array<{ providerSubscriptionId: string; environment: string }>> = []
+  /** A mocked read-only check: a bare status is about a cancelled auto-pay; an object says the kind and expiry too. */
+  type Answer = AutoPayStatus | Partial<AutoPayCheckResult> & { status: AutoPayStatus }
+  const checker = (...answers: Answer[]) => {
+    const calls: Array<Array<{ providerSubscriptionId: string; environment: string; kind: AutoPaySetupKind }>> = []
     let index = 0
-    const check = async (mandates: Array<{ providerSubscriptionId: string; environment: string }>) => {
-      calls.push(mandates)
+    const check: AutoPayStatusCheck = async (setups) => {
+      calls.push(setups)
       const answer = answers[Math.min(index, answers.length - 1)]!
       index += 1
-      return answer
+      return typeof answer === 'string' ? { status: answer, kind: 'cancelled', expiresAt: null } : { kind: 'cancelled', expiresAt: null, ...answer }
     }
     return { check, calls }
   }
@@ -722,7 +726,7 @@ describe('Give Organization Pro: free trials (owner, 29 Dec 2026)', () => {
     const until = daysFromNow(40)
     const cashfree = checker('clear', 'clear')
 
-    const asked = await membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until, reason: 'Placeholder pilot agreement' }, { checkCancelledAutoPay: cashfree.check })
+    const asked = await membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until, reason: 'Placeholder pilot agreement' }, { checkAutoPayStatus: cashfree.check })
     expect(asked).toMatchObject({
       changed: false,
       reason: 'confirm_replace',
@@ -731,9 +735,9 @@ describe('Give Organization Pro: free trials (owner, 29 Dec 2026)', () => {
     })
     expect(await snapshot(org.companyId)).toEqual(before)
     expect(cashfree.calls).toHaveLength(1)
-    expect(cashfree.calls[0]).toEqual([{ providerSubscriptionId: expect.any(String), environment: 'sandbox' }])
+    expect(cashfree.calls[0]).toEqual([{ providerSubscriptionId: expect.any(String), environment: 'sandbox', kind: 'cancelled' }])
 
-    const outcome = await membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until, reason: 'Placeholder pilot agreement', replaceFreePlan: true }, { checkCancelledAutoPay: cashfree.check })
+    const outcome = await membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until, reason: 'Placeholder pilot agreement', replaceFreePlan: true }, { checkAutoPayStatus: cashfree.check })
     expect(outcome).toMatchObject({ changed: true, replacedFreePlan: { trialAutoPayCancelled: true } })
     // Checked again inside the confirmed request.
     expect(cashfree.calls).toHaveLength(2)
@@ -768,9 +772,9 @@ describe('Give Organization Pro: free trials (owner, 29 Dec 2026)', () => {
   it('A: changes nothing when Cashfree shows a payment waiting, cannot be checked, or the answer changes before the confirm', async () => {
     const admin = await createAdministrator(db.query)
     const cases = [
-      { label: 'payment waiting', answers: ['waiting'] as const, first: 'auto_pay_payment_waiting' },
-      { label: 'cashfree error', answers: ['unknown'] as const, first: 'auto_pay_unchecked' },
-      { label: 'a charge went through', answers: ['paid'] as const, first: 'paid_plan' },
+      { label: 'payment waiting', answers: ['waiting'] as const, first: { reason: 'auto_pay_payment_waiting', setup: 'cancelled' } },
+      { label: 'cashfree error', answers: ['unknown'] as const, first: { reason: 'auto_pay_unchecked', setup: 'cancelled' } },
+      { label: 'a charge went through', answers: ['paid'] as const, first: { reason: 'paid_plan' } },
     ]
     for (const entry of cases) {
       const org = await organization()
@@ -778,8 +782,8 @@ describe('Give Organization Pro: free trials (owner, 29 Dec 2026)', () => {
       const before = await snapshot(org.companyId)
       const cashfree = checker(...entry.answers)
       for (const replaceFreePlan of [undefined, true]) {
-        const outcome = await membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until: daysFromNow(40), reason: 'Placeholder pilot agreement', replaceFreePlan }, { checkCancelledAutoPay: cashfree.check })
-        expect(outcome, entry.label).toEqual({ changed: false, reason: entry.first })
+        const outcome = await membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until: daysFromNow(40), reason: 'Placeholder pilot agreement', replaceFreePlan }, { checkAutoPayStatus: cashfree.check })
+        expect(outcome, entry.label).toEqual({ changed: false, ...entry.first })
       }
       expect(await snapshot(org.companyId), entry.label).toEqual(before)
     }
@@ -788,24 +792,24 @@ describe('Give Organization Pro: free trials (owner, 29 Dec 2026)', () => {
     const unchecked = await organization()
     await cancelledAutoPayTrial(unchecked.companyId)
     await expect(membership().grantOrganizationProUntil(admin, { companyId: unchecked.companyId, until: daysFromNow(40), reason: 'Placeholder pilot agreement', replaceFreePlan: true }))
-      .resolves.toEqual({ changed: false, reason: 'auto_pay_unchecked' })
+      .resolves.toEqual({ changed: false, reason: 'auto_pay_unchecked', setup: 'cancelled' })
 
     // Clear when the confirm is shown, a payment waiting by the time the admin confirms: nothing changes.
     const raced = await organization()
     await cancelledAutoPayTrial(raced.companyId)
     const before = await snapshot(raced.companyId)
     const cashfree = checker('clear', 'waiting')
-    await expect(membership().grantOrganizationProUntil(admin, { companyId: raced.companyId, until: daysFromNow(40), reason: 'Placeholder pilot agreement' }, { checkCancelledAutoPay: cashfree.check }))
+    await expect(membership().grantOrganizationProUntil(admin, { companyId: raced.companyId, until: daysFromNow(40), reason: 'Placeholder pilot agreement' }, { checkAutoPayStatus: cashfree.check }))
       .resolves.toMatchObject({ reason: 'confirm_replace', freePlan: { trialAutoPayCancelled: true } })
-    await expect(membership().grantOrganizationProUntil(admin, { companyId: raced.companyId, until: daysFromNow(40), reason: 'Placeholder pilot agreement', replaceFreePlan: true }, { checkCancelledAutoPay: cashfree.check }))
-      .resolves.toEqual({ changed: false, reason: 'auto_pay_payment_waiting' })
+    await expect(membership().grantOrganizationProUntil(admin, { companyId: raced.companyId, until: daysFromNow(40), reason: 'Placeholder pilot agreement', replaceFreePlan: true }, { checkAutoPayStatus: cashfree.check }))
+      .resolves.toEqual({ changed: false, reason: 'auto_pay_payment_waiting', setup: 'cancelled' })
     expect(cashfree.calls).toHaveLength(2)
     expect(await snapshot(raced.companyId)).toEqual(before)
   }, 120_000)
 
   it('A: our own records win before Cashfree is asked: a pending payment blocks, a charge taken is paying', async () => {
     const admin = await createAdministrator(db.query)
-    for (const [status, type, reason] of [['pending', 'CHARGE', 'auto_pay_payment_waiting'], ['success', 'CHARGE', 'paid_plan']] as const) {
+    for (const [status, type, outcome] of [['pending', 'CHARGE', { reason: 'auto_pay_payment_waiting', setup: 'cancelled' }], ['success', 'CHARGE', { reason: 'paid_plan' }]] as const) {
       const org = await organization()
       const trial = await cancelledAutoPayTrial(org.companyId)
       sequence += 1
@@ -816,8 +820,8 @@ describe('Give Organization Pro: free trials (owner, 29 Dec 2026)', () => {
       )
       const before = await snapshot(org.companyId)
       const cashfree = checker('clear')
-      await expect(membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until: daysFromNow(40), reason: 'Placeholder pilot agreement', replaceFreePlan: true }, { checkCancelledAutoPay: cashfree.check }))
-        .resolves.toEqual({ changed: false, reason })
+      await expect(membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until: daysFromNow(40), reason: 'Placeholder pilot agreement', replaceFreePlan: true }, { checkAutoPayStatus: cashfree.check }))
+        .resolves.toEqual({ changed: false, ...outcome })
       expect(cashfree.calls).toHaveLength(0)
       expect(await snapshot(org.companyId)).toEqual(before)
     }
@@ -829,10 +833,10 @@ describe('Give Organization Pro: free trials (owner, 29 Dec 2026)', () => {
     await noPaymentTrial(org.companyId, 30)
     await checkout(org.companyId, 'cancelled')
     const waiting = checker('waiting')
-    await expect(membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until: daysFromNow(40), reason: 'Placeholder pilot agreement' }, { checkCancelledAutoPay: waiting.check }))
-      .resolves.toEqual({ changed: false, reason: 'auto_pay_payment_waiting' })
+    await expect(membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until: daysFromNow(40), reason: 'Placeholder pilot agreement' }, { checkAutoPayStatus: waiting.check }))
+      .resolves.toEqual({ changed: false, reason: 'auto_pay_payment_waiting', setup: 'cancelled' })
     const clear = checker('clear')
-    await expect(membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until: daysFromNow(40), reason: 'Placeholder pilot agreement' }, { checkCancelledAutoPay: clear.check }))
+    await expect(membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until: daysFromNow(40), reason: 'Placeholder pilot agreement' }, { checkAutoPayStatus: clear.check }))
       .resolves.toMatchObject({ reason: 'confirm_replace', freePlan: { trialAutoPayCancelled: true } })
   }, 120_000)
 
@@ -841,9 +845,159 @@ describe('Give Organization Pro: free trials (owner, 29 Dec 2026)', () => {
     const org = await organization()
     await cancelledAutoPayTrial(org.companyId, { checkoutStatus: 'paused' })
     const cashfree = checker('clear')
-    await expect(membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until: daysFromNow(40), reason: 'Placeholder pilot agreement', replaceFreePlan: true }, { checkCancelledAutoPay: cashfree.check }))
+    await expect(membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until: daysFromNow(40), reason: 'Placeholder pilot agreement', replaceFreePlan: true }, { checkAutoPayStatus: cashfree.check }))
       .resolves.toEqual({ changed: false, reason: 'trial_auto_pay' })
     expect(cashfree.calls).toHaveLength(0)
+  }, 120_000)
+
+  /**
+   * Owner, 30 Dec (part B): a running trial with an auto-pay setup that was started and never finished. Up to 7 days
+   * old it counts as live; older, Cashfree is asked (mocked here) at both steps.
+   */
+  async function trialWithUnfinishedSetup(companyId: string, status: 'created' | 'pending_approval', ageDays: number) {
+    const trial = await noPaymentTrial(companyId, 30)
+    const setup = await checkout(companyId, status, { ageDays })
+    return { ...trial, setupId: setup.id }
+  }
+
+  it('B: replaces a trial whose unfinished auto-pay setup Cashfree shows has ended with nothing waiting; the trial stays used', async () => {
+    const admin = await createAdministrator(db.query)
+    for (const status of ['created', 'pending_approval'] as const) {
+      const org = await organization()
+      const trial = await trialWithUnfinishedSetup(org.companyId, status, 10)
+      const countsBefore = await billingRows(org.companyId)
+      const before = await snapshot(org.companyId)
+      const until = daysFromNow(40)
+      const cashfree = checker({ status: 'clear', kind: 'unfinished' }, { status: 'clear', kind: 'unfinished' })
+
+      const asked = await membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until, reason: 'Placeholder pilot agreement' }, { checkAutoPayStatus: cashfree.check })
+      expect(asked, status).toMatchObject({
+        changed: false,
+        reason: 'confirm_replace',
+        freePlan: { trialEndsAt: trial.endsAt, trialAutoPayCancelled: false, trialSetupEnded: true, currentEndsAt: trial.endsAt },
+      })
+      expect(await snapshot(org.companyId), status).toEqual(before)
+      expect(cashfree.calls, status).toEqual([[{ providerSubscriptionId: expect.any(String), environment: 'sandbox', kind: 'unfinished' }]])
+
+      const outcome = await membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until, reason: 'Placeholder pilot agreement', replaceFreePlan: true }, { checkAutoPayStatus: cashfree.check })
+      expect(outcome, status).toMatchObject({ changed: true, replacedFreePlan: { trialSetupEnded: true } })
+      // Checked again inside the confirmed request.
+      expect(cashfree.calls, status).toHaveLength(2)
+
+      const [trialRow] = await db.query(`select ended_reason, ended_at from public.plan_trials where company_id = $1`, [org.companyId])
+      expect(trialRow, status).toMatchObject({ ended_reason: 'admin_ended' })
+      expect(trialRow!.ended_at, status).not.toBeNull()
+      // The unfinished setup itself is not touched: our records follow Cashfree on their own.
+      const [setup] = await db.query(`select status from public.subscription_checkouts where id = $1`, [trial.setupId])
+      expect(setup!.status, status).toBe(status)
+      expect(await billingRows(org.companyId), status).toEqual({ ...countsBefore, grants: 14 })
+      expect(await ownerCanPublish(org.companyId, org.owner), status).toBe(true)
+
+      // The organization has used its one free trial.
+      const refusal = await inTx((tx) => startTrial(createSqlBillingStore(tx as never), {
+        subject: { kind: 'company', companyId: org.companyId },
+        actor: { type: 'member', profileId: org.owner },
+        now: new Date(),
+      })).catch((error: unknown) => error)
+      expect(refusal, status).toBeInstanceOf(TrialNotAvailableError)
+      expect((refusal as TrialNotAvailableError).code, status).toBe('already_used')
+    }
+  }, 120_000)
+
+  it('B: changes nothing while Cashfree shows the setup still waiting (with or without its expiry), or gives no clear answer', async () => {
+    const admin = await createAdministrator(db.query)
+    const cases = [
+      { label: 'waiting, with expiry', answer: { status: 'pending_setup', kind: 'unfinished', expiresAt: '2099-01-05T10:00:00.000Z' }, outcome: { reason: 'auto_pay_setup_pending', expiresAt: '2099-01-05T10:00:00.000Z' } },
+      { label: 'waiting, no expiry', answer: { status: 'pending_setup', kind: 'unfinished', expiresAt: null }, outcome: { reason: 'auto_pay_setup_pending', expiresAt: null } },
+      { label: 'no clear answer', answer: { status: 'unknown', kind: 'unfinished' }, outcome: { reason: 'auto_pay_unchecked', setup: 'unfinished' } },
+      { label: 'payment waiting', answer: { status: 'waiting', kind: 'unfinished' }, outcome: { reason: 'auto_pay_payment_waiting', setup: 'unfinished' } },
+      { label: 'a charge went through', answer: { status: 'paid', kind: 'unfinished' }, outcome: { reason: 'paid_plan' } },
+    ] as const
+    for (const entry of cases) {
+      const org = await organization()
+      await trialWithUnfinishedSetup(org.companyId, 'pending_approval', 10)
+      const before = await snapshot(org.companyId)
+      const cashfree = checker(entry.answer)
+      for (const replaceFreePlan of [undefined, true]) {
+        const outcome = await membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until: daysFromNow(40), reason: 'Placeholder pilot agreement', replaceFreePlan }, { checkAutoPayStatus: cashfree.check })
+        expect(outcome, entry.label).toEqual({ changed: false, ...entry.outcome })
+      }
+      expect(cashfree.calls, entry.label).toHaveLength(2)
+      expect(await snapshot(org.companyId), entry.label).toEqual(before)
+    }
+
+    // Without a check at all: never replaced (safe side).
+    const unchecked = await organization()
+    await trialWithUnfinishedSetup(unchecked.companyId, 'created', 10)
+    await expect(membership().grantOrganizationProUntil(admin, { companyId: unchecked.companyId, until: daysFromNow(40), reason: 'Placeholder pilot agreement', replaceFreePlan: true }))
+      .resolves.toEqual({ changed: false, reason: 'auto_pay_unchecked', setup: 'unfinished' })
+
+    // An auto-pay trial set up more than 7 days ago and never approved (no trial row yet): Cashfree is asked too.
+    const trialSetup = await organization()
+    await checkout(trialSetup.companyId, 'pending_approval', { trialUntilDays: 20, ageDays: 10 })
+    const asked = checker({ status: 'pending_setup', kind: 'unfinished' })
+    await expect(membership().grantOrganizationProUntil(admin, { companyId: trialSetup.companyId, until: daysFromNow(40), reason: 'Placeholder pilot agreement' }, { checkAutoPayStatus: asked.check }))
+      .resolves.toEqual({ changed: false, reason: 'auto_pay_setup_pending', expiresAt: null })
+    expect(asked.calls).toEqual([[{ providerSubscriptionId: expect.any(String), environment: 'sandbox', kind: 'unfinished' }]])
+  }, 120_000)
+
+  it('B: a setup 7 days old or less still counts as live: the auto-pay block, Cashfree not asked', async () => {
+    const admin = await createAdministrator(db.query)
+    for (const [status, ageDays] of [['created', 0], ['pending_approval', 6]] as const) {
+      const org = await organization()
+      await trialWithUnfinishedSetup(org.companyId, status, ageDays)
+      const before = await snapshot(org.companyId)
+      const cashfree = checker({ status: 'clear', kind: 'unfinished' })
+      for (const replaceFreePlan of [undefined, true]) {
+        await expect(membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until: daysFromNow(40), reason: 'Placeholder pilot agreement', replaceFreePlan }, { checkAutoPayStatus: cashfree.check }))
+          .resolves.toEqual({ changed: false, reason: 'trial_auto_pay' })
+      }
+      expect(cashfree.calls, status).toHaveLength(0)
+      expect(await snapshot(org.companyId), status).toEqual(before)
+    }
+    // An auto-pay trial being set up in the last 7 days: the same.
+    const trialSetup = await organization()
+    await checkout(trialSetup.companyId, 'created', { trialUntilDays: 20, ageDays: 3 })
+    const cashfree = checker({ status: 'clear', kind: 'unfinished' })
+    await expect(membership().grantOrganizationProUntil(admin, { companyId: trialSetup.companyId, until: daysFromNow(40), reason: 'Placeholder pilot agreement', replaceFreePlan: true }, { checkAutoPayStatus: cashfree.check }))
+      .resolves.toEqual({ changed: false, reason: 'trial_auto_pay' })
+    expect(cashfree.calls).toHaveLength(0)
+  }, 120_000)
+
+  it('B: ended when the confirm is shown, still waiting (or unclear) by the time the admin confirms: nothing changes', async () => {
+    const admin = await createAdministrator(db.query)
+    for (const second of [{ status: 'pending_setup', kind: 'unfinished', expiresAt: '2099-01-05T10:00:00.000Z' }, { status: 'unknown', kind: 'unfinished' }] as const) {
+      const org = await organization()
+      await trialWithUnfinishedSetup(org.companyId, 'pending_approval', 10)
+      const before = await snapshot(org.companyId)
+      const cashfree = checker({ status: 'clear', kind: 'unfinished' }, second)
+      await expect(membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until: daysFromNow(40), reason: 'Placeholder pilot agreement' }, { checkAutoPayStatus: cashfree.check }))
+        .resolves.toMatchObject({ reason: 'confirm_replace', freePlan: { trialSetupEnded: true } })
+      const outcome = await membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until: daysFromNow(40), reason: 'Placeholder pilot agreement', replaceFreePlan: true }, { checkAutoPayStatus: cashfree.check })
+      expect(outcome, second.status).toMatchObject({ changed: false, reason: second.status === 'unknown' ? 'auto_pay_unchecked' : 'auto_pay_setup_pending' })
+      expect(cashfree.calls, second.status).toHaveLength(2)
+      expect(await snapshot(org.companyId), second.status).toEqual(before)
+    }
+  }, 120_000)
+
+  it('B: our own records win before Cashfree is asked: a pending payment blocks, a charge taken is paying', async () => {
+    const admin = await createAdministrator(db.query)
+    for (const [status, outcome] of [['pending', { reason: 'auto_pay_payment_waiting', setup: 'unfinished' }], ['success', { reason: 'paid_plan' }]] as const) {
+      const org = await organization()
+      const trial = await trialWithUnfinishedSetup(org.companyId, 'pending_approval', 10)
+      sequence += 1
+      await db.query(
+        `insert into public.subscription_payments (checkout_id, company_id, provider, provider_payment_id, payment_type, amount_minor, currency, status, scheduled_for)
+         values ($1, $2, 'cashfree', $3, 'CHARGE', 199900, 'INR', $4, now() + interval '20 days')`,
+        [trial.setupId, org.companyId, `placeholder-payment-${sequence}`, status],
+      )
+      const before = await snapshot(org.companyId)
+      const cashfree = checker({ status: 'clear', kind: 'unfinished' })
+      await expect(membership().grantOrganizationProUntil(admin, { companyId: org.companyId, until: daysFromNow(40), reason: 'Placeholder pilot agreement', replaceFreePlan: true }, { checkAutoPayStatus: cashfree.check }))
+        .resolves.toEqual({ changed: false, ...outcome })
+      expect(cashfree.calls).toHaveLength(0)
+      expect(await snapshot(org.companyId)).toEqual(before)
+    }
   }, 120_000)
 
   it('5: says when the new end date is earlier than the trial it replaces, and still replaces it after the confirm', async () => {

@@ -300,4 +300,44 @@ describe('Give Organization Pro until a date', () => {
       cleanup()
     }
   })
+
+  it('shows that an unfinished auto-pay setup was checked with Cashfree before the confirm', async () => {
+    mocks.giveOrganizationProUntil.mockResolvedValueOnce({
+      ok: false,
+      confirmReplace: {
+        what: 'free trial',
+        current: 'This organization has a free trial ending 2099-02-27. An auto-pay setup was started and not finished; Cashfree shows it has ended with no payment waiting. Replacing it uses up the organization’s one free trial: it can’t start another.',
+        question: 'Replace the free trial with Organization Pro until 2099-03-31?',
+        warning: null,
+      },
+    })
+    render(<AdminOrganizationProGrant companyId={companyId} />)
+
+    fireEvent.change(screen.getByLabelText('Until'), { target: { value: '2099-03-31' } })
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Placeholder pilot agreement' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Give Organization Pro' }))
+
+    const confirm = await screen.findByRole('group', { name: 'Confirm replacing the free trial' })
+    expect(confirm.textContent).toContain('An auto-pay setup was started and not finished; Cashfree shows it has ended with no payment waiting.')
+    expect(screen.getByRole('button', { name: 'Yes, replace the free trial' })).toBeTruthy()
+  })
+
+  it('shows the still-waiting setup messages (with the expiry when known) with no confirm step and no link', async () => {
+    for (const error of [
+      'An auto-pay setup was started and not finished. It is still waiting at Cashfree. Try again after it expires. It expires on 2099-01-05.',
+      'An auto-pay setup was started and not finished. It is still waiting at Cashfree. Try again after it expires.',
+      'We couldn’t check with Cashfree whether the unfinished auto-pay setup has ended, so nothing was changed. Try again in a few minutes.',
+    ]) {
+      mocks.giveOrganizationProUntil.mockResolvedValueOnce({ ok: false, warning: true, error })
+      render(<AdminOrganizationProGrant companyId={companyId} />)
+      fireEvent.change(screen.getByLabelText('Until'), { target: { value: '2099-03-31' } })
+      fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Placeholder pilot agreement' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Give Organization Pro' }))
+      const message = await screen.findByText(error)
+      expect(message.getAttribute('role')).toBe('alert')
+      expect(screen.queryByRole('group')).toBeNull()
+      expect(screen.queryByRole('link')).toBeNull()
+      cleanup()
+    }
+  })
 })
