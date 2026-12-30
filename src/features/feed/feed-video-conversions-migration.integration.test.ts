@@ -31,7 +31,7 @@ const insert = (overrides: Record<string, unknown> = {}) => {
 describe('migration 0136: feed_video_conversions', () => {
   it('stores a reserved upload with safe defaults', async () => {
     const [row] = await insert()
-    expect(row).toMatchObject({ status: 'reserved', attempts: 0, job_id: null, checked_at: null, original_deleted_at: null })
+    expect(row).toMatchObject({ status: 'reserved', attempts: 0, job_id: null, checked_at: null, original_deleted_at: null, failure_notified_at: null })
     await db.query(`delete from public.feed_video_conversions`)
   })
 
