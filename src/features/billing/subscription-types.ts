@@ -286,6 +286,17 @@ export type BillingStore = {
    * the fix.
    */
   firstChargeTimeSent(checkoutId: string): Promise<string | null>
+  /**
+   * Owner (31 Dec): is a charge of this mandate still being processed here (a payment row still pending: being raised,
+   * raised, or reported pending by Cashfree)? Never charged twice: a new auto-pay is not set up meanwhile.
+   */
+  hasChargeInFlight(checkoutId: string): Promise<boolean>
+  /**
+   * Owner (31 Dec): has the member started a new auto-pay to replace this mandate (created or waiting for approval,
+   * since `since`)? The billing job then holds this mandate's one retry, so the new mandate and the retry never both
+   * take the overdue payment.
+   */
+  hasOpenReplacement(checkoutId: string, since: Date): Promise<boolean>
   /** The subject's free trial, whenever it ran (there is at most one, ever). */
   getTrial(subject: BillingSubject): Promise<TrialRecord | null>
   getTrialById(id: string): Promise<TrialRecord | null>

@@ -208,6 +208,13 @@ export function createMemoryBillingStore(clock: () => Date = () => new Date()) {
         && typeof row.details?.[FIRST_CHARGE_SENT_DETAIL] === 'string')
       return (entry?.details?.[FIRST_CHARGE_SENT_DETAIL] as string | undefined) ?? null
     },
+    async hasChargeInFlight(checkoutId) {
+      return [...payments.values()].some((row) => row.checkoutId === checkoutId && row.paymentType === 'CHARGE' && row.status === 'pending')
+    },
+    async hasOpenReplacement(checkoutId, since) {
+      return [...checkouts.values()].some((row) => row.replacesCheckoutId === checkoutId && ['created', 'pending_approval'].includes(row.status)
+        && Date.parse(row.createdAt) > since.getTime())
+    },
     async getTrial(subject) {
       const row = [...trials.values()].find((entry) => sameSubject(entry.subject, subject))
       return row ? { ...row } : null

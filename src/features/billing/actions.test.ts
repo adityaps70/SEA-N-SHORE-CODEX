@@ -34,7 +34,7 @@ vi.mock('./subscription-service', async (importOriginal) => {
 })
 
 import { cancelAutoRenewAction, checkPlanCheckoutAction, previewPlanCouponAction, reopenPlanCheckoutAction, restartPlanCheckoutAction, startPlanCheckoutAction } from './actions'
-import { AlreadySubscribedError, BillingGatewayError, BillingNotConfiguredError, ContactDetailsRequiredError, CouponRefusedError, NothingToCancelError, PlanPriceUnavailableError } from './subscription-service'
+import { AlreadySubscribedError, PlanChangeNotNowError, BillingGatewayError, BillingNotConfiguredError, ContactDetailsRequiredError, CouponRefusedError, NothingToCancelError, PlanPriceUnavailableError } from './subscription-service'
 import { autoPaySetupLines } from './checkout-messages'
 import { TrialNotAvailableError } from './trials'
 
@@ -75,6 +75,21 @@ describe('starting a plan checkout', () => {
     mocks.startCheckout.mockResolvedValue({ checkoutId, subscriptionSessionId: 's', mode: 'sandbox', amountMinor: 99900, interval: 'year', startsAt: '2027-01-31T18:30:00.000Z' })
     await expect(startPlanCheckoutAction({ target: { kind: 'personal' }, interval: 'year' }))
       .resolves.toMatchObject({ ok: true, firstCharge: { amountLabel: '₹999', on: '1 Feb 2027' } })
+  })
+
+  it('owner 31 Dec: a new auto-pay refused while the current one may still take a payment says why, plainly', async () => {
+    const messages: Record<string, string> = {}
+    for (const code of ['payment_due', 'payment_in_progress', 'payment_unconfirmed'] as const) {
+      mocks.startCheckout.mockRejectedValueOnce(new PlanChangeNotNowError(code))
+      const result = await startPlanCheckoutAction({ target: { kind: 'personal' }, interval: 'year' })
+      expect(result.ok).toBe(false)
+      messages[code] = result.ok ? '' : result.error
+    }
+    expect(messages).toEqual({
+      payment_due: 'Your plan’s next payment is due within a day. So that you’re never charged twice, you can make this change once that payment has gone through. Nothing new was set up.',
+      payment_in_progress: 'A payment on your current auto-pay is still being processed. So that you’re never charged twice, please try again once it has gone through or failed. Nothing new was set up.',
+      payment_unconfirmed: 'We couldn’t check your current auto-pay just now. Nothing new was set up and no money was taken. Please try again in a few minutes.',
+    })
   })
 
   it('owner 31 Dec: a plain purchase is told "on or after" the first charge date sent, with the ₹1 check', async () => {
