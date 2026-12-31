@@ -32,7 +32,7 @@ describe('site setting schemas (round H, H7)', () => {
   })
 
   it('keeps the 2027 auto-pay trial switches off and empty until the owner sets them (owner 10 Dec)', () => {
-    const defaults = { earlyAccessProfileIds: [], earlyAccessCompanyIds: [], testTrialDays: null, refundWindow48h: false, trialsOutsideIndia: false }
+    const defaults = { earlyAccessProfileIds: [], earlyAccessCompanyIds: [], testTrialDays: null, refundWindow48h: false, trialsOutsideIndia: false, merchantChargedTrials: false }
     expect(SITE_SETTING_DEFAULTS.plan_trials_2027).toEqual(defaults)
     expect(parseSiteSetting('plan_trials_2027', undefined)).toEqual(defaults)
     expect(parseSiteSetting('plan_trials_2027', {})).toEqual(defaults)

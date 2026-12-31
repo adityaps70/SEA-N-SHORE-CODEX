@@ -43,7 +43,7 @@ describe('/refunds', () => {
 })
 
 describe('/refunds free trials (auto-pay trials from 1 Jan 2027)', () => {
-  const SETTINGS = { earlyAccessProfileIds: [], earlyAccessCompanyIds: [], testTrialDays: null, refundWindow48h: false, trialsOutsideIndia: false }
+  const SETTINGS = { earlyAccessProfileIds: [], earlyAccessCompanyIds: [], testTrialDays: null, refundWindow48h: false, trialsOutsideIndia: false, merchantChargedTrials: false }
   const BASE = 'Free trials: cancel auto-renew at least 2 days before the trial end date shown when you started, and you pay nothing. Pro stays on until that date. The ₹1 check taken when you set up auto-pay is refunded automatically.'
   const WINDOW = ' If the first payment after a free trial was taken and you cancel auto-renew within 48 hours of it, write to us and we refund it in full. Otherwise that payment is treated like any other plan payment, so partly used periods are not refunded.'
   const END = ' Charges made in error are refunded in full.'

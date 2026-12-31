@@ -217,3 +217,15 @@ describe('what the trials list shows', () => {
     expect(adminTrialSummary(ended, { now: during, refundWindow48h: true }).outcome.label).toBe('Ended by the team')
   })
 })
+
+describe('owner 31 Dec: is the database ready for trials charged by our billing job?', () => {
+  it('only when the checkout check has a branch for a trial checkout with no coupon discount', async () => {
+    const { merchantTrialConstraintAllows } = await import('./trial-admin-repository')
+    // Migration 0115 as applied: 'merchant' only with a 1–99% coupon discount.
+    const today = "CHECK ((((charge_mode = 'auto'::text) AND (coupon_amount_minor IS NULL) AND (coupon_payments IS NULL)) OR ((charge_mode = 'merchant'::text) AND (coupon_amount_minor IS NOT NULL) AND (coupon_payments IS NOT NULL))))"
+    expect(merchantTrialConstraintAllows(today)).toBe(false)
+    expect(merchantTrialConstraintAllows(null)).toBe(false)
+    expect(merchantTrialConstraintAllows(`${today.slice(0, -2)} OR ((charge_mode = 'merchant'::text) AND (coupon_amount_minor IS NULL) AND (coupon_payments IS NULL) AND (trial_until IS NOT NULL))))`)).toBe(true)
+  })
+})
+

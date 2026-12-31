@@ -43,7 +43,7 @@ function setup(options: { mailer?: ((input: { to: string; subject: string; text:
     siteUrl: 'https://seanshore.example',
     now: () => now,
     log,
-    trialSettings: async () => ({ earlyAccessProfileIds: options.earlyAccess ? [profileId] : [], earlyAccessCompanyIds: [], testTrialDays: null, refundWindow48h: false, trialsOutsideIndia: false }),
+    trialSettings: async () => ({ earlyAccessProfileIds: options.earlyAccess ? [profileId] : [], earlyAccessCompanyIds: [], testTrialDays: null, refundWindow48h: false, trialsOutsideIndia: false, merchantChargedTrials: false }),
   })
   return { service, memory, repository, notifications, billingEmails, billingMailer, syncVisibility, log, setNow: (next: Date) => { now = next } }
 }

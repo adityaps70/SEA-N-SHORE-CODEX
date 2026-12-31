@@ -248,6 +248,14 @@ export function createSubscriptionService(deps: {
     return offer.endsAt
   }
 
+  /**
+   * Owner (31 Dec): the trial fallback switch (plan_trials_2027.merchantChargedTrials, off by default). A failed read is
+   * off: today's PERIODIC trial.
+   */
+  async function merchantChargedTrials() {
+    return (await loadPlanTrialSettings(trialSettings)).merchantChargedTrials === true
+  }
+
   /** Owner (2 Dec): a 1–99% coupon is used on a member price only once the admin switch is on (fails closed). */
   async function partialDiscountAllowed(price: { adminOnly?: boolean }) {
     if (price.adminOnly) return true
@@ -403,7 +411,12 @@ export function createSubscriptionService(deps: {
     // Part B (owner 1 Dec): only a 1–99% coupon checkout is charged by the app ('merchant'); every other checkout stays on
     // Cashfree's own charging, exactly as before.
     const discount = terms?.discount ?? null
-    const merchant = Boolean(discount)
+    // Owner (31 Dec), the trial fallback (switched off by default): while plan_trials_2027.merchantChargedTrials is on, a
+    // NEW trial checkout is a 'merchant' one too: an ON_DEMAND mandate with the ₹1 authorization only and nothing
+    // scheduled at Cashfree, whose first payment (at the trial end, or a free-time coupon's later end) and every later
+    // one are raised by the billing job, exactly like a 1–99% coupon checkout, at the full price.
+    const merchantTrial = Boolean(trialUntil) && !discount && await merchantChargedTrials()
+    const merchant = Boolean(discount) || merchantTrial
     // Owner (31 Dec): a plain purchase (no trial, no coupon, no current plan, not an admin-only test price) now always
     // sends Cashfree a first charge date (T+1, T+2 after 9 PM IST; Cashfree moves it for eNACH). Without one Cashfree
     // took only the ₹1 authorization and charged a whole plan interval after approval. Trials, coupons, renewals over a
@@ -491,8 +504,9 @@ export function createSubscriptionService(deps: {
         replacesCheckoutId,
         couponFreeUntil: terms && !discount ? terms.freeUntil : null,
         // Part B: the discounted price is worked out once, here, and stored; the price shown, the charges raised and
-        // the ledger's check all read it.
+        // the ledger's check all read it. A fallback trial (owner 31 Dec) is 'merchant' at the full price (no discount).
         ...(discount ? { chargeMode: 'merchant' as const, couponAmountMinor: discount.amountMinor, couponPayments: discount.payments } : {}),
+        ...(merchantTrial ? { chargeMode: 'merchant' as const, couponAmountMinor: null, couponPayments: null } : {}),
         ...(trialUntil ? { trialUntil } : {}),
         ...(plainFirstChargeAt ? { firstChargeAt: plainFirstChargeAt } : {}),
       })

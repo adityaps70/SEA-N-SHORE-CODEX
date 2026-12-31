@@ -52,7 +52,8 @@ function failed(value: PlanTrials2027 | PlanTrialAdminResult): value is PlanTria
   return 'ok' in value
 }
 
-const switchSchema = z.object({ setting: z.enum(['trialsOutsideIndia', 'refundWindow48h']), enabled: z.boolean() })
+const switchSchema = z.object({ setting: z.enum(['trialsOutsideIndia', 'refundWindow48h', 'merchantChargedTrials']), enabled: z.boolean() })
+type PlanTrialSwitchSetting = z.infer<typeof switchSchema>['setting']
 
 const SWITCH_MESSAGES = {
   trialsOutsideIndia: {
@@ -63,15 +64,33 @@ const SWITCH_MESSAGES = {
     on: 'The 48-hour refund is on: Refunds & cancellation shows it and eligible payments are marked in the trials list.',
     off: 'The 48-hour refund is off: Refunds & cancellation no longer shows it and no payments are marked.',
   },
+  merchantChargedTrials: {
+    on: 'New auto-pay trials are now charged by Sea N Shore’s billing job when the trial ends. Trials already started are not changed.',
+    off: 'New auto-pay trials are charged by Cashfree on the date set at checkout again. Trials started while this was on are still charged by Sea N Shore.',
+  },
 } as const
 
-/** "Members outside India can start the auto-pay trial" and "48-hour refund after the first trial payment". */
-export async function setPlanTrialSwitchAction(input: { setting: 'trialsOutsideIndia' | 'refundWindow48h'; enabled: boolean }): Promise<PlanTrialAdminResult> {
+/** Owner (31 Dec): the trial fallback needs a database change first; refused until it is applied. */
+const MERCHANT_TRIALS_NOT_READY = 'This can’t be turned on yet: the database change it needs has not been applied. Nothing was changed.'
+
+/**
+ * "Members outside India can start the auto-pay trial", "48-hour refund after the first trial payment" and (owner
+ * 31 Dec) "Charge new trials from our billing job", the trial fallback, which is refused while the database cannot hold
+ * such a checkout (trialAdminRepository.merchantTrialsReady).
+ */
+export async function setPlanTrialSwitchAction(input: { setting: PlanTrialSwitchSetting; enabled: boolean }): Promise<PlanTrialAdminResult> {
   const admin = await requireAdmin()
   if (!admin) return { ok: false, error: 'Only Sea N Shore administrators can change this setting.' }
   const parsed = switchSchema.safeParse(input)
   if (!parsed.success) return { ok: false, error: 'Choose on or off, then try again.' }
   const { setting, enabled } = parsed.data
+  if (setting === 'merchantChargedTrials' && enabled) {
+    const ready = await trialAdminRepository.merchantTrialsReady().catch((error: unknown) => {
+      console.error('plan_trials_readiness_failed', { message: error instanceof Error ? error.message : null })
+      return false
+    })
+    if (!ready) return { ok: false, error: MERCHANT_TRIALS_NOT_READY }
+  }
   const saved = await save(admin.id, (current) => ({ ...current, [setting]: enabled }), setting === 'refundWindow48h' ? ['/refunds'] : [])
   if (failed(saved)) return saved
   return { ok: true, message: SWITCH_MESSAGES[setting][saved[setting] ? 'on' : 'off'] }
