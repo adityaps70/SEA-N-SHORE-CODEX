@@ -146,6 +146,12 @@ test('the four tests send what they say, one payment method per subscription', (
   assert.throws(() => lib.firstChargeFor(4, 'card', now))
   // The plan is yearly PERIODIC, as a yearly plan price.
   assert.deepEqual([lib.PLAN_BODY.plan_type, lib.PLAN_BODY.plan_intervals, lib.PLAN_BODY.plan_interval_type], ['PERIODIC', 1, 'YEAR'])
+  // 31 Dec: when POST /plans is refused with "Profile is inactive", the same yearly plan is sent inline.
+  assert.deepEqual(body(1, 'upi', null).plan_details, { plan_id: 'sbx-fcd-yearly-100' })
+  const inline = lib.createBody({ id: lib.subscriptionId('1', 'upi', 1), method: 'upi', test: 1, firstChargeAt: null, returnUrl: 'x', inlinePlan: true }).plan_details
+  assert.deepEqual([inline.plan_type, inline.plan_amount, inline.plan_intervals, inline.plan_interval_type], ['PERIODIC', 100, 1, 'YEAR'])
+  assert.ok(lib.isProfileInactive({ code: 'profile_inactive', message: 'Profile is inactive.' }))
+  assert.ok(!lib.isProfileInactive({ code: 'subscription_id_already_exists', message: 'x' }))
 })
 
 test('the log keeps schedule fields only: no customer details or session ids', () => {
