@@ -150,9 +150,37 @@ export function createNeedsAttentionRepository(input: { query?: Query } = {}) {
     )
   }
 
+  /**
+   * Successful charges taken at or after their mandate was closed (replaced, set aside, cancelled, ended), whatever the
+   * audit trail says. The closing time: the mandate's first mandate_replaced / mandate_cancelled / mandate_ended audit
+   * row (written whenever its status changes), or its cancelled_at, whichever is earlier.
+   */
+  async function closedMandateChargeRows() {
+    return queryRows(
+      `select to_jsonb(checkout.*) as checkout_row, to_jsonb(paid.*) as payment_row, ${SUBJECT_NAME}, closed.closed_at
+       from public.subscription_payments paid
+       join public.subscription_checkouts checkout on checkout.id = paid.checkout_id
+       cross join lateral (
+         select least(checkout.cancelled_at, (
+           select min(closing.created_at) from public.payment_audit_events closing
+           where closing.subject_type = 'subscription_checkout' and closing.subject_id = checkout.id::text
+             and closing.action in ('mandate_replaced', 'mandate_cancelled', 'mandate_ended')
+         )) as closed_at
+       ) closed
+       ${SUBJECT_JOINS}
+       where paid.payment_type = 'CHARGE' and paid.status = 'success'
+         and checkout.status in ('replaced', 'cancelled', 'ended')
+         and closed.closed_at is not null
+         and coalesce(paid.paid_at, paid.created_at) >= closed.closed_at
+       order by coalesce(paid.paid_at, paid.created_at) desc
+       limit $1::int`,
+      [CANDIDATE_LIMIT],
+    )
+  }
+
   async function loadCandidates(now: Date): Promise<NeedsAttentionCandidates> {
-    const [events, late, firstCharges, shortPayments] = await Promise.all([auditEvents(), latePaymentRows(now), firstChargeRows(), shortPaymentRows()])
-    const candidates: NeedsAttentionCandidates = { setAsideCancelFailed: [], refundReview: [], latePayments: [], firstChargeMoved: [], shortPayments: [] }
+    const [events, closedCharges, late, firstCharges, shortPayments] = await Promise.all([auditEvents(), closedMandateChargeRows(), latePaymentRows(now), firstChargeRows(), shortPaymentRows()])
+    const candidates: NeedsAttentionCandidates = { setAsideCancelFailed: [], refundReview: [], closedMandateCharges: [], latePayments: [], firstChargeMoved: [], shortPayments: [] }
 
     const cancelFailed = new Map<string, NeedsAttentionCandidates['setAsideCancelFailed'][number]>()
     for (const row of events) {
@@ -187,6 +215,13 @@ export function createNeedsAttentionRepository(input: { query?: Query } = {}) {
     }
     candidates.setAsideCancelFailed.push(...cancelFailed.values())
 
+    for (const row of closedCharges) {
+      const checkoutRow = objectRow(row.checkout_row)
+      const paymentRow = objectRow(row.payment_row)
+      const closedAt = iso(row.closed_at)
+      if (!checkoutRow || !paymentRow || !closedAt) continue
+      candidates.closedMandateCharges.push({ checkout: mapCheckout(checkoutRow), payment: mapPayment(paymentRow), subjectName: String(row.subject_name), closedAt })
+    }
     for (const row of late) {
       const checkoutRow = objectRow(row.checkout_row)
       if (!checkoutRow) continue

@@ -91,6 +91,15 @@ export type CandidateBase = { checkout: CheckoutRecord; subjectName: string }
 
 export type SetAsideCancelFailedCandidate = CandidateBase & { firstFailedAt: string; failures: number }
 export type RefundReviewCandidate = CandidateBase & { eventId: string; action: string; flaggedAt: string; paymentId: string | null; payment: PaymentRecord | null }
+/**
+ * A successful charge on a mandate that was already closed (replaced, a never-activated new auto-pay set aside, or
+ * cancelled / ended) when it was taken: found from the payment and the mandate themselves, whatever the audit trail says.
+ */
+export type ClosedMandateChargeCandidate = CandidateBase & {
+  payment: PaymentRecord
+  /** When the mandate was closed: its first mandate_replaced / mandate_cancelled / mandate_ended row, or cancelled_at. */
+  closedAt: string
+}
 export type LatePaymentCandidate = CandidateBase & {
   /** A successful charge pays the period the due date starts (its period ends after the due date). */
   dueCovered: boolean
@@ -113,6 +122,7 @@ export type ShortPaymentCandidate = CandidateBase & { payment: PaymentRecord; ex
 export type NeedsAttentionCandidates = {
   setAsideCancelFailed: SetAsideCancelFailedCandidate[]
   refundReview: RefundReviewCandidate[]
+  closedMandateCharges: ClosedMandateChargeCandidate[]
   latePayments: LatePaymentCandidate[]
   firstChargeMoved: FirstChargeMovedCandidate[]
   shortPayments: ShortPaymentCandidate[]
@@ -205,6 +215,38 @@ export function refundReviewItem(candidate: RefundReviewCandidate): NeedsAttenti
     at: candidate.payment?.paidAt ?? candidate.payment?.createdAt ?? candidate.flaggedAt,
     reason: REFUND_REASONS[candidate.action as RefundReviewAction],
     paymentId,
+    checked: null,
+  }
+}
+
+/** Mandate statuses that take no more money: a charge taken after one of them is for a refund review. */
+const CLOSED_MANDATE_STATUSES = ['replaced', 'cancelled', 'ended']
+
+/**
+ * (b, from the data) A successful charge (never the ₹1 authorization) taken at or after its mandate was closed:
+ * replaced, a new auto-pay set aside without ever being activated, cancelled or ended. Independent of the audit rows,
+ * and keyed on the payment exactly like them, so the same payment is listed once whichever finds it.
+ */
+export function closedMandateChargeItem(candidate: ClosedMandateChargeCandidate): NeedsAttentionItem | null {
+  const { checkout, payment } = candidate
+  if (payment.paymentType !== 'CHARGE' || payment.status !== 'success') return null
+  if (!CLOSED_MANDATE_STATUSES.includes(checkout.status)) return null
+  const closed = ms(candidate.closedAt)
+  const paid = ms(payment.paidAt ?? payment.createdAt)
+  if (closed === null || paid === null || paid < closed) return null
+  const reason = checkout.status === 'replaced'
+    ? checkout.activatedAt
+      ? 'Charged on an auto-pay after it had been replaced by a new one.'
+      : 'Charged on a new auto-pay that was set aside (never activated).'
+    : `Charged on an auto-pay after it was ${checkout.status === 'cancelled' ? 'cancelled' : 'ended'}.`
+  return {
+    ...base(candidate),
+    key: `refund_review:${payment.id}`,
+    kind: 'refund_review',
+    amountMinor: payment.amountMinor,
+    at: payment.paidAt ?? payment.createdAt,
+    reason: `${reason} Check whether it extended the plan, and review it for a refund.`,
+    paymentId: payment.id,
     checked: null,
   }
 }
@@ -320,6 +362,7 @@ export function needsAttentionItems(candidates: NeedsAttentionCandidates, now: D
   const all = [
     ...candidates.setAsideCancelFailed.map(setAsideCancelFailedItem),
     ...candidates.refundReview.map(refundReviewItem),
+    ...candidates.closedMandateCharges.map(closedMandateChargeItem),
     ...candidates.latePayments.map((candidate) => latePaymentItem(candidate, now)),
     ...candidates.firstChargeMoved.map(firstChargeMovedItem),
     ...candidates.shortPayments.map(shortPaymentItem),

@@ -53,6 +53,9 @@ type Seed = {
   startsAt?: string | null
   coupon?: { amountMinor: number; payments: number }
   firstChargeTimeSent?: string
+  /** Approved once (activated_at set); defaults to the status being active, on hold or paused. */
+  activated?: boolean
+  cancelledAt?: string
 }
 
 async function seedCheckout(name: string, seed: Seed) {
@@ -66,9 +69,10 @@ async function seedCheckout(name: string, seed: Seed) {
   await db.query(
     `update public.subscription_checkouts
         set status = $2::text, provider_status = $3::text, payment_method = $4::text, next_charge_at = $5::timestamptz,
-            paid_through_at = $6::timestamptz, activated_at = case when $2::text in ('active', 'on_hold', 'paused') then $7::timestamptz end
+            paid_through_at = $6::timestamptz, activated_at = case when $8::boolean then $7::timestamptz end, cancelled_at = $9::timestamptz
       where id = $1::uuid`,
-    [id, seed.status, seed.providerStatus ?? null, seed.paymentMethod ?? null, seed.nextChargeAt ?? null, seed.paidThroughAt ?? null, daysAgo(30)],
+    [id, seed.status, seed.providerStatus ?? null, seed.paymentMethod ?? null, seed.nextChargeAt ?? null, seed.paidThroughAt ?? null, daysAgo(30),
+      seed.activated ?? ['active', 'on_hold', 'paused'].includes(seed.status), seed.cancelledAt ?? null],
   )
   if (seed.firstChargeTimeSent) {
     // The mark a checkout created with a first charge date carries (the change that sends it records it like this).
@@ -90,10 +94,11 @@ async function seedPayment(name: string, checkoutId: string, input: { type?: 'AU
   return payments[name]!
 }
 
-async function audit(checkoutId: string, action: string, details: Record<string, unknown>) {
+async function audit(checkoutId: string, action: string, details: Record<string, unknown>, createdAt?: string) {
   await db.query(
-    `insert into public.payment_audit_events (actor_type, subject_type, subject_id, action, details) values ('system', 'subscription_checkout', $1::text, $2::text, $3::jsonb)`,
-    [checkoutId, action, JSON.stringify(details)],
+    `insert into public.payment_audit_events (actor_type, subject_type, subject_id, action, details, created_at)
+     values ('system', 'subscription_checkout', $1::text, $2::text, $3::jsonb, coalesce($4::timestamptz, now()))`,
+    [checkoutId, action, JSON.stringify(details), createdAt ?? null],
   )
 }
 
@@ -131,6 +136,17 @@ beforeAll(async () => {
   const replaced = await seedCheckout('replaced', { status: 'replaced', providerStatus: 'CANCELLED' })
   await audit(replaced, 'charge_on_replaced_mandate', { paymentId: await seedPayment('onReplaced', replaced, {}) })
   await audit(replaced, 'charge_on_replaced_mandate_credited', { paymentId: await seedPayment('credited', replaced, {}) })
+
+  // (b, from the data) Charges taken after the mandate closed, with and without the audit row; one taken before.
+  for (const [name, setAside, audited] of [['replacedAudited', false, true], ['replacedUnaudited', false, false], ['setAsideAudited', true, true], ['setAsideUnaudited', true, false]] as const) {
+    const id = await seedCheckout(name, { status: 'replaced', providerStatus: 'ACTIVE', activated: !setAside, ...(setAside ? { cancelledAt: daysAgo(10) } : {}) })
+    await audit(id, 'mandate_replaced', {}, daysAgo(setAside ? 9 : 10))
+    const paymentId = await seedPayment(`${name}Charge`, id, { paidAt: daysAgo(5) })
+    if (audited) await audit(id, 'charge_on_replaced_mandate', { paymentId }, daysAgo(5))
+  }
+  const replacedLater = await seedCheckout('replacedLater', { status: 'replaced', providerStatus: 'CANCELLED', activated: true })
+  await audit(replacedLater, 'mandate_replaced', {}, daysAgo(3))
+  await seedPayment('chargeBeforeReplaced', replacedLater, { paidAt: daysAgo(5), periodEnd: daysAhead(25) })
 
   // (c) Late payments and near misses.
   await seedCheckout('lateUpi', { status: 'active', providerStatus: 'ACTIVE', paymentMethod: 'upi', nextChargeAt: daysAgo(3) })
@@ -188,7 +204,25 @@ describe('Needs attention, from the billing tables and the audit trail', () => {
       `first_charge_moved:${ids.movedAudited}`,
       `short_payment:${payments.shortPayment}`,
       `short_payment:${payments.mismatch}`,
+      `refund_review:${payments.replacedAuditedCharge}`,
+      `refund_review:${payments.replacedUnauditedCharge}`,
+      `refund_review:${payments.setAsideAuditedCharge}`,
+      `refund_review:${payments.setAsideUnauditedCharge}`,
     ].sort())
+  })
+
+  it('lists a charge on a replaced or set-aside mandate exactly once, with or without its audit row; never a charge taken before', async () => {
+    const { open } = await repository().list(NOW)
+    for (const name of ['replacedAuditedCharge', 'replacedUnauditedCharge', 'setAsideAuditedCharge', 'setAsideUnauditedCharge']) {
+      expect(open.filter((item) => item.paymentId === payments[name])).toHaveLength(1)
+    }
+    expect(open.find((item) => item.paymentId === payments.replacedAuditedCharge)!.reason).toMatch(/^Charged on an auto-pay that had already been replaced/)
+    expect(open.find((item) => item.paymentId === payments.replacedUnauditedCharge)!.reason).toMatch(/^Charged on an auto-pay after it had been replaced/)
+    expect(open.find((item) => item.paymentId === payments.setAsideUnauditedCharge)!.reason).toMatch(/^Charged on a new auto-pay that was set aside \(never activated\)/)
+    // A normal charge on an active mandate, and one taken before its mandate was replaced: no refund review.
+    for (const name of ['coveredPayment', 'chargeBeforeReplaced', 'couponPayment']) {
+      expect(open.filter((item) => item.paymentId === payments[name])).toEqual([])
+    }
   })
 
   it('shows who it is, the plan, amount, date and reason, with the admin page link', async () => {
@@ -208,7 +242,7 @@ describe('Needs attention, from the billing tables and the audit trail', () => {
   it('"Mark as checked" records one audit row by the administrator; the item leaves the open list and the count', async () => {
     const before = await billingSnapshot()
     const count = await repository().countOpen(NOW)
-    expect(count).toBe(10)
+    expect(count).toBe(14)
     const key = `refund_review:${payments.onReplaced}`
 
     const outcome = await inTx((tx) => recordNeedsAttentionChecked(tx as never, { key, adminId: admin, now: NOW }))

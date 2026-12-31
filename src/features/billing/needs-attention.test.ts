@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   BANK_MANDATE_EXTRA_DAYS,
+  closedMandateChargeItem,
   firstChargeMovedItem,
   isNeedsAttentionKey,
   LATE_PAYMENT_DAYS,
@@ -84,6 +85,39 @@ describe('(b) payments to review for a refund', () => {
   it('ignores any other audit action, and keys a row without its payment by the audit row', () => {
     expect(refundReviewItem({ checkout: checkout(), subjectName: 'x', eventId: '1', action: 'period_paid', flaggedAt: DUE, paymentId: null, payment: null })).toBeNull()
     expect(refundReviewItem({ checkout: checkout(), subjectName: 'x', eventId: '7', action: 'charge_on_closed_mandate', flaggedAt: DUE, paymentId: null, payment: null })?.key).toBe('refund_review:event-7')
+  })
+})
+
+describe('(b) charges on a closed mandate, from the data', () => {
+  const CLOSED = '2027-01-09T00:00:00.000Z'
+  const charge = (checkoutOverrides: Partial<CheckoutRecord>, paymentOverrides: Partial<PaymentRecord> = {}) =>
+    closedMandateChargeItem({ checkout: checkout(checkoutOverrides), subjectName: 'x', payment: payment(paymentOverrides), closedAt: CLOSED })
+
+  it('lists a charge on a replaced mandate, and on a set-aside new auto-pay that was never activated, keyed by the payment', () => {
+    expect(charge({ status: 'replaced' })).toMatchObject({ key: `refund_review:${payment().id}`, kind: 'refund_review', amountMinor: 9900, paymentId: payment().id })
+    expect(charge({ status: 'replaced' })?.reason).toMatch(/^Charged on an auto-pay after it had been replaced by a new one\./)
+    expect(charge({ status: 'replaced', activatedAt: null })?.reason).toMatch(/^Charged on a new auto-pay that was set aside \(never activated\)\./)
+    expect(charge({ status: 'cancelled' })?.reason).toMatch(/after it was cancelled/)
+    expect(charge({ status: 'ended' })?.reason).toMatch(/after it was ended/)
+    // At the closing moment counts.
+    expect(charge({ status: 'replaced' }, { paidAt: CLOSED })).not.toBeNull()
+  })
+
+  it('never lists a charge on an open mandate, one taken before it closed, the ₹1 authorization or a charge that did not go through', () => {
+    for (const status of ['active', 'on_hold', 'paused', 'created', 'pending_approval', 'failed'] as const) expect(charge({ status })).toBeNull()
+    expect(charge({ status: 'replaced' }, { paidAt: '2027-01-08T23:59:59.000Z' })).toBeNull()
+    expect(charge({ status: 'replaced' }, { paymentType: 'AUTH', amountMinor: 100 })).toBeNull()
+    expect(charge({ status: 'replaced' }, { status: 'failed' })).toBeNull()
+    expect(charge({ status: 'replaced' }, { status: 'pending' })).toBeNull()
+  })
+
+  it('is one item with the audit row for the same payment (the audit row wins)', () => {
+    const candidates: NeedsAttentionCandidates = { setAsideCancelFailed: [], refundReview: [], closedMandateCharges: [], latePayments: [], firstChargeMoved: [], shortPayments: [] }
+    candidates.refundReview.push({ checkout: checkout({ status: 'replaced' }), subjectName: 'audited', eventId: '3', action: 'charge_on_replaced_mandate', flaggedAt: DUE, paymentId: payment().id, payment: payment() })
+    candidates.closedMandateCharges.push({ checkout: checkout({ status: 'replaced' }), subjectName: 'from data', payment: payment(), closedAt: '2027-01-09T00:00:00.000Z' })
+    const items = needsAttentionItems(candidates, at(DUE, 1))
+    expect(items).toHaveLength(1)
+    expect(items[0]!.subjectName).toBe('audited')
   })
 })
 
@@ -201,7 +235,7 @@ describe('(e) a payment for less than the price', () => {
 })
 
 describe('the list', () => {
-  const empty = (): NeedsAttentionCandidates => ({ setAsideCancelFailed: [], refundReview: [], latePayments: [], firstChargeMoved: [], shortPayments: [] })
+  const empty = (): NeedsAttentionCandidates => ({ setAsideCancelFailed: [], refundReview: [], closedMandateCharges: [], latePayments: [], firstChargeMoved: [], shortPayments: [] })
 
   it('has one item per key (the audited case wins), newest first', () => {
     const candidates = empty()
