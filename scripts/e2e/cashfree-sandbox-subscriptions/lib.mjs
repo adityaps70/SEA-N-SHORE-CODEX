@@ -33,6 +33,17 @@ export const SANDBOX_BANK = { holder: 'Sandbox Tester', accountNumber: '11112222
 /** Test 4: the first charge dates tried, nearest first (minutes from now). */
 export const LATE_APPROVAL_OFFSETS_MIN = [60, 180, 360, 720, 1500]
 
+/**
+ * Test 4's candidates, nearest first: now+1h, … and 00:05 IST of the next day. Sandbox run of 31 Dec (15:06 IST):
+ * now+1h was refused with "First charge date cannot be before : 2027-01-01", i.e. the next day's date.
+ */
+export function lateApprovalCandidates(now) {
+  const ist = new Date(now.getTime() + IST_MS)
+  const nextIstDay = new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate() + 1, 0, 5) - IST_MS)
+  const list = [...LATE_APPROVAL_OFFSETS_MIN.map((m) => addMinutes(now, m)), nextIstDay]
+  return [...new Map(list.sort((a, b) => a - b).map((d) => [d.getTime(), d])).values()]
+}
+
 /** Every Cashfree call goes through this: only https://sandbox.cashfree.com/pg/... is ever built. */
 export function sandboxUrl(path) {
   if (typeof path !== 'string' || !path.startsWith('/')) throw new Error('refusing a Cashfree path that does not start with /')
@@ -43,6 +54,8 @@ export function sandboxUrl(path) {
 }
 
 /** Our own sandbox subscription ids: sbxfcd-<run>-<method>-t<test>. Nothing else is ever read, approved or simulated. */
+const IST_MS = 330 * 60_000
+
 export const SUBSCRIPTION_ID = /^sbxfcd-[0-9]{1,20}-(card|upi|enach)-t[1-4]$/
 
 export function subscriptionId(run, method, test) {
@@ -86,7 +99,6 @@ export function cashfreeTime(date) {
   return date.toISOString().replace(/\.\d{3}Z$/, 'Z')
 }
 
-const IST_MS = 330 * 60_000
 
 /** "2026-12-31 14:05 IST" */
 export function istLabel(date) {

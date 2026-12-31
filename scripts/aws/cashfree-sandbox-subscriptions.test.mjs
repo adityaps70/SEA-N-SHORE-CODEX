@@ -143,6 +143,13 @@ test('the four tests send what they say, one payment method per subscription', (
   assert.equal(lib.cashfreeTime(lib.firstChargeFor(3, 'upi', now)), '2027-01-31T08:30:00Z')
   // 4: nearest first, starting an hour away.
   assert.equal(lib.LATE_APPROVAL_OFFSETS_MIN[0], 60)
+  // …and 00:05 IST the next day, the date Cashfree's sandbox named as the earliest (31 Dec), in time order.
+  assert.deepEqual(lib.lateApprovalCandidates(now).map(lib.cashfreeTime),
+    ['2026-12-31T09:30:00Z', '2026-12-31T11:30:00Z', '2026-12-31T14:30:00Z', '2026-12-31T18:35:00Z', '2026-12-31T20:30:00Z', '2027-01-01T09:30:00Z'])
+  // Each attempt has its own idempotency key (one key with another body is a 422).
+  const runner = read('../e2e/cashfree-sandbox-subscriptions/run.mjs')
+  assert.match(runner, /const key = `\$\{id\}-a\$\{attempt\}`/)
+  assert.doesNotMatch(runner, /inlinePlan \}\), id\)/)
   assert.throws(() => lib.firstChargeFor(4, 'card', now))
   // The plan is yearly PERIODIC, as a yearly plan price.
   assert.deepEqual([lib.PLAN_BODY.plan_type, lib.PLAN_BODY.plan_intervals, lib.PLAN_BODY.plan_interval_type], ['PERIODIC', 1, 'YEAR'])
