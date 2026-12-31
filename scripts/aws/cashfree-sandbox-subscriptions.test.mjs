@@ -84,15 +84,24 @@ test('the keys must be accepted by Cashfree sandbox, checked read-only, before a
   assert.match(step, /-H @"\$HEADERS"/)
 })
 
-test('started by hand only, from feat/aws-native-phase-0-1 only; user inputs reach the runner as env, not shell text', () => {
-  assert.match(workflow, /\non:\n  workflow_dispatch:\n/)
-  assert.doesNotMatch(workflow, /^  (push|pull_request|pull_request_target|schedule|workflow_run):/m)
+test('Cashfree is used only on a manual start, from feat/aws-native-phase-0-1 only; inputs reach the runner as env', () => {
+  // A push to feat (these files only) runs the contract test alone, with no keys; it also registers the workflow.
+  assert.match(workflow, /\non:\n  push:\n    branches:\n      - feat\/aws-native-phase-0-1\n    paths:\n      - \.github\/workflows\/cashfree-sandbox-subscriptions\.yml\n      - scripts\/e2e\/cashfree-sandbox-subscriptions\/\*\*\n      - scripts\/aws\/cashfree-sandbox-subscriptions\.test\.mjs\n  workflow_dispatch:\n/)
+  assert.doesNotMatch(workflow, /^  (pull_request|pull_request_target|schedule|workflow_run|repository_dispatch):/m)
+  const steps = workflow.slice(workflow.indexOf('\n    steps:\n')).split(/\n(?=      - name: )/).slice(1)
+  const keyless = ['Checkout exact branch head', 'Use Node 22', 'Verify the sandbox subscriptions contract']
+  for (const step of steps) {
+    const name = /- name: (.+)/.exec(step)[1]
+    if (keyless.includes(name)) { assert.doesNotMatch(step, /secrets\.|\n        if:/, name); continue }
+    assert.match(step, /\n        if: (always\(\) && )?github\.event_name == 'workflow_dispatch'( && \(inputs\.mode == 'create' \|\| inputs\.mode == 'approve'\))?\n/, `${name} runs on a manual start only`)
+  }
+  assert.equal(steps.length, keyless.length + 5)
   const guards = workflow.match(/^    if: .*github\.ref.*$/gm) ?? []
   assert.deepEqual(guards, ["    if: github.ref == 'refs/heads/feat/aws-native-phase-0-1'"])
   assert.match(workflow, /^    timeout-minutes: \d+$/m)
   // ${{ inputs.* }} only as env values or if: conditions, never inside a run: script.
   for (const line of workflow.split('\n').filter((l) => l.includes('inputs.'))) {
-    assert.match(line, /^\s+(MODE|IDS|METHODS|TESTS): \$\{\{ inputs\.[a-z]+ \}\}$|^\s+if: inputs\.mode == /, line)
+    assert.match(line, /^\s+(MODE|IDS|METHODS|TESTS): \$\{\{ inputs\.[a-z]+ \}\}$|^\s+if: github\.event_name == 'workflow_dispatch' && \(inputs\.mode == /, line)
   }
 })
 

@@ -12,9 +12,17 @@ name: Cashfree Sandbox Subscriptions Schedule
 # Nothing live is touched: no AWS credentials or permissions, no database, no app build. Only the repository secrets
 # CASHFREE_TEST_CLIENT_ID / CASHFREE_TEST_CLIENT_SECRET, refused unless Cashfree's sandbox accepts them (one read-only
 # call). Cashfree's production API and payment hosts are unreachable from this runner and from its browser.
-# Started by hand only (workflow_dispatch).
+# A push of these files to feat runs only the contract test, with no keys (it also registers this workflow so it can be
+# started by hand). Only a manual start (workflow_dispatch) uses the keys and Cashfree's sandbox.
 
 on:
+  push:
+    branches:
+      - feat/aws-native-phase-0-1
+    paths:
+      - .github/workflows/cashfree-sandbox-subscriptions.yml
+      - scripts/e2e/cashfree-sandbox-subscriptions/**
+      - scripts/aws/cashfree-sandbox-subscriptions.test.mjs
   workflow_dispatch:
     inputs:
       mode:
@@ -63,6 +71,7 @@ jobs:
         run: node --test scripts/aws/cashfree-sandbox-subscriptions.test.mjs
 
       - name: Make Cashfree production unreachable
+        if: github.event_name == 'workflow_dispatch'
         shell: bash
         run: |
           set -euo pipefail
@@ -75,6 +84,7 @@ jobs:
       # order id that cannot exist). 404 means the key was accepted; 401/403 a key sandbox does not know. Anything but
       # 404 stops the run. No key value is ever printed.
       - name: Check the keys against Cashfree sandbox (read-only)
+        if: github.event_name == 'workflow_dispatch'
         env:
           CASHFREE_TEST_CLIENT_ID: ${{ secrets.CASHFREE_TEST_CLIENT_ID }}
           CASHFREE_TEST_CLIENT_SECRET: ${{ secrets.CASHFREE_TEST_CLIENT_SECRET }}
@@ -97,7 +107,7 @@ jobs:
 
       # Only Playwright is needed (for Cashfree's hosted approval page), not the app's dependencies.
       - name: Install Playwright and Chromium
-        if: inputs.mode == 'create' || inputs.mode == 'approve'
+        if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'create' || inputs.mode == 'approve')
         shell: bash
         run: |
           set -euo pipefail
@@ -107,6 +117,7 @@ jobs:
           ln -s /tmp/pw/node_modules "$GITHUB_WORKSPACE/node_modules"
 
       - name: Run the sandbox subscriptions test
+        if: github.event_name == 'workflow_dispatch'
         env:
           CASHFREE_TEST_CLIENT_ID: ${{ secrets.CASHFREE_TEST_CLIENT_ID }}
           CASHFREE_TEST_CLIENT_SECRET: ${{ secrets.CASHFREE_TEST_CLIENT_SECRET }}
@@ -117,7 +128,7 @@ jobs:
         run: node scripts/e2e/cashfree-sandbox-subscriptions/run.mjs
 
       - name: Keep the results and screenshots (sandbox pages and fake details only)
-        if: always()
+        if: always() && github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: cashfree-sandbox-subscriptions
