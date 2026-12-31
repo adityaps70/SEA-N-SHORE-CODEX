@@ -1,6 +1,7 @@
 import { cleanup, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AdminTrialRow } from '@/features/billing/subscription-repository'
+import type { NeedsAttentionItem } from '@/features/billing/needs-attention'
 import type { AccessRecord, CheckoutRecord, PaymentRecord, TrialRecord } from '@/features/billing/subscription-types'
 import { SITE_SETTING_DEFAULTS, type PlanTrials2027 } from '@/features/site-settings/schemas'
 
@@ -15,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   loadPlanTrialSettings: vi.fn(),
   describeAccounts: vi.fn(),
   refresh: vi.fn(),
+  listNeedsAttention: vi.fn(),
 }))
 
 vi.mock('next/navigation', () => ({
@@ -39,6 +41,8 @@ vi.mock('@/features/billing/admin-actions', () => ({
   adminCancelSubscriptionAction: vi.fn(), adminEndTrialAction: vi.fn(), adminExtendTrialAction: vi.fn(), updatePlanPriceAction: vi.fn(),
   createAdminTestPriceAction: vi.fn(), switchOffAdminTestPriceAction: vi.fn(),
 }))
+vi.mock('@/features/billing/needs-attention-repository', () => ({ needsAttentionRepository: { list: mocks.listNeedsAttention } }))
+vi.mock('@/features/billing/needs-attention-actions', () => ({ markNeedsAttentionCheckedAction: vi.fn() }))
 vi.mock('@/features/billing/trial-admin-actions', () => ({
   addEarlyAccessAction: vi.fn(), removeEarlyAccessAction: vi.fn(), setPlanTrialSwitchAction: vi.fn(), setTestTrialDaysAction: vi.fn(),
 }))
@@ -132,6 +136,7 @@ beforeEach(() => {
   mocks.listTrialsForAdmin.mockResolvedValue([])
   mocks.loadPlanTrialSettings.mockResolvedValue(settings())
   mocks.describeAccounts.mockResolvedValue([])
+  mocks.listNeedsAttention.mockResolvedValue({ open: [], checked: [] })
 })
 
 afterEach(() => {
@@ -280,5 +285,68 @@ describe('Admin › Billing › Free trials list', () => {
   it('reads an unknown type as every trial', async () => {
     await renderPage({ trials: 'everything' })
     expect(mocks.listTrialsForAdmin).toHaveBeenCalledWith(200, { terms: null })
+  })
+})
+
+function attentionItem(overrides: Partial<NeedsAttentionItem> = {}): NeedsAttentionItem {
+  return {
+    key: 'payment_late:55555555-5555-4555-8555-555555555555:2027-01-10', kind: 'payment_late', subject: { kind: 'profile', profileId: MEMBER },
+    subjectName: 'Placeholder Late Member', subjectHref: `/admin/users/${MEMBER}`, planCode: 'creator_pro', interval: 'month', amountMinor: 9900,
+    at: '2027-01-10T04:30:00.000Z', reason: 'First payment due 10 Jan 2027 not received: 3 days late. No payment has been attempted.',
+    checkoutId: '55555555-5555-4555-8555-555555555555', paymentId: null, providerSubscriptionId: 'sns_sub_placeholder', environment: 'production', checked: null,
+    ...overrides,
+  }
+}
+
+describe('Admin › Billing › Needs attention (owner, 31 Dec)', () => {
+  function panel() {
+    return within(screen.getByRole('heading', { name: /^Needs attention/ }).closest('section')!)
+  }
+
+  it('lists each open item with who, plan, amount, date and reason, and a Mark as checked button', async () => {
+    mocks.listNeedsAttention.mockResolvedValue({
+      open: [
+        attentionItem(),
+        attentionItem({
+          key: 'mandate_not_cancelled:99999999-9999-4999-8999-999999999999', kind: 'mandate_not_cancelled', subject: { kind: 'company', companyId: COMPANY },
+          subjectName: 'Placeholder Org', subjectHref: '/admin/organizations', planCode: 'organization_pro', interval: 'year', amountMinor: 499900, environment: 'sandbox',
+          reason: 'A new auto-pay was set aside because the earlier payment went through, but cancelling it at Cashfree failed (once).',
+        }),
+      ],
+      checked: [],
+    })
+    await renderPage()
+    expect(panel().getByRole('heading', { name: 'Needs attention (2)' })).toBeInTheDocument()
+    const list = within(screen.getByRole('list', { name: 'Billing items that need attention' }))
+    const late = within(list.getByRole('link', { name: 'Placeholder Late Member' }).closest('li')!)
+    expect(list.getByRole('link', { name: 'Placeholder Late Member' })).toHaveAttribute('href', `/admin/users/${MEMBER}`)
+    expect(late.getByText('Creator Pro monthly')).toBeInTheDocument()
+    expect(late.getByText('Payment late')).toBeInTheDocument()
+    expect(late.getByText('₹99')).toBeInTheDocument()
+    expect(late.getByText('10 Jan 2027')).toBeInTheDocument()
+    expect(late.getByText(/not received: 3 days late/)).toBeInTheDocument()
+    expect(late.getByRole('button', { name: 'Mark as checked: Payment late · Placeholder Late Member' })).toBeInTheDocument()
+    const organization = within(list.getByRole('link', { name: 'Placeholder Org' }).closest('li')!)
+    expect(list.getByRole('link', { name: 'Placeholder Org' })).toHaveAttribute('href', '/admin/organizations')
+    expect(organization.getByText('New auto-pay not cancelled')).toBeInTheDocument()
+    expect(organization.getByText('Sandbox')).toBeInTheDocument()
+    expect(organization.getByText('Organization Pro yearly')).toBeInTheDocument()
+  })
+
+  it('shows checked items apart, with who checked them and no button', async () => {
+    mocks.listNeedsAttention.mockResolvedValue({ open: [], checked: [attentionItem({ checked: { at: '2027-01-12T05:00:00.000Z', byName: 'Placeholder Admin' } })] })
+    await renderPage()
+    expect(panel().getByText('Nothing needs attention')).toBeInTheDocument()
+    expect(panel().getByText('Checked (1)')).toBeInTheDocument()
+    const checked = within(screen.getByRole('list', { name: 'Billing items marked as checked' }))
+    expect(checked.getByText(/by Placeholder Admin/)).toBeInTheDocument()
+    expect(checked.queryByRole('button')).not.toBeInTheDocument()
+  })
+
+  it('says so when the list cannot be read, and the rest of the page still renders', async () => {
+    mocks.listNeedsAttention.mockRejectedValue(new Error('database down'))
+    await renderPage()
+    expect(panel().getByText('The list could not be loaded')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Free trials from 1 Jan 2027' })).toBeInTheDocument()
   })
 })
