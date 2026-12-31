@@ -76,6 +76,19 @@ export class PlanChangeNotNowError extends Error {
   constructor(readonly code: 'payment_due' | 'payment_in_progress' | 'payment_unconfirmed') { super(code); this.name = 'PlanChangeNotNowError' }
 }
 
+/**
+ * The words after the plan's name in a raised charge's Cashfree remark ("Creator Pro payment 2 coupon"): a coupon's
+ * discounted payment, and (owner 31 Dec) every payment of a fallback trial checkout (charged by our billing job at the
+ * full price; its first payment is no renewal); every other raised charge keeps "renewal", exactly as before.
+ */
+function chargeRemark(checkout: CheckoutRecord, cycle: number, discounted: boolean) {
+  if (discounted) return `payment ${cycle} coupon`
+  // Only the fallback's own checkouts (a trial, no coupon discount): a coupon checkout keeps its wording after its
+  // discounted payments, as before.
+  if (checkout.chargeMode === 'merchant' && checkout.trialUntil && !hasStoredDiscount(checkout)) return `payment ${cycle}`
+  return 'renewal'
+}
+
 /** Owner (31 Dec): how long a started, unfinished new setup holds the old mandate's retry (an abandoned one stops holding). */
 const OPEN_REPLACEMENT_WINDOW_MS = 2 * 24 * 60 * 60 * 1000
 
@@ -1409,7 +1422,7 @@ export function createSubscriptionService(deps: {
         amountMinor,
         scheduleAt,
         // Cashfree refused "(coupon)" on 5 Dec: the client sends this as letters and digits only ("CreatorProPayment1Coupon").
-        remarks: `${discounted ? `${PLAN_LABELS[checkout.planCode]} payment ${cycle} coupon` : `${PLAN_LABELS[checkout.planCode]} renewal`}${retry ? ' retry' : ''}`,
+        remarks: `${PLAN_LABELS[checkout.planCode]} ${chargeRemark(checkout, cycle, discounted)}${retry ? ' retry' : ''}`,
       })
       await transaction((tx) => storeFor(tx).updatePayment(reserved.id, {
         rawStatus: raised.status.slice(0, 60),

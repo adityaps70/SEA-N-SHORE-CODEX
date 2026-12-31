@@ -2269,7 +2269,7 @@ describe('trial fallback, switched off by default: new trials charged by our bil
     await service.runSweep()
     expect(client.raiseCharge).toHaveBeenCalledTimes(1)
     const raised = call(client.raiseCharge)
-    expect(raised).toMatchObject({ subscriptionId: idOf(started.checkoutId), paymentId: `sc${hex(started.checkoutId)}1`, amountMinor: 10000 })
+    expect(raised).toMatchObject({ subscriptionId: idOf(started.checkoutId), paymentId: `sc${hex(started.checkoutId)}1`, amountMinor: 10000, remarks: 'Creator Pro payment 1' })
     expect(raised.scheduleAt.toISOString()).toBe(TRIAL_UNTIL)
     // One advance notice, at the full price, for the trial end.
     expect(mailer).toHaveBeenCalledTimes(1)
@@ -2315,7 +2315,7 @@ describe('trial fallback, switched off by default: new trials charged by our bil
     await service.runSweep()
     await service.runSweep()
     expect(raisedIds(client)).toEqual([paymentId, `sc${hex(started.checkoutId)}2`])
-    expect(call(client.raiseCharge, 1)).toMatchObject({ amountMinor: 10000 })
+    expect(call(client.raiseCharge, 1)).toMatchObject({ amountMinor: 10000, remarks: 'Creator Pro payment 2' })
   })
 
   it('turning auto-pay off during the trial charges nothing: Pro until the trial end, then it lapses', async () => {
@@ -2330,6 +2330,25 @@ describe('trial fallback, switched off by default: new trials charged by our bil
     await service.runSweep()
     expect(client.raiseCharge).not.toHaveBeenCalled()
     expect(await memory.store.getCurrentAccess(subject, new Date(TRIAL_UNTIL))).toBeNull()
+  })
+
+  it('names the plan and the payment number in Cashfree’s remark; a coupon checkout’s remarks stay as before', async () => {
+    const context = fallbackSetup()
+    context.setClock(new Date('2027-02-03T07:00:00.000Z'))
+    // A 1–99% coupon on a trial checkout, after its 3 discounted payments: "renewal", exactly as before.
+    const coupon = context.memory.seedCheckout({
+      price: monthly, subject, status: 'active', chargeMode: 'merchant', couponAmountMinor: 8000, couponPayments: 3, trialUntil: '2026-10-05T06:00:00.000Z',
+      paidThroughAt: '2027-02-05T06:00:00.000Z', nextChargeAt: '2027-02-05T06:00:00.000Z',
+    })
+    for (let cycle = 1; cycle <= 3; cycle += 1) {
+      context.memory.payments.set(`paid-${cycle}`, {
+        id: `paid-${cycle}`, checkoutId: coupon.id, subject, providerPaymentId: `sc${hex(coupon.id)}${cycle}`, cfPaymentId: `cfpaid${cycle}`, paymentType: 'CHARGE',
+        amountMinor: 8000, currency: 'INR', status: 'success', rawStatus: 'SUCCESS', failureReason: null, periodStart: null, periodEnd: null,
+        scheduledFor: null, paidAt: '2027-01-05T06:00:00.000Z', createdAt: '2027-01-05T06:00:00.000Z', updatedAt: '2027-01-05T06:00:00.000Z',
+      })
+    }
+    await context.service.runSweep()
+    expect(call(context.client.raiseCharge)).toMatchObject({ paymentId: `sc${hex(coupon.id)}4`, amountMinor: 10000, remarks: 'Creator Pro renewal' })
   })
 
   it('a trial started while the switch was on is still charged by the job after it is turned off; one started before keeps Cashfree’s date', async () => {

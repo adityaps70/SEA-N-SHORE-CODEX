@@ -1,0 +1,20 @@
+-- Auto-pay trial fallback (owner, 31 Dec 2026): DRAFT, not wired into any migration runner, workflow or guard file.
+-- It is applied only after the owner approves it, in its own migration arm.
+--
+-- Why: the switched-off fallback "Charge new auto-pay trials from our billing job" (plan_trials_2027.merchantChargedTrials)
+-- creates a new trial checkout as a 'merchant' one at the full price: an ON_DEMAND mandate whose first payment (at the
+-- trial end) and every later one the billing job raises, as for the 1-99% coupon checkouts. Migration 0115's check
+-- subscription_checkouts_coupon_discount_check allows 'merchant' only with a coupon discount, so such a checkout cannot be
+-- saved today, and the admin switch refuses to turn on (it reads this check, trial-admin-repository.ts).
+--
+-- What: the same check with one more allowed shape, word for word otherwise:
+--   charge_mode = 'merchant' with no discount figures (coupon_amount_minor and coupon_payments both null) and a trial
+--   (trial_until set, column from 0121).
+-- Every row allowed before is still allowed, so no existing row can fail it and none is rewritten. Dropping and adding
+-- the check is one ALTER TABLE statement, so it is atomic (as 0115's interval checks were replaced); the table is small
+-- (one row per checkout), so checking the existing rows while it is added takes moments. Safe to run more than once.
+-- Reversible: run 0115's statement for this check again (it holds once no fallback trial checkout exists).
+-- Needs the owner's approval: it replaces one rule with a wider one, so the runner that applies it must list this
+-- statement word for word in its approved list.
+-- statement-breakpoint
+alter table public.subscription_checkouts drop constraint if exists subscription_checkouts_coupon_discount_check, add constraint subscription_checkouts_coupon_discount_check check ((charge_mode = 'auto' and coupon_amount_minor is null and coupon_payments is null) or (charge_mode = 'merchant' and coupon_amount_minor is not null and coupon_payments is not null and coupon_amount_minor >= 100 and coupon_amount_minor < amount_minor and coupon_payments between 1 and 36) or (charge_mode = 'merchant' and coupon_amount_minor is null and coupon_payments is null and trial_until is not null));
