@@ -1,5 +1,5 @@
 import { chargeAttemptFromPaymentId, SCHEDULED_START_MIN_MS } from './billing-config'
-import type { FirstChargeNotice } from './checkout-messages'
+import { EARLIER_PAYMENT_WENT_THROUGH_MESSAGE, type FirstChargeNotice } from './checkout-messages'
 import { chargeAmountForCycle, discountProgressLine, hasStoredDiscount } from './plan-coupons'
 import {
   BILLING_INTERVALS,
@@ -18,7 +18,7 @@ import {
   type PaidPlanCode,
 } from './plans'
 import type { SubjectBilling } from './subscription-repository'
-import { DUPLICATE_CYCLE_RAW_STATUS, paymentShownAt, SUBJECT_PAYMENTS_LIMIT, TRIAL_BILLING_PROVIDER, type CheckoutRecord, type PaymentRecord, type PlanPrice } from './subscription-types'
+import { DUPLICATE_CYCLE_RAW_STATUS, isSetAsideForEarlierPayment, paymentShownAt, SUBJECT_PAYMENTS_LIMIT, TRIAL_BILLING_PROVIDER, type CheckoutRecord, type PaymentRecord, type PlanPrice } from './subscription-types'
 import {
   cancelledMandateTrialLine,
   mandateTrialButtonLabel,
@@ -104,6 +104,11 @@ export type PlanBillingView = {
      */
     discount?: { nextPayment: string; progress: string } | null
   } | null
+  /**
+   * Owner (31 Dec): the member's latest new payment method was set aside because the payment on their current auto-pay
+   * went through meanwhile; the exact message to show (EARLIER_PAYMENT_WENT_THROUGH_MESSAGE).
+   */
+  earlierPaymentNotice?: { checkoutId: string; message: string } | null
   /** A mandate waiting for the customer or their bank. */
   pending: {
     checkoutId: string
@@ -468,6 +473,7 @@ export function buildPlanBillingView(input: {
     })) as PlanBillingView['prices'],
     yearlySavingLabel,
     pending,
+    ...(pendingSource && isSetAsideForEarlierPayment(pendingSource) ? { earlierPaymentNotice: { checkoutId: pendingSource.id, message: EARLIER_PAYMENT_WENT_THROUGH_MESSAGE } } : {}),
     history,
     trial,
     ...(input.adminTestPrice?.adminOnly && input.adminTestPrice.planCode === plan
@@ -645,7 +651,10 @@ export function buildPlanBillingView(input: {
       cancelAutoRenew: true,
       switchToYearly: monthlyNow && Boolean(year),
       resumeAutoRenew: false,
-      updatePaymentMethod: false,
+      // Owner (31 Dec): a new payment method on a paid-up plan starts when the paid period ends (its first payment is
+      // that day). Not while the first payment is still to come, nor while coupon discounts are still running (a new
+      // mandate is charged the plan price).
+      updatePaymentMethod: !firstChargePending && !progress,
     },
   }
 }

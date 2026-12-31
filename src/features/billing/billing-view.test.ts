@@ -114,6 +114,27 @@ describe('billing page view', () => {
     expect(yearlyPlan.current?.priceLabel).toBe('₹1,000 per year')
   })
 
+  it('owner 31 Dec: a paid-up plan offers "Use a different payment method" (starting when the paid period ends), not before the first payment or while coupon discounts run', () => {
+    const active = view({ access: access(), accessIsCurrent: true, checkout: checkout() })
+    expect(active.actions).toMatchObject({ updatePaymentMethod: true, chooseStartsOn: formatBillingDate('2026-11-01T06:00:00.000Z') })
+    expect(view({ access: access(), accessIsCurrent: true, checkout: checkout({ paidThroughAt: null, nextChargeAt: '2026-10-12T06:00:00.000Z' }) }).actions.updatePaymentMethod).toBe(false)
+    const coupon = view({ access: access(), accessIsCurrent: true, checkout: checkout({ chargeMode: 'merchant', couponAmountMinor: 8000, couponPayments: 3 }), paidCycles: 1 })
+    expect(coupon.actions.updatePaymentMethod).toBe(false)
+  })
+
+  it('owner 31 Dec, rule 4: a new payment method set aside because the earlier payment went through: the billing page says so, word for word', () => {
+    const setAside = checkout({ id: 'c2', providerSubscriptionId: 'snss_c2', status: 'replaced', providerStatus: 'CANCELLED', activatedAt: null, replacesCheckoutId: 'c1', paidThroughAt: null, createdAt: '2026-10-09T06:00:00.000Z' })
+    const shown = view({ access: access(), accessIsCurrent: true, checkout: checkout(), pendingCheckout: setAside })
+    expect(shown.earlierPaymentNotice).toEqual({
+      checkoutId: 'c2',
+      message: 'Your earlier payment went through, so your plan continues and you were not charged again. You can change your payment method now; the new one will start when this period ends.',
+    })
+    expect(shown).toMatchObject({ state: 'active', pending: null })
+    // Not for a mandate replaced the usual way, nor for an unfinished setup.
+    expect(view({ access: access(), accessIsCurrent: true, checkout: checkout(), pendingCheckout: { ...setAside, activatedAt: '2026-10-09T07:00:00.000Z' } }).earlierPaymentNotice).toBeUndefined()
+    expect(view({ access: access(), accessIsCurrent: true, checkout: checkout(), pendingCheckout: { ...setAside, status: 'created' } }).earlierPaymentNotice).toBeUndefined()
+  })
+
   it('explains the first payment is still to come right after approval', () => {
     const first = view({ access: access({ periodEndsAt: '2026-10-15T06:00:00.000Z' }), accessIsCurrent: true, checkout: checkout({ paidThroughAt: null, nextChargeAt: '2026-10-12T06:00:00.000Z' }) })
     expect(first.state).toBe('active')

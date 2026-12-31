@@ -211,6 +211,22 @@ export function createMemoryBillingStore(clock: () => Date = () => new Date()) {
     async hasChargeInFlight(checkoutId) {
       return [...payments.values()].some((row) => row.checkoutId === checkoutId && row.paymentType === 'CHARGE' && row.status === 'pending')
     },
+    async successfulChargeSince(checkoutId, since) {
+      const when = (row: PaymentRecord) => Date.parse(row.paidAt ?? row.createdAt)
+      const found = [...payments.values()]
+        .filter((row) => row.checkoutId === checkoutId && row.paymentType === 'CHARGE' && row.status === 'success' && when(row) >= since.getTime())
+        .sort((a, b) => when(b) - when(a))[0]
+      return found ? { ...found } : null
+    },
+    async findOpenReplacement(checkoutId) {
+      const found = [...checkouts.values()]
+        .filter((row) => row.replacesCheckoutId === checkoutId && ['active', 'on_hold', 'paused'].includes(row.status))
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0]
+      return found ? { ...found } : null
+    },
+    async hasCheckoutAudit(checkoutId, action) {
+      return audits.some((row) => row.subjectType === 'subscription_checkout' && row.subjectId === checkoutId && row.action === action)
+    },
     async hasOpenReplacement(checkoutId, since) {
       return [...checkouts.values()].some((row) => row.replacesCheckoutId === checkoutId && ['created', 'pending_approval'].includes(row.status)
         && Date.parse(row.createdAt) > since.getTime())

@@ -527,6 +527,40 @@ export function createSqlBillingStore(tx: DatabaseQueryClient): BillingStore {
       return row?.found === true
     },
 
+    async successfulChargeSince(checkoutId, since) {
+      const row = await one(
+        `select * from public.subscription_payments
+         where checkout_id = $1::uuid and payment_type = 'CHARGE' and status = 'success' and coalesce(paid_at, created_at) >= $2::timestamptz
+         order by coalesce(paid_at, created_at) desc
+         limit 1`,
+        [checkoutId, since.toISOString()],
+      )
+      return row ? mapPayment(row) : null
+    },
+
+    async findOpenReplacement(checkoutId) {
+      const row = await one(
+        `select * from public.subscription_checkouts
+         where replaces_checkout_id = $1::uuid and status in ('active', 'on_hold', 'paused')
+         order by created_at desc
+         limit 1`,
+        [checkoutId],
+      )
+      return row ? mapCheckout(row) : null
+    },
+
+    async hasCheckoutAudit(checkoutId, action) {
+      // payment_audit_events_subject_idx (subject_type, subject_id, created_at desc) serves this lookup.
+      const row = await one(
+        `select exists (
+           select 1 from public.payment_audit_events
+           where subject_type = 'subscription_checkout' and subject_id = $1::text and action = $2::text
+         ) as found`,
+        [checkoutId, action],
+      )
+      return row?.found === true
+    },
+
     async hasOpenReplacement(checkoutId, since) {
       // subscription_checkouts is small (one row per checkout); the status filter keeps this to open setups.
       const row = await one(

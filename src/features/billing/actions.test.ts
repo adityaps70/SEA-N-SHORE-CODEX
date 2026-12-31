@@ -159,6 +159,26 @@ describe('checking a checkout', () => {
     expect(result).toMatchObject({ state: 'active', title: 'Creator Pro is active' })
   })
 
+  it('rule 4 (owner 31 Dec): a new payment method set aside because the earlier payment went through says so, word for word', async () => {
+    mocks.getCheckout.mockResolvedValue(checkoutRecord())
+    mocks.refreshCheckout.mockResolvedValue(checkoutRecord({ status: 'replaced', activatedAt: null, replacesCheckoutId: '44444444-4444-4444-8444-444444444444' }))
+    await expect(checkPlanCheckoutAction(checkoutId)).resolves.toEqual({
+      state: 'active',
+      title: 'Creator Pro continues',
+      message: 'Your earlier payment went through, so your plan continues and you were not charged again. You can change your payment method now; the new one will start when this period ends.',
+    })
+    // A mandate replaced the usual way (it was active before) keeps the usual "closed" answer.
+    mocks.refreshCheckout.mockResolvedValue(checkoutRecord({ status: 'replaced', activatedAt: '2026-09-01T06:00:00.000Z', replacesCheckoutId: null }))
+    await expect(checkPlanCheckoutAction(checkoutId)).resolves.toMatchObject({ state: 'closed' })
+  })
+
+  it('"Use a different payment method" asks the server for the same plan on a new mandate (owner 31 Dec)', async () => {
+    await startPlanCheckoutAction({ target: { kind: 'personal' }, interval: 'month', paymentMethodChange: true })
+    expect(mocks.startCheckout).toHaveBeenLastCalledWith(expect.objectContaining({ interval: 'month', paymentMethodChange: true }))
+    await startPlanCheckoutAction({ target: { kind: 'personal' }, interval: 'month' })
+    expect(mocks.startCheckout.mock.calls.at(-1)![0]).not.toHaveProperty('paymentMethodChange')
+  })
+
   it('never reveals someone else’s checkout', async () => {
     mocks.getCheckout.mockResolvedValue(checkoutRecord({ subject: { kind: 'profile', profileId: '99999999-9999-4999-8999-999999999999' } }))
     await expect(checkPlanCheckoutAction(checkoutId)).resolves.toMatchObject({ state: 'unknown' })
