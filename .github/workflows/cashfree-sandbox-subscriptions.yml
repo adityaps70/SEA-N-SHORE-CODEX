@@ -1,0 +1,126 @@
+name: Cashfree Sandbox Subscriptions Schedule
+
+# SANDBOX ONLY (owner-approved 31 Dec: "Sandbox-only test today. No AWS, no deploy, no live keys."). What first charge
+# date does Cashfree schedule for a mandate? A yearly plain purchase approved 1 Dec showed its first charge a year
+# later. Per method (card, UPI, eNACH), on one yearly sandbox plan:
+#   1. no subscription_first_charge_time (today's plain purchase, no authorization_amount);
+#   2. the earliest first charge date (card/UPI T+1, T+2 from 9 PM IST; eNACH T+4), ₹1 authorization refunded;
+#   3. a first charge date one month away (like a trial);
+#   4. the nearest date Cashfree accepts, approved only after that date has passed (a later "approve" run);
+#   5. later runs: read the scheduled first charges, and simulate SUCCESS once Cashfree has made them PENDING.
+#
+# Nothing live is touched: no AWS credentials or permissions, no database, no app build. Only the repository secrets
+# CASHFREE_TEST_CLIENT_ID / CASHFREE_TEST_CLIENT_SECRET, refused unless Cashfree's sandbox accepts them (one read-only
+# call). Cashfree's production API and payment hosts are unreachable from this runner and from its browser.
+# Started by hand only (workflow_dispatch).
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: create (tests 1-4; approves 1-3) | approve | read | simulate
+        type: choice
+        options: [create, approve, read, simulate]
+        default: create
+      ids:
+        description: For approve/read/simulate - sandbox ids (sbxfcd-<run>-<method>-t<n>, comma separated) or run:<create run id>
+        type: string
+        default: ''
+      methods:
+        description: Methods (card,upi,enach)
+        type: string
+        default: card,upi,enach
+      tests:
+        description: Tests (1,2,3,4)
+        type: string
+        default: 1,2,3,4
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cashfree-sandbox-subscriptions
+  cancel-in-progress: false
+
+env:
+  CASHFREE_ENVIRONMENT: sandbox
+
+jobs:
+  sandbox-subscriptions:
+    if: github.ref == 'refs/heads/feat/aws-native-phase-0-1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout exact branch head
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Use Node 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+
+      - name: Verify the sandbox subscriptions contract
+        run: node --test scripts/aws/cashfree-sandbox-subscriptions.test.mjs
+
+      - name: Make Cashfree production unreachable
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 192.0.2.1 is a documentation-only address (RFC 5737): nothing answers there.
+          for host in api.cashfree.com payments.cashfree.com payout-api.cashfree.com; do echo "192.0.2.1 $host" | sudo tee -a /etc/hosts >/dev/null; done
+          ! curl -s --max-time 5 -o /dev/null https://api.cashfree.com/ || { echo "Cashfree production is still reachable." >&2; exit 1; }
+          echo "CASHFREE_PRODUCTION_UNREACHABLE=true"
+
+      # The keys must be accepted by Cashfree's SANDBOX: one authenticated, read-only call that creates nothing (fetch an
+      # order id that cannot exist). 404 means the key was accepted; 401/403 a key sandbox does not know. Anything but
+      # 404 stops the run. No key value is ever printed.
+      - name: Check the keys against Cashfree sandbox (read-only)
+        env:
+          CASHFREE_TEST_CLIENT_ID: ${{ secrets.CASHFREE_TEST_CLIENT_ID }}
+          CASHFREE_TEST_CLIENT_SECRET: ${{ secrets.CASHFREE_TEST_CLIENT_SECRET }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ -n "$CASHFREE_TEST_CLIENT_ID" && -n "$CASHFREE_TEST_CLIENT_SECRET" ]] || { echo "CASHFREE_TEST_CLIENT_ID / CASHFREE_TEST_CLIENT_SECRET are not set." >&2; exit 1; }
+          [[ "$CASHFREE_ENVIRONMENT" == sandbox ]]
+          umask 077
+          HEADERS="$(mktemp)"
+          trap 'rm -f "$HEADERS"' EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
+          printf 'x-client-id: %s\nx-client-secret: %s\nx-api-version: 2026-01-01\n' "$CASHFREE_TEST_CLIENT_ID" "$CASHFREE_TEST_CLIENT_SECRET" > "$HEADERS"
+          STATUS=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 -H @"$HEADERS" \
+            "https://sandbox.cashfree.com/pg/orders/sns_credential_check_${GITHUB_RUN_ID}_does_not_exist")
+          case "$STATUS" in
+            404) echo "CASHFREE_SANDBOX_KEYS_ACCEPTED=true" ;;
+            401|403) echo "Cashfree sandbox refused these keys (HTTP $STATUS): they are not Test-mode keys for this account; stopping." >&2; exit 1 ;;
+            *) echo "Unexpected answer from Cashfree sandbox (HTTP $STATUS); stopping." >&2; exit 1 ;;
+          esac
+
+      # Only Playwright is needed (for Cashfree's hosted approval page), not the app's dependencies.
+      - name: Install Playwright and Chromium
+        if: inputs.mode == 'create' || inputs.mode == 'approve'
+        shell: bash
+        run: |
+          set -euo pipefail
+          RANGE="$(node -p "require('./package.json').devDependencies['@playwright/test']")"
+          mkdir -p /tmp/pw && cd /tmp/pw && npm init -y >/dev/null && npx -y npm@11.6.0 install --no-audit --no-fund "@playwright/test@$RANGE"
+          npx playwright install --with-deps chromium
+          ln -s /tmp/pw/node_modules "$GITHUB_WORKSPACE/node_modules"
+
+      - name: Run the sandbox subscriptions test
+        env:
+          CASHFREE_TEST_CLIENT_ID: ${{ secrets.CASHFREE_TEST_CLIENT_ID }}
+          CASHFREE_TEST_CLIENT_SECRET: ${{ secrets.CASHFREE_TEST_CLIENT_SECRET }}
+          MODE: ${{ inputs.mode }}
+          IDS: ${{ inputs.ids }}
+          METHODS: ${{ inputs.methods }}
+          TESTS: ${{ inputs.tests }}
+        run: node scripts/e2e/cashfree-sandbox-subscriptions/run.mjs
+
+      - name: Keep the results and screenshots (sandbox pages and fake details only)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: cashfree-sandbox-subscriptions
+          path: /tmp/cashfree-sandbox-subscriptions
+          if-no-files-found: ignore
+          retention-days: 7
