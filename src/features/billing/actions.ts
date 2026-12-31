@@ -270,7 +270,7 @@ export async function startPlanCheckoutAction(input: {
 
 /** Owner (31 Dec): a new auto-pay refused while the current one may still take a payment (never charged twice). */
 const PLAN_CHANGE_NOT_NOW_MESSAGES = {
-  payment_due: 'Your plan’s next payment is due within a day. So that you’re never charged twice, you can make this change once that payment has gone through. Nothing new was set up.',
+  payment_due: 'Your plan’s next payment is due within 3 days. So that you’re never charged twice, you can make this change once that payment has gone through. Nothing new was set up.',
   payment_in_progress: 'A payment on your current auto-pay is still being processed. So that you’re never charged twice, please try again once it has gone through or failed. Nothing new was set up.',
   payment_unconfirmed: 'We couldn’t check your current auto-pay just now. Nothing new was set up and no money was taken. Please try again in a few minutes.',
 } as const

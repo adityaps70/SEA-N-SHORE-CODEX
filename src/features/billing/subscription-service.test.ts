@@ -2552,3 +2552,142 @@ describe('first charge date over a current plan: plan changes within a day and "
     })
   })
 })
+
+describe('a new auto-pay replacing a paid-up, auto-renewing plan (owner review of 31 Dec: every replacement, not only a first charge date)', () => {
+  // NOW is 1 Oct 2026, 06:00Z. The old monthly plan is paid to `due`; its renewal is taken on that day.
+  const actor = { id: profileId, email: 'meera@example.com' }
+  const hex = (id: string) => id.replace(/-/g, '')
+  const DAY = 86_400_000
+  const MESSAGE = 'Your earlier payment went through, so your plan continues and you were not charged again. You can change your payment method now; the new one will start when this period ends.'
+  const listed = (client: ReturnType<typeof fakeClient>) => client.listSubscriptionPayments as unknown as ReturnType<typeof vi.fn>
+  const cancelled = (context: ReturnType<typeof setup>) => (context.client.cancelSubscription as unknown as ReturnType<typeof vi.fn>).mock.calls.map((args) => args[0])
+  const attention = (context: ReturnType<typeof setup>) => context.log.mock.calls.filter(([event]) => event === BILLING_ATTENTION_LOG).map(([, details]) => (details as { reason: string }).reason)
+  const ist = (date: Date) => new Date(date.getTime() + 5.5 * 3600_000).toISOString().replace('Z', '+05:30')
+  const charge = (subscriptionId: string, paymentId: string, at: Date, rupees = 100) => signed({
+    data: {
+      subscription_id: subscriptionId, payment_id: paymentId, cf_payment_id: `cf_${paymentId}`, payment_type: 'CHARGE', payment_amount: rupees, payment_currency: 'INR',
+      payment_status: 'SUCCESS', payment_initiated_date: ist(new Date(at.getTime() - DAY)), payment_schedule_date: ist(at),
+    },
+    event_time: ist(at),
+    type: 'SUBSCRIPTION_PAYMENT_SUCCESS',
+  })
+  const paidRow = (paymentId: string) => ({ paymentId, cfPaymentId: `cf_${paymentId}`, paymentType: 'CHARGE' as const, status: 'SUCCESS', amountMinor: 10000, currency: 'INR', scheduledFor: null, initiatedAt: null, completedAt: null, failureReason: null })
+
+  function paidUp(context: ReturnType<typeof setup>, dueInMs: number) {
+    const due = new Date(NOW.getTime() + dueInMs)
+    const checkout = context.memory.seedCheckout({ price: monthly, subject, status: 'active', paidThroughAt: due.toISOString(), nextChargeAt: due.toISOString() })
+    const access = context.memory.seedAccess({ subject, planCode: 'creator_pro', status: 'active', billingProvider: 'cashfree', providerSubscriptionId: checkout.providerSubscriptionId, periodStartedAt: null, periodEndsAt: new Date(due.getTime() + 3 * DAY).toISOString(), cancelAtPeriodEnd: false })
+    return { checkout, access, due }
+  }
+
+  const changes = {
+    'a payment method change starting on the paid-to date': { interval: 'month' as const, paymentMethodChange: true, rupees: 100 },
+    'a monthly to yearly change': { interval: 'year' as const, paymentMethodChange: false, rupees: 1000 },
+  }
+
+  for (const [name, change] of Object.entries(changes)) {
+    describe(name, () => {
+      const start = (context: ReturnType<typeof setup>) => context.service.startCheckout({ subject, actor, interval: change.interval, ...(change.paymentMethodChange ? { paymentMethodChange: true } : {}) })
+
+      it('is refused while the old plan’s next payment is due within 3 days (the reviewer’s A at 3 days and B at 2 days), nothing set up', async () => {
+        for (const dueIn of [3 * DAY, 2 * DAY, 20 * 3600_000]) {
+          const context = setup()
+          paidUp(context, dueIn)
+          const refused = await start(context).catch((error: unknown) => error)
+          expect(refused).toBeInstanceOf(PlanChangeNotNowError)
+          expect((refused as PlanChangeNotNowError).code).toBe('payment_due')
+          expect(context.client.createSubscription).not.toHaveBeenCalled()
+        }
+      })
+
+      it('A: the old plan renews before the new auto-pay is approved: the new one is cancelled and set aside, the old one keeps its new month and auto-renew, and the member is told', async () => {
+        const context = setup()
+        const { checkout, access, due } = paidUp(context, 3 * DAY + 6 * 3600_000)
+        const started = await start(context)
+        expect(started).toMatchObject({ startsAt: due.toISOString() })
+        const newId = `snss_${hex(started.checkoutId)}`
+        // Cashfree takes the old plan's renewal on its due date.
+        await context.service.handleWebhook(charge(checkout.providerSubscriptionId, 'old_renewal', due))
+        const renewedTo = context.memory.checkouts.get(checkout.id)!.paidThroughAt!
+        expect(Date.parse(renewedTo)).toBeGreaterThan(due.getTime() + 27 * DAY)
+        // Then the member approves the new auto-pay; Cashfree confirms the renewal as SUCCESS.
+        listed(context.client).mockResolvedValue([paidRow('old_renewal')])
+        await context.service.handleWebhook(signed(statusWebhook(newId, 'ACTIVE', ist(new Date(due.getTime() + 3600_000)))))
+
+        expect(context.memory.checkouts.get(started.checkoutId)).toMatchObject({ status: 'replaced', activatedAt: null, providerStatus: 'CANCELLED' })
+        expect(cancelled(context)).toEqual([newId])
+        expect(context.memory.checkouts.get(checkout.id)).toMatchObject({ status: 'active', paidThroughAt: renewedTo })
+        expect(context.memory.access.get(access.id)).toMatchObject({ providerSubscriptionId: checkout.providerSubscriptionId, status: 'active', cancelAtPeriodEnd: false })
+        expect(Date.parse(context.memory.access.get(access.id)!.periodEndsAt!)).toBeGreaterThanOrEqual(Date.parse(renewedTo))
+        expect(context.memory.audits.filter((entry) => entry.action === SET_ASIDE_FOR_EARLIER_PAYMENT)).toHaveLength(1)
+        // The member's billing page says so, word for word.
+        const page = buildPlanBillingView({
+          plan: 'creator_pro', prices: [monthly, yearly], configured: true, now: NOW,
+          billing: { access: context.memory.access.get(access.id)!, accessIsCurrent: true, checkout: context.memory.checkouts.get(checkout.id)!, pendingCheckout: context.memory.checkouts.get(started.checkoutId)!, payments: [], trial: null },
+        })
+        expect(page.earlierPaymentNotice).toEqual({ checkoutId: started.checkoutId, message: MESSAGE })
+        expect(attention(context)).toEqual([])
+        expect(context.client.raiseCharge).not.toHaveBeenCalled()
+      })
+
+      it('B: the new auto-pay is approved, the old renewal still goes through, then the new one is charged: the new payment pays the next period, never the same month, and is flagged for a refund review', async () => {
+        const context = setup()
+        const { checkout, access, due } = paidUp(context, 3 * DAY + 6 * 3600_000)
+        const started = await start(context)
+        const newId = `snss_${hex(started.checkoutId)}`
+        await context.service.handleWebhook(signed(statusWebhook(newId, 'ACTIVE')))
+        expect(context.memory.checkouts.get(checkout.id)).toMatchObject({ status: 'replaced' })
+        expect(context.memory.access.get(access.id)).toMatchObject({ providerSubscriptionId: newId })
+
+        // Cashfree could not stop the old renewal after its notice: it is taken on the due date.
+        await context.service.handleWebhook(charge(checkout.providerSubscriptionId, 'old_renewal', due))
+        const old = [...context.memory.payments.values()].find((row) => row.providerPaymentId === 'old_renewal')!
+        expect(old).toMatchObject({ status: 'success', periodStart: due.toISOString() })
+        expect(context.memory.checkouts.get(started.checkoutId)).toMatchObject({ paidThroughAt: old.periodEnd })
+        expect(attention(context)).toEqual(['charge_on_replaced_mandate_credited'])
+        expect(context.memory.audits.filter((entry) => entry.action === 'charge_on_replaced_mandate_credited')).toEqual([
+          expect.objectContaining({ subjectId: checkout.id, details: expect.objectContaining({ creditedTo: started.checkoutId, periodStart: due.toISOString() }) }),
+        ])
+
+        // The new auto-pay's first payment on the same day pays the period after it.
+        await context.service.handleWebhook(charge(newId, 'new_first', due, change.rupees))
+        const first = [...context.memory.payments.values()].find((row) => row.providerPaymentId === 'new_first')!
+        expect(first).toMatchObject({ status: 'success', periodStart: old.periodEnd })
+        expect(Date.parse(context.memory.access.get(access.id)!.periodEndsAt!)).toBeGreaterThanOrEqual(Date.parse(first.periodEnd!))
+        expect(context.client.cancelSubscription).not.toHaveBeenCalledWith(newId)
+      })
+
+      it('a slow bank (eNACH) approval of the new auto-pay that arrives after the old renewal went through: the new one is set aside, the old one kept', async () => {
+        const context = setup()
+        const { checkout, access, due } = paidUp(context, 3 * DAY + 6 * 3600_000)
+        const started = await start(context)
+        const newId = `snss_${hex(started.checkoutId)}`
+        await context.service.handleWebhook(signed(statusWebhook(newId, 'BANK_APPROVAL_PENDING')))
+        expect(context.memory.checkouts.get(started.checkoutId)).toMatchObject({ status: 'pending_approval' })
+        await context.service.handleWebhook(charge(checkout.providerSubscriptionId, 'old_renewal', due))
+        listed(context.client).mockResolvedValue([paidRow('old_renewal')])
+        // The bank approves two days after the renewal.
+        await context.service.handleWebhook(signed(statusWebhook(newId, 'ACTIVE', ist(new Date(due.getTime() + 2 * DAY)))))
+        expect(context.memory.checkouts.get(started.checkoutId)).toMatchObject({ status: 'replaced', activatedAt: null })
+        expect(cancelled(context)).toEqual([newId])
+        expect(context.memory.checkouts.get(checkout.id)!.status).toBe('active')
+        expect(context.memory.access.get(access.id)).toMatchObject({ providerSubscriptionId: checkout.providerSubscriptionId, cancelAtPeriodEnd: false })
+      })
+    })
+  }
+
+  it('a coupon checkout over the plan is left as it was: no change is set aside or credited for it', async () => {
+    const context = setup()
+    const { checkout } = paidUp(context, 10 * DAY)
+    // A coupon setup replacing the plan (seeded: coupons are refused over a renewing plan at checkout).
+    const seeded = context.memory.seedCheckout({ price: monthly, subject, status: 'created', chargeMode: 'merchant', couponAmountMinor: 8000, couponPayments: 3 })
+    const coupon = { ...seeded, replacesCheckoutId: checkout.id }
+    context.memory.checkouts.set(coupon.id, coupon)
+    await context.service.handleWebhook(charge(checkout.providerSubscriptionId, 'old_renewal', new Date(NOW.getTime() + 10 * DAY)))
+    listed(context.client).mockResolvedValue([paidRow('old_renewal')])
+    await context.service.handleWebhook(signed(statusWebhook(coupon.providerSubscriptionId, 'ACTIVE', ist(new Date(NOW.getTime() + 11 * DAY)))))
+    expect(context.memory.checkouts.get(coupon.id)).toMatchObject({ status: 'active', replacesCheckoutId: checkout.id })
+    expect(context.memory.audits.some((entry) => entry.action === SET_ASIDE_FOR_EARLIER_PAYMENT || entry.action === EARLIER_PAYMENT_NOT_KEPT)).toBe(false)
+    expect(context.memory.checkouts.get(checkout.id)).toMatchObject({ status: 'replaced' })
+  })
+})
