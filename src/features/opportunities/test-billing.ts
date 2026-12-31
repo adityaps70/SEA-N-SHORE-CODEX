@@ -3,7 +3,9 @@ import type { DatabaseQueryClient } from '@/lib/db/client'
 import type { BillingInterval, BillingSubject } from '@/features/billing/plans'
 import { applyCancellation, applyMandatePayment, applyMandateUpdate } from '@/features/billing/subscription-ledger'
 import { createSqlBillingStore, insertCheckout, mapPlanPrice } from '@/features/billing/subscription-store'
-import { startTrial } from '@/features/billing/trials'
+import { trialEndsAt } from '@/features/billing/plans'
+import { TRIAL_BILLING_PROVIDER } from '@/features/billing/subscription-types'
+import { trialProviderId } from '@/features/billing/trials'
 
 /** Test-only: puts a member or organization on a plan through the real billing rules, as Cashfree's answers would. */
 export function billingWorld(db: TestDatabase) {
@@ -48,9 +50,25 @@ export function billingWorld(db: TestDatabase) {
   const status = (checkoutId: string, providerStatus: string) =>
     inTx((tx) => applyMandateUpdate(createSqlBillingStore(tx), checkoutId, { providerStatus, occurredAt: new Date(), fromApi: true }, new Date(), actor))
 
-  const freeTrial = (profileId: string) => inTx((tx) => startTrial(createSqlBillingStore(tx), {
-    subject: { kind: 'profile', profileId }, startedBy: profileId, actor, now: new Date(),
-  } as Parameters<typeof startTrial>[1]))
+  /**
+   * A running no-payment trial (the terms before 1 Jan 2027), as members who started one before the switch have it.
+   * Recorded directly rather than through startTrial: from 1 Jan 2027 the trial rules offer only the auto-pay trial, so
+   * asking them with today's clock no longer gives a no-payment one.
+   */
+  const freeTrial = (profileId: string) => inTx(async (tx) => {
+    const store = createSqlBillingStore(tx)
+    const subject = { kind: 'profile', profileId } as const
+    const now = new Date()
+    const endsAt = trialEndsAt(now, 'creator_pro')
+    await store.lockSubject(subject)
+    await store.expireLapsedAccess(subject, now)
+    const trial = await store.insertTrial({ subject, planCode: 'creator_pro', startedBy: profileId, startedAt: now.toISOString(), endsAt: endsAt.toISOString() })
+    const access = await store.insertAccess({
+      subject, planCode: 'creator_pro', status: 'trialing', billingProvider: TRIAL_BILLING_PROVIDER, providerSubscriptionId: trialProviderId(trial.id),
+      periodStartedAt: now.toISOString(), periodEndsAt: endsAt.toISOString(), cancelAtPeriodEnd: false,
+    })
+    return { trial, access }
+  })
 
   return {
     approve, charge, cancel, status, freeTrial,
