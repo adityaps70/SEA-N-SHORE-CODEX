@@ -54,6 +54,8 @@ export type PlanCheckoutProps = {
    */
   plainFirstChargeOn?: string | null
   submitLabel?: string
+  /** Owner (31 Dec): "Use a different payment method": the same plan on a new mandate. */
+  paymentMethodChange?: boolean
   /** Called when the person closes the panel (e.g. the "Switch to yearly" drawer). */
   onCancel?: () => void
   /** How often to ask the server while the customer approves (tests shorten it). */
@@ -200,7 +202,7 @@ export function PlanCheckout(props: PlanCheckoutProps) {
     setPhase('starting')
     let result: Awaited<ReturnType<typeof startPlanCheckoutAction>>
     try {
-      result = await startPlanCheckoutAction({ target: props.target, interval, ...(contact ?? {}), ...(coupon ? { couponCode: coupon.code } : {}), ...(props.trial ? { trial: true } : {}) })
+      result = await startPlanCheckoutAction({ target: props.target, interval, ...(contact ?? {}), ...(coupon ? { couponCode: coupon.code } : {}), ...(props.trial ? { trial: true } : {}), ...(props.paymentMethodChange ? { paymentMethodChange: true } : {}) })
     } catch {
       result = { ok: false, error: 'We couldn’t reach Sea N Shore. Check your connection and try again. No money was taken.' }
     }

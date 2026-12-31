@@ -16,6 +16,7 @@ import {
   CONTACT_REQUIRED_MESSAGE,
   EMAIL_INVALID_MESSAGE,
   checkoutStateCopy,
+  earlierPaymentWentThroughCopy,
   type CancelAutoRenewResult,
   type CheckPlanCheckoutResult,
   type FirstChargeNotice,
@@ -57,7 +58,7 @@ import {
   PlanPriceUnavailableError,
   subscriptionService,
 } from './subscription-service'
-import type { CheckoutRecord } from './subscription-types'
+import { isSetAsideForEarlierPayment, type CheckoutRecord } from './subscription-types'
 
 const targetSchema = z.union([
   z.object({ kind: z.literal('personal') }),
@@ -72,6 +73,8 @@ const startSchema = z.object({
   couponCode: z.string().trim().max(40).optional(),
   /** Auto-pay free trials: start the subject's one-month free trial with this mandate. */
   trial: z.boolean().optional(),
+  /** Owner (31 Dec): "Use a different payment method" on the member's current plan (same plan, new mandate). */
+  paymentMethodChange: z.boolean().optional(),
 })
 
 type Authorized = { user: Awaited<ReturnType<typeof requireAwsUser>>; subject: BillingSubject; label: string | null }
@@ -202,6 +205,7 @@ export async function startPlanCheckoutAction(input: {
   email?: string
   couponCode?: string
   trial?: boolean
+  paymentMethodChange?: boolean
 }): Promise<StartPlanCheckoutResult> {
   const parsed = startSchema.safeParse(input)
   if (!parsed.success) return { ok: false, error: 'Choose monthly, half-yearly or yearly, then try again.' }
@@ -217,6 +221,7 @@ export async function startPlanCheckoutAction(input: {
       couponCode: parsed.data.couponCode || null,
       allowAdminOnlyPrices: await mayUseAdminTestPrice(user.id, parsed.data.interval),
       ...(parsed.data.trial ? { trial: true } : {}),
+      ...(parsed.data.paymentMethodChange ? { paymentMethodChange: true } : {}),
     })
     refresh(subject)
     return {
@@ -381,6 +386,7 @@ export async function checkPlanCheckoutAction(checkoutId: string): Promise<Check
     }
     const state = stateOf(checkout)
     if (state !== 'waiting') refresh(subject)
+    if (isSetAsideForEarlierPayment(checkout)) return earlierPaymentWentThroughCopy(PLAN_LABELS[checkout.planCode])
     return checkoutStateCopy(state, {
       planLabel: PLAN_LABELS[checkout.planCode],
       renewsOn: formatBillingDate(checkout.nextChargeAt),

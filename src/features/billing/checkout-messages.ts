@@ -179,6 +179,17 @@ export const AUTOPAY_UNAVAILABLE_MESSAGE = 'Auto-pay isnâ€™t available yet. Weâ€
 export const CONTACT_REQUIRED_MESSAGE = 'Our payment partner needs your mobile number and email address to set up auto-renew and send you payment notices.'
 export const EMAIL_INVALID_MESSAGE = 'Enter a valid email address, for example name@example.com.'
 
+/**
+ * Owner (31 Dec), word for word: a new payment method was set aside because the payment on the member's current auto-pay
+ * went through meanwhile (the plan continues on it, nothing was charged twice). Shown where the member sees the result
+ * of the change: the status check in the checkout, the banner after returning from Cashfree, and the billing page.
+ */
+export const EARLIER_PAYMENT_WENT_THROUGH_MESSAGE = 'Your earlier payment went through, so your plan continues and you were not charged again. You can change your payment method now; the new one will start when this period ends.'
+
+export function earlierPaymentWentThroughCopy(planLabel: string): CheckPlanCheckoutResult {
+  return { state: 'active', title: `${planLabel} continues`, message: EARLIER_PAYMENT_WENT_THROUGH_MESSAGE }
+}
+
 export function checkoutStateCopy(state: PlanCheckoutState, context: { planLabel: string; renewsOn?: string | null }): CheckPlanCheckoutResult {
   switch (state) {
     case 'active':

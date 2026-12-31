@@ -140,6 +140,12 @@ export function PlanBillingPanel({ view, target, eyebrow, description, highlight
         </dl>
       ) : null}
 
+      {view.earlierPaymentNotice && view.earlierPaymentNotice.checkoutId !== noticeCheckoutId ? (
+        <div className="mt-4 rounded-2xl border border-teal-200 bg-teal-50/60 p-4" data-testid="earlier-payment-notice">
+          <p className="text-sm leading-6 text-navy-800">{view.earlierPaymentNotice.message}</p>
+        </div>
+      ) : null}
+
       {pending ? (
         <div className={`mt-4 rounded-2xl border p-4 ${pending.status === 'failed' ? 'border-rose-200 bg-rose-50/70' : 'border-ocean-200 bg-ocean-50/60'}`}>
           <p className="text-sm font-bold text-navy-950">
@@ -192,12 +198,24 @@ export function PlanBillingPanel({ view, target, eyebrow, description, highlight
             />
           ) : null}
           {actions.updatePaymentMethod ? (
-            <PlanChangeButton
-              {...common}
-              label="Use a different payment method"
-              intro="Approve a new auto-pay mandate with another UPI app, card or bank account. The overdue payment is taken through the new mandate and the old one is cancelled."
-              defaultInterval={current?.interval ?? 'month'}
-            />
+            view.state === 'past_due' ? (
+              <PlanChangeButton
+                {...common}
+                label="Use a different payment method"
+                intro="Approve a new auto-pay mandate with another UPI app, card or bank account. The overdue payment is taken through the new mandate and the old one is cancelled."
+                defaultInterval={current?.interval ?? 'month'}
+                paymentMethodChange
+              />
+            ) : (
+              <PlanChangeButton
+                {...common}
+                label="Use a different payment method"
+                intro={`Approve a new auto-pay mandate with another UPI app, card or bank account. Your plan continues as it is: the new mandate takes its first payment on ${actions.chooseStartsOn ?? 'the day your current period ends'}, when this period ends, and the old one is cancelled once the new one is approved. Nothing is charged before then except a refundable ₹1 check to set up auto-pay.`}
+                onlyInterval={current?.interval ?? 'month'}
+                startsOn={actions.chooseStartsOn}
+                paymentMethodChange
+              />
+            )
           ) : null}
           {actions.cancelAutoRenew ? (
             <CancelAutoRenewButton

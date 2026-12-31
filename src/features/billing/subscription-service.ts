@@ -46,10 +46,10 @@ import { siteSettingsRepository } from '@/features/site-settings/repository'
 import type { PlanTrials2027 } from '@/features/site-settings/schemas'
 import { syncPlanContentVisibility } from './plan-visibility'
 import { INTERVAL_LABELS, PLAN_LABELS, planForSubject, plainPurchaseFirstChargeAt, type BillingInterval, type BillingSubject, type PaidPlanCode } from './plans'
-import { applyCancellation, applyMandatePayment, applyMandateUpdate, expireAllLapsedAccess, paymentListTime } from './subscription-ledger'
+import { applyCancellation, applyMandatePayment, applyMandateUpdate, expireAllLapsedAccess, paymentListTime, recordEarlierPaymentNotKept, setAsideForEarlierPayment } from './subscription-ledger'
 import { subscriptionRepository, type SubscriptionRepository } from './subscription-repository'
 import { createSqlBillingStore } from './subscription-store'
-import { CLOSED_CHECKOUT_STATUSES, OPEN_CHECKOUT_STATUSES, TRIAL_BILLING_PROVIDER, type BillingStore, type CheckoutRecord, type LedgerFollowUp, type LedgerResult, type PaymentRecord } from './subscription-types'
+import { BILLING_ATTENTION_LOG, CLOSED_CHECKOUT_STATUSES, isSetAsideForEarlierPayment, OPEN_CHECKOUT_STATUSES, TRIAL_BILLING_PROVIDER, type BillingStore, type CheckoutRecord, type LedgerFollowUp, type LedgerResult, type PaymentRecord } from './subscription-types'
 import { parseSubscriptionWebhook } from './subscription-webhook'
 import { runTrialSweep } from './trial-service'
 import { loadPlanTrialSettings, subjectOutsideIndia as defaultSubjectOutsideIndia } from './trial-offer'
@@ -293,7 +293,16 @@ export function createSubscriptionService(deps: {
 
   async function runFollowUps(client: CashfreeSubscriptionsClient | null, followUps: LedgerFollowUp[]) {
     for (const followUp of followUps) {
-      if (followUp.kind !== 'cancel_mandate' || !client) continue
+      if (followUp.kind === 'attention') {
+        // Owner (31 Dec): a case for the team (the details are in the audit trail, payment_audit_events).
+        log(BILLING_ATTENTION_LOG, { reason: followUp.reason, checkoutId: followUp.checkoutId })
+        continue
+      }
+      if (!client) continue
+      if (followUp.kind === 'confirm_earlier_payment') {
+        await confirmEarlierPayment(client, followUp)
+        continue
+      }
       try {
         await client.cancelSubscription(followUp.providerSubscriptionId)
         await transaction((tx) => applyMandateUpdate(storeFor(tx), followUp.checkoutId, {
@@ -302,8 +311,55 @@ export function createSubscriptionService(deps: {
       } catch (error) {
         // The billing job retries replaced mandates that Cashfree has not cancelled yet.
         log('billing_replaced_mandate_cancel_failed', { checkoutId: followUp.checkoutId, message: error instanceof Error ? error.message : null })
+        if (followUp.attention) {
+          // Owner (31 Dec): never leave both mandates active: the team is told every time this cancel fails.
+          await transaction((tx) => storeFor(tx).audit({
+            actorType: 'system', actorProfileId: null, subjectType: 'subscription_checkout', subjectId: followUp.checkoutId,
+            action: followUp.attention!, fromStatus: null, toStatus: null, amountMinor: null, currency: null,
+            provider: 'cashfree', providerReference: followUp.providerSubscriptionId, details: { reason: 'cancel_failed' },
+          })).catch(() => undefined)
+          log(BILLING_ATTENTION_LOG, { reason: followUp.attention, checkoutId: followUp.checkoutId })
+        }
       }
     }
+  }
+
+  /**
+   * Owner (31 Dec): a new setup replacing a mandate ("Use a different payment method", a plan change within a day) was
+   * approved after the mandate it replaces took a payment. Keep the earlier mandate and set the new one aside only when
+   * Cashfree confirms that payment as SUCCESS and the earlier mandate as still running; then cancel the new mandate at
+   * Cashfree (retried by the billing job, raised to the team when it fails). Otherwise (a payment not final or not
+   * successful, or the earlier mandate closed) the new setup goes ahead as usual and no money moves. When Cashfree can't
+   * be asked, nothing is decided: the next approval report (webhook, status check, the billing job) asks again.
+   */
+  async function confirmEarlierPayment(client: CashfreeSubscriptionsClient, followUp: Extract<LedgerFollowUp, { kind: 'confirm_earlier_payment' }>) {
+    let payments: Awaited<ReturnType<CashfreeSubscriptionsClient['listSubscriptionPayments']>>
+    let earlierStatus: string
+    try {
+      payments = await client.listSubscriptionPayments(followUp.earlierProviderSubscriptionId)
+      earlierStatus = (await client.getSubscription(followUp.earlierProviderSubscriptionId)).status.toUpperCase()
+    } catch (error) {
+      log('billing_earlier_payment_unconfirmed', { checkoutId: followUp.checkoutId, message: error instanceof Error ? error.message : null })
+      log(BILLING_ATTENTION_LOG, { reason: 'earlier_payment_unconfirmed', checkoutId: followUp.checkoutId })
+      return
+    }
+    const payment = payments?.find((row) => row.paymentType === 'CHARGE'
+      && ((followUp.cfPaymentId && row.cfPaymentId === followUp.cfPaymentId) || (followUp.paymentId && row.paymentId === followUp.paymentId)))
+    const succeeded = payment?.status.toUpperCase() === 'SUCCESS'
+    const earlierRuns = earlierStatus === 'ACTIVE' || earlierStatus === 'ON_HOLD'
+    if (succeeded && earlierRuns) {
+      const result = await transaction((tx) => setAsideForEarlierPayment(storeFor(tx), followUp.checkoutId, now()))
+      if (result) {
+        await runFollowUps(client, result.followUps)
+        await syncContent(result.checkout.subject)
+        return
+      }
+    }
+    const reason = !payments ? 'payments_list_unavailable' : !payment ? 'payment_not_listed' : !succeeded ? `payment_${payment.status.toLowerCase().slice(0, 30)}` : `earlier_mandate_${earlierStatus.toLowerCase().slice(0, 30)}`
+    await transaction((tx) => recordEarlierPaymentNotKept(storeFor(tx), followUp.checkoutId, reason))
+    if (!payments) log(BILLING_ATTENTION_LOG, { reason: 'earlier_payment_unconfirmed', checkoutId: followUp.checkoutId })
+    // Approve the new setup as usual now (its first payment pays the period after the one already paid).
+    await refreshCheckout(followUp.checkoutId, { force: true })
   }
 
   async function ensurePlan(client: CashfreeSubscriptionsClient, config: CashfreeConfig, price: Awaited<ReturnType<SubscriptionRepository['getActivePrice']>> & object) {
@@ -375,6 +431,13 @@ export function createSubscriptionService(deps: {
      * the mandate is approved. Refused (TrialNotAvailableError) when the subject is not offered the auto-pay trial.
      */
     trial?: boolean
+    /**
+     * Owner (31 Dec): "Use a different payment method" on the current plan: the same plan on a new mandate, also while
+     * the current one is on auto-renew (then the new mandate's first payment is the day the plan is paid to, or it is
+     * refused while a payment on the current one is due within a day or in progress). Without it, the same plan on
+     * auto-renew is refused (same_plan_renewing) as before.
+     */
+    paymentMethodChange?: boolean
   }): Promise<StartedSubscriptionCheckout> {
     const { config, client } = await requireClient()
     const plan = planForSubject(input.subject)
@@ -396,7 +459,7 @@ export function createSubscriptionService(deps: {
     const trialUntil = input.trial ? await trialCheckoutUntil(input.subject, at) : null
     const schedule = trialUntil
       ? { startsAt: trialUntil, replacesCheckoutId: null, renewingPaid: false, currentPlan: false, carryOver: null, pastDue: false, mandate: null }
-      : await planStart(input.subject, input.interval, at)
+      : await planStart(input.subject, input.interval, at, { paymentMethodChange: Boolean(input.paymentMethodChange) })
     let startsAt = schedule.startsAt
     const replacesCheckoutId = schedule.replacesCheckoutId
 
@@ -614,7 +677,7 @@ export function createSubscriptionService(deps: {
    * When a new mandate's first payment is due: at once, or the end of a free trial or of the current period. Shared by
    * the checkout and the coupon preview, so the date shown is the date charged.
    */
-  async function planStart(subject: BillingSubject, interval: BillingInterval, at: Date) {
+  async function planStart(subject: BillingSubject, interval: BillingInterval, at: Date, options: { paymentMethodChange?: boolean } = {}) {
     const billing = await repository.getSubjectBilling(subject, at)
     let startsAt: Date | null = null
     let replacesCheckoutId: string | null = null
@@ -624,7 +687,7 @@ export function createSubscriptionService(deps: {
     if (billing.access && billing.accessIsCurrent) {
       const { access, checkout } = billing
       const renewing = access.billingProvider === 'cashfree' && !access.cancelAtPeriodEnd && checkout && !CLOSED_CHECKOUT_STATUSES.includes(checkout.status)
-      if (renewing && checkout.interval === interval && access.status !== 'past_due') throw new AlreadySubscribedError('same_plan_renewing')
+      if (renewing && checkout.interval === interval && access.status !== 'past_due' && !options.paymentMethodChange) throw new AlreadySubscribedError('same_plan_renewing')
       if (!access.periodEndsAt) throw new AlreadySubscribedError('open_ended_plan')
       renewingPaid = Boolean(renewing)
       const paidThrough = parseTime(checkout?.paidThroughAt) ?? (access.billingProvider === 'cashfree' ? null : parseTime(access.periodEndsAt))
@@ -1103,7 +1166,10 @@ export function createSubscriptionService(deps: {
       if (checkout.environment !== config.environment) continue
       try {
         if (checkout.status === 'replaced') {
-          await runFollowUps(client, [{ kind: 'cancel_mandate', providerSubscriptionId: checkout.providerSubscriptionId, checkoutId: checkout.id }])
+          await runFollowUps(client, [{
+            kind: 'cancel_mandate', providerSubscriptionId: checkout.providerSubscriptionId, checkoutId: checkout.id,
+            ...(isSetAsideForEarlierPayment(checkout) ? { attention: 'set_aside_mandate_cancel_failed' } : {}),
+          }])
         } else {
           const refreshed = await refreshCheckout(checkout.id, { force: true })
           if (refreshed && (refreshed.status === 'active' || refreshed.status === 'on_hold')) {

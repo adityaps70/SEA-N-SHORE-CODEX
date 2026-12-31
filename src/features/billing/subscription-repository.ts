@@ -147,7 +147,9 @@ export function createSubscriptionRepository(input: { query?: Query } = {}) {
       queryRows(
         `select * from public.subscription_checkouts
          where ${column} = $1::uuid
-           and status in ('created', 'pending_approval', 'failed')
+           and (status in ('created', 'pending_approval', 'failed')
+             -- Owner (31 Dec): a new payment method set aside because the earlier payment went through (billing page notice).
+             or (status = 'replaced' and activated_at is null and replaces_checkout_id is not null))
            and created_at > $2::timestamptz - interval '7 days'
          order by created_at desc
          limit 1`,
