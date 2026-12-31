@@ -214,11 +214,21 @@ async function driveApproval(page, method, label, done) {
         if (await visible(savings)) await clickOnce('enach-savings', savings, 30_000)
         const netBanking = scope.getByText(/^(net ?banking|internet banking)$/i)
         if (await visible(netBanking)) await clickOnce('enach-netbanking', netBanking, 30_000)
-        if (await visible(bankSearch)) await fillIfEmpty(bankSearch, 'TEST')
-        const testBank = scope.getByText(/^test bank$/i)
-        if (await visible(testBank)) await clickOnce('enach-test-bank', testBank, 30_000)
-        const bankSelect = scope.locator('select').filter({ has: scope.locator('option', { hasText: /test/i }) })
-        if (await visible(bankSelect)) await bankSelect.first().selectOption({ label: (await bankSelect.first().locator('option', { hasText: /test/i }).first().textContent())?.trim() ?? 'TEST Bank' }, ACTION).catch(() => {})
+        // The bank: Cashfree's TEST Bank when the list has it, else State Bank of India (a sandbox mandate goes to
+        // Cashfree's simulator whichever bank is chosen).
+        const testBank = scope.getByText(/^(test bank|state bank of india)$/i)
+        if (await visible(bankSearch)) {
+          const typed = (await bankSearch.first().inputValue(ACTION).catch(() => '')).trim()
+          if (!typed) { await bankSearch.first().fill('TEST', ACTION).catch(() => {}); last.set('bank-typed', Date.now()) }
+          else if (/^test$/i.test(typed) && !(await visible(testBank)) && Date.now() - (last.get('bank-typed') ?? 0) > 6_000) await bankSearch.first().fill('State Bank', ACTION).catch(() => {})
+        }
+        if (await visible(testBank)) await clickOnce('enach-bank', testBank, 30_000)
+        const bankSelect = scope.locator('select').filter({ has: scope.locator('option', { hasText: /test bank|state bank of india/i }) })
+        if (await visible(bankSelect)) {
+          const option = bankSelect.first().locator('option', { hasText: /test bank/i })
+          const label = ((await option.count()) ? await option.first().textContent() : await bankSelect.first().locator('option', { hasText: /state bank of india/i }).first().textContent())?.trim()
+          if (label) await bankSelect.first().selectOption({ label }, ACTION).catch(() => {})
+        }
         if (filled || (await visible(accountNumber)) || (await visible(netBanking)) || (await visible(testBank))) {
           if (await clickOnce('enach', submit(scope))) continue
         }
