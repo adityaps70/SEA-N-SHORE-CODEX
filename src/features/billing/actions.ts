@@ -47,6 +47,7 @@ import { subscriptionRepository } from './subscription-repository'
 import { chargeAmountForCycle, couponPriceLine, couponRefusalMessage, hasStoredDiscount } from './plan-coupons'
 import {
   AlreadySubscribedError,
+  PlanChangeNotNowError,
   BillingGatewayError,
   CouponRefusedError,
   BillingNotConfiguredError,
@@ -245,6 +246,7 @@ export async function startPlanCheckoutAction(input: {
           : 'This plan was given to you by the Sea N Shore team without an end date, so there is nothing to pay for.',
       }
     }
+    if (error instanceof PlanChangeNotNowError) return { ok: false, error: PLAN_CHANGE_NOT_NOW_MESSAGES[error.code] }
     if (error instanceof ContactDetailsRequiredError) {
       const message = error.invalid.phone
         ? (parsed.data.phone ? PHONE_INVALID_MESSAGE : PHONE_REJECTED_MESSAGE)
@@ -260,6 +262,13 @@ export async function startPlanCheckoutAction(input: {
     return { ok: false, error: 'We couldn’t start auto-pay just now. No money was taken. Please try again.' }
   }
 }
+
+/** Owner (31 Dec): a new auto-pay refused while the current one may still take a payment (never charged twice). */
+const PLAN_CHANGE_NOT_NOW_MESSAGES = {
+  payment_due: 'Your plan’s next payment is due within a day. So that you’re never charged twice, you can make this change once that payment has gone through. Nothing new was set up.',
+  payment_in_progress: 'A payment on your current auto-pay is still being processed. So that you’re never charged twice, please try again once it has gone through or failed. Nothing new was set up.',
+  payment_unconfirmed: 'We couldn’t check your current auto-pay just now. Nothing new was set up and no money was taken. Please try again in a few minutes.',
+} as const
 
 /**
  * Plan coupons (owner 30 Nov): what a code gives, before checkout. Computed by the server exactly as the checkout will,

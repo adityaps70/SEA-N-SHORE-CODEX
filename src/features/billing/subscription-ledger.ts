@@ -327,6 +327,19 @@ async function activate(store: BillingStore, checkout: CheckoutRecord, update: M
     }
   }
 
+  // Owner (31 Dec): a new auto-pay over a current plan sent with a first charge date (a plan change over a plan paid to
+  // less than ~26 hours ahead, or "Use a different payment method") whose plan was paid further meanwhile by the old
+  // mandate (e.g. a retry Cashfree made before this approval): its first payment then pays the period after that one
+  // (never the same period twice, see applyMandatePayment), and it is audited once for the team to review.
+  if (!checkout.activatedAt && current.replacesCheckoutId && paidThrough && !merchant) {
+    const sent = time(await store.firstChargeTimeSent(current.id))
+    if (sent && paidThrough.getTime() > sent.getTime() + DAY_MS) {
+      await auditCheckout(store, actor, current, 'first_charge_before_paid_through', current.status, current.status, {
+        firstChargeTimeSent: iso(sent), paidThroughAt: iso(paidThrough),
+      })
+    }
+  }
+
   // Auto-pay free trials (owner 10 Dec): approving a trial checkout's mandate starts the subject's one trial (the
   // plan_trials row, terms 'mandate'), ending at the free-until date fixed when the checkout started.
   const trialUntil = time(current.trialUntil)

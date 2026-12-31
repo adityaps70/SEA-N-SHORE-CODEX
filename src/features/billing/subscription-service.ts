@@ -66,6 +66,21 @@ export class PlanPriceUnavailableError extends Error {
 export class AlreadySubscribedError extends Error {
   constructor(readonly code: 'same_plan_renewing' | 'open_ended_plan') { super(code); this.name = 'AlreadySubscribedError' }
 }
+/**
+ * Owner (31 Dec): a new auto-pay that would take its first payment within a day or two is refused while the member's
+ * current auto-pay may still take one, so nobody is ever charged twice. payment_due: the current plan's next payment
+ * is due within a day (change the plan once it has gone through). payment_in_progress: a payment on the current
+ * auto-pay is still being processed (here or at Cashfree). payment_unconfirmed: Cashfree could not be asked.
+ */
+export class PlanChangeNotNowError extends Error {
+  constructor(readonly code: 'payment_due' | 'payment_in_progress' | 'payment_unconfirmed') { super(code); this.name = 'PlanChangeNotNowError' }
+}
+
+/** Owner (31 Dec): how long a started, unfinished new setup holds the old mandate's retry (an abandoned one stops holding). */
+const OPEN_REPLACEMENT_WINDOW_MS = 2 * 24 * 60 * 60 * 1000
+
+/** Cashfree payment statuses that are final: anything else on a listed charge is still being processed. */
+const FINAL_CASHFREE_PAYMENT_STATUSES = ['SUCCESS', 'FAILED', 'CANCELLED', 'VOID']
 /** Cashfree needs a mobile number and an email for the mandate. */
 export class ContactDetailsRequiredError extends Error {
   constructor(readonly missing: { phone: boolean; email: boolean }, readonly invalid: { phone: boolean; email: boolean } = { phone: false, email: false }) {
@@ -145,6 +160,10 @@ function parseTime(value: string | null | undefined) {
   if (!value) return null
   const ms = Date.parse(value)
   return Number.isFinite(ms) ? new Date(ms) : null
+}
+
+function later(a: Date, b: Date | null) {
+  return b && b.getTime() > a.getTime() ? b : a
 }
 
 export function returnUrlFor(siteUrl: string | null, checkoutId: string) {
@@ -384,7 +403,7 @@ export function createSubscriptionService(deps: {
     // A trial checkout never replaces a plan: the trial is only offered with no current plan.
     const trialUntil = input.trial ? await trialCheckoutUntil(input.subject, at) : null
     const schedule = trialUntil
-      ? { startsAt: trialUntil, replacesCheckoutId: null, renewingPaid: false, currentPlan: false }
+      ? { startsAt: trialUntil, replacesCheckoutId: null, renewingPaid: false, currentPlan: false, carryOver: null, pastDue: false, mandate: null }
       : await planStart(input.subject, input.interval, at)
     let startsAt = schedule.startsAt
     const replacesCheckoutId = schedule.replacesCheckoutId
@@ -424,6 +443,17 @@ export function createSubscriptionService(deps: {
     const plainFirstChargeAt = !trialUntil && !coupon && !schedule.currentPlan && !startsAt && !price.adminOnly
       ? plainPurchaseFirstChargeAt(at)
       : null
+    // Owner (31 Dec, second part): the same for a new auto-pay over a current plan that starts no later than a day from
+    // now: a plan change whose current plan is paid to less than ~26 hours from now, and "Use a different payment
+    // method" (also when the plan is past due). The first payment is at Cashfree's earliest, and never before the
+    // current plan is paid to (so paid time is never cut short). Trials, coupons and admin test prices are unchanged.
+    const replacementFirstChargeAt = !trialUntil && !coupon && schedule.currentPlan && !startsAt && !price.adminOnly
+      ? later(plainPurchaseFirstChargeAt(at), schedule.carryOver)
+      : null
+    const sentFirstChargeAt = plainFirstChargeAt ?? replacementFirstChargeAt
+    // Never charged twice: such a first payment comes within a day or two, so it is refused while the current auto-pay
+    // could still take one (a renewal due within a day, or a payment still being processed here or at Cashfree).
+    if (sentFirstChargeAt) await refuseWhileCurrentMandateMayCharge(client, schedule, at)
 
     const reusable = await repository.findReusableCheckout(input.subject, price.id, config.environment, new Date(at.getTime() - REUSE_WINDOW_MS))
     if (reusable?.sessionId) {
@@ -443,14 +473,14 @@ export function createSubscriptionService(deps: {
       // Owner (31 Dec): a plain purchase reopens only a checkout that was itself created with a first charge date (never
       // one from before the fix), while that date is still ahead.
       const reusableFirstCharge = parseTime(reusable.nextChargeAt)
-      const sameFirstCharge = plainFirstChargeAt
+      const sameFirstCharge = sentFirstChargeAt
         ? Boolean(reusableFirstCharge && reusableFirstCharge.getTime() > at.getTime())
         : !reusable.nextChargeAt
       if (sameCoupon && sameTrial && sameStart && sameCharging && sameFirstCharge) {
         return {
           checkoutId: reusable.id, subscriptionSessionId: reusable.sessionId, mode: config.environment, amountMinor: reusable.amountMinor,
           interval: reusable.interval, startsAt: reusable.startsAt,
-          ...(plainFirstChargeAt ? { firstChargeAt: reusable.nextChargeAt } : {}),
+          ...(sentFirstChargeAt ? { firstChargeAt: reusable.nextChargeAt } : {}),
           coupon: coupon && reusable.couponFreeUntil
             ? { code: coupon.code, label: terms!.label, freeUntil: reusable.couponFreeUntil }
             : coupon && discount ? { code: coupon.code, label: terms!.label, freeUntil: terms!.freeUntil.toISOString() } : null,
@@ -508,7 +538,7 @@ export function createSubscriptionService(deps: {
         ...(discount ? { chargeMode: 'merchant' as const, couponAmountMinor: discount.amountMinor, couponPayments: discount.payments } : {}),
         ...(merchantTrial ? { chargeMode: 'merchant' as const, couponAmountMinor: null, couponPayments: null } : {}),
         ...(trialUntil ? { trialUntil } : {}),
-        ...(plainFirstChargeAt ? { firstChargeAt: plainFirstChargeAt } : {}),
+        ...(sentFirstChargeAt ? { firstChargeAt: sentFirstChargeAt } : {}),
       })
       if (coupon && terms) {
         await coupons.insertRedemption(tx, {
@@ -533,7 +563,7 @@ export function createSubscriptionService(deps: {
         // Part B: nothing is scheduled at Cashfree on an ON_DEMAND mandate; the billing job raises the first charge when
         // it is due (after approval, or at the end of the trial or current plan) and every one after it.
         // Owner (31 Dec): a plain purchase sends its first charge date too (with the refundable ₹1 authorization).
-        firstChargeAt: merchant ? null : startsAt ?? plainFirstChargeAt,
+        firstChargeAt: merchant ? null : startsAt ?? sentFirstChargeAt,
         ...(merchant ? { authorizationOnly: true } : {}),
         paymentMethods: paymentMethods(),
         note: `${PLAN_LABELS[plan]} (${INTERVAL_LABELS[input.interval].adjective.toLowerCase()})${input.label ? ` for ${input.label}` : ''}`,
@@ -576,7 +606,7 @@ export function createSubscriptionService(deps: {
       amountMinor: created.amountMinor,
       interval: created.interval,
       startsAt: created.startsAt,
-      ...(plainFirstChargeAt ? { firstChargeAt: plainFirstChargeAt.toISOString() } : {}),
+      ...(sentFirstChargeAt ? { firstChargeAt: sentFirstChargeAt.toISOString() } : {}),
       coupon: coupon && terms ? { code: coupon.code, label: terms.label, freeUntil: terms.freeUntil.toISOString() } : null,
       ...(merchant ? { chargeMode: 'merchant' as const, couponAmountMinor: created.couponAmountMinor ?? null, couponPayments: created.couponPayments ?? null } : {}),
       ...(trialUntil ? { trialUntil: created.trialUntil ?? trialUntil.toISOString() } : {}),
@@ -603,6 +633,7 @@ export function createSubscriptionService(deps: {
     let startsAt: Date | null = null
     let replacesCheckoutId: string | null = null
     let renewingPaid = false
+    let carryOver: Date | null = null
     const currentPlan = Boolean(billing.access && billing.accessIsCurrent)
     if (billing.access && billing.accessIsCurrent) {
       const { access, checkout } = billing
@@ -612,14 +643,60 @@ export function createSubscriptionService(deps: {
       renewingPaid = Boolean(renewing)
       const paidThrough = parseTime(checkout?.paidThroughAt) ?? (access.billingProvider === 'cashfree' ? null : parseTime(access.periodEndsAt))
       const cancelledThrough = access.cancelAtPeriodEnd ? parseTime(access.periodEndsAt) : null
-      const carryOver = paidThrough ?? cancelledThrough
+      carryOver = paidThrough ?? cancelledThrough
       if (carryOver && carryOver.getTime() - at.getTime() > SCHEDULED_START_MIN_MS) startsAt = carryOver
       // A free trial: the first charge is the day the trial ends, never earlier. When the trial has
       // less than the pre-debit notice period left, the charge waits that period out instead.
       if (access.billingProvider === TRIAL_BILLING_PROVIDER && carryOver && !startsAt) startsAt = new Date(at.getTime() + SCHEDULED_START_MIN_MS)
       replacesCheckoutId = checkout?.id ?? null
     }
-    return { startsAt, replacesCheckoutId, renewingPaid, currentPlan }
+    const pastDue = Boolean(currentPlan && billing.access?.status === 'past_due')
+    return { startsAt, replacesCheckoutId, renewingPaid, currentPlan, carryOver, pastDue, mandate: billing.checkout ?? null }
+  }
+
+  /**
+   * Owner (31 Dec): before a new auto-pay whose first payment comes within a day or two (a plain purchase, a plan change
+   * over a plan paid to less than ~26 hours ahead, "Use a different payment method"), make sure the member's current
+   * auto-pay cannot also take one:
+   * - a renewal still on auto-renew (not past due) whose next payment is due within ~26 hours: refused (payment_due);
+   *   the member changes the plan once it has gone through (then the new plan starts when it ends, as before);
+   * - a payment on the current mandate still being processed: ours (raised or being raised), or one Cashfree lists
+   *   that is not final, or a success Cashfree has that is not recorded here yet: refused (payment_in_progress);
+   * - Cashfree cannot be asked: refused (payment_unconfirmed), nothing set up.
+   * A closed mandate (cancelled, ended, replaced, failed) takes nothing more and is not checked.
+   */
+  async function refuseWhileCurrentMandateMayCharge(
+    client: CashfreeSubscriptionsClient,
+    schedule: { renewingPaid: boolean; pastDue: boolean; carryOver: Date | null; mandate: CheckoutRecord | null },
+    at: Date,
+  ) {
+    const mandate = schedule.mandate
+    if (!mandate || CLOSED_CHECKOUT_STATUSES.includes(mandate.status) || ['created', 'pending_approval'].includes(mandate.status)) return
+    if (schedule.renewingPaid && !schedule.pastDue) {
+      const next = parseTime(mandate.nextChargeAt) ?? schedule.carryOver
+      if (next && next.getTime() <= at.getTime() + SCHEDULED_START_MIN_MS) throw new PlanChangeNotNowError('payment_due')
+    }
+    if (await transaction((tx) => storeFor(tx).hasChargeInFlight(mandate.id))) throw new PlanChangeNotNowError('payment_in_progress')
+    let listed: Awaited<ReturnType<CashfreeSubscriptionsClient['listSubscriptionPayments']>>
+    try {
+      listed = await client.listSubscriptionPayments(mandate.providerSubscriptionId)
+    } catch (error) {
+      log('billing_current_mandate_unconfirmed', { checkoutId: mandate.id, reason: 'cashfree_unreachable', ...cashfreeErrorDetails(error) })
+      throw new PlanChangeNotNowError('payment_unconfirmed')
+    }
+    if (!listed) {
+      log('billing_current_mandate_unconfirmed', { checkoutId: mandate.id, reason: 'payments_list_unavailable' })
+      throw new PlanChangeNotNowError('payment_unconfirmed')
+    }
+    for (const payment of listed) {
+      if (payment.paymentType !== 'CHARGE') continue
+      const status = payment.status.toUpperCase()
+      if (!FINAL_CASHFREE_PAYMENT_STATUSES.includes(status)) throw new PlanChangeNotNowError('payment_in_progress')
+      if (status === 'SUCCESS') {
+        const recorded = await transaction((tx) => storeFor(tx).findPayment({ cfPaymentId: payment.cfPaymentId, providerPaymentId: payment.paymentId }))
+        if (!recorded || recorded.status !== 'success') throw new PlanChangeNotNowError('payment_in_progress')
+      }
+    }
   }
 
   /** Everything that can refuse a coupon, read under the checkout's transaction (the coupon row is locked by then). */
@@ -1372,6 +1449,10 @@ export function createSubscriptionService(deps: {
       const { payment, scheduleAt } = await reraiseAt(store, previous, next)
       return { payment, paymentId, scheduleAt, retry: true }
     }
+    // Owner (31 Dec): the member is setting up a different payment method for this payment (a new mandate that takes it
+    // within a day or two). The retry waits; once the new mandate is approved this one is replaced and never retried,
+    // and if the new setup fails or is abandoned the retry goes ahead on a later run, inside the grace period as usual.
+    if (await store.hasOpenReplacement(checkout.id, new Date(now().getTime() - OPEN_REPLACEMENT_WINDOW_MS))) return null
     const failedAt = parseTime(failed.updatedAt) ?? now()
     const aDayLater = new Date(failedAt.getTime() + RETRY_AFTER_MS)
     const scheduleAt = aDayLater.getTime() > earliest.getTime() ? aDayLater : earliest

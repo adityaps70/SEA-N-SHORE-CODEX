@@ -516,6 +516,29 @@ export function createSqlBillingStore(tx: DatabaseQueryClient): BillingStore {
       return typeof row?.sent === 'string' && Number.isFinite(Date.parse(row.sent)) ? row.sent : null
     },
 
+    async hasChargeInFlight(checkoutId) {
+      const row = await one(
+        `select exists (
+           select 1 from public.subscription_payments
+           where checkout_id = $1::uuid and payment_type = 'CHARGE' and status = 'pending'
+         ) as found`,
+        [checkoutId],
+      )
+      return row?.found === true
+    },
+
+    async hasOpenReplacement(checkoutId, since) {
+      // subscription_checkouts is small (one row per checkout); the status filter keeps this to open setups.
+      const row = await one(
+        `select exists (
+           select 1 from public.subscription_checkouts
+           where replaces_checkout_id = $1::uuid and status in ('created', 'pending_approval') and created_at > $2::timestamptz
+         ) as found`,
+        [checkoutId, since.toISOString()],
+      )
+      return row?.found === true
+    },
+
     async getTrial(subject) {
       const { column, id } = subjectColumns(subject)
       const row = await one(`select * from public.plan_trials where ${column} = $1::uuid limit 1 for update`, [id])
