@@ -13,7 +13,7 @@ import { createServer } from 'node:http'
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import {
   API_VERSION, LATE_APPROVAL_OFFSETS_MIN, METHODS, PLAN_BODY, PRODUCTION_HOSTS, SANDBOX_BANK, SANDBOX_CARD, SANDBOX_OTP, SANDBOX_UPI, TESTS,
-  addMinutes, cashfreeTime, createBody, firstChargeFor, istLabel, parseId, parseIds, parseList, paymentsLine, pickPayments, pickSubscription,
+  addMinutes, cashfreeTime, createBody, firstChargeFor, isProfileInactive, istLabel, parseId, parseIds, parseList, paymentsLine, pickPayments, pickSubscription,
   sandboxUrl, subscriptionId, summaryTable,
 } from './lib.mjs'
 
@@ -73,10 +73,16 @@ async function readPayments(id) {
   return res.ok ? pickPayments(res.body) : null
 }
 
+let inlinePlan = false
+let profileInactive = null
+
 async function ensurePlan() {
   const res = await cf('POST', '/plans', PLAN_BODY, PLAN_BODY.plan_id)
   if (res.ok) return 'created'
   if (res.status === 409 || /already exist/i.test(String(res.body?.message ?? ''))) return 'exists'
+  // 31 Dec: the sandbox account answered "Profile is inactive." (Subscriptions not switched on). Each subscription is
+  // still tried with the plan inline, so the table shows whether the create itself is refused too.
+  if (isProfileInactive(res.body)) { inlinePlan = true; profileInactive = `POST /plans: ${refusal(res)}`; return 'refused (profile inactive); plan sent inline' }
   fail(`The sandbox plan could not be created (${refusal(res)}). Stopping.`)
 }
 
@@ -309,10 +315,10 @@ async function createOne(run, method, test) {
     const now = new Date()
     const fcd = test === 4 ? addMinutes(now, offset) : firstChargeFor(test, method, now)
     const returnUrl = `${ORIGIN}/return?s=${encodeURIComponent(short(id))}`
-    let res = await cf('POST', '/subscriptions', createBody({ id, method, test, firstChargeAt: fcd, returnUrl, bank: method === 'enach' }), id)
+    let res = await cf('POST', '/subscriptions', createBody({ id, method, test, firstChargeAt: fcd, returnUrl, bank: method === 'enach', inlinePlan }), id)
     if (!res.ok && method === 'enach' && res.status >= 400 && res.status < 500 && /bank|ifsc|account/i.test(String(res.body?.message ?? ''))) {
       tried.push(`bank details refused (${refusal(res)}); sent without them`)
-      res = await cf('POST', '/subscriptions', createBody({ id, method, test, firstChargeAt: fcd, returnUrl, bank: false }), `${id}-nobank`)
+      res = await cf('POST', '/subscriptions', createBody({ id, method, test, firstChargeAt: fcd, returnUrl, bank: false, inlinePlan }), `${id}-nobank`)
     }
     if (res.ok) {
       Object.assign(row, { accepted: true, fcdSent: fcd ? cashfreeTime(fcd) : null, subscription: pickSubscription(res.body) })
@@ -321,6 +327,7 @@ async function createOne(run, method, test) {
     }
     tried.push(`${test === 4 ? `now+${offset}min` : fcd ? `first charge ${cashfreeTime(fcd)}` : 'no first charge date'} refused: ${refusal(res)}`)
     row.refusal = refusal(res)
+    if (isProfileInactive(res.body)) { profileInactive ??= `POST /subscriptions: ${refusal(res)}`; break }
     if (test !== 4) break
   }
   if (tried.length) row.note = tried.join('; ')
@@ -370,6 +377,7 @@ function writeOutputs(mode, rows) {
     '',
     `Run at ${istLabel(new Date())} (${new Date().toISOString()}). Sandbox only (${'https://sandbox.cashfree.com/pg'}), yearly PERIODIC plan ₹100.`,
     '',
+    profileInactive ? `**Cashfree sandbox refused with "Profile is inactive": Subscriptions is not switched on for this sandbox account (${profileInactive}).**\n` : '',
     summaryTable(rows),
     '',
     pending.length ? '### Scheduled first charges (test 5: read, then simulate once PENDING)' : '',
@@ -407,6 +415,7 @@ async function main() {
         }
       })
     }
+    if (profileInactive) console.log(`SANDBOX_PROFILE_INACTIVE ${profileInactive}`)
     for (const row of rows) if (row.accepted) await readInto(row)
     for (const row of rows.filter((r) => r.test === 4 && r.accepted)) {
       row.approval = `left unapproved: approve after ${istLabel(row.fcdSent)}`

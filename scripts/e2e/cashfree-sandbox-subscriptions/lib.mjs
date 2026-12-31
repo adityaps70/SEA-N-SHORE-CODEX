@@ -133,7 +133,7 @@ export function firstChargeFor(test, method, now) {
  * subscription_first_charge_time and no authorization_amount. Tests 2-4 add the ₹1 refundable authorization, as our
  * client does whenever it sends a first charge date.
  */
-export function createBody({ id, method, test, firstChargeAt, returnUrl, bank = false }) {
+export function createBody({ id, method, test, firstChargeAt, returnUrl, bank = false, inlinePlan = false }) {
   const authorization = { payment_methods: [method] }
   if (test !== 1) Object.assign(authorization, { authorization_amount: 1, authorization_amount_refund: true })
   return {
@@ -149,7 +149,8 @@ export function createBody({ id, method, test, firstChargeAt, returnUrl, bank = 
           }
         : {}),
     },
-    plan_details: { plan_id: PLAN.plan_id },
+    // The plan by id; or, when POST /plans was refused, the same yearly plan inline (Cashfree creates it with the mandate).
+    plan_details: inlinePlan ? INLINE_PLAN : { plan_id: PLAN.plan_id },
     authorization_details: authorization,
     subscription_meta: { return_url: returnUrl, notification_channel: ['EMAIL', 'SMS'] },
     ...(firstChargeAt ? { subscription_first_charge_time: cashfreeTime(firstChargeAt) } : {}),
@@ -168,6 +169,21 @@ export const PLAN_BODY = {
   plan_intervals: 1,
   plan_interval_type: 'YEAR',
   plan_note: 'Sandbox only: first charge date test',
+}
+
+export const INLINE_PLAN = {
+  plan_name: PLAN.plan_name,
+  plan_type: 'PERIODIC',
+  plan_currency: 'INR',
+  plan_amount: PLAN.amount,
+  plan_max_amount: PLAN.amount,
+  plan_intervals: 1,
+  plan_interval_type: 'YEAR',
+}
+
+/** Cashfree's answer while the Subscriptions product is not switched on for the account ("Profile is inactive."). */
+export function isProfileInactive(body) {
+  return /profile_inactive|profile is inactive/i.test(`${body?.code ?? ''} ${body?.message ?? ''}`)
 }
 
 function rec(value) {
