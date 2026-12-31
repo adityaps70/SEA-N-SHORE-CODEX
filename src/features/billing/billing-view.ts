@@ -9,6 +9,7 @@ import {
   TRIAL_MONTHS,
   mandateTrialEndsAt,
   pastTrialCancelBy,
+  plainPurchaseFirstChargeAt,
   trialCancelBy,
   trialDaysLeft,
   trialEndsAt,
@@ -140,6 +141,12 @@ export type PlanBillingView = {
     choosePlan: boolean
     /** When choosing now, the new plan starts on this date (end of the current one). */
     chooseStartsOn: string | null
+    /**
+     * Owner (31 Dec): with no current plan, the earliest day the first payment of a plan bought now is taken (plans.ts
+     * plainPurchaseFirstChargeAt, formatted), for "What you'll see when you set up auto-pay". The checkout fixes the
+     * date again on the click and the confirmation shows that one.
+     */
+    plainFirstChargeOn?: string | null
     cancelAutoRenew: boolean
     switchToYearly: boolean
     resumeAutoRenew: boolean
@@ -480,7 +487,10 @@ export function buildPlanBillingView(input: {
         : (ended ? `Your ${planLabel} plan ended on ${ended}.` : 'You are on the free Sea N Shore Member plan.'),
       current: null,
       endedOn: ended,
-      actions: { choosePlan: true, chooseStartsOn: null, cancelAutoRenew: false, switchToYearly: false, resumeAutoRenew: false, updatePaymentMethod: false },
+      actions: {
+        choosePlan: true, chooseStartsOn: null, cancelAutoRenew: false, switchToYearly: false, resumeAutoRenew: false, updatePaymentMethod: false,
+        plainFirstChargeOn: formatBillingDate(plainPurchaseFirstChargeAt(now).toISOString()),
+      },
     }
   }
 
@@ -654,5 +664,11 @@ function pendingFirstCharge(checkout: CheckoutRecord): FirstChargeNotice | null 
   if (hasStoredDiscount(checkout)) {
     return { amountLabel: formatMoney(checkout.couponAmountMinor, 'INR'), on, discounted: true, discountPayments: checkout.couponPayments, ...mandateLimit(checkout) }
   }
-  return on ? { amountLabel: formatMoney(checkout.amountMinor, 'INR'), on, ...mandateLimit(checkout) } : null
+  if (on) return { amountLabel: formatMoney(checkout.amountMinor, 'INR'), on, ...mandateLimit(checkout) }
+  // Owner (31 Dec): a plain purchase created with a first charge date: before approval only it has next_charge_at
+  // (the date sent to Cashfree), so its first payment is "on or after" that day. Older setups have none: unchanged.
+  const plain = checkout.chargeMode !== 'merchant' && !checkout.trialUntil && !checkout.couponFreeUntil && checkout.status !== 'active'
+    ? formatBillingDate(checkout.nextChargeAt)
+    : null
+  return plain ? { amountLabel: formatMoney(checkout.amountMinor, 'INR'), on: plain, onOrAfter: true, ...mandateLimit(checkout) } : null
 }

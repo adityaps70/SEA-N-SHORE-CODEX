@@ -4,6 +4,7 @@ import { recordPaymentAudit } from '@/features/payments/audit'
 import { isBillingInterval, isPaidPlanCode, subjectKey, type BillingSubject } from './plans'
 import {
   CHECKOUT_STATUSES,
+  FIRST_CHARGE_SENT_DETAIL,
   type AccessPatch,
   type AccessRecord,
   type AccessStatus,
@@ -248,15 +249,18 @@ export async function insertCheckout(tx: DatabaseQueryClient, input: CheckoutIns
   // Auto-pay free trials (migration 0121): the column is named only for a trial checkout, so every other checkout is
   // saved exactly as before (also while the migration is not applied yet).
   const trialUntil = input.trialUntil ?? null
+  // Owner (31 Dec): a plain purchase's first charge date (sent to Cashfree) is its next_charge_at until approval, when
+  // Cashfree's next_schedule_date replaces it. Every other checkout is saved exactly as before (next_charge_at null).
+  const firstChargeAt = input.firstChargeAt ?? null
   const result = await tx.query<Row>(
     `insert into public.subscription_checkouts (
        id, ${column}, created_by, plan_code, plan_price_id, billing_interval, amount_minor, currency,
        provider, provider_environment, provider_subscription_id, status, starts_at, replaces_checkout_id, coupon_free_until,
-       charge_mode, coupon_amount_minor, coupon_payments, admin_test${trialUntil ? ', trial_until' : ''}
+       charge_mode, coupon_amount_minor, coupon_payments, admin_test, next_charge_at${trialUntil ? ', trial_until' : ''}
      )
      values ($1::uuid, $2::uuid, $3::uuid, $4::text, $5::uuid, $6::text, $7::bigint, 'INR',
        'cashfree', $8::text, $9::text, 'created', $10::timestamptz, $11::uuid, $12::timestamptz,
-       $13::text, $14::bigint, $15::int, $16::boolean${trialUntil ? ', $17::timestamptz' : ''})
+       $13::text, $14::bigint, $15::int, $16::boolean, $17::timestamptz${trialUntil ? ', $18::timestamptz' : ''})
      returning *`,
     [
       input.id, id, input.createdBy, input.price.planCode, input.price.id, input.price.interval, input.price.amountMinor,
@@ -268,6 +272,7 @@ export async function insertCheckout(tx: DatabaseQueryClient, input: CheckoutIns
       input.chargeMode === 'merchant' ? input.couponPayments ?? null : null,
       // Owner (2 Dec): a checkout with an admin-only test price is marked (only it may be charged every day).
       input.price.adminOnly === true,
+      firstChargeAt?.toISOString() ?? null,
       ...(trialUntil ? [trialUntil.toISOString()] : []),
     ],
   )
@@ -294,6 +299,7 @@ export async function insertCheckout(tx: DatabaseQueryClient, input: CheckoutIns
         : {}),
       ...(checkout.adminTest ? { adminTest: true } : {}),
       ...(checkout.trialUntil ? { trialUntil: checkout.trialUntil } : {}),
+      ...(firstChargeAt ? { [FIRST_CHARGE_SENT_DETAIL]: firstChargeAt.toISOString() } : {}),
     },
   })
   return checkout
@@ -495,6 +501,19 @@ export function createSqlBillingStore(tx: DatabaseQueryClient): BillingStore {
 
     async audit(entry) {
       await recordPaymentAudit(tx, entry)
+    },
+
+    async firstChargeTimeSent(checkoutId) {
+      // payment_audit_events_subject_idx (subject_type, subject_id, created_at desc) serves this lookup.
+      const row = await one(
+        `select details ->> '${FIRST_CHARGE_SENT_DETAIL}' as sent from public.payment_audit_events
+         where subject_type = 'subscription_checkout' and subject_id = $1::text and action = 'checkout_created'
+           and details ? '${FIRST_CHARGE_SENT_DETAIL}'
+         order by created_at asc
+         limit 1`,
+        [checkoutId],
+      )
+      return typeof row?.sent === 'string' && Number.isFinite(Date.parse(row.sent)) ? row.sent : null
     },
 
     async getTrial(subject) {

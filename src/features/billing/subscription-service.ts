@@ -45,7 +45,7 @@ import {
 import { siteSettingsRepository } from '@/features/site-settings/repository'
 import type { PlanTrials2027 } from '@/features/site-settings/schemas'
 import { syncPlanContentVisibility } from './plan-visibility'
-import { INTERVAL_LABELS, PLAN_LABELS, planForSubject, type BillingInterval, type BillingSubject, type PaidPlanCode } from './plans'
+import { INTERVAL_LABELS, PLAN_LABELS, planForSubject, plainPurchaseFirstChargeAt, type BillingInterval, type BillingSubject, type PaidPlanCode } from './plans'
 import { applyCancellation, applyMandatePayment, applyMandateUpdate, expireAllLapsedAccess, paymentListTime } from './subscription-ledger'
 import { subscriptionRepository, type SubscriptionRepository } from './subscription-repository'
 import { createSqlBillingStore } from './subscription-store'
@@ -106,6 +106,11 @@ export type StartedSubscriptionCheckout = {
   interval: BillingInterval
   /** First charge date when the new plan starts at the end of the current one. */
   startsAt: string | null
+  /**
+   * Owner (31 Dec): a plain purchase's first charge date as sent to Cashfree (plans.ts plainPurchaseFirstChargeAt):
+   * the first payment is taken on or after it. Null / absent for every other checkout.
+   */
+  firstChargeAt?: string | null
   /** The coupon used, if any: its label and the date its free time ends (the first payment). */
   coupon: { code: string; label: string; freeUntil: string } | null
   /** Plan coupons, Part B: 'merchant' for a 1–99% coupon checkout (the app raises each charge). */
@@ -371,7 +376,7 @@ export function createSubscriptionService(deps: {
     // A trial checkout never replaces a plan: the trial is only offered with no current plan.
     const trialUntil = input.trial ? await trialCheckoutUntil(input.subject, at) : null
     const schedule = trialUntil
-      ? { startsAt: trialUntil, replacesCheckoutId: null, renewingPaid: false }
+      ? { startsAt: trialUntil, replacesCheckoutId: null, renewingPaid: false, currentPlan: false }
       : await planStart(input.subject, input.interval, at)
     let startsAt = schedule.startsAt
     const replacesCheckoutId = schedule.replacesCheckoutId
@@ -399,6 +404,13 @@ export function createSubscriptionService(deps: {
     // Cashfree's own charging, exactly as before.
     const discount = terms?.discount ?? null
     const merchant = Boolean(discount)
+    // Owner (31 Dec): a plain purchase (no trial, no coupon, no current plan, not an admin-only test price) now always
+    // sends Cashfree a first charge date (T+1, T+2 after 9 PM IST; Cashfree moves it for eNACH). Without one Cashfree
+    // took only the ₹1 authorization and charged a whole plan interval after approval. Trials, coupons, renewals over a
+    // current plan and admin test prices are unchanged.
+    const plainFirstChargeAt = !trialUntil && !coupon && !schedule.currentPlan && !startsAt && !price.adminOnly
+      ? plainPurchaseFirstChargeAt(at)
+      : null
 
     const reusable = await repository.findReusableCheckout(input.subject, price.id, config.environment, new Date(at.getTime() - REUSE_WINDOW_MS))
     if (reusable?.sessionId) {
@@ -415,10 +427,17 @@ export function createSubscriptionService(deps: {
         : (reusable.startsAt ?? null) === (startsAt?.toISOString() ?? null)
       const sameCharging = (reusable.chargeMode === 'merchant') === merchant
         && (!discount || (reusable.couponAmountMinor === discount.amountMinor && reusable.couponPayments === discount.payments))
-      if (sameCoupon && sameTrial && sameStart && sameCharging) {
+      // Owner (31 Dec): a plain purchase reopens only a checkout that was itself created with a first charge date (never
+      // one from before the fix), while that date is still ahead.
+      const reusableFirstCharge = parseTime(reusable.nextChargeAt)
+      const sameFirstCharge = plainFirstChargeAt
+        ? Boolean(reusableFirstCharge && reusableFirstCharge.getTime() > at.getTime())
+        : !reusable.nextChargeAt
+      if (sameCoupon && sameTrial && sameStart && sameCharging && sameFirstCharge) {
         return {
           checkoutId: reusable.id, subscriptionSessionId: reusable.sessionId, mode: config.environment, amountMinor: reusable.amountMinor,
           interval: reusable.interval, startsAt: reusable.startsAt,
+          ...(plainFirstChargeAt ? { firstChargeAt: reusable.nextChargeAt } : {}),
           coupon: coupon && reusable.couponFreeUntil
             ? { code: coupon.code, label: terms!.label, freeUntil: reusable.couponFreeUntil }
             : coupon && discount ? { code: coupon.code, label: terms!.label, freeUntil: terms!.freeUntil.toISOString() } : null,
@@ -475,6 +494,7 @@ export function createSubscriptionService(deps: {
         // the ledger's check all read it.
         ...(discount ? { chargeMode: 'merchant' as const, couponAmountMinor: discount.amountMinor, couponPayments: discount.payments } : {}),
         ...(trialUntil ? { trialUntil } : {}),
+        ...(plainFirstChargeAt ? { firstChargeAt: plainFirstChargeAt } : {}),
       })
       if (coupon && terms) {
         await coupons.insertRedemption(tx, {
@@ -498,7 +518,8 @@ export function createSubscriptionService(deps: {
         returnUrl: returnUrlFor(await returnSiteUrl(), created.id),
         // Part B: nothing is scheduled at Cashfree on an ON_DEMAND mandate; the billing job raises the first charge when
         // it is due (after approval, or at the end of the trial or current plan) and every one after it.
-        firstChargeAt: merchant ? null : startsAt,
+        // Owner (31 Dec): a plain purchase sends its first charge date too (with the refundable ₹1 authorization).
+        firstChargeAt: merchant ? null : startsAt ?? plainFirstChargeAt,
         ...(merchant ? { authorizationOnly: true } : {}),
         paymentMethods: paymentMethods(),
         note: `${PLAN_LABELS[plan]} (${INTERVAL_LABELS[input.interval].adjective.toLowerCase()})${input.label ? ` for ${input.label}` : ''}`,
@@ -541,6 +562,7 @@ export function createSubscriptionService(deps: {
       amountMinor: created.amountMinor,
       interval: created.interval,
       startsAt: created.startsAt,
+      ...(plainFirstChargeAt ? { firstChargeAt: plainFirstChargeAt.toISOString() } : {}),
       coupon: coupon && terms ? { code: coupon.code, label: terms.label, freeUntil: terms.freeUntil.toISOString() } : null,
       ...(merchant ? { chargeMode: 'merchant' as const, couponAmountMinor: created.couponAmountMinor ?? null, couponPayments: created.couponPayments ?? null } : {}),
       ...(trialUntil ? { trialUntil: created.trialUntil ?? trialUntil.toISOString() } : {}),
@@ -567,6 +589,7 @@ export function createSubscriptionService(deps: {
     let startsAt: Date | null = null
     let replacesCheckoutId: string | null = null
     let renewingPaid = false
+    const currentPlan = Boolean(billing.access && billing.accessIsCurrent)
     if (billing.access && billing.accessIsCurrent) {
       const { access, checkout } = billing
       const renewing = access.billingProvider === 'cashfree' && !access.cancelAtPeriodEnd && checkout && !CLOSED_CHECKOUT_STATUSES.includes(checkout.status)
@@ -582,7 +605,7 @@ export function createSubscriptionService(deps: {
       if (access.billingProvider === TRIAL_BILLING_PROVIDER && carryOver && !startsAt) startsAt = new Date(at.getTime() + SCHEDULED_START_MIN_MS)
       replacesCheckoutId = checkout?.id ?? null
     }
-    return { startsAt, replacesCheckoutId, renewingPaid }
+    return { startsAt, replacesCheckoutId, renewingPaid, currentPlan }
   }
 
   /** Everything that can refuse a coupon, read under the checkout's transaction (the coupon row is locked by then). */
@@ -1075,9 +1098,9 @@ export function createSubscriptionService(deps: {
       log('billing_setup_email_mailer_unavailable', { pending: due.length })
       return result
     }
-    for (const { checkout, firstScheduledFor, firstPaidAt } of due) {
+    for (const { checkout, firstScheduledFor, firstPaidAt, firstChargeSent } of due) {
       try {
-        const email = setupConfirmationEmail({ checkout, firstScheduledFor, firstPaidAt })
+        const email = setupConfirmationEmail({ checkout, firstScheduledFor, firstPaidAt, firstChargeSent })
         const recipients = (await repository.listChargeNoticeRecipients(checkout.subject)).filter((recipient) => recipient.email)
         let skipped = 0
         for (const [index, recipient] of recipients.entries()) {

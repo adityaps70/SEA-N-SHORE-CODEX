@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { autoPaySetupLines } from './checkout-messages'
+import { autoPaySetupLines, setupFor } from './checkout-messages'
 import { buildPlanBillingView, formatBillingDate } from './billing-view'
 import { noPaymentTrialOfferLabel } from './trial-copy'
 import { TRIAL_MONTHS } from './plans'
@@ -141,12 +141,37 @@ describe('billing page view', () => {
   })
 
   it('shows a mandate waiting for the bank', () => {
-    const waiting = view({ pendingCheckout: checkout({ id: 'c2', status: 'pending_approval', interval: 'year', amountMinor: 100000, paidThroughAt: null }) })
+    // A setup started before the first charge date fix (31 Dec): nothing is known before approval (next_charge_at null).
+    const waiting = view({ pendingCheckout: checkout({ id: 'c2', status: 'pending_approval', interval: 'year', amountMinor: 100000, paidThroughAt: null, nextChargeAt: null }) })
     expect(waiting.pending).toEqual({
       checkoutId: 'c2', status: 'pending_approval', interval: 'year', priceLabel: '₹1,000 per year', startsAt: null, firstCharge: null,
       // Owner (7 Dec): charged straight away, so no ₹1 check; the limit is the yearly price.
       setup: { notice: { amountLabel: '₹1,000', on: null, limitLabel: '₹1,000', per: 'per year' }, authorization: false },
     })
+  })
+
+  it('a plain purchase started after the first charge date fix shows "on or after" its date, with the ₹1 check (owner 31 Dec)', () => {
+    const waiting = view({ pendingCheckout: checkout({ id: 'c4', status: 'pending_approval', interval: 'year', amountMinor: 100000, paidThroughAt: null, nextChargeAt: '2027-01-02T06:15:00.000Z' }) })
+    const notice = { amountLabel: '₹1,000', on: '2 Jan 2027', onOrAfter: true, limitLabel: '₹1,000', per: 'per year' }
+    expect(waiting.pending).toMatchObject({ checkoutId: 'c4', startsAt: null, firstCharge: notice, setup: { notice, authorization: true } })
+    expect(autoPaySetupLines(notice, true)).toEqual([
+      'Cashfree takes ₹1 now to check your auto-pay. It’s refunded in 3–5 working days.',
+      'Your UPI app will show an auto-pay limit of up to ₹1,000 per year. That’s the most that can ever be taken, not a charge.',
+      'Your first payment of ₹1,000 will be taken on or after 2 Jan 2027.',
+      'Paying from a bank account? There’s no ₹1 check. Your bank takes a few working days to approve the auto-pay. We’ll email you once it’s approved, and your first payment is taken after that.',
+    ])
+    // Once approved, the page shows Cashfree's own date (next_schedule_date, stored as next_charge_at) as the next payment.
+    const approved = view({ access: access({ periodEndsAt: '2027-01-08T06:00:00.000Z' }), accessIsCurrent: true, checkout: checkout({ interval: 'year', amountMinor: 100000, paidThroughAt: null, nextChargeAt: '2027-01-05T00:00:00.000Z' }) })
+    expect(approved.current?.renewsOn).toBe('5 Jan 2027')
+  })
+
+  it('offers a plan bought with no current plan with its earliest first payment day, before anything is set up (owner 31 Dec)', () => {
+    // NOW is 11:30 IST: T+1. The admin-only test price and every other choice keep their own wording.
+    expect(view({}).actions.plainFirstChargeOn).toBe(formatBillingDate(new Date(NOW.getTime() + 86_400_000).toISOString()))
+    expect(setupFor({ amount: 99900, interval: 'year', startsOn: null, plainFirstChargeOn: '2 Oct 2026' })).toEqual({
+      notice: { amountLabel: '₹999', on: '2 Oct 2026', onOrAfter: true, limitLabel: '₹999', per: 'per year' }, authorization: true,
+    })
+    expect(setupFor({ amount: 99900, interval: 'year', startsOn: null })).toEqual({ notice: { amountLabel: '₹999', on: null, limitLabel: '₹999', per: 'per year' }, authorization: false })
   })
 
   it('gives an unfinished setup with a scheduled first charge its amount and date, for the ₹1 notice (owner 30 Nov)', () => {

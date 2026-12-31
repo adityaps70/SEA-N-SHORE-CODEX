@@ -77,6 +77,12 @@ describe('starting a plan checkout', () => {
       .resolves.toMatchObject({ ok: true, firstCharge: { amountLabel: '₹999', on: '1 Feb 2027' } })
   })
 
+  it('owner 31 Dec: a plain purchase is told "on or after" the first charge date sent, with the ₹1 check', async () => {
+    mocks.startCheckout.mockResolvedValue({ checkoutId, subscriptionSessionId: 's', mode: 'sandbox', amountMinor: 99900, interval: 'year', startsAt: null, firstChargeAt: '2027-01-06T06:15:00.000Z' })
+    await expect(startPlanCheckoutAction({ target: { kind: 'personal' }, interval: 'year' }))
+      .resolves.toMatchObject({ ok: true, firstCharge: { amountLabel: '₹999', on: '6 Jan 2027', onOrAfter: true, limitLabel: '₹999', per: 'per year' } })
+  })
+
   it('lets only an owner or administrator buy Organization Pro, and only for a verified organization', async () => {
     mocks.access = accessWith('recruiter')
     const recruiter = await startPlanCheckoutAction({ target: { kind: 'organization', companyId }, interval: 'year' })
@@ -209,6 +215,17 @@ describe('an unfinished auto-pay setup (owner 30 Nov)', () => {
     await expect(reopenPlanCheckoutAction(checkoutId)).resolves.toMatchObject({ ok: false })
     mocks.getCheckout.mockResolvedValue(checkoutRecord({ sessionId: 'sub_session_9', environment: 'sandbox', subject: { kind: 'profile', profileId: '99999999-9999-4999-8999-999999999999' } }))
     await expect(reopenPlanCheckoutAction(checkoutId)).resolves.toMatchObject({ ok: false })
+  })
+
+  it('owner 31 Dec: reopens a plain purchase while its first charge date is ahead, never after it has passed', async () => {
+    const ahead = new Date(Date.now() + 86_400_000).toISOString()
+    mocks.getCheckout.mockResolvedValue(checkoutRecord({ sessionId: 'sub_session_9', environment: 'sandbox', startsAt: null, nextChargeAt: ahead, amountMinor: 9900 }))
+    await expect(reopenPlanCheckoutAction(checkoutId)).resolves.toMatchObject({ ok: true, firstCharge: { amountLabel: '₹99', onOrAfter: true } })
+    mocks.getCheckout.mockResolvedValue(checkoutRecord({ sessionId: 'sub_session_9', environment: 'sandbox', startsAt: null, nextChargeAt: new Date(Date.now() - 60_000).toISOString() }))
+    await expect(reopenPlanCheckoutAction(checkoutId)).resolves.toEqual({ ok: false, error: 'This setup can’t be reopened any more. Select “Start again” to set up auto-pay afresh.' })
+    // A setup from before the fix (no date) reopens as before, with no notice.
+    mocks.getCheckout.mockResolvedValue(checkoutRecord({ sessionId: 'sub_session_9', environment: 'sandbox', startsAt: null, nextChargeAt: null }))
+    await expect(reopenPlanCheckoutAction(checkoutId)).resolves.toMatchObject({ ok: true, firstCharge: null })
   })
 })
 

@@ -5,6 +5,7 @@ import { recordMandateTrial } from './trials'
 import {
   addInterval,
   autoRenewAccessUntil,
+  FIRST_CHARGE_MAX_DAYS,
   firstChargeAccessUntil,
   pastDueAccessUntil,
   type BillingSubject,
@@ -237,6 +238,49 @@ function unchanged(checkout: CheckoutRecord, access: AccessRecord | null, note: 
   return { changed: false, checkout, access, followUps: [], note }
 }
 
+/**
+ * Owner (31 Dec): a plain purchase: Cashfree charges it (not 'merchant'), with no free trial, free-time coupon or later
+ * start. Only such a checkout can carry a sent first charge date (FIRST_CHARGE_SENT_DETAIL); the store is asked only
+ * for these.
+ */
+function isPlainPurchase(checkout: CheckoutRecord) {
+  return checkout.chargeMode !== 'merchant' && !checkout.trialUntil && !checkout.couponFreeUntil && !checkout.startsAt
+}
+
+/**
+ * Owner (31 Dec): Cashfree moved a plain purchase's first charge this much later than the date we sent: recorded once
+ * (first approval) for the billing report. Cashfree's own method rules move it by days (eNACH T+4), never by weeks.
+ */
+const FIRST_CHARGE_MOVED_AUDIT_MS = FIRST_CHARGE_MAX_DAYS * DAY_MS
+
+/**
+ * Owner (31 Dec): the waiting access of an approved, not yet charged plain purchase whose first charge date was sent
+ * to Cashfree, given ONCE per mandate: the same window as firstChargeAccessUntil (the first charge + grace, at least
+ * FIRST_CHARGE_FALLBACK_DAYS, at most FIRST_CHARGE_MAX_DAYS) but counted from the mandate's FIRST approval
+ * (activated_at, kept from the first activation), never from "now". A later re-read of the same mandate (the daily
+ * reconcile, a repeated webhook) therefore works out the same window again instead of a fresh one; once it has passed
+ * it gives nothing (null), and access comes back only through a successful charge (applyMandatePayment).
+ *
+ * The first charge it waits for: Cashfree's next_schedule_date (the date for the method actually used, e.g. eNACH
+ * T+4), else the date we sent. A bank (eNACH) mandate approved late at night: sent T+2, Cashfree's date T+5 at the
+ * latest, + 3 days of grace = T+8, inside the 8 days counted from approval (which is after the checkout started).
+ *
+ * Late approval (after the sent date had passed): whatever date Cashfree then reports, the window still ends at most
+ * FIRST_CHARGE_MAX_DAYS after approval, so it can never become a free period, and nothing here raises a charge.
+ */
+async function waitingAccess(store: BillingStore, actor: LedgerActor, before: CheckoutRecord, current: CheckoutRecord, input: { sentFirstCharge: Date; nextScheduleDate: Date | null; now: Now }) {
+  const firstApproval = time(before.activatedAt)
+  const approvedAt = firstApproval ?? input.now
+  const until = firstChargeAccessUntil(approvedAt, input.nextScheduleDate ?? input.sentFirstCharge)
+  if (!firstApproval && input.nextScheduleDate && input.nextScheduleDate.getTime() - input.sentFirstCharge.getTime() > FIRST_CHARGE_MOVED_AUDIT_MS) {
+    await auditCheckout(store, actor, current, 'first_charge_moved_by_cashfree', current.status, current.status, {
+      firstChargeTimeSent: iso(input.sentFirstCharge),
+      nextScheduleDate: iso(input.nextScheduleDate),
+    })
+  }
+  return until.getTime() > input.now.getTime() ? until : null
+}
+
 async function activate(store: BillingStore, checkout: CheckoutRecord, update: MandateUpdate, now: Now, actor: LedgerActor): Promise<LedgerResult> {
   const wasStatus = checkout.status
   // Plan coupons, Part B: on a 'merchant' (ON_DEMAND) mandate Cashfree schedules nothing; the billing job raises each
@@ -309,9 +353,26 @@ async function activate(store: BillingStore, checkout: CheckoutRecord, update: M
   }
 
   const firstCharge = merchant ? time(current.startsAt) : update.nextScheduleDate ?? time(current.startsAt)
-  const accessUntil = paidThrough && paidThrough.getTime() > now.getTime()
-    ? autoRenewAccessUntil(paidThrough)
-    : firstChargeAccessUntil(now, firstCharge)
+  let accessUntil: Date
+  if (paidThrough && paidThrough.getTime() > now.getTime()) {
+    accessUntil = autoRenewAccessUntil(paidThrough)
+  } else {
+    // Owner (31 Dec): a plain purchase created after the first charge date fix gets its waiting days ONCE (see
+    // waitingAccess). Trials, coupons, renewals and every mandate created before the fix keep today's rule below.
+    const sentFirstCharge = isPlainPurchase(current) ? time(await store.firstChargeTimeSent(current.id)) : null
+    if (sentFirstCharge) {
+      const waiting = await waitingAccess(store, actor, checkout, current, { sentFirstCharge, nextScheduleDate: update.nextScheduleDate ?? null, now })
+      if (!waiting) {
+        if (!existing) return { changed: wasStatus !== 'active', checkout: current, access: null, followUps: [], note: 'waiting_access_already_given' }
+        // A current plan from elsewhere (e.g. a team grant) is linked as before; attachAccess never shortens it.
+        accessUntil = now
+      } else {
+        accessUntil = waiting
+      }
+    } else {
+      accessUntil = firstChargeAccessUntil(now, firstCharge)
+    }
+  }
   const { access, replaced } = await attachAccess(store, current, { now, periodStartedAt: now, accessUntil, actor })
   const followUps = await retireReplaced(store, actor, replaced, current)
   return { changed: true, checkout: current, access, followUps }

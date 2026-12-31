@@ -144,7 +144,9 @@ function setup(options: {
         const charges = [...memory.payments.values()].filter((payment) => payment.checkoutId === checkout.id && payment.paymentType === 'CHARGE')
         const first = (status: string, pick: (payment: (typeof charges)[number]) => string | null) => charges
           .filter((payment) => payment.status === status).map(pick).filter((value): value is string => Boolean(value)).sort()[0] ?? null
-        return { checkout, firstScheduledFor: first('pending', (payment) => payment.scheduledFor), firstPaidAt: first('success', (payment) => payment.paidAt ?? payment.createdAt) }
+        // Owner (31 Dec): the real query's rule: the checkout_created audit row carries the first charge date sent.
+        const firstChargeSent = memory.audits.some((entry) => entry.subjectId === checkout.id && entry.action === 'checkout_created' && Boolean(entry.details?.firstChargeTimeSent))
+        return { checkout, firstScheduledFor: first('pending', (payment) => payment.scheduledFor), firstPaidAt: first('success', (payment) => payment.paidAt ?? payment.createdAt), firstChargeSent }
       })),
     markSetupEmailSent: vi.fn(async (checkoutId: string) => {
       if (setupSent.has(checkoutId)) return false
@@ -212,7 +214,7 @@ describe('starting auto-pay', () => {
   it('creates the Cashfree plan once, saves the mandate before calling Cashfree and returns the session', async () => {
     const { service, client, memory, repository } = setup()
     const started = await startMonthly(service)
-    expect(started).toMatchObject({ subscriptionSessionId: 'sub_session_1', mode: 'sandbox', amountMinor: 10000, interval: 'month', startsAt: null })
+    expect(started).toMatchObject({ subscriptionSessionId: 'sub_session_1', mode: 'sandbox', amountMinor: 10000, interval: 'month', startsAt: null, firstChargeAt: '2026-10-02T06:15:00.000Z' })
     expect(client.createPlan).toHaveBeenCalledTimes(1)
     expect(repository.markPlanCreated).toHaveBeenCalledWith(monthly.id, `snsp_${monthly.id.replace(/-/g, '')}`, 'sandbox')
     const subscriptionInput = (client.createSubscription as ReturnType<typeof vi.fn>).mock.calls[0]![0]
@@ -221,7 +223,8 @@ describe('starting auto-pay', () => {
       planId: `snsp_${monthly.id.replace(/-/g, '')}`,
       customer: { name: 'Meera Rao', email: 'meera@example.com', phoneE164: '+919876543210' },
       returnUrl: `https://seanshore.example/api/billing/cashfree/return?checkout=${started.checkoutId}`,
-      firstChargeAt: null,
+      // Owner (31 Dec): a plain purchase always sends its first charge date (11:30 IST: T+1).
+      firstChargeAt: new Date('2026-10-02T06:15:00.000Z'),
     })
     expect(memory.checkouts.get(started.checkoutId)).toMatchObject({ status: 'created', sessionId: 'sub_session_1', cfSubscriptionId: 'cf1' })
     expect(memory.audits.some((entry) => entry.action === 'checkout_created')).toBe(true)
@@ -1603,12 +1606,14 @@ describe('the "auto-pay is set up" email (owner 7 Dec)', () => {
     expect(context.setupMailer).toHaveBeenCalledTimes(1)
     const email = call(context.setupMailer)
     expect(email.subject).toBe('Creator Pro: auto-pay is set up')
-    // No ₹1 check is asked for on a plan charged straight away; Cashfree's next_schedule_date is the first payment.
-    expect(email.text).not.toContain('Cashfree took ₹1')
+    // Owner (31 Dec): a plain purchase now sends its first charge date, so Cashfree takes the refundable ₹1 check;
+    // Cashfree's next_schedule_date is the first payment. (A mandate from before the fix keeps the old wording:
+    // setup-confirmation.test.ts.)
     expect(email.text).toContain('Your auto-pay for Creator Pro (monthly) is set up.')
-    expect(email.text).toContain('1. Your UPI app shows an auto-pay limit of up to ₹100 per month. That’s the most that can ever be taken, not a charge.')
-    expect(email.text).toContain('2. Your first payment of ₹100 is taken on 3 Oct 2026.')
-    expect(email.html).toContain('<li style="margin:0 0 6px">Your first payment of ₹100 is taken on 3 Oct 2026.</li>')
+    expect(email.text).toContain('1. Cashfree took ₹1 to check your auto-pay. It’s refunded in 3–5 working days.')
+    expect(email.text).toContain('2. Your UPI app shows an auto-pay limit of up to ₹100 per month. That’s the most that can ever be taken, not a charge.')
+    expect(email.text).toContain('3. Your first real payment of ₹100 is taken on 3 Oct 2026.')
+    expect(email.html).toContain('<li style="margin:0 0 6px">Your first real payment of ₹100 is taken on 3 Oct 2026.</li>')
     expect(context.log).toHaveBeenCalledWith('billing_setup_email_sent', { checkoutId: started.checkoutId, recipients: 1, skipped: 0 })
     expect(JSON.stringify(context.log.mock.calls)).not.toContain('meera@example.com')
   })
@@ -2047,5 +2052,101 @@ describe('a payment is dated when it was charged, not when it was requested (own
     // The UTC date (9 Oct) and the request date (9 Oct) are not what the member sees.
     expect(historyOf(context, checkout)[0]).toMatchObject({ date: '10 Oct 2026', description: 'Creator Pro · monthly · 10 Oct 2026 – 10 Nov 2026', status: 'Paid' })
     expect(await memberHistory(paid)).toMatchObject({ date: '10 Oct 2026' })
+  })
+})
+
+describe('the first charge date of a plain purchase (owner 31 Dec)', () => {
+  const actor = { id: profileId, email: 'meera@example.com' }
+  const call = (fn: unknown, index = 0) => (fn as ReturnType<typeof vi.fn>).mock.calls[index]![0]
+  const hex = (id: string) => id.replace(/-/g, '')
+
+  it('sends T+1, or T+2 from 9 PM IST, saves it as the date shown before approval, and marks the mandate', async () => {
+    const cases: Array<[string, string]> = [
+      // 11:30 IST: the next day, same time (+15 minutes).
+      ['2026-10-01T06:00:00.000Z', '2026-10-02T06:15:00.000Z'],
+      // 20:59 IST: still T+1.
+      ['2026-10-01T15:29:00.000Z', '2026-10-02T15:44:00.000Z'],
+      // 21:00 IST: T+2.
+      ['2026-10-01T15:30:00.000Z', '2026-10-03T15:45:00.000Z'],
+      // 23:55 IST: T+2, never past the end of that IST day.
+      ['2026-10-01T18:25:00.000Z', '2026-10-03T18:29:59.000Z'],
+      // 00:10 IST (still the previous UTC day): T+1 in India.
+      ['2026-09-30T18:40:00.000Z', '2026-10-01T18:55:00.000Z'],
+    ]
+    for (const [at, expected] of cases) {
+      const { service, client, memory } = setup({ clock: () => new Date(at) })
+      const started = await service.startCheckout({ subject, actor, interval: 'year' })
+      expect(call(client.createSubscription).firstChargeAt).toEqual(new Date(expected))
+      expect(call(client.createSubscription)).not.toHaveProperty('authorizationOnly')
+      expect(started.firstChargeAt).toBe(expected)
+      expect(memory.checkouts.get(started.checkoutId)).toMatchObject({ startsAt: null, nextChargeAt: expected, chargeMode: 'auto' })
+      expect(await memory.store.firstChargeTimeSent(started.checkoutId)).toBe(expected)
+    }
+  })
+
+  it('leaves trials, coupons, renewals over a current plan and admin test prices exactly as before', async () => {
+    // Renewal over a current plan: its own start date, no plain date, no mark.
+    const renewal = setup()
+    const paid = renewal.memory.seedCheckout({ price: monthly, subject, status: 'active', paidThroughAt: '2026-10-20T00:00:00.000Z' })
+    renewal.memory.seedAccess({ subject, planCode: 'creator_pro', status: 'active', billingProvider: 'cashfree', providerSubscriptionId: paid.providerSubscriptionId, periodStartedAt: null, periodEndsAt: '2026-10-23T00:00:00.000Z', cancelAtPeriodEnd: false })
+    const switched = await renewal.service.startCheckout({ subject, actor, interval: 'year' })
+    expect(call(renewal.client.createSubscription).firstChargeAt).toEqual(new Date('2026-10-20T00:00:00.000Z'))
+    expect(switched).not.toHaveProperty('firstChargeAt')
+    expect(renewal.memory.checkouts.get(switched.checkoutId)?.nextChargeAt).toBeNull()
+    expect(await renewal.memory.store.firstChargeTimeSent(switched.checkoutId)).toBeNull()
+
+    // A plan given by the team that ends within a day: a renewal, so still no date (today's behaviour).
+    const ending = setup()
+    ending.memory.seedAccess({ subject, planCode: 'creator_pro', status: 'active', billingProvider: 'admin', providerSubscriptionId: null, periodStartedAt: null, periodEndsAt: new Date(NOW.getTime() + 3_600_000).toISOString(), cancelAtPeriodEnd: false })
+    const afterGrant = await ending.service.startCheckout({ subject, actor, interval: 'month' })
+    expect(call(ending.client.createSubscription).firstChargeAt).toBeNull()
+    expect(await ending.memory.store.firstChargeTimeSent(afterGrant.checkoutId)).toBeNull()
+
+    // A free-time coupon: its own date.
+    const withCoupon = setup()
+    withCoupon.couponGate.add({ code: 'WELCOME3', freeMonths: 3 })
+    const couponed = await withCoupon.service.startCheckout({ subject, actor, interval: 'month', couponCode: 'WELCOME3' })
+    expect(call(withCoupon.client.createSubscription).firstChargeAt).toEqual(new Date('2027-01-01T06:00:00.000Z'))
+    expect(await withCoupon.memory.store.firstChargeTimeSent(couponed.checkoutId)).toBeNull()
+
+    // An admin-only daily test price: unchanged (no date sent).
+    const admin = setup()
+    const test = await admin.service.startCheckout({ subject, actor, interval: 'day', allowAdminOnlyPrices: true })
+    expect(call(admin.client.createSubscription).firstChargeAt).toBeNull()
+    expect(test).not.toHaveProperty('firstChargeAt')
+  })
+
+  it('a double click reopens the same setup with its date; a setup started before the fix is never reopened', async () => {
+    const { service, client, memory } = setup()
+    const first = await service.startCheckout({ subject, actor, interval: 'year' })
+    const again = await service.startCheckout({ subject, actor, interval: 'year' })
+    expect(again).toMatchObject({ checkoutId: first.checkoutId, firstChargeAt: first.firstChargeAt })
+    expect(client.createSubscription).toHaveBeenCalledTimes(1)
+
+    // An unfinished setup from before the fix (no date): a new one is made, with a date.
+    const old = setup()
+    old.memory.seedCheckout({ price: yearly, subject, status: 'created' })
+    const fresh = await old.service.startCheckout({ subject, actor, interval: 'year' })
+    expect(old.client.createSubscription).toHaveBeenCalledTimes(1)
+    expect(fresh.firstChargeAt).toBe('2026-10-02T06:15:00.000Z')
+    expect(memory.checkouts.size).toBe(1)
+  })
+
+  it('after approval: Cashfree’s date, the waiting days once, the ₹1 check in the email, and the job never raises a charge', async () => {
+    const context = setup()
+    const { service, client, memory } = context
+    const started = await service.startCheckout({ subject, actor, interval: 'month' })
+    await service.handleWebhook(signed(statusWebhook(`snss_${hex(started.checkoutId)}`, 'ACTIVE')))
+    const approved = memory.checkouts.get(started.checkoutId)!
+    // Cashfree's next_schedule_date replaces the date sent.
+    expect(approved.nextChargeAt).toBe('2026-10-03T06:00:00.000Z')
+    const access = [...memory.access.values()][0]!
+    expect(access.periodEndsAt).toBe('2026-10-06T06:00:00.000Z')
+
+    expect(await service.runSweep()).toMatchObject({ setupEmails: 1, chargesRaised: 0 })
+    const email = call(context.setupMailer)
+    expect(email.text).toContain('1. Cashfree took ₹1 to check your auto-pay. It’s refunded in 3–5 working days.')
+    expect(email.text).toContain('Your first real payment of ₹100 is taken on 3 Oct 2026.')
+    expect(client.raiseCharge).not.toHaveBeenCalled()
   })
 })

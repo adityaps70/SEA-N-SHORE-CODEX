@@ -116,7 +116,7 @@ function sameSubject(checkout: CheckoutRecord, subject: BillingSubject) {
  * coupons, Part B: a coupon checkout charged by Sea N Shore always starts with the ₹1 authorization, and its first
  * payment is the discounted price.
  */
-function firstChargeOf(checkout: { amountMinor: number; interval: BillingInterval; startsAt: string | null; chargeMode?: 'auto' | 'merchant'; couponAmountMinor?: number | null; couponPayments?: number | null }): FirstChargeNotice | null {
+function firstChargeOf(checkout: { amountMinor: number; interval: BillingInterval; startsAt: string | null; chargeMode?: 'auto' | 'merchant'; couponAmountMinor?: number | null; couponPayments?: number | null; firstChargeAt?: string | null }): FirstChargeNotice | null {
   const on = formatBillingDate(checkout.startsAt)
   const limit = { limitLabel: formatMoney(checkout.amountMinor, 'INR'), per: INTERVAL_LABELS[checkout.interval].per }
   if (checkout.chargeMode === 'merchant') {
@@ -124,7 +124,19 @@ function firstChargeOf(checkout: { amountMinor: number; interval: BillingInterva
       ? { amountLabel: formatMoney(chargeAmountForCycle(checkout, 1), 'INR'), on, discounted: true, discountPayments: checkout.couponPayments, ...limit }
       : { amountLabel: formatMoney(chargeAmountForCycle(checkout, 1), 'INR'), on, discounted: false, ...limit }
   }
-  return on ? { amountLabel: formatMoney(checkout.amountMinor, 'INR'), on, ...limit } : null
+  if (on) return { amountLabel: formatMoney(checkout.amountMinor, 'INR'), on, ...limit }
+  // Owner (31 Dec): a plain purchase: "Your first payment of ₹999 will be taken on or after 2 Jan 2027."
+  const plain = formatBillingDate(checkout.firstChargeAt)
+  return plain ? { amountLabel: formatMoney(checkout.amountMinor, 'INR'), on: plain, onOrAfter: true, ...limit } : null
+}
+
+/**
+ * Owner (31 Dec): the first charge date sent to Cashfree for a plain purchase that is not approved yet: its
+ * next_charge_at, which only such a checkout has before approval (every other one gets it when Cashfree approves).
+ */
+function plainFirstChargeOf(checkout: CheckoutRecord | null) {
+  if (!checkout || checkout.chargeMode === 'merchant' || checkout.startsAt || checkout.trialUntil || checkout.couponFreeUntil) return null
+  return checkout.status === 'created' || checkout.status === 'pending_approval' ? checkout.nextChargeAt : null
 }
 
 /**
@@ -425,7 +437,10 @@ export async function restartPlanCheckoutAction(checkoutId: string): Promise<Res
 export async function reopenPlanCheckoutAction(checkoutId: string): Promise<ReopenPlanCheckoutResult> {
   try {
     const own = await ownCheckout(checkoutId, 'buy')
-    if (!own || own.checkout.status !== 'created' || !own.checkout.sessionId) {
+    // Owner (31 Dec): a plain purchase whose first charge date (next_charge_at before approval) has passed is not
+    // reopened: approving it now would be a late approval of a date already gone. "Start again" sets a fresh date.
+    const plainFirstCharge = plainFirstChargeOf(own?.checkout ?? null)
+    if (!own || own.checkout.status !== 'created' || !own.checkout.sessionId || (plainFirstCharge && Date.parse(plainFirstCharge) <= Date.now())) {
       return { ok: false, error: 'This setup can’t be reopened any more. Select “Start again” to set up auto-pay afresh.' }
     }
     return {
@@ -433,7 +448,7 @@ export async function reopenPlanCheckoutAction(checkoutId: string): Promise<Reop
       checkoutId: own.checkout.id,
       subscriptionSessionId: own.checkout.sessionId,
       mode: own.checkout.environment,
-      firstCharge: firstChargeOf(own.checkout),
+      firstCharge: firstChargeOf({ ...own.checkout, firstChargeAt: plainFirstCharge }),
     }
   } catch (error) {
     if (error instanceof BillingForbiddenError) return { ok: false, error: error.userMessage }

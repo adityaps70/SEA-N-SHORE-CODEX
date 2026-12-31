@@ -230,7 +230,21 @@ export type CheckoutInsert = {
   couponPayments?: number | null
   /** Auto-pay free trials: the fixed free-until date of a trial checkout (it equals startsAt without a coupon). */
   trialUntil?: Date | null
+  /**
+   * Owner (31 Dec): a plain purchase's first charge date, sent to Cashfree (plans.ts plainPurchaseFirstChargeAt). Saved
+   * as the checkout's next_charge_at (the date shown before approval) and in its checkout_created audit row
+   * (FIRST_CHARGE_SENT_DETAIL), which is how the ledger knows, with no migration, that this mandate gets the waiting
+   * days once only. Absent on every other checkout and on every checkout created before the fix.
+   */
+  firstChargeAt?: Date | null
 }
+
+/**
+ * Owner (31 Dec): the key, in a checkout's checkout_created audit row (payment_audit_events.details), of the first
+ * charge date sent to Cashfree for a plain purchase. Its presence marks a mandate created after the first charge date
+ * fix; mandates created before it have no such key and keep their old waiting-access rule.
+ */
+export const FIRST_CHARGE_SENT_DETAIL = 'firstChargeTimeSent'
 
 /**
  * Everything the ledger needs from the database, always inside ONE transaction (the
@@ -266,6 +280,12 @@ export type BillingStore = {
    */
   hasSuccessfulChargeWithIds(checkoutId: string, providerPaymentIds: string[], exceptPaymentId: string | null): Promise<boolean>
   audit(entry: PaymentAuditEntry): Promise<void>
+  /**
+   * Owner (31 Dec): the first charge date sent to Cashfree when this plain purchase was created (its checkout_created
+   * audit row, FIRST_CHARGE_SENT_DETAIL), or null: a trial, coupon or renewal checkout, or any checkout created before
+   * the fix.
+   */
+  firstChargeTimeSent(checkoutId: string): Promise<string | null>
   /** The subject's free trial, whenever it ran (there is at most one, ever). */
   getTrial(subject: BillingSubject): Promise<TrialRecord | null>
   getTrialById(id: string): Promise<TrialRecord | null>

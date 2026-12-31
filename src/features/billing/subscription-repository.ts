@@ -4,7 +4,7 @@ import { recordPaymentAudit } from '@/features/payments/audit'
 import type { CashfreeMode } from '@/features/payments/types'
 import { isBillingInterval, isPublicBillingInterval, type BillingInterval, type BillingSubject, type PaidPlanCode } from './plans'
 import { mapAccess, mapCheckout, mapPayment, mapPlanPrice, mapTrial } from './subscription-store'
-import { SUBJECT_PAYMENTS_LIMIT, type AccessRecord, type CheckoutRecord, type PaymentRecord, type PlanPrice, type TrialRecord, type TrialTerms } from './subscription-types'
+import { FIRST_CHARGE_SENT_DETAIL, SUBJECT_PAYMENTS_LIMIT, type AccessRecord, type CheckoutRecord, type PaymentRecord, type PlanPrice, type TrialRecord, type TrialTerms } from './subscription-types'
 
 /** A timestamp column (a Date from pg, or text) as an ISO string; null when empty or not a time. */
 function isoOrNull(value: unknown) {
@@ -473,9 +473,13 @@ export function createSubscriptionRepository(input: { query?: Query } = {}) {
    * migration 0119), with the first charge the job raised (Part B) and the first payment Cashfree already took. Only
    * mandates approved in the last 7 days: an older one is never told late.
    */
-  async function listSetupEmailsDue(now: Date, limit = 50): Promise<Array<{ checkout: CheckoutRecord; firstScheduledFor: string | null; firstPaidAt: string | null }>> {
+  async function listSetupEmailsDue(now: Date, limit = 50): Promise<Array<{ checkout: CheckoutRecord; firstScheduledFor: string | null; firstPaidAt: string | null; firstChargeSent: boolean }>> {
     const rows = await queryRows(
       `select checkout.*,
+         -- Owner (31 Dec): a plain purchase created with a first charge date (and so with the ₹1 check).
+         exists (select 1 from public.payment_audit_events created
+           where created.subject_type = 'subscription_checkout' and created.subject_id = checkout.id::text
+             and created.action = 'checkout_created' and created.details ? '${FIRST_CHARGE_SENT_DETAIL}') as first_charge_sent,
          (select min(charge.scheduled_for) from public.subscription_payments charge
            where charge.checkout_id = checkout.id and charge.payment_type = 'CHARGE' and charge.status = 'pending') as first_scheduled_for,
          (select min(coalesce(paid.paid_at, paid.created_at)) from public.subscription_payments paid
@@ -489,7 +493,7 @@ export function createSubscriptionRepository(input: { query?: Query } = {}) {
        limit $2::int`,
       [now.toISOString(), Math.min(Math.max(limit, 1), 200)],
     )
-    return rows.map((row) => ({ checkout: mapCheckout(row), firstScheduledFor: isoOrNull(row.first_scheduled_for), firstPaidAt: isoOrNull(row.first_paid_at) }))
+    return rows.map((row) => ({ checkout: mapCheckout(row), firstScheduledFor: isoOrNull(row.first_scheduled_for), firstPaidAt: isoOrNull(row.first_paid_at), firstChargeSent: row.first_charge_sent === true }))
   }
 
   /** The "auto-pay is set up" email for this mandate went out (once: a second call changes nothing). */
