@@ -67,9 +67,9 @@ export class AlreadySubscribedError extends Error {
   constructor(readonly code: 'same_plan_renewing' | 'open_ended_plan') { super(code); this.name = 'AlreadySubscribedError' }
 }
 /**
- * Owner (31 Dec): a new auto-pay that would take its first payment within a day or two is refused while the member's
- * current auto-pay may still take one, so nobody is ever charged twice. payment_due: the current plan's next payment
- * is due within a day (change the plan once it has gone through). payment_in_progress: a payment on the current
+ * Owner (31 Dec): a new auto-pay replacing the member's current one is refused while the current auto-pay may still
+ * take a payment, so nobody is ever charged twice. payment_due: the current plan's next payment is due within 3 days
+ * (change the plan once it has gone through). payment_in_progress: a payment on the current
  * auto-pay is still being processed (here or at Cashfree). payment_unconfirmed: Cashfree could not be asked.
  */
 export class PlanChangeNotNowError extends Error {
@@ -90,6 +90,11 @@ function chargeRemark(checkout: CheckoutRecord, cycle: number, discounted: boole
 }
 
 /** Owner (31 Dec): how long a started, unfinished new setup holds the old mandate's retry (an abandoned one stops holding). */
+/**
+ * Owner (31 Dec, after review): a new auto-pay replacing the current auto-renewing one is refused while that one's next
+ * payment is due within 3 days: once Cashfree has sent its pre-debit notice it may not be able to stop that payment.
+ */
+export const REPLACEMENT_PAYMENT_DUE_WINDOW_MS = 3 * 24 * 60 * 60 * 1000
 const OPEN_REPLACEMENT_WINDOW_MS = 2 * 24 * 60 * 60 * 1000
 
 /** Cashfree payment statuses that are final: anything else on a listed charge is still being processed. */
@@ -346,7 +351,7 @@ export function createSubscriptionService(deps: {
   }
 
   /**
-   * Owner (31 Dec): a new setup replacing a mandate ("Use a different payment method", a plan change within a day) was
+   * Owner (31 Dec): a new setup replacing a mandate (any plan change or "Use a different payment method") was
    * approved after the mandate it replaces took a payment. Keep the earlier mandate and set the new one aside only when
    * Cashfree confirms that payment as SUCCESS and the earlier mandate as still running; then cancel the new mandate at
    * Cashfree (retried by the billing job, raised to the team when it fails). Otherwise (a payment not final or not
@@ -455,7 +460,7 @@ export function createSubscriptionService(deps: {
     /**
      * Owner (31 Dec): "Use a different payment method" on the current plan: the same plan on a new mandate, also while
      * the current one is on auto-renew (then the new mandate's first payment is the day the plan is paid to, or it is
-     * refused while a payment on the current one is due within a day or in progress). Without it, the same plan on
+     * refused while a payment on the current one is due within 3 days or in progress). Without it, the same plan on
      * auto-renew is refused (same_plan_renewing) as before.
      */
     paymentMethodChange?: boolean
@@ -528,8 +533,16 @@ export function createSubscriptionService(deps: {
       : null
     const sentFirstChargeAt = plainFirstChargeAt ?? replacementFirstChargeAt
     // Never charged twice: such a first payment comes within a day or two, so it is refused while the current auto-pay
-    // could still take one (a renewal due within a day, or a payment still being processed here or at Cashfree).
-    if (sentFirstChargeAt) await refuseWhileCurrentMandateMayCharge(client, schedule, at)
+    // could still take one (a renewal due within 3 days, or a payment still being processed here or at Cashfree).
+    if (sentFirstChargeAt) {
+      await refuseWhileCurrentMandateMayCharge(client, schedule, at, { askCashfree: true })
+    } else if (!trialUntil && !coupon && schedule.currentPlan && schedule.renewingPaid) {
+      // Owner (31 Dec, after review): any other new auto-pay that replaces the current auto-renewing one (a plan or
+      // payment method change starting on the paid-to date, monthly to yearly) is refused while its next payment is due
+      // within 3 days or one of its payments is being processed here. A payment that still goes through before the new
+      // auto-pay is approved keeps the old one (the new one is set aside); one after it is credited (ledger).
+      await refuseWhileCurrentMandateMayCharge(client, schedule, at, { askCashfree: false })
+    }
 
     const reusable = await repository.findReusableCheckout(input.subject, price.id, config.environment, new Date(at.getTime() - REUSE_WINDOW_MS))
     if (reusable?.sessionId) {
@@ -731,28 +744,30 @@ export function createSubscriptionService(deps: {
   }
 
   /**
-   * Owner (31 Dec): before a new auto-pay whose first payment comes within a day or two (a plain purchase, a plan change
-   * over a plan paid to less than ~26 hours ahead, "Use a different payment method"), make sure the member's current
-   * auto-pay cannot also take one:
-   * - a renewal still on auto-renew (not past due) whose next payment is due within ~26 hours: refused (payment_due);
-   *   the member changes the plan once it has gone through (then the new plan starts when it ends, as before);
-   * - a payment on the current mandate still being processed: ours (raised or being raised), or one Cashfree lists
-   *   that is not final, or a success Cashfree has that is not recorded here yet: refused (payment_in_progress);
-   * - Cashfree cannot be asked: refused (payment_unconfirmed), nothing set up.
+   * Owner (31 Dec): before a new auto-pay replacing the member's current one (a plan change, "Use a different payment
+   * method"), make sure the current auto-pay cannot also take a payment:
+   * - a renewal still on auto-renew (not past due) whose next payment is due within 3 days (owner, after review; it was
+   *   ~26 hours): refused (payment_due); the member changes the plan once it has gone through;
+   * - a payment on the current mandate still being processed: ours (raised or being raised), or, when the new first
+   *   payment comes within a day or two (askCashfree), one Cashfree lists that is not final, or a success Cashfree has
+   *   that is not recorded here yet: refused (payment_in_progress);
+   * - askCashfree and Cashfree cannot be asked: refused (payment_unconfirmed), nothing set up.
    * A closed mandate (cancelled, ended, replaced, failed) takes nothing more and is not checked.
    */
   async function refuseWhileCurrentMandateMayCharge(
     client: CashfreeSubscriptionsClient,
     schedule: { renewingPaid: boolean; pastDue: boolean; carryOver: Date | null; mandate: CheckoutRecord | null },
     at: Date,
+    options: { askCashfree: boolean },
   ) {
     const mandate = schedule.mandate
     if (!mandate || CLOSED_CHECKOUT_STATUSES.includes(mandate.status) || ['created', 'pending_approval'].includes(mandate.status)) return
     if (schedule.renewingPaid && !schedule.pastDue) {
       const next = parseTime(mandate.nextChargeAt) ?? schedule.carryOver
-      if (next && next.getTime() <= at.getTime() + SCHEDULED_START_MIN_MS) throw new PlanChangeNotNowError('payment_due')
+      if (next && next.getTime() <= at.getTime() + REPLACEMENT_PAYMENT_DUE_WINDOW_MS) throw new PlanChangeNotNowError('payment_due')
     }
     if (await transaction((tx) => storeFor(tx).hasChargeInFlight(mandate.id))) throw new PlanChangeNotNowError('payment_in_progress')
+    if (!options.askCashfree) return
     let listed: Awaited<ReturnType<CashfreeSubscriptionsClient['listSubscriptionPayments']>>
     try {
       listed = await client.listSubscriptionPayments(mandate.providerSubscriptionId)
