@@ -12,8 +12,8 @@
 import { createServer } from 'node:http'
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import {
-  API_VERSION, LATE_APPROVAL_OFFSETS_MIN, METHODS, PLAN_BODY, PRODUCTION_HOSTS, SANDBOX_BANK, SANDBOX_CARD, SANDBOX_OTP, SANDBOX_UPI, TESTS,
-  addMinutes, cashfreeTime, createBody, firstChargeFor, isProfileInactive, istLabel, parseId, parseIds, parseList, paymentsLine, pickPayments, pickSubscription,
+  API_VERSION, METHODS, PLAN_BODY, PRODUCTION_HOSTS, SANDBOX_BANK, SANDBOX_CARD, SANDBOX_OTP, SANDBOX_UPI, TESTS,
+  cashfreeTime, createBody, firstChargeFor, isProfileInactive, istLabel, lateApprovalCandidates, parseId, parseIds, parseList, paymentsLine, pickPayments, pickSubscription,
   sandboxUrl, subscriptionId, summaryTable,
 } from './lib.mjs'
 
@@ -309,23 +309,26 @@ async function withBrowser(fn) {
 async function createOne(run, method, test) {
   const id = subscriptionId(run, method, test)
   const row = { id, method, test, accepted: false }
-  const candidates = test === 4 ? LATE_APPROVAL_OFFSETS_MIN : [null]
+  const start = new Date()
+  const candidates = test === 4 ? lateApprovalCandidates(start) : [firstChargeFor(test, method, start)]
   const tried = []
-  for (const offset of candidates) {
-    const now = new Date()
-    const fcd = test === 4 ? addMinutes(now, offset) : firstChargeFor(test, method, now)
+  for (const [attempt, fcd] of candidates.entries()) {
+    const offset = fcd ? Math.round((fcd.getTime() - start.getTime()) / 60_000) : null
+    // Each attempt has its own idempotency key: Cashfree answers 422 when one key comes back with another body
+    // (sandbox run of 31 Dec, test 4's second date).
+    const key = `${id}-a${attempt}`
     const returnUrl = `${ORIGIN}/return?s=${encodeURIComponent(short(id))}`
-    let res = await cf('POST', '/subscriptions', createBody({ id, method, test, firstChargeAt: fcd, returnUrl, bank: method === 'enach', inlinePlan }), id)
+    let res = await cf('POST', '/subscriptions', createBody({ id, method, test, firstChargeAt: fcd, returnUrl, bank: method === 'enach', inlinePlan }), key)
     if (!res.ok && method === 'enach' && res.status >= 400 && res.status < 500 && /bank|ifsc|account/i.test(String(res.body?.message ?? ''))) {
       tried.push(`bank details refused (${refusal(res)}); sent without them`)
-      res = await cf('POST', '/subscriptions', createBody({ id, method, test, firstChargeAt: fcd, returnUrl, bank: false, inlinePlan }), `${id}-nobank`)
+      res = await cf('POST', '/subscriptions', createBody({ id, method, test, firstChargeAt: fcd, returnUrl, bank: false, inlinePlan }), `${key}-nobank`)
     }
     if (res.ok) {
       Object.assign(row, { accepted: true, fcdSent: fcd ? cashfreeTime(fcd) : null, subscription: pickSubscription(res.body) })
       if (test === 4) tried.push(`now+${offset}min accepted`)
       break
     }
-    tried.push(`${test === 4 ? `now+${offset}min` : fcd ? `first charge ${cashfreeTime(fcd)}` : 'no first charge date'} refused: ${refusal(res)}`)
+    tried.push(`${test === 4 ? `now+${offset}min (${cashfreeTime(fcd)})` : fcd ? `first charge ${cashfreeTime(fcd)}` : 'no first charge date'} refused: ${refusal(res)}`)
     row.refusal = refusal(res)
     if (isProfileInactive(res.body)) { profileInactive ??= `POST /subscriptions: ${refusal(res)}`; break }
     if (test !== 4) break
