@@ -76,12 +76,12 @@ export class PlanChangeNotNowError extends Error {
   constructor(readonly code: 'payment_due' | 'payment_in_progress' | 'payment_unconfirmed') { super(code); this.name = 'PlanChangeNotNowError' }
 }
 
-/** Owner (31 Dec): how long a started, unfinished new setup holds the old mandate's retry (an abandoned one stops holding). */
 /**
  * Owner (31 Dec, after review): a new auto-pay replacing the current auto-renewing one is refused while that one's next
  * payment is due within 3 days: once Cashfree has sent its pre-debit notice it may not be able to stop that payment.
  */
 export const REPLACEMENT_PAYMENT_DUE_WINDOW_MS = 3 * 24 * 60 * 60 * 1000
+/** Owner (31 Dec): how long a started, unfinished new setup holds the old mandate's retry (an abandoned one stops holding). */
 const OPEN_REPLACEMENT_WINDOW_MS = 2 * 24 * 60 * 60 * 1000
 
 /** Cashfree payment statuses that are final: anything else on a listed charge is still being processed. */
