@@ -172,7 +172,7 @@ export default async function TeachPage() {
           <p>Help maritime professionals learn from real sea and shore experience. Trainer verification establishes trust; Creator Pro or an eligible Organization Pro workspace provides the publishing entitlement. Courses still pass Sea N Shore quality review before publication.</p>
           <p><span className="font-semibold text-navy-950">What we review: </span>Professional background, credentials, practical expertise, teaching fit and the value of your proposed course topics.</p>
           <p><span className="font-semibold text-navy-950">Practical. Credible. Reviewed. </span>Verified trainers do not publish automatically. Courses move through Sea N Shore review before they become available to learners.</p>
-          <p><span className="font-semibold text-navy-950">Built for maritime careers: </span>Deck, Engine, Tankers, LNG/LPG, Offshore, SIRE 2.0, Safety, Maritime Law, Leadership, Human Factors, Shore Careers, Mental Health and assessments.</p>
+          <p><span className="font-semibold text-navy-950">Built for maritime careers: </span>Deck, Engine, Tankers, LNG/LPG, Offshore, SIRE 2.0, Safety, Incident Investigation, Maritime Law, Leadership, Human Factors, Shore Careers, Mental Health and assessments.</p>
         </div>
       </details>
 
@@ -186,7 +186,7 @@ export default async function TeachPage() {
           </article>
           <article className="rounded-[1.35rem] border border-mist-100 bg-mist-50 p-5">
             <p className="text-sm font-bold text-navy-950">Built for maritime careers</p>
-            <p className="mt-2 text-sm leading-6 text-muted">Deck, Engine, Tankers, LNG/LPG, Offshore, SIRE 2.0, Safety, Maritime Law, Leadership, Human Factors, Shore Careers, Mental Health and assessments.</p>
+            <p className="mt-2 text-sm leading-6 text-muted">Deck, Engine, Tankers, LNG/LPG, Offshore, SIRE 2.0, Safety, Incident Investigation, Maritime Law, Leadership, Human Factors, Shore Careers, Mental Health and assessments.</p>
           </article>
         </aside>
       </div>

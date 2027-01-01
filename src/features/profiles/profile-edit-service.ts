@@ -15,6 +15,8 @@ export type ProfileEditRepository = Pick<
   | 'upsertCurrentOrganization'
   | 'updateRank'
   | 'updateProfileRole'
+  | 'readRankHeadline'
+  | 'followRankHeadline'
   | 'deleteMaritimeProfile'
   | 'replaceSkills'
 >
@@ -35,6 +37,7 @@ export function createProfileEditService(input: { withTransaction: ProfileEditTr
     return input.withTransaction(async (repository) => {
       const current = await repository.lockCompletedProfile(actorId)
       if (!current) serviceError('profile_edit_unavailable')
+      const rankHeadline = await repository.readRankHeadline(actorId)
 
       const usernameChanged = current.slug !== data.slug
       // A handle Sea N Shore generated at onboarding can be replaced once without using a change.
@@ -58,6 +61,7 @@ export function createProfileEditService(input: { withTransaction: ProfileEditTr
       }
 
       if (options.role) await repository.updateProfileRole(actorId, options.role)
+      await repository.followRankHeadline(actorId, rankHeadline)
       await repository.replaceSkills(actorId, data.skills)
       return true
     })

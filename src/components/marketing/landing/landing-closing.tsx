@@ -1,6 +1,6 @@
 import Image from 'next/image'
 import Link from '@/components/navigation/intent-link'
-import { ChevronDown, ChevronRight } from 'lucide-react'
+import { ChevronDown, ChevronRight, CirclePlay } from 'lucide-react'
 import { BRAND_ASSETS, BRAND_NAME } from '@/components/brand/brand-assets'
 import { FaqAccordion } from '@/components/marketing/faq/faq-accordion'
 import type { FaqItem } from '@/components/marketing/faq/faq-data'
@@ -10,6 +10,7 @@ import { configuredSocialLinks } from '@/components/navigation/social-links'
 import { BUSINESS, telHref } from '@/config/business'
 import { NewsletterFooterSignup } from '@/features/newsletter/components/newsletter-footer-signup'
 import type { PlanPriceSummary } from '@/features/billing/components/plan-cards'
+import { HOW_TO_VIDEOS_LINK } from '@/features/help/how-to-videos'
 import { INTERVAL_LABELS, type PaidPlanCode } from '@/features/billing/plans'
 import { trialBadge } from '@/features/billing/trial-copy'
 import { LANDING_LINKS } from './landing-links'
@@ -186,7 +187,7 @@ export function PricingSection({ prices, now }: { prices: LandingPlanPrices; now
   )
 }
 
-export function FaqSection({ items }: { items: FaqItem[] }) {
+export function FaqSection({ items, hasHowToVideos }: { items: FaqItem[]; hasHowToVideos: boolean }) {
   return (
     <section className="block faqsec" id="faq" aria-labelledby="faq-title">
       <div className="wrap faq-grid">
@@ -194,6 +195,7 @@ export function FaqSection({ items }: { items: FaqItem[] }) {
           <span className="eyebrow">Questions</span>
           <h2 id="faq-title">Frequently asked questions</h2>
           <p>Short answers about membership, jobs, company pages, plans and your account.</p>
+          {hasHowToVideos ? <Link className="flink" href={HOW_TO_VIDEOS_LINK.href}><CirclePlay size={18} aria-hidden="true" /> {HOW_TO_VIDEOS_LINK.label}</Link> : null}
           <Link className="flink" href="/help#faq">See all questions</Link>
         </Reveal>
         <Reveal>

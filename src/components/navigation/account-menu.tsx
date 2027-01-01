@@ -1,6 +1,8 @@
-import { Building2, LogOut, Settings, ShieldCheck, UserRound } from 'lucide-react'
+import { Building2, Handshake, LogOut, Settings, ShieldCheck, UserRound } from 'lucide-react'
 import { signOut } from '@/features/auth/actions'
 import { countryName } from '@/features/countries/catalog'
+import { OPPORTUNITIES_PATH } from '@/features/opportunities/paths'
+import { OPPORTUNITIES_MENU_DESCRIPTION, OPPORTUNITIES_NAME } from '@/features/opportunities/wording'
 import { OrganizationLogo } from '@/features/profiles/components/organization-logo'
 import type { HeaderMenuItem } from './header-menu'
 
@@ -61,18 +63,24 @@ export function accountMenuItems({
   adminCountries = null,
   organizations = [],
   organizationCount = organizations.length,
+  showOpportunities = false,
 }: {
   canAccessAdmin?: boolean
   /** Round GP: a country admin's countries (null for everyone else). */
   adminCountries?: readonly string[] | null
   organizations?: HeaderOrganization[]
   organizationCount?: number
+  /** Site setting "opportunities", for this member. */
+  showOpportunities?: boolean
 }): HeaderMenuItem[] {
   const admin = adminMenuLink({ canAccessAdmin, adminCountries })
   return [
     { href: '/profile', label: 'Profile', description: 'View and edit your Maritime Passport', icon: <UserRound className="size-4" /> },
     { href: '/organizations', label: 'Organizations', description: ORGANIZATIONS_DESCRIPTION, icon: <Building2 className="size-4" /> },
     ...organizationMenuItems(organizations, organizationCount),
+    ...(showOpportunities
+      ? [{ href: OPPORTUNITIES_PATH, label: OPPORTUNITIES_NAME, description: OPPORTUNITIES_MENU_DESCRIPTION, icon: <Handshake className="size-4" /> }]
+      : []),
     ...(admin
       ? [{ href: admin.href, label: 'Admin', description: admin.description, icon: <ShieldCheck className="size-4" /> }]
       : []),

@@ -1,12 +1,12 @@
 import Link from 'next/link'
 import type { ReactNode } from 'react'
 import type { LucideIcon } from 'lucide-react'
-import { BarChart3, CreditCard, ExternalLink, GraduationCap, Inbox, LayoutDashboard, Lock, Palette, UsersRound } from 'lucide-react'
+import { BarChart3, CreditCard, ExternalLink, GraduationCap, Handshake, Inbox, LayoutDashboard, Lock, Palette, UsersRound } from 'lucide-react'
 import { MobilePageBar } from '@/components/navigation/mobile-page-bar'
 import { organizationManageHref, organizationPlanBillingHref } from '../organization-page-profile'
 import { OrganizationLogo } from './organization-logo'
 
-export type ManageNavId = 'overview' | 'requests' | 'team' | 'branding' | 'analytics' | 'billing' | 'training'
+export type ManageNavId = 'overview' | 'requests' | 'team' | 'branding' | 'analytics' | 'billing' | 'training' | 'opportunities'
 
 type NavItem = {
   id: ManageNavId
@@ -30,6 +30,7 @@ export function OrganizationManageShell({
   locked = {},
   showBilling = false,
   showTraining = false,
+  showOpportunities = false,
   children,
 }: {
   workspace: { id: string; slug: string; name: string; logoPath: string | null }
@@ -45,6 +46,8 @@ export function OrganizationManageShell({
   showBilling?: boolean
   /** D3: "Crew training" for the owner, administrators and learning managers. */
   showTraining?: boolean
+  /** Franchise and partnership listings, for the owner and administrators while that section is switched on. */
+  showOpportunities?: boolean
   children: ReactNode
 }) {
   const slug = workspace.slug
@@ -54,6 +57,7 @@ export function OrganizationManageShell({
     // Early in the list so it is visible without scrolling the phone section row.
     ...(showBilling ? [{ id: 'billing' as const, label: 'Plan & billing', href: organizationPlanBillingHref(slug), icon: CreditCard }] : []),
     ...(showTraining ? [{ id: 'training' as const, label: 'Crew training', href: `/organizations/${slug}/training`, icon: GraduationCap }] : []),
+    ...(showOpportunities ? [{ id: 'opportunities' as const, label: 'Opportunities', href: `/organizations/${slug}/opportunities`, icon: Handshake }] : []),
     { id: 'team', label: 'Team & roles', href: `/organizations/${slug}/team`, icon: UsersRound, locked: locked.team },
     { id: 'branding', label: 'Branding', href: `/organizations/${slug}/branding`, icon: Palette, locked: locked.branding },
     { id: 'analytics', label: 'Analytics', href: `/organizations/${slug}/analytics`, icon: BarChart3, locked: locked.analytics },

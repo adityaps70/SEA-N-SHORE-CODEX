@@ -11,6 +11,7 @@ import { PlanBillingPanel } from '@/features/billing/components/plan-billing-pan
 import { PaymentHistory } from '@/features/billing/components/payment-history'
 import { paymentHistoryRepository, paymentHistoryRows, type PaymentHistoryEntry } from '@/features/billing/payment-history'
 import { loadPlanBillingView } from '@/features/billing/page-data'
+import { showsOrganizationOpportunities } from '@/features/opportunities/server'
 import { accessRoleLabel } from '@/features/organizations/access-request-labels'
 import { organizationAccessRequestRepository } from '@/features/organizations/access-request-repository'
 import { canRunCompanyTraining } from '@/features/organizations/manage-context'
@@ -125,6 +126,7 @@ export default async function OrganizationManagePage({
       pendingRequests={pendingCount}
       showBilling={billingContact}
       showTraining={canRunCompanyTraining(access, workspace.id)}
+      showOpportunities={await showsOrganizationOpportunities(access, user.id, workspace.id)}
       locked={membership ? {
         team: !can('organization.team'),
         branding: !can('organization.branding'),

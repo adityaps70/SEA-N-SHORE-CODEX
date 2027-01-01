@@ -2,7 +2,7 @@ import { MainLandmark } from '@/components/layout/main-landmark'
 import type { Metadata } from 'next'
 import { cache } from 'react'
 import Link from 'next/link'
-import { notFound } from 'next/navigation'
+import { notFound, permanentRedirect } from 'next/navigation'
 import { ArrowLeft, LockKeyhole, PlayCircle } from 'lucide-react'
 import { renderArticleHtml } from '@/features/learning/article-html'
 import { MaterialBody } from '@/features/learning/components/material-player'
@@ -11,6 +11,8 @@ import { publicCourseRepository, type PreviewLesson } from '@/features/learning/
 import { createMediaReadUrl } from '@/lib/aws/storage'
 import { cdnImageSrc } from '@/lib/media-cdn/media-cdn'
 import { courseVideoSource, type LessonMediaSource } from '@/features/learning/lesson-media-source'
+import { incidentPath } from '@/features/learning/course-categories'
+import { incidentRepository } from '@/features/learning/incident-repository'
 
 type PreviewPageProps = {
   params: Promise<{ slug: string; lessonId: string }>
@@ -71,7 +73,11 @@ async function previewMedia(assetPath: string | null, lessonType: string): Promi
 export default async function CoursePreviewPage({ params }: PreviewPageProps) {
   const { slug, lessonId } = await params
   const preview = await loadPreview(slug, lessonId)
-  if (!preview) return notFound()
+  if (!preview) {
+    // Incidents (26 Dec) open on their own page (src/proxy.ts redirects first; this is the fallback).
+    if (await incidentRepository.isPublishedIncidentSlug(slug).catch(() => false)) permanentRedirect(incidentPath(slug))
+    return notFound()
+  }
 
   const lesson = previewAsLesson(preview)
   const [media, articleHtml] = await Promise.all([

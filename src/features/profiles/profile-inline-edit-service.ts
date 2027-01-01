@@ -8,6 +8,7 @@ import type {
 import type { ProfilePreferencesInput, RetainedPersonaDetails } from './profile-preferences'
 import { createProfilePreferencesService } from './profile-preferences-service'
 import { UPDATE_PROFILE_ROLE_SQL, profileRoleValues, type ProfileRoleSelection } from '@/features/roles/profile-role-input'
+import { followRankInHeadline, readRankHeadlineState } from './headline-follows-rank'
 
 type ReturningIdRow = QueryResultRow & { id: string }
 type LockedProfileRow = QueryResultRow & {
@@ -62,6 +63,11 @@ async function saveRole(client: DatabaseQueryClient, profileId: string, role?: P
   if (role) await client.query(UPDATE_PROFILE_ROLE_SQL, profileRoleValues(profileId, role))
 }
 
+/** The rows of a query on the save's own transaction client (headline-follows-rank). */
+function rowsOn(client: DatabaseQueryClient) {
+  return async (text: string, values: readonly unknown[]) => (await client.query(text, values)).rows
+}
+
 function unavailable(): never {
   throw new Error('profile_edit_unavailable')
 }
@@ -102,6 +108,7 @@ export function createProfileInlineEditService(input: { withTransaction: Transac
       )
       const current = locked.rows[0]
       if (!current) unavailable()
+      const rankHeadline = await readRankHeadlineState(rowsOn(client), profileId)
       if (
         (current.slug ?? '') !== data.slug
         && current.username_auto_generated !== true
@@ -142,6 +149,7 @@ export function createProfileInlineEditService(input: { withTransaction: Transac
       if (isMaritime) await upsertCurrentOrganization(client, profileId, data)
       if (options.rankSubmitted) await updateRank(client, profileId, data.rank)
       await saveRole(client, profileId, options.role)
+      await followRankInHeadline(rowsOn(client), profileId, rankHeadline)
       return true
     })
   }
@@ -175,6 +183,7 @@ export function createProfileInlineEditService(input: { withTransaction: Transac
 
   async function updateProfessional(profileId: string, data: ProfileProfessionalSectionInput, role?: ProfileRoleSelection | null) {
     return input.withTransaction(async (client) => {
+      const rankHeadline = await readRankHeadlineState(rowsOn(client), profileId)
       await client.query(
         `insert into public.maritime_profiles (
            user_id, rank, current_vessel, sailing_experience_years, vessel_types,
@@ -201,6 +210,7 @@ export function createProfileInlineEditService(input: { withTransaction: Transac
         ],
       )
       await saveRole(client, profileId, role)
+      await followRankInHeadline(rowsOn(client), profileId, rankHeadline)
       return true
     })
   }
@@ -215,10 +225,12 @@ export function createProfileInlineEditService(input: { withTransaction: Transac
     options: { organization?: ProfileCurrentOrganization; rankSubmitted?: boolean; rank?: string; role?: ProfileRoleSelection | null } = {},
   ) {
     return input.withTransaction(async (client) => {
+      const rankHeadline = await readRankHeadlineState(rowsOn(client), profileId)
       if (preferences) await savePreferencesWithClient(client, profileId, preferences)
       if (options.organization) await upsertCurrentOrganization(client, profileId, options.organization)
       if (options.rankSubmitted) await updateRank(client, profileId, options.rank)
       await saveRole(client, profileId, options.role)
+      await followRankInHeadline(rowsOn(client), profileId, rankHeadline)
       return true
     })
   }
@@ -229,6 +241,7 @@ export function createProfileInlineEditService(input: { withTransaction: Transac
    */
   async function updateRole(profileId: string, role: ProfileRoleSelection, rankText: string | null) {
     return input.withTransaction(async (client) => {
+      const rankHeadline = await readRankHeadlineState(rowsOn(client), profileId)
       await saveRole(client, profileId, role)
       if (rankText) {
         await client.query(
@@ -238,6 +251,7 @@ export function createProfileInlineEditService(input: { withTransaction: Transac
           [profileId, rankText],
         )
       }
+      await followRankInHeadline(rowsOn(client), profileId, rankHeadline)
       return true
     })
   }

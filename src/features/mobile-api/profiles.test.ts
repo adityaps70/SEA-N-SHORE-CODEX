@@ -154,10 +154,10 @@ describe('GET /api/mobile/v1/profiles/:slug sections', () => {
   it('keeps the existing fields, and empty sections when the member has none', async () => {
     const { profiles } = setup({ portfolio: { experiences: [], credentials: [], learningCertificates: [] } })
     const result = await body<{ profile: Record<string, unknown> }>(await profiles.bySlug(viewer, 'placeholder.member'))
-    // Part B5 added availableFrom and openToShoreCareer; every other field is as before.
+    // Part B5 added availableFrom and openToShoreCareer, and 25 Dec memberType; every other field is as before.
     expect(Object.keys(result.profile).sort()).toEqual([
       'availableFrom', 'avatarUrl', 'certificates', 'coverUrl', 'currentCompany', 'currentVessel', 'experience', 'fullName', 'headline', 'id',
-      'isViewer', 'location', 'openToShoreCareer', 'rank', 'sailingExperienceYears', 'skills', 'slug', 'summary', 'tradingAreas', 'vesselTypes',
+      'isViewer', 'location', 'memberType', 'openToShoreCareer', 'rank', 'sailingExperienceYears', 'skills', 'slug', 'summary', 'tradingAreas', 'vesselTypes',
     ])
     expect(result.profile).toMatchObject({ experience: [], certificates: [], skills: ['ECDIS'] })
   })
@@ -289,5 +289,41 @@ describe('GET /api/mobile/v1/profiles/:slug: the professional record only for Se
     expect(isSeafarerProfile({ persona: null, profileType: 'seafarer' })).toBe(true)
     expect(isSeafarerProfile({ persona: 'seafarer', profileType: 'company' })).toBe(true)
     expect(isSeafarerProfile({ persona: undefined, profileType: 'recruiter' })).toBe(false)
+  })
+})
+
+describe('GET /api/mobile/v1/profiles/:slug: memberType, the label under the photo (25 Dec)', () => {
+  it('sends the website header’s label: the profile type, else the older identity, else the type’s label', async () => {
+    const cases: Array<[Partial<PublicProfile>, string]> = [
+      [{ persona: 'shore_professional' }, 'Shore Professional'],
+      [{ persona: 'seafarer', profileType: 'recruiter' }, 'Seafarer'],
+      [{ persona: null, primaryIdentity: 'Marine Surveyor', profileType: 'service_provider' }, 'Marine Surveyor'],
+      [{ persona: null, primaryIdentity: null, profileType: 'service_provider' }, 'Maritime Service Provider'],
+      [{ persona: null, profileType: 'seafarer' }, 'Seafarer'],
+    ]
+    for (const [overrides, label] of cases) {
+      const { profiles } = setup({ profile: profile(overrides) })
+      const result = await body<{ profile: { memberType: string } }>(await profiles.bySlug(viewer, 'placeholder.member'))
+      expect(result.profile.memberType).toBe(label)
+    }
+  })
+
+  it('sends it to the profile’s owner too', async () => {
+    const { profiles } = setup({ profile: profile({ id: viewer.id, persona: 'trainer_instructor' }) })
+    const result = await body<{ profile: { memberType: string; isViewer: boolean } }>(await profiles.bySlug(viewer, 'placeholder.member'))
+    expect(result.profile).toMatchObject({ isViewer: true, memberType: 'Trainer / Instructor' })
+  })
+
+  it('is never sent for a profile the viewer may not see (blocked, hidden, suspended: the website’s 404)', async () => {
+    const { profiles } = setup({ profile: null })
+    const response = await profiles.bySlug(viewer, 'placeholder.member')
+    expect(response.status).toBe(404)
+    expect(JSON.stringify(await response.json())).not.toContain('memberType')
+  })
+
+  it('uses the same function as the website’s profile header', () => {
+    const header = readFileSync('src/features/profiles/components/profile-header.tsx', 'utf8')
+    expect(header).toMatch(/const identityLabel = profileIdentityLabel\(profile\)/)
+    expect(readFileSync('src/features/mobile-api/profiles.ts', 'utf8')).toMatch(/memberType: profileIdentityLabel\(profile\),/)
   })
 })

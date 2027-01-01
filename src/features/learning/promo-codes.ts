@@ -31,6 +31,8 @@ export type PromoCodeRefusal =
   | 'promo_member_limit'
   | 'promo_currency'
   | 'promo_no_discount'
+  /** Too many codes that did not work for this member in the last hour (wrong-code attempt limit). */
+  | 'promo_attempts_exceeded'
 
 export function normalisePromoCode(value: string) {
   return value.trim().toUpperCase()
@@ -48,8 +50,12 @@ export function percentBasisPoints(percent: string) {
  * The discount a code gives on `baseMinor` (what the buyer would otherwise pay), in integer minor units: a percent
  * rounds down to the paisa or cent, then the maximum discount applies, then the floor that keeps the gateway minimum.
  * Returns the refusal when the code cannot apply to this price.
+ *
+ * With `allowFree` (owner, 28 Dec; needs migration 0132), a code whose discount covers the whole price makes it free:
+ * amountMinor 0, discountMinor = the whole price. A discount that leaves something to pay still keeps the ₹1 / $1
+ * floor. Without it (before 0132 runs) every code keeps the floor, as before.
  */
-export function promoDiscount(terms: PromoCodeTerms, baseMinor: number, currency: PaymentCurrency):
+export function promoDiscount(terms: PromoCodeTerms, baseMinor: number, currency: PaymentCurrency, options: { allowFree?: boolean } = {}):
   | { ok: true; discountMinor: number; amountMinor: number }
   | { ok: false; reason: PromoCodeRefusal } {
   if (!Number.isSafeInteger(baseMinor) || baseMinor <= 0) return { ok: false, reason: 'promo_no_discount' }
@@ -65,6 +71,7 @@ export function promoDiscount(terms: PromoCodeTerms, baseMinor: number, currency
     discount = terms.amountOffMinor ?? 0
   }
   if (terms.maxDiscountMinor !== null) discount = Math.min(discount, terms.maxDiscountMinor)
+  if (options.allowFree && discount >= baseMinor) return { ok: true, discountMinor: baseMinor, amountMinor: 0 }
   const floor = minTicketPriceMinor(currency)
   discount = Math.min(discount, baseMinor - floor)
   if (discount <= 0) return { ok: false, reason: 'promo_no_discount' }
@@ -80,6 +87,9 @@ export function promoRefusalMessage(reason: string) {
     case 'promo_member_limit': return 'You have already used this code the maximum number of times.'
     case 'promo_currency': return 'This code is for a different currency than this plan.'
     case 'promo_no_discount': return 'This code cannot lower this price any further.'
+    case 'promo_free_enrolment': return 'This code makes the course free. Select "Enrol free with this code".'
+    case 'promo_not_free': return 'This code does not make this course free. Apply it again to see your price.'
+    case 'promo_attempts_exceeded': return 'You have tried too many codes that did not work. Wait an hour, then try again.'
     default: return 'We could not apply this code. Please try again.'
   }
 }
@@ -131,6 +141,48 @@ export const promoCodeInputSchema = z.object({
 })
 
 export type PromoCodeInput = z.infer<typeof promoCodeInputSchema>
+
+/**
+ * True for a code that takes 100% off with no maximum discount: it makes every course it applies to free for anyone
+ * who has it (owner, 28 Dec). A fixed amount can also cover a cheap course, but it is not warned about: the list
+ * does not know every price a code for all courses meets.
+ */
+export function isHundredPercentCode(terms: Pick<PromoCodeTerms, 'discountType' | 'percentOff' | 'maxDiscountMinor'>) {
+  return terms.discountType === 'percent' && terms.maxDiscountMinor === null
+    && terms.percentOff !== null && percentBasisPoints(terms.percentOff) === 10_000
+}
+
+/** Studio warning for a code that makes a course free with no total limit or no end date. */
+export function freePromoCodeWarning(code: {
+  terms: Pick<PromoCodeTerms, 'discountType' | 'percentOff' | 'maxDiscountMinor'>
+  usageLimit: number | null
+  validUntil: string | null
+}) {
+  if (!isHundredPercentCode(code.terms)) return null
+  if (code.usageLimit !== null && code.validUntil !== null) return null
+  return 'This code makes the course free for anyone who has it. Set a total limit and an end date.'
+}
+
+/**
+ * Editing a code after it was made (owner, 28 Dec): only its total uses and its end date. Null total uses = no limit;
+ * null end date = no end. The floor (uses already taken) and the start date are checked on the server.
+ */
+export const promoCodeLimitsInputSchema = z.object({
+  codeId: z.string().uuid('We could not find this code. Reload the page and try again.'),
+  usageLimit: z.number().int('Enter a whole number of uses.').min(1, 'The usage limit is at least 1.').max(1_000_000, 'The usage limit is at most 1,000,000.').nullable(),
+  validUntil: z.string().datetime({ offset: true, message: 'Enter a valid end date.' }).nullable(),
+  /** End the code now (its end date becomes this moment). */
+  endNow: z.boolean().optional(),
+})
+
+export type PromoCodeLimitsInput = z.infer<typeof promoCodeLimitsInputSchema>
+
+export const PROMO_CODE_LIMITS_FIELD_LABELS = {
+  codeId: 'Code',
+  usageLimit: 'Total uses',
+  validUntil: 'Valid until',
+  endNow: 'End now',
+}
 
 export const PROMO_CODE_FIELD_LABELS = {
   code: 'Code',

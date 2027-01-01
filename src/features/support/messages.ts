@@ -15,6 +15,12 @@ export const SUPPORT_MEMBER_REPLY_MESSAGES = {
 export const SUPPORT_REPLY_SENT = 'Your reply has been sent. We will answer by email and here.'
 export const SUPPORT_REPLY_FAILED = 'Your reply could not be sent just now. It is still here; please try again in a minute.'
 
+/** The start of a message opened from an Opportunities listing: its name on one line, whatever the address held. */
+export function listingMessageStart(listing: string) {
+  const name = listing.replace(/\s+/g, ' ').trim().slice(0, 200)
+  return name ? `About the Opportunities listing “${name}”:\n\n` : ''
+}
+
 /** A signed-in member's new request was saved. */
 export function supportRequestSentMessage(reference: string) {
   return `Thanks, your message has been sent (reference ${reference}). We reply by email and you can follow it under Help › My requests.`

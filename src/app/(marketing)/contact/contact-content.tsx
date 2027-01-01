@@ -14,7 +14,7 @@ import type { SupportViewer } from '@/features/support/viewer'
  * Shown on /contact and in the app view (/app-view/contact): one component, so the wording is the same in both. Links
  * go through the app-view-aware link, which is the site's normal link on the website.
  */
-export function ContactContent({ viewer, officer, topic }: { viewer: SupportViewer | null; officer: GrievanceOfficer; topic: string }) {
+export function ContactContent({ viewer, officer, topic, message = '' }: { viewer: SupportViewer | null; officer: GrievanceOfficer; topic: string; message?: string }) {
   const fallback = grievanceContact()
   const named = hasGrievanceOfficer(officer)
   const grievanceEmail = named ? officer.email : fallback.email
@@ -42,6 +42,7 @@ export function ContactContent({ viewer, officer, topic }: { viewer: SupportView
           defaultEmail={viewer?.email ?? ''}
           signedIn={Boolean(viewer)}
           initialTopic={topic}
+          initialMessage={message}
         />
       </section>
 

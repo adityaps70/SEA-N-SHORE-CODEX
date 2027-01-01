@@ -22,11 +22,14 @@ import {
   updateProfileIdentitySectionFor,
   updateProfileProfessionalSectionFor,
 } from '@/features/profiles/profile-section-updates'
+import { createUnclaimedOrganizationFor } from '@/features/organizations/unclaimed-organization-service'
 import { refreshPeopleSuggestionsQuietly } from '@/features/ranking/people-refresh'
+import { ensureRoleCatalog } from '@/features/roles/catalog-runtime'
 import { taxonomyOptions } from '@/features/taxonomy/components/taxonomy-datalist'
 import { createMediaUploadUrl, deleteMediaObject, headMediaObject, readMediaObjectPrefix } from '@/lib/aws/storage'
 import { prepareMediaForCdn } from '@/lib/media-cdn/prepare-media'
 import { siteOrigin } from '@/lib/site-url'
+import { onboardingOptions } from './onboarding-options'
 import { createMobileProfileEdit } from './profile-edit'
 
 /** The website's organization picker search (app/api/profile/organization-search), with its own 60-a-minute window. */
@@ -86,6 +89,16 @@ export const mobileProfileEdit = createMobileProfileEdit({
   },
   organizationSearch: (profileId, query) => organizationSearch.search(profileId, query),
   taxonomyOptions,
+  // 25 Dec: the role pickers' lists, from the live rank list (as GET /onboarding sends them).
+  roleOptions: async () => {
+    await ensureRoleCatalog()
+    const { personas, departmentsByPersona, departments, cadetStages, cadetCourses, otherRoleTextMax } = onboardingOptions()
+    return { personas, departmentsByPersona, departments, cadetStages, cadetCourses, otherRoleTextMax }
+  },
+  ensureRoleCatalog,
+  // 25 Dec (B6): the website's "Add your organization" (unclaimed-organization-actions.ts calls the same function for
+  // the cookie member), for the member behind the token.
+  addOrganization: (profileId, input) => createUnclaimedOrganizationFor(profileId, input),
   // Part B5: the website's CV (app/api/profile/cv/route.ts reads the same profile and portfolio from the cookie session).
   cvPdf: (input) => buildProfileCvPdf(input),
   siteOrigin,

@@ -17,6 +17,7 @@ const DETAIL_PATTERNS: RegExp[] = [
   /^\/settings(\/.*)?$/,
   /^\/activities$/,
   /^\/saved$/,
+  /^\/opportunities\/[^/]+$/,
   /^\/search$/,
   /^\/plans$/,
   /^\/creator$/,

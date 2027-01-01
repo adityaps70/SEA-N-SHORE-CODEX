@@ -7,6 +7,7 @@ import { getAwsPublicProfilesByIds } from '@/features/profiles/aws-queries'
 import { createNotificationRepository, type NotificationPostPreviewRow, type NotificationRow } from './repository'
 import type { NetworkNotification, NetworkNotificationType, NotificationChrome, NotificationPostPreview } from './types'
 import { learningKindOf, learningNotificationCopy } from '@/features/learning/learning-notification-copy'
+import { opportunityNotification } from '@/features/opportunities/notification-copy'
 import type { LearningNotificationDetails } from '@/features/learning/learning-notifications'
 
 const copyByType: Record<NetworkNotificationType, string> = {
@@ -41,6 +42,14 @@ const copyByType: Record<NetworkNotificationType, string> = {
   learning_session_reminder: 'your live session starts soon',
   job_alert_match: 'new jobs match your job alert',
   organization_review_decided: 'reviewed your organization',
+  // Opportunities notifications: their words come from opportunityNotification.
+  opportunity_interest_received: 'asked about your listing',
+  opportunity_interest_accepted: 'accepted your request',
+  opportunity_interest_declined: 'answered your request',
+  opportunity_listing_approved: 'approved your listing',
+  opportunity_changes_requested: 'asked for changes to your listing',
+  opportunity_listing_rejected: 'reviewed your listing',
+  opportunity_listing_taken_down: 'took down your listing',
 }
 
 /** Round GP (Part C): "Sea N Shore verified Harbour Crew." and the like; the reason stays on the email and the page. */
@@ -161,6 +170,8 @@ function socialCopy(row: NotificationRow) {
 }
 
 function destinationFor(row: NotificationRow, actor: ProfileSummary | null, taggedMediaId: string | null = null) {
+  const opportunity = opportunityNotification(row)
+  if (opportunity) return opportunity.path
   const learning = learningCopy(row)
   if (learning) return learning.path
   if (learningKindOf(row.notification_type)) return '/learn/my-learning'
@@ -212,9 +223,10 @@ function mapNotifications(
             ? jobAlertMatchMessage(row.details)
           : row.notification_type === 'organization_review_decided'
             ? organizationReviewMessage(row.details)
-          : learningKindOf(row.notification_type)
-            ? learningCopy(row)?.message ?? 'There is news about one of your courses.'
-            : `${actorName} ${socialCopy(row)}.`,
+          : opportunityNotification(row)?.message ?? (
+            learningKindOf(row.notification_type)
+              ? learningCopy(row)?.message ?? 'There is news about one of your courses.'
+              : `${actorName} ${socialCopy(row)}.`),
       destination: destinationFor(row, actor, row.post_id ? previews.tagged.get(row.post_id)?.mediaId ?? null : null),
       postId: row.post_id,
       commentId: row.comment_id,

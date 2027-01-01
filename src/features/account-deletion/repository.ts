@@ -1,6 +1,7 @@
 import type { QueryResultRow } from 'pg'
 import { query as databaseQuery, withTransaction as databaseTransaction, type DatabaseQueryClient } from '@/lib/db/client'
 import { appleClientIdOrDefault } from '@/features/mobile-api/apple/config'
+import { countOpportunityData, deleteOpportunityData } from '@/features/opportunities/account-data'
 import { planAccountDeletion, type AccountDeletionPlan, type DeletionFacts } from './plan'
 
 type Row = QueryResultRow & Record<string, unknown>
@@ -167,6 +168,8 @@ export async function loadDeletionFacts(query: Query, profileId: string, options
     ),
   ])
 
+  const opportunities = await countOpportunityData(query, profileId, companyIds)
+
   const byCompany = new Map(organizationRows.map((row) => [String(row.company_id), row]))
   const organizations = managed.map((row) => {
     const facts = byCompany.get(String(row.company_id))
@@ -179,6 +182,7 @@ export async function loadDeletionFacts(query: Query, profileId: string, options
       jobs: count(facts?.jobs),
       events: count(facts?.events),
       courses: count(facts?.courses),
+      opportunities: opportunities.listings.get(String(row.company_id)) ?? 0,
     }
   })
   const strippedIds = organizations.filter((organization) => organization.otherActiveManagers === 0).map((organization) => organization.companyId)
@@ -201,6 +205,7 @@ export async function loadDeletionFacts(query: Query, profileId: string, options
     posts: count(social[0]?.posts),
     comments: count(social[0]?.comments),
     reactions: count(social[0]?.reactions),
+    opportunityRequests: opportunities.requests,
     personalJobs: count(personal[0]?.jobs),
     personalEvents: count(personal[0]?.events),
     personalCourses: count(personal[0]?.courses),
@@ -390,6 +395,7 @@ async function cleanupAccount(query: Query, profileId: string, currentSub: strin
     [profileId],
   )
   const owned = await removeOwnedContent(query, profileId, plan.strippedCompanyIds)
+  const opportunityFiles = await deleteOpportunityData(query, profileId, plan.strippedCompanyIds)
   const appleSignIns = await takeAppleSignIns(query, [...new Set(signIns.flatMap((row) => (
     typeof row.provider_username === 'string' && row.provider_username.trim() ? [row.provider_username.trim()] : []
   )))])
@@ -851,11 +857,11 @@ async function cleanupAccount(query: Query, profileId: string, currentSub: strin
   )
 
   return {
-    mediaPaths: [...new Set([...mediaRows, ...owned.deletedEventMedia].flatMap((row) => (
+    mediaPaths: [...new Set([...[...mediaRows, ...owned.deletedEventMedia].flatMap((row) => (
       typeof row.storage_path === 'string' && row.storage_path.trim()
         ? [row.storage_path.trim()]
         : []
-    )))],
+    )), ...opportunityFiles])],
     refundOrderIds: owned.refundOrderIds,
     cancelledEventAttendees: owned.cancelledEventAttendees,
     unmanagedCompanyIds: plan.strippedCompanyIds,

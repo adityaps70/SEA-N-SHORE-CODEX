@@ -8,6 +8,7 @@ import { getChromeCountsForRequest } from './chrome-counts'
 import { getProfilePortfolioForRequest, listMemberOrganizationsForRequest } from '@/features/profiles/request-cached-reads'
 import { getOwnProfile } from '@/features/profiles/queries'
 import type { OwnProfile } from '@/features/profiles/types'
+import { opportunitiesOpenFor } from '@/features/opportunities/switch'
 import type { HeaderOrganization } from './account-menu'
 import type { HeaderViewer } from './viewer-avatar'
 
@@ -40,7 +41,7 @@ async function adminEntry(userId: string): Promise<{ canAccessAdmin: boolean; ad
 
 /** Everything the signed-in header, phone top bar, side drawer and bottom tabs need, loaded in parallel. */
 export async function getAppChromeData(user: AwsVerifiedUser) {
-  const [counts, { canAccessAdmin, adminCountries }, profile, memberships, portfolio, liveSearch] = await Promise.all([
+  const [counts, { canAccessAdmin, adminCountries }, profile, memberships, portfolio, liveSearch, showOpportunities] = await Promise.all([
     // Round DB: the Notifications, Messages and Network badges in one query (Round 14, 3.9: only the bell's count;
     // the bell loads its list when it is opened). The Network badge is the same count as the Requests tab on /network.
     getChromeCountsForRequest(user.id),
@@ -52,6 +53,8 @@ export async function getAppChromeData(user: AwsVerifiedUser) {
     getProfilePortfolioForRequest(user.id).catch(() => null),
     // Round G (G4): search as you type in the top bar (ranking_settings.search; off keeps the plain form).
     isRankingEnabled('search', user.id).catch(() => false),
+    // The Opportunities menu entry: site setting, off when it cannot be read.
+    opportunitiesOpenFor(user.id),
   ])
   const { notificationUnreadCount, messagingUnreadCount, pendingConnectionRequestCount } = counts
   const profileCompletion = profile && (portfolio || !completionNeedsPortfolio(profile))
@@ -85,6 +88,7 @@ export async function getAppChromeData(user: AwsVerifiedUser) {
     organizationCount: memberships.length,
     pendingConnectionRequestCount,
     liveSearch,
+    showOpportunities,
   }
 }
 
@@ -105,6 +109,7 @@ export function fallbackAppChromeData(user: Pick<AwsVerifiedUser, 'email'>): App
     organizationCount: 0,
     pendingConnectionRequestCount: 0,
     liveSearch: false,
+    showOpportunities: false,
   }
 }
 
@@ -119,6 +124,7 @@ export function appHeaderProps(chrome: AppChromeData) {
     organizations: chrome.organizations,
     organizationCount: chrome.organizationCount,
     liveSearch: chrome.liveSearch,
+    showOpportunities: chrome.showOpportunities,
   }
 }
 
@@ -132,6 +138,7 @@ export function mobileAppHeaderProps(chrome: AppChromeData) {
     viewer: chrome.viewer,
     organizations: chrome.organizations,
     organizationCount: chrome.organizationCount,
+    showOpportunities: chrome.showOpportunities,
   }
 }
 

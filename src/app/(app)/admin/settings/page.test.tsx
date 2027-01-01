@@ -13,6 +13,7 @@ vi.mock('@/features/site-settings/admin-actions', () => ({
   saveAboutPageAction: vi.fn(),
   saveSocialHandlesAction: vi.fn(),
   saveSignupProtectionAction: vi.fn(),
+  saveOpportunitiesModeAction: vi.fn(),
   createSiteImageUploadAction: vi.fn(),
 }))
 
@@ -35,6 +36,7 @@ beforeEach(() => {
     if (key === 'about_page') return ABOUT
     if (key === 'social_handles') return SOCIALS
     if (key === 'signup_protection') return SIGNUP_PROTECTION
+    if (key === 'opportunities') return { mode: 'off' }
     return { name: '', email: '', responseTime: '' }
   })
   mocks.getMemberNumbers.mockResolvedValue([{ key: 'members', value: 120, label: 'members' }])
@@ -65,6 +67,15 @@ describe('Admin › Site settings (round H, H7)', () => {
     expect(screen.getByLabelText('X')).toHaveValue('placeholder_x')
     expect(screen.getByLabelText('LinkedIn')).toHaveValue('')
     expect(screen.getByRole('button', { name: 'Save social handles' })).toBeEnabled()
+  })
+
+  it('switches the Opportunities section: off, administrators only or on', async () => {
+    render(await AdminSiteSettingsPage())
+    expect(screen.getByRole('heading', { name: 'Opportunities section' })).toBeVisible()
+    expect(screen.getByRole('radio', { name: /^Off/ })).toBeChecked()
+    expect(screen.getByRole('radio', { name: /^Administrators only/ })).not.toBeChecked()
+    expect(screen.getByRole('radio', { name: /^On/ })).not.toBeChecked()
+    expect(screen.getByRole('button', { name: 'Save Opportunities setting' })).toBeEnabled()
   })
 
   it('edits sign-up protection: one domain or word per line, the spike threshold and the linked window', async () => {

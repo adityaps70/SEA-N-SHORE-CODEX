@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest'
  * onSubmit that submits without the reset (submitWithoutReset, or its own preventDefault and transition).
  */
 const LONG_FORMS = [
+  'src/features/opportunities/components/listing-form.tsx',
   'src/features/jobs/components/hiring-job-form.tsx',
   'src/features/events/components/event-form.tsx',
   'src/features/community/components/create-community-form.tsx',

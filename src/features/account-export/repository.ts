@@ -1,5 +1,6 @@
 import type { QueryResultRow } from 'pg'
 import { query as databaseQuery } from '@/lib/db/client'
+import { exportOpportunityData } from '@/features/opportunities/account-data'
 
 type ExportPayload = Record<string, unknown>
 type ExportRow = QueryResultRow & {
@@ -437,7 +438,8 @@ export function createAccountExportRepository(input: { query?: Query } = {}) {
   return {
     async exportAccountData(profileId: string): Promise<ExportPayload> {
       const rows = await query(ACCOUNT_EXPORT_SQL, [profileId])
-      return normalizeExportPayload(rows[0]?.export_data)
+      // Opportunities (migration 0129) in a query of its own: its tables may not exist yet.
+      return { ...normalizeExportPayload(rows[0]?.export_data), ...await exportOpportunityData(query, profileId) }
     },
   }
 }

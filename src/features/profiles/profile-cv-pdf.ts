@@ -1,5 +1,6 @@
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from 'pdf-lib'
 import type { ProfilePortfolio } from './profile-portfolio-types'
+import { isSeafarerProfile } from './profile-persona-rules'
 import type { PublicProfile } from './types'
 import { formatYears } from '@/lib/format'
 
@@ -10,18 +11,27 @@ const MARGIN_TOP = 48
 const MARGIN_BOTTOM = 48
 const CONTENT_WIDTH = PAGE_WIDTH - (MARGIN_X * 2)
 
-function safePdfText(value: string) {
+/** Emojis and the invisible marks that join or colour them: the PDF font has none of them, so they are left out. */
+const EMOJI = /[\p{Extended_Pictographic}\p{Regional_Indicator}\u{1F3FB}-\u{1F3FF}\u200D\uFE0E\uFE0F\u20E3]/gu
+
+/**
+ * Text the PDF's standard font can draw. The rupee sign reads "Rs.", emojis are left out, line breaks and tabs become
+ * spaces (paragraphs are kept by wrapText, which splits on line breaks first), and any other character the font
+ * can't draw is still a "?".
+ */
+export function safePdfText(value: string) {
   return value
+    .replace(/\u20B9\s*/g, 'Rs. ')
+    .replace(EMOJI, '')
     .replace(/[\u2010-\u2015]/g, '-')
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\t\n\v\f\r\u2028\u2029\x85]/g, ' ')
     .replace(/[^\x20-\x7E\xA0-\xFF]/g, '?')
 }
 
-function wrapText(text: string, font: PDFFont, size: number, maxWidth: number) {
-  const normalized = safePdfText(text).replace(/\s+/g, ' ').trim()
-  if (!normalized) return []
-  const words = normalized.split(' ')
+function wrapLine(text: string, font: PDFFont, size: number, maxWidth: number) {
+  const words = text.split(' ')
   const lines: string[] = []
   let line = ''
 
@@ -36,6 +46,37 @@ function wrapText(text: string, font: PDFFont, size: number, maxWidth: number) {
   }
   if (line) lines.push(line)
   return lines
+}
+
+/**
+ * Wraps text to the width, keeping its own line breaks: each line is wrapped on its own, and a blank line between
+ * paragraphs stays one empty line ('').
+ */
+export function wrapText(text: string, font: PDFFont, size: number, maxWidth: number) {
+  const lines: string[] = []
+  for (const source of text.split(/\r\n|[\n\r\v\f\u2028\u2029\x85]/)) {
+    const normalized = safePdfText(source).replace(/\s+/g, ' ').trim()
+    if (!normalized) {
+      if (lines.length && lines[lines.length - 1] !== '') lines.push('')
+      continue
+    }
+    lines.push(...wrapLine(normalized, font, size, maxWidth))
+  }
+  while (lines[lines.length - 1] === '') lines.pop()
+  return lines
+}
+
+/** "Maritime snapshot": only on Seafarer profiles, as the profile page's Maritime experience card (isSeafarerProfile). */
+export function maritimeSnapshot(profile: PublicProfile) {
+  const snapshot: string[] = []
+  if (!isSeafarerProfile(profile)) return snapshot
+  if (profile.rank) snapshot.push(`Rank: ${profile.rank}`)
+  if (profile.sailingExperienceYears != null) snapshot.push(`Sea service: ${formatYears(profile.sailingExperienceYears)}`)
+  if (profile.currentVessel) snapshot.push(`Current vessel: ${profile.currentVessel}`)
+  if (profile.vesselTypes.length) snapshot.push(`Vessel types: ${profile.vesselTypes.join(', ')}`)
+  if (profile.tradingAreas.length) snapshot.push(`Trading areas: ${profile.tradingAreas.join(', ')}`)
+  if (profile.shoreCareerPreference) snapshot.push('Career preference: Interested in shore opportunities')
+  return snapshot
 }
 
 function dateLabel(value: string | null) {
@@ -110,7 +151,7 @@ export async function buildProfileCvPdf({
     const indent = options?.indent ?? 0
     ensureSpace(lines.length * lineHeight + 2)
     for (const line of lines) {
-      page.drawText(line, { x: MARGIN_X + indent, y, size, font: useFont, color })
+      if (line) page.drawText(line, { x: MARGIN_X + indent, y, size, font: useFont, color })
       y -= lineHeight
     }
   }
@@ -148,7 +189,7 @@ export async function buildProfileCvPdf({
     ensureSpace(lines.length * 13 + 2)
     page.drawText('-', { x: MARGIN_X + 2, y, size: 10, font: bold, color: rgb(0.04, 0.42, 0.55) })
     lines.forEach((line, index) => {
-      page.drawText(line, { x: MARGIN_X + 16, y: y - (index * 13), size: 9.5, font: regular, color: rgb(0.17, 0.2, 0.24) })
+      if (line) page.drawText(line, { x: MARGIN_X + 16, y: y - (index * 13), size: 9.5, font: regular, color: rgb(0.17, 0.2, 0.24) })
     })
     y -= lines.length * 13
   }
@@ -171,13 +212,7 @@ export async function buildProfileCvPdf({
     paragraph(profile.summary, { size: 10, lineHeight: 14 })
   }
 
-  const snapshot: string[] = []
-  if (profile.rank) snapshot.push(`Rank: ${profile.rank}`)
-  if (profile.sailingExperienceYears != null) snapshot.push(`Sea service: ${formatYears(profile.sailingExperienceYears)}`)
-  if (profile.currentVessel) snapshot.push(`Current vessel: ${profile.currentVessel}`)
-  if (profile.vesselTypes.length) snapshot.push(`Vessel types: ${profile.vesselTypes.join(', ')}`)
-  if (profile.tradingAreas.length) snapshot.push(`Trading areas: ${profile.tradingAreas.join(', ')}`)
-  if (profile.shoreCareerPreference) snapshot.push('Career preference: Interested in shore opportunities')
+  const snapshot = maritimeSnapshot(profile)
   if (snapshot.length) {
     section('Maritime snapshot')
     snapshot.forEach(bullet)

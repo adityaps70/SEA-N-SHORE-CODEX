@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
   countryAccess: null as null | { kind: 'country'; user: { id: string }; countries: string[]; permissions: Record<string, 'view' | 'act'> },
   getAdminDashboardMetrics: vi.fn(),
   pathname: '/admin/users',
+  opportunitiesOpen: false,
+  countOpenBillingItems: vi.fn(),
   notFound: vi.fn(() => {
     throw new Error('NEXT_NOT_FOUND')
   }),
@@ -35,6 +37,9 @@ vi.mock('@/features/admin/admin-access', async () => {
 vi.mock('@/features/admin/access', () => ({
   requirePlatformAdministratorUser: mocks.requirePlatformAdministratorUser,
 }))
+vi.mock('@/features/opportunities/switch', () => ({ opportunitiesOpenFor: async () => mocks.opportunitiesOpen }))
+vi.mock('@/features/opportunities/review-repository', () => ({ reviewRepository: { counts: async () => ({ waiting: 6, reported: 1, live: 3, all: 9 }) } }))
+vi.mock('@/features/billing/needs-attention-repository', () => ({ needsAttentionRepository: { countOpen: mocks.countOpenBillingItems } }))
 vi.mock('@/features/admin/repository', () => ({
   adminRepository: { getAdminDashboardMetrics: mocks.getAdminDashboardMetrics },
 }))
@@ -69,6 +74,24 @@ describe('admin route boundary', () => {
     })
     mocks.getAdminDashboardMetrics.mockResolvedValue(metrics)
     mocks.countryAccess = null
+    mocks.opportunitiesOpen = false
+    mocks.countOpenBillingItems.mockResolvedValue(0)
+  })
+
+  it('lists Opportunities, with what is waiting, only while that section is switched on, and never for country admins', async () => {
+    render(await AdminLayout({ children: <div /> }))
+    expect(screen.queryByRole('link', { name: /Opportunities/ })).toBeNull()
+    cleanup()
+
+    mocks.opportunitiesOpen = true
+    render(await AdminLayout({ children: <div /> }))
+    expect(screen.getByRole('link', { name: /Opportunities/ })).toHaveAttribute('href', '/admin/opportunities')
+    expect(screen.getByLabelText('7 waiting')).toBeInTheDocument()
+    cleanup()
+
+    mocks.countryAccess = { kind: 'country', user: { id: '22222222-2222-4222-8222-222222222222' }, countries: ['PH'], permissions: { access: 'act' } }
+    render(await AdminLayout({ children: <div /> }))
+    expect(screen.queryByRole('link', { name: /Opportunities/ })).toBeNull()
   })
 
   it('gives a country admin with Moderation the All posts link right after it, and nothing else they lack', async () => {
@@ -129,6 +152,33 @@ describe('admin route boundary', () => {
     expect(screen.getByLabelText('5 waiting')).toBeInTheDocument()
     expect(screen.getByLabelText('2 waiting')).toBeInTheDocument()
     expect(screen.getByLabelText('1 waiting')).toBeInTheDocument()
+  })
+
+  it('shows the number of open Needs attention items on Billing, for platform administrators only (owner, 31 Dec)', async () => {
+    mocks.countOpenBillingItems.mockResolvedValue(3)
+    render(await AdminLayout({ children: <div /> }))
+    const billing = screen.getByRole('link', { name: /^Billing/ })
+    expect(billing).toHaveAttribute('href', '/admin/billing')
+    expect(within(billing).getByLabelText('3 waiting')).toHaveTextContent('3')
+    expect(within(screen.getByRole('link', { name: /^Payments/ })).queryByLabelText(/waiting/)).toBeNull()
+    cleanup()
+
+    // Nothing open: no number. A failed read: no number, and the console still renders.
+    mocks.countOpenBillingItems.mockResolvedValue(0)
+    render(await AdminLayout({ children: <div /> }))
+    expect(within(screen.getByRole('link', { name: /^Billing/ })).queryByLabelText(/waiting/)).toBeNull()
+    cleanup()
+    mocks.countOpenBillingItems.mockRejectedValue(new Error('db down'))
+    render(await AdminLayout({ children: <div>Still here</div> }))
+    expect(screen.getByText('Still here')).toBeInTheDocument()
+    expect(within(screen.getByRole('link', { name: /^Billing/ })).queryByLabelText(/waiting/)).toBeNull()
+    cleanup()
+
+    mocks.countOpenBillingItems.mockClear()
+    mocks.countryAccess = { kind: 'country', user: { id: '22222222-2222-4222-8222-222222222222' }, countries: ['PH'], permissions: { access: 'act' } }
+    render(await AdminLayout({ children: <div /> }))
+    expect(screen.queryByRole('link', { name: /^Billing/ })).toBeNull()
+    expect(mocks.countOpenBillingItems).not.toHaveBeenCalled()
   })
 
   it('still renders when queue counts cannot be loaded', async () => {

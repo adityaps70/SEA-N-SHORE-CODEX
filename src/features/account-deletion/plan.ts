@@ -28,12 +28,16 @@ export type DeletionOrganizationFacts = {
   jobs: number
   events: number
   courses: number
+  /** Opportunities listings (migration 0129). */
+  opportunities?: number
 }
 
 export type DeletionFacts = {
   posts: number
   comments: number
   reactions: number
+  /** Requests the member sent in Opportunities (migration 0129). */
+  opportunityRequests?: number
   personalJobs: number
   personalEvents: number
   personalCourses: number
@@ -99,6 +103,7 @@ function organizationSummary(organization: DeletionOrganizationFacts): string {
     organization.jobs ? pluralize(organization.jobs, 'job') : null,
     organization.events ? pluralize(organization.events, 'event') : null,
     organization.courses ? pluralize(organization.courses, 'course') : null,
+    organization.opportunities ? pluralize(organization.opportunities, 'opportunity listing') : null,
   ].filter((part): part is string => Boolean(part))
   return removed.length
     ? `Page stays; its ${listing(removed)} will be removed`
@@ -130,6 +135,7 @@ export function planAccountDeletion(facts: DeletionFacts): AccountDeletionPlan {
     facts.personalJobs ? `${pluralize(facts.personalJobs, 'job')} you posted personally` : null,
     facts.personalEvents ? `${pluralize(facts.personalEvents, 'event')} you host personally` : null,
     facts.personalCourses ? `${pluralize(facts.personalCourses, 'course')} you published personally (removed from Sea N Shore)` : null,
+    facts.opportunityRequests ? `${pluralize(facts.opportunityRequests, 'request')} you sent in Opportunities` : null,
     'Your job applications, connections, follows, saved items, alerts, learning progress and certificates',
     'Your sign-in details (email, Google and mobile sign-in)',
   ].filter((line): line is string => Boolean(line))

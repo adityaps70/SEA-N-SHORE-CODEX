@@ -16,7 +16,8 @@ import {
 /**
  * Cashfree Payment Gateway over plain HTTPS (no SDK), following
  * /home/claude/brief5/cashfree-api.txt (official docs, researched 2026-09-27):
- *   POST /orders, GET /orders/{id}, GET /orders/{id}/payments, POST /orders/{id}/refunds
+ *   POST /orders, GET /orders/{id}, GET /orders/{id}/payments, POST /orders/{id}/refunds,
+ *   PATCH /orders/{id} with order_status TERMINATED (terminate an unpaid order; free codes, 28 Dec)
  * Headers: x-client-id, x-client-secret, x-api-version (pinned below).
  * Amounts: Cashfree takes rupees with up to 2 decimals; we keep integer paise and
  * convert from the digits (currency.ts), never with floating-point arithmetic.
@@ -192,7 +193,7 @@ export function verifyCashfreeSignature(input: {
 export function createCashfreeClient(config: CashfreeConfig, fetchImpl: FetchLike = fetch) {
   const base = CASHFREE_PG_BASE_URLS[config.environment]
 
-  async function request(path: string, init: { method: 'GET' | 'POST'; body?: unknown; idempotencyKey?: string }) {
+  async function request(path: string, init: { method: 'GET' | 'POST' | 'PATCH'; body?: unknown; idempotencyKey?: string }) {
     let response: Response
     try {
       response = await fetchImpl(`${base}${path}`, {
@@ -297,6 +298,11 @@ export function createCashfreeClient(config: CashfreeConfig, fetchImpl: FetchLik
       return payload.map(mapCashfreePayment).filter((payment): payment is CashfreePayment => payment !== null)
     },
 
+    /** Terminates an ACTIVE order so it can no longer be paid. Cashfree refuses a paid order (an error). */
+    async terminateOrder(orderId: string): Promise<CashfreeOrder> {
+      return mapCashfreeOrder(await request(orderPath(orderId), { method: 'PATCH', body: { order_status: 'TERMINATED' } }))
+    },
+
     async createRefund(orderId: string, input: { refundId: string; amountMinor: number; note: string | null }): Promise<CashfreeRefund> {
       if (!/^[A-Za-z0-9]{3,40}$/.test(input.refundId)) throw new PaymentProviderError('provider_request_failed', 400, 'refund_id_invalid')
       const payload = record(await request(`${orderPath(orderId)}/refunds`, {
@@ -371,6 +377,11 @@ export function createCashfreeGateway(config: CashfreeConfig, fetchImpl: FetchLi
         note: input.note,
       })
       return { providerRefundId: refund.cfRefundId, status: mapCashfreeRefundStatus(refund.refundStatus) }
+    },
+
+    async cancelOrder(providerOrderId) {
+      const order = await client.terminateOrder(providerOrderId)
+      if (order.orderId !== providerOrderId) throw new PaymentProviderError('provider_response_invalid')
     },
 
     verifyWebhook(rawBody: string, headers: HeaderLookup) {

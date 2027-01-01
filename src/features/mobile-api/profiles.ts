@@ -7,6 +7,7 @@ import type { ProfileOrganization } from '@/features/profiles/organization-link-
 import { profileNetworkPrivacyNote, type ProfileNetworkSummary } from '@/features/profiles/profile-network-links'
 import { DEFAULT_CONNECTIONS_VISIBILITY, type ConnectionsVisibility } from '@/features/profiles/privacy-choices'
 import type { createAwsProfileQueries } from '@/features/profiles/aws-queries'
+import { profileIdentityLabel } from '@/features/profiles/profile-identity-label'
 import { EXPERIENCE_TRACK_LABELS } from '@/features/profiles/profile-persona-rules'
 import {
   credentialVerificationLabel,
@@ -80,6 +81,11 @@ export type MobileProfile = {
   id: string
   slug: string
   fullName: string
+  /**
+   * 25 Dec: the label under the profile photo on the website (its header's identity badge, profileIdentityLabel), e.g.
+   * "Seafarer" or "Shore Professional"; on every profile, the member's own included.
+   */
+  memberType: string
   headline: string | null
   summary: string | null
   rank: string | null
@@ -222,6 +228,7 @@ export function toMobileProfile(profile: PublicProfile, viewerId: string, portfo
     id: profile.id,
     slug: profile.slug,
     fullName: profile.fullName,
+    memberType: profileIdentityLabel(profile),
     headline: profile.headline,
     summary: profile.summary,
     rank: record ? profile.rank : null,

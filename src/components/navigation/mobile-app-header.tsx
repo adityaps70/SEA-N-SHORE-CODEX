@@ -27,6 +27,7 @@ export function MobileAppHeader({
   viewer = { name: 'Member', avatarUrl: null },
   organizations = [],
   organizationCount = organizations.length,
+  showOpportunities = false,
 }: {
   notificationUnreadCount?: number
   canAccessAdmin?: boolean
@@ -35,6 +36,7 @@ export function MobileAppHeader({
   viewer?: HeaderViewer
   organizations?: HeaderOrganization[]
   organizationCount?: number
+  showOpportunities?: boolean
 }) {
   const pathname = usePathname()
   // The drawer remembers the page it was opened on, so any navigation (back/forward or a link
@@ -87,6 +89,7 @@ export function MobileAppHeader({
         organizationCount={organizationCount}
         canAccessAdmin={canAccessAdmin}
         adminCountries={adminCountries}
+        showOpportunities={showOpportunities}
       />
     </>
   )

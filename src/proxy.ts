@@ -8,7 +8,9 @@ import { createRefreshRenewalStore } from '@/features/account-security/refresh-r
 import { createRefreshTokenLedger } from '@/features/account-security/refresh-token-ledger'
 import { query } from '@/lib/db/client'
 import { arrivedAtReturnPath, RETURN_PATH_COOKIE } from '@/lib/auth/return-path'
-import { publicPageCacheControl } from '@/lib/http/public-page-cache'
+import { perVisitorPageCacheControl, publicPageCacheControl } from '@/lib/http/public-page-cache'
+import { incidentRedirect, setIncidentSlugLookup } from '@/lib/http/incident-redirect'
+import { isPublishedIncidentSlugWith } from '@/features/learning/incident-sql'
 import { SESSION_RENEWED_HEADER } from '@/lib/auth/session-renewed-header'
 import {
   API_CONTENT_SECURITY_POLICY,
@@ -28,7 +30,13 @@ setRefreshRenewal(createRefreshSingleFlight({
   shared: createRefreshRenewalStore({ query: (text, values) => query(text, values), key: accountSecurityKey('refresh-renewal') }),
 }))
 
+// Incidents (owner, 26 Dec): old course addresses of a published incident redirect for good to its own page.
+setIncidentSlugLookup((slug) => isPublishedIncidentSlugWith((text, values) => query(text, values), slug))
+
 export async function proxy(incoming: NextRequest) {
+  // Before the sign-in check, so an old player link of an incident works signed out too (incident-redirect.ts).
+  const incident = await incidentRedirect(incoming)
+  if (incident) return incident
   // Round 14 (2.4): page loads carry a Report-Only CSP with a per-request nonce. Only body-less
   // GET/HEAD document requests are copied with the extra request header.
   let request = incoming
@@ -58,6 +66,10 @@ export async function proxy(incoming: NextRequest) {
   // replaces Next's `private, no-store` for that response only (public-page-cache.ts).
   const publicCacheControl = publicPageCacheControl(request, response)
   if (publicCacheControl) response.headers.set('Cache-Control', publicCacheControl)
+  // Incident Investigation, members only (owner, 26 Dec): an incident page is rendered per visitor (signed in or out),
+  // so no shared or CDN cache may keep it for anyone else.
+  const perVisitorCacheControl = perVisitorPageCacheControl(request)
+  if (perVisitorCacheControl) response.headers.set('Cache-Control', perVisitorCacheControl)
   return response
 }
 

@@ -130,6 +130,11 @@ export interface PaymentGateway {
   /** Asks the gateway whether the order is paid. The only way an order becomes paid outside webhooks. */
   confirmOrder(providerOrderId: string, proof?: CheckoutProof): Promise<OrderConfirmation>
   refund(input: RefundInput): Promise<RefundResult>
+  /**
+   * Stops an unpaid gateway order so it can no longer be paid (Cashfree: terminate). Optional: a gateway without it
+   * leaves the order to expire. A payment that still arrives is handled (refunded) by the order's own rules.
+   */
+  cancelOrder?(providerOrderId: string): Promise<void>
   /** Verifies a webhook with the raw body text, before it is parsed. */
   verifyWebhook(rawBody: string, headers: HeaderLookup): boolean
 }
