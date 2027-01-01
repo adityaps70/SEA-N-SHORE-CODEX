@@ -1,6 +1,15 @@
 import { formatMoney } from '@/features/payments/currency'
 import { FIRST_CHARGE_MAX_DAYS, type BillingInterval, type BillingSubject, type PaidPlanCode } from './plans'
-import { DUPLICATE_CYCLE_RAW_STATUS, type CheckoutRecord, type PaymentRecord } from './subscription-types'
+import type { LifetimeOrder } from './founding-member-repository'
+import {
+  CHARGE_WHILE_LIFETIME_PLAN,
+  DUPLICATE_CYCLE_RAW_STATUS,
+  LIFETIME_PLAN_MANDATE_CANCEL_FAILED,
+  LIFETIME_PLAN_MANDATE_CLOSED,
+  type CheckoutRecord,
+  type LifetimeMandateTrigger,
+  type PaymentRecord,
+} from './subscription-types'
 
 /**
  * Admin › Billing › "Needs attention" (owner, 31 Dec): billing cases a person should look at. Read-only: every item is
@@ -30,11 +39,18 @@ export const NEEDS_ATTENTION_CHECKED_ACTION = 'needs_attention_checked'
  * - FIRST_CHARGE_SENT_DETAIL: the key, in a checkout's checkout_created audit details, of the first charge date we sent.
  */
 export const SET_ASIDE_CANCEL_FAILED_ACTION = 'set_aside_mandate_cancel_failed'
-export const REFUND_REVIEW_ACTIONS = ['charge_on_replaced_mandate', 'charge_on_replaced_mandate_credited', 'charge_on_closed_mandate', 'duplicate_cycle_charge'] as const
+export const REFUND_REVIEW_ACTIONS = ['charge_on_replaced_mandate', 'charge_on_replaced_mandate_credited', 'charge_on_closed_mandate', 'duplicate_cycle_charge', CHARGE_WHILE_LIFETIME_PLAN] as const
 export type RefundReviewAction = typeof REFUND_REVIEW_ACTIONS[number]
 export const FIRST_CHARGE_MOVED_ACTION = 'first_charge_moved_by_cashfree'
 export const AMOUNT_MISMATCH_ACTION = 'charge_amount_mismatch'
 export const FIRST_CHARGE_SENT_DETAIL = 'firstChargeTimeSent'
+/**
+ * Founding Member review (owner, 1 Jan 2027): a mandate closed because the member's lifetime plan is current (details:
+ * trigger), and each failed cancel of it at Cashfree.
+ */
+export const LIFETIME_MANDATE_ACTIONS = [LIFETIME_PLAN_MANDATE_CLOSED, LIFETIME_PLAN_MANDATE_CANCEL_FAILED] as const
+/** Founding Member review (owner, 1 Jan 2027): a paid order still without lifetime access this long after payment. */
+export const FOUNDING_ORDER_WAITING_MINUTES = 120
 
 /**
  * A payment is late once it is more than this many days past its due date with no successful payment for it. UPI
@@ -54,7 +70,7 @@ export const FIRST_CHARGE_MOVED_DAYS = FIRST_CHARGE_MAX_DAYS
 /** Provider statuses of a mandate that can take no more money (as the billing job's reconcile list). */
 const MANDATE_OVER_PROVIDER_STATUSES = ['CANCELLED', 'CUSTOMER_CANCELLED', 'COMPLETED', 'EXPIRED', 'CARD_EXPIRED']
 
-export const NEEDS_ATTENTION_KINDS = ['mandate_not_cancelled', 'refund_review', 'payment_late', 'first_charge_moved', 'short_payment'] as const
+export const NEEDS_ATTENTION_KINDS = ['mandate_not_cancelled', 'refund_review', 'payment_late', 'first_charge_moved', 'short_payment', 'lifetime_mandate', 'founding_order_waiting'] as const
 export type NeedsAttentionKind = typeof NEEDS_ATTENTION_KINDS[number]
 
 export const NEEDS_ATTENTION_KIND_LABELS: Record<NeedsAttentionKind, string> = {
@@ -63,6 +79,8 @@ export const NEEDS_ATTENTION_KIND_LABELS: Record<NeedsAttentionKind, string> = {
   payment_late: 'Payment late',
   first_charge_moved: 'First payment moved by Cashfree',
   short_payment: 'Paid less than the price',
+  lifetime_mandate: 'Auto-pay while Founding Member',
+  founding_order_waiting: 'Founding Member access waiting',
 }
 
 export type NeedsAttentionItem = {
@@ -73,15 +91,18 @@ export type NeedsAttentionItem = {
   subjectName: string
   subjectHref: string
   planCode: PaidPlanCode
-  interval: BillingInterval
+  /** Null for a Founding Member (lifetime) order. */
+  interval: BillingInterval | null
   amountMinor: number
   /** The date that matters for this case (see each rule). */
   at: string
   reason: string
   checkoutId: string
   paymentId: string | null
+  /** The Cashfree id: the mandate's subscription id, or a Founding Member order's "pln_" order id. */
   providerSubscriptionId: string
-  environment: CheckoutRecord['environment']
+  /** Null for a Founding Member order (not recorded per order). */
+  environment: CheckoutRecord['environment'] | null
   /** Set when an administrator marked it as checked. */
   checked: { at: string; byName: string } | null
 }
@@ -118,6 +139,10 @@ export type FirstChargeMovedCandidate = CandidateBase & {
   everPaid: boolean
 }
 export type ShortPaymentCandidate = CandidateBase & { payment: PaymentRecord; expectedMinor: number | null; audited: boolean }
+/** Founding Member review: a mandate closed because the member's lifetime plan was current, with its cancel failures. */
+export type LifetimeMandateCandidate = CandidateBase & { triggers: LifetimeMandateTrigger[]; closedAt: string; cancelFailures: number }
+/** Founding Member review: a paid order still waiting for lifetime access. */
+export type FoundingOrderWaitingCandidate = { order: LifetimeOrder; buyerName: string }
 
 export type NeedsAttentionCandidates = {
   setAsideCancelFailed: SetAsideCancelFailedCandidate[]
@@ -126,6 +151,8 @@ export type NeedsAttentionCandidates = {
   latePayments: LatePaymentCandidate[]
   firstChargeMoved: FirstChargeMovedCandidate[]
   shortPayments: ShortPaymentCandidate[]
+  lifetimeMandates: LifetimeMandateCandidate[]
+  foundingOrdersWaiting: FoundingOrderWaitingCandidate[]
 }
 
 export type CheckedMark = { key: string; at: string; byName: string }
@@ -201,6 +228,7 @@ const REFUND_REASONS: Record<RefundReviewAction, string> = {
   charge_on_replaced_mandate_credited: 'The earlier auto-pay was charged after the new one was approved. The payment was credited to the next period; consider a refund.',
   charge_on_closed_mandate: 'Charged on an auto-pay that was closed before it gave access. The plan was not extended for it.',
   duplicate_cycle_charge: 'The same payment went through twice. The second one did not extend the plan.',
+  charge_while_lifetime_plan: 'Charged on an auto-pay while the member has the Founding Member plan. It gave no access (Creator Pro is already theirs for life); refund it.',
 }
 
 /** (b) A payment kept on record for a refund review. One item per payment. Date: when it was paid. */
@@ -357,6 +385,73 @@ export function shortPaymentItem(candidate: ShortPaymentCandidate): NeedsAttenti
   }
 }
 
+const LIFETIME_TRIGGER_REASONS: Record<LifetimeMandateTrigger, string> = {
+  approved: 'This auto-pay was approved while the member has the Founding Member plan.',
+  reread: 'This auto-pay was still running at Cashfree while the member has the Founding Member plan.',
+  charged: 'This auto-pay took a payment while the member has the Founding Member plan (listed separately for a refund).',
+  lifetime_started: 'This auto-pay was still open when the member’s Founding Member plan started.',
+}
+
+/**
+ * (f) Founding Member review (owner, 1 Jan 2027): a mandate closed because the member's lifetime plan was current. It
+ * gave no access and the lifetime plan was not changed. Approved, re-read or charged while lifetime was current: always
+ * listed (until checked). Closed when the lifetime plan started: listed only while Cashfree has not confirmed the
+ * cancel. One item per mandate. Date: when it was closed.
+ */
+export function lifetimeMandateItem(candidate: LifetimeMandateCandidate): NeedsAttentionItem | null {
+  // A setup link that ran out before approval can take no money either.
+  const open = mandateStillOpen(candidate.checkout) && (candidate.checkout.providerStatus ?? '').toUpperCase() !== 'LINK_EXPIRED'
+  const onlyAtStart = candidate.triggers.every((trigger) => trigger === 'lifetime_started')
+  if (onlyAtStart && !open) return null
+  const trigger = candidate.triggers.find((entry) => entry === 'charged') ?? candidate.triggers.find((entry) => entry !== 'lifetime_started') ?? 'lifetime_started'
+  const tries = candidate.cancelFailures === 1 ? ' (failed once)' : candidate.cancelFailures > 1 ? ` (failed ${candidate.cancelFailures} times)` : ''
+  const cancel = open
+    ? ` Cancelling it at Cashfree is not confirmed yet${tries}; the billing job tries again every hour.`
+    : ' Cashfree reports it cancelled.'
+  return {
+    ...base(candidate),
+    key: `lifetime_mandate:${candidate.checkout.id}`,
+    kind: 'lifetime_mandate',
+    amountMinor: candidate.checkout.amountMinor,
+    at: candidate.closedAt,
+    reason: `${LIFETIME_TRIGGER_REASONS[trigger]} It gave no access and was closed; the Founding Member plan was not changed.${cancel}`,
+    paymentId: null,
+    checked: null,
+  }
+}
+
+/**
+ * (g) Founding Member review (owner, 1 Jan 2027): a paid Founding Member order still without lifetime access more than
+ * FOUNDING_ORDER_WAITING_MINUTES after the payment (the member's auto-pay could not be stopped yet; the billing job tries
+ * again every hour). One item per order. Date: when it was paid.
+ */
+export function foundingOrderWaitingItem(candidate: FoundingOrderWaitingCandidate, now: Date): NeedsAttentionItem | null {
+  const { order } = candidate
+  const paid = ms(order.paidAt)
+  if (order.status !== 'paid' || order.accessGrantedAt || order.refundDueReason || !order.profileId || paid === null) return null
+  if (order.refundStatus && order.refundStatus !== 'failed') return null
+  const waited = now.getTime() - paid
+  if (waited <= FOUNDING_ORDER_WAITING_MINUTES * 60_000) return null
+  const hours = Math.floor(waited / 3_600_000)
+  return {
+    subject: { kind: 'profile', profileId: order.profileId },
+    subjectName: candidate.buyerName,
+    subjectHref: `/admin/users/${order.profileId}`,
+    planCode: 'creator_pro',
+    interval: null,
+    checkoutId: order.id,
+    providerSubscriptionId: order.providerOrderId,
+    environment: null,
+    key: `founding_order_waiting:${order.id}`,
+    kind: 'founding_order_waiting',
+    amountMinor: order.paidAmountMinor ?? order.amountMinor,
+    at: new Date(paid).toISOString(),
+    reason: `Paid for the Founding Member plan ${hours === 1 ? '1 hour' : `${hours} hours`} ago, but lifetime access has not started: the member’s current auto-pay could not be stopped yet. The billing job tries again every hour; Admin › Billing › Founding Members can finish it.`,
+    paymentId: null,
+    checked: null,
+  }
+}
+
 /** Every item the candidates make, one per key (the first wins), newest first. */
 export function needsAttentionItems(candidates: NeedsAttentionCandidates, now: Date): NeedsAttentionItem[] {
   const all = [
@@ -366,6 +461,8 @@ export function needsAttentionItems(candidates: NeedsAttentionCandidates, now: D
     ...candidates.latePayments.map((candidate) => latePaymentItem(candidate, now)),
     ...candidates.firstChargeMoved.map(firstChargeMovedItem),
     ...candidates.shortPayments.map(shortPaymentItem),
+    ...candidates.lifetimeMandates.map(lifetimeMandateItem),
+    ...candidates.foundingOrdersWaiting.map((candidate) => foundingOrderWaitingItem(candidate, now)),
   ]
   const byKey = new Map<string, NeedsAttentionItem>()
   for (const item of all) if (item && !byKey.has(item.key)) byKey.set(item.key, item)

@@ -2,6 +2,7 @@ import type { QueryResultRow } from 'pg'
 import { query as databaseQuery, withTransaction as databaseTransaction, type DatabaseQueryClient } from '@/lib/db/client'
 import { recordPaymentAudit, type PaymentAuditActorType } from '@/features/payments/audit'
 import { gatewayOrderId } from '@/features/payments/order-ids'
+import { GATEWAY_ORDER_LIFETIME_MINUTES } from '@/features/payments/event-payment-rules'
 import { parseSiteSetting, SITE_SETTING_DEFAULTS, type FoundingMemberPlanSetting } from '@/features/site-settings/schemas'
 import { resolveOrderBilling, sameBilling, type BillingInput, type BillingRefusal } from '@/features/tax/billing'
 import {
@@ -684,6 +685,58 @@ export async function recordLifetimeSecondPayment(client: Client, input: { order
     details: { providerPaymentId: input.providerPaymentId, amountMinor: input.amountMinor },
   })
   return current
+}
+
+/** Is migration 0118 applied (lifetime_plan_orders exists)? The code may run before it. */
+export async function lifetimeOrdersReady(client: Client) {
+  const [ready] = await rows(client, `select to_regclass('public.lifetime_plan_orders') is not null as ready`)
+  return ready?.ready === true
+}
+
+/**
+ * Founding Member review (owner, 1 Jan 2027): the member's order that blocks a new Creator Pro auto-pay. 'paid': a paid
+ * order (kept, or being returned; a refunded one no longer counts). 'open': an order that may still be paid (its place
+ * is held, or its Cashfree checkout has not run out). Else null; null before migration 0118.
+ */
+export async function foundingOrderBlockingPlanCheckout(
+  profileId: string,
+  now: Date,
+  query: (text: string, values?: readonly unknown[]) => Promise<QueryResultRow[]> = (sql, values) => databaseQuery<QueryResultRow>(sql, values),
+): Promise<'open' | 'paid' | null> {
+  const [ready] = await query(`select to_regclass('public.lifetime_plan_orders') is not null as ready`)
+  if (ready?.ready !== true) return null
+  const found = await query(
+    `select status from public.lifetime_plan_orders
+     where profile_id = $1::uuid
+       and (status = 'paid'
+         or (status = 'created' and (seat_held_until > $2::timestamptz or created_at > $2::timestamptz - ($3::int * interval '1 minute'))))
+     order by (status = 'paid') desc
+     limit 1`,
+    [profileId, now.toISOString(), GATEWAY_ORDER_LIFETIME_MINUTES],
+  )
+  const status = found[0]?.status
+  return status === 'paid' ? 'paid' : status === 'created' ? 'open' : null
+}
+
+/**
+ * Founding Member review (owner, 1 Jan 2027): paid orders being kept whose lifetime access has still not started more
+ * than `olderThanMinutes` after the payment, for Admin › Billing › "Needs attention". Empty before migration 0118.
+ */
+export async function listLifetimeOrdersWaitingTooLong(client: Client, input: { now: Date; olderThanMinutes: number; limit?: number }) {
+  if (!(await lifetimeOrdersReady(client))) return []
+  const found = await rows(
+    client,
+    `select o.*, coalesce(profile.full_name, 'Unknown') as buyer_name
+     from public.lifetime_plan_orders o
+     left join public.profiles profile on profile.id = o.profile_id
+     where o.status = 'paid' and o.refund_due_reason is null and o.access_granted_at is null and o.profile_id is not null
+       and (o.refund_status is null or o.refund_status = 'failed')
+       and o.paid_at < $1::timestamptz - ($2::int * interval '1 minute')
+     order by o.paid_at asc
+     limit $3::int`,
+    [input.now.toISOString(), input.olderThanMinutes, input.limit ?? 100],
+  )
+  return found.map((row) => ({ order: mapLifetimeOrder(row), buyerName: String(row.buyer_name) }))
 }
 
 /** Paid orders being kept whose lifetime access has not started yet (a Cashfree auto-pay could not be stopped). */

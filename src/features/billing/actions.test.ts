@@ -34,7 +34,7 @@ vi.mock('./subscription-service', async (importOriginal) => {
 })
 
 import { cancelAutoRenewAction, checkPlanCheckoutAction, previewPlanCouponAction, reopenPlanCheckoutAction, restartPlanCheckoutAction, startPlanCheckoutAction } from './actions'
-import { AlreadySubscribedError, PlanChangeNotNowError, BillingGatewayError, BillingNotConfiguredError, ContactDetailsRequiredError, CouponRefusedError, NothingToCancelError, PlanPriceUnavailableError } from './subscription-service'
+import { AlreadySubscribedError, FoundingMemberOrderOpenError, PlanChangeNotNowError, BillingGatewayError, BillingNotConfiguredError, ContactDetailsRequiredError, CouponRefusedError, NothingToCancelError, PlanPriceUnavailableError } from './subscription-service'
 import { autoPaySetupLines } from './checkout-messages'
 import { TrialNotAvailableError } from './trials'
 
@@ -89,6 +89,20 @@ describe('starting a plan checkout', () => {
       payment_due: 'Your plan’s next payment is due within 3 days. So that you’re never charged twice, you can make this change once that payment has gone through. Nothing new was set up.',
       payment_in_progress: 'A payment on your current auto-pay is still being processed. So that you’re never charged twice, please try again once it has gone through or failed. Nothing new was set up.',
       payment_unconfirmed: 'We couldn’t check your current auto-pay just now. Nothing new was set up and no money was taken. Please try again in a few minutes.',
+    })
+  })
+
+  it('Founding Member review (1 Jan 2027): no Creator Pro auto-pay while a Founding Member payment is open or paid, said plainly', async () => {
+    const messages: Record<string, string> = {}
+    for (const code of ['open', 'paid'] as const) {
+      mocks.startCheckout.mockRejectedValueOnce(new FoundingMemberOrderOpenError(code))
+      const result = await startPlanCheckoutAction({ target: { kind: 'personal' }, interval: 'month' })
+      expect(result.ok).toBe(false)
+      messages[code] = result.ok ? '' : result.error
+    }
+    expect(messages).toEqual({
+      open: 'Your Founding Member payment is still open. Finish it, or wait about 30 minutes for it to close, before setting up Creator Pro. Nothing new was set up.',
+      paid: 'You’ve paid for the Founding Member plan, which includes Creator Pro for life, so there is nothing to set up here. If that payment is being refunded, you can set up Creator Pro once the refund is complete. Nothing new was set up.',
     })
   })
 

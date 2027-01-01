@@ -1,5 +1,6 @@
 import type { CashfreeSubscriptionPayment } from './cashfree-subscriptions'
 import { chargeAttemptFromPaymentId, chargePaymentIdFor, chargeRetryPaymentIdFor } from './billing-config'
+import { LIFETIME_BILLING_PROVIDER } from './founding-member'
 import { chargeAmountForCycle } from './plan-coupons'
 import { recordMandateTrial } from './trials'
 import {
@@ -11,12 +12,16 @@ import {
   type BillingSubject,
 } from './plans'
 import {
+  CHARGE_WHILE_LIFETIME_PLAN,
   CLOSED_CHECKOUT_STATUSES,
   CURRENT_ACCESS_STATUSES,
   DUPLICATE_CYCLE_RAW_STATUS,
   EARLIER_PAYMENT_NOT_KEPT,
   isSetAsideForEarlierPayment,
+  LIFETIME_PLAN_MANDATE_CANCEL_FAILED,
+  LIFETIME_PLAN_MANDATE_CLOSED,
   SET_ASIDE_FOR_EARLIER_PAYMENT,
+  type LifetimeMandateTrigger,
   type AccessRecord,
   type BillingStore,
   type CheckoutRecord,
@@ -157,6 +162,65 @@ async function expireLapsed(store: BillingStore, subject: BillingSubject, now: N
 }
 
 /**
+ * Founding Member review (owner, 1 Jan 2027): the subject's current Founding Member (lifetime) plan, or null. While it
+ * is current no mandate may give access or touch that row (closeForLifetimePlan).
+ */
+async function currentLifetimeAccess(store: BillingStore, subject: BillingSubject, now: Now) {
+  const current = await store.getCurrentAccess(subject, now)
+  return current && current.billingProvider === LIFETIME_BILLING_PROVIDER ? current : null
+}
+
+/**
+ * Cashfree statuses of a mandate that can take no more money (nothing left to cancel there): closed, or a setup link
+ * that ran out before it was approved.
+ */
+export const MANDATE_OVER_AT_CASHFREE = ['CANCELLED', 'CUSTOMER_CANCELLED', 'COMPLETED', 'EXPIRED', 'CARD_EXPIRED', 'LINK_EXPIRED']
+
+/**
+ * Founding Member review (owner, 1 Jan 2027): a mandate of a member whose lifetime plan is current gives no access and
+ * never changes that plan. It is closed as 'replaced' (an already closed one keeps its status), audited
+ * (LIFETIME_PLAN_MANDATE_CLOSED, with the trigger) and cancelled at Cashfree after commit, with the same follow-up as a
+ * replaced mandate: the billing job retries it every hour until Cashfree confirms, and each failure is raised to the
+ * team (LIFETIME_PLAN_MANDATE_CANCEL_FAILED, listed in "Needs attention").
+ */
+async function closeForLifetimePlan(store: BillingStore, actor: LedgerActor, checkout: CheckoutRecord, now: Now, input: {
+  trigger: LifetimeMandateTrigger
+  lifetime: AccessRecord
+  paymentId?: string
+}): Promise<LedgerResult> {
+  const closed = isClosed(checkout.status)
+    ? checkout
+    : await setCheckoutStatus(store, actor, checkout, 'replaced', { cancelledAt: checkout.cancelledAt ?? iso(now) }, { reason: LIFETIME_PLAN_MANDATE_CLOSED })
+  await auditCheckout(store, actor, closed, LIFETIME_PLAN_MANDATE_CLOSED, checkout.status, closed.status, {
+    trigger: input.trigger,
+    lifetimeAccessId: input.lifetime.id,
+    ...(input.paymentId ? { paymentId: input.paymentId } : {}),
+  })
+  const overAtCashfree = MANDATE_OVER_AT_CASHFREE.includes((closed.providerStatus ?? '').toUpperCase())
+  return {
+    changed: true, checkout: closed, access: null, note: 'lifetime_plan_current',
+    followUps: overAtCashfree ? [] : [{ kind: 'cancel_mandate', providerSubscriptionId: closed.providerSubscriptionId, checkoutId: closed.id, attention: LIFETIME_PLAN_MANDATE_CANCEL_FAILED }],
+  }
+}
+
+/**
+ * Founding Member review (owner, 1 Jan 2027): when the member's lifetime plan has started, EVERY open mandate of theirs
+ * is closed and cancelled at Cashfree (closeForLifetimePlan), not only the one behind the plan it replaced: setups still
+ * waiting for approval (however old), approved mandates whose waiting access has lapsed, on hold and paused ones. Run
+ * after the grant commits and again by the billing job; a member without a current lifetime plan is left alone.
+ */
+export async function closeOpenMandatesForLifetimePlan(store: BillingStore, subject: BillingSubject, now: Now, actor: LedgerActor = { type: 'system' }): Promise<LedgerResult[]> {
+  await store.lockSubject(subject)
+  const lifetime = await currentLifetimeAccess(store, subject, now)
+  if (!lifetime) return []
+  const results: LedgerResult[] = []
+  for (const checkout of await store.listOpenCheckouts(subject)) {
+    results.push(await closeForLifetimePlan(store, actor, checkout, now, { trigger: 'lifetime_started', lifetime }))
+  }
+  return results
+}
+
+/**
  * Points the subject's access at this mandate. Reuses the current row when there is one
  * (switch / resume / manual grant), otherwise creates a row after expiring lapsed ones,
  * so the "one current subscription per subject" unique index is never violated.
@@ -169,6 +233,9 @@ async function attachAccess(store: BillingStore, checkout: CheckoutRecord, input
   status?: 'active' | 'past_due'
 }): Promise<{ access: AccessRecord; replaced: CheckoutRecord | null }> {
   const current = await store.getCurrentAccess(checkout.subject, input.now)
+  // Founding Member review (1 Jan 2027): a lifetime plan is never relinked to a mandate (callers close the mandate
+  // first, closeForLifetimePlan); this stops any path that did not.
+  if (current?.billingProvider === LIFETIME_BILLING_PROVIDER) throw new Error('lifetime_access_not_linkable')
   if (current) {
     let replaced: CheckoutRecord | null = null
     if (current.providerSubscriptionId && current.providerSubscriptionId !== checkout.providerSubscriptionId && current.billingProvider === 'cashfree') {
@@ -317,6 +384,10 @@ async function earlierPaymentToKeep(store: BillingStore, checkout: CheckoutRecor
 }
 
 async function activate(store: BillingStore, checkout: CheckoutRecord, update: MandateUpdate, now: Now, actor: LedgerActor): Promise<LedgerResult> {
+  // Founding Member review (1 Jan 2027): approved (or re-read as active, e.g. by the daily job) while the member's
+  // lifetime plan is current: no access, closed and cancelled at Cashfree; the lifetime row is not touched.
+  const lifetime = await currentLifetimeAccess(store, checkout.subject, now)
+  if (lifetime) return closeForLifetimePlan(store, actor, checkout, now, { trigger: checkout.activatedAt ? 'reread' : 'approved', lifetime })
   // Owner (31 Dec): the earlier mandate paid while this setup waited for approval: nothing is approved here yet (no
   // access, the earlier mandate is not replaced); Cashfree is asked first. Every approval report (webhook, poll, the
   // daily job) asks again until it is decided, so a failed check is retried.
@@ -680,6 +751,20 @@ export async function applyMandatePayment(store: BillingStore, checkoutId: strin
     return { changed: true, checkout, access, followUps: [], payment: record }
   }
   if (status !== 'success') return { changed: true, checkout, access: null, followUps: [], payment: record }
+
+  // Founding Member review (1 Jan 2027): money taken on a mandate while the member's lifetime plan is current extends
+  // nothing and never touches that plan: kept on record for a refund (CHARGE_WHILE_LIFETIME_PLAN, "Needs attention"),
+  // and the mandate is closed and cancelled at Cashfree.
+  const lifetime = await currentLifetimeAccess(store, checkout.subject, now)
+  if (lifetime) {
+    record = await store.updatePayment(record.id, { paidAt: iso(chargedAt) })
+    await auditCheckout(store, actor, checkout, CHARGE_WHILE_LIFETIME_PLAN, checkout.status, checkout.status, { paymentId: record.id, amountMinor })
+    const closed = await closeForLifetimePlan(store, actor, checkout, now, { trigger: 'charged', lifetime, paymentId: record.id })
+    return {
+      ...closed, payment: record, note: CHARGE_WHILE_LIFETIME_PLAN,
+      followUps: [...closed.followUps, { kind: 'attention', checkoutId: checkout.id, reason: CHARGE_WHILE_LIFETIME_PLAN }],
+    }
+  }
 
   if (merchant) {
     // Part B: payment number `cycle` must be at least what that payment costs: the stored discounted price for payments

@@ -48,6 +48,7 @@ import { subscriptionRepository } from './subscription-repository'
 import { chargeAmountForCycle, couponPriceLine, couponRefusalMessage, hasStoredDiscount } from './plan-coupons'
 import {
   AlreadySubscribedError,
+  FoundingMemberOrderOpenError,
   PlanChangeNotNowError,
   BillingGatewayError,
   CouponRefusedError,
@@ -252,6 +253,7 @@ export async function startPlanCheckoutAction(input: {
       }
     }
     if (error instanceof PlanChangeNotNowError) return { ok: false, error: PLAN_CHANGE_NOT_NOW_MESSAGES[error.code] }
+    if (error instanceof FoundingMemberOrderOpenError) return { ok: false, error: FOUNDING_MEMBER_ORDER_MESSAGES[error.code] }
     if (error instanceof ContactDetailsRequiredError) {
       const message = error.invalid.phone
         ? (parsed.data.phone ? PHONE_INVALID_MESSAGE : PHONE_REJECTED_MESSAGE)
@@ -267,6 +269,12 @@ export async function startPlanCheckoutAction(input: {
     return { ok: false, error: 'We couldn’t start auto-pay just now. No money was taken. Please try again.' }
   }
 }
+
+/** Founding Member review (owner, 1 Jan 2027): no Creator Pro auto-pay while a Founding Member payment is open or paid. */
+const FOUNDING_MEMBER_ORDER_MESSAGES = {
+  open: 'Your Founding Member payment is still open. Finish it, or wait about 30 minutes for it to close, before setting up Creator Pro. Nothing new was set up.',
+  paid: 'You’ve paid for the Founding Member plan, which includes Creator Pro for life, so there is nothing to set up here. If that payment is being refunded, you can set up Creator Pro once the refund is complete. Nothing new was set up.',
+} as const
 
 /** Owner (31 Dec): a new auto-pay refused while the current one may still take a payment (never charged twice). */
 const PLAN_CHANGE_NOT_NOW_MESSAGES = {

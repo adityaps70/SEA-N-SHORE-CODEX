@@ -3,6 +3,7 @@ import { subjectKey, type BillingSubject } from '../plans'
 import {
   CURRENT_ACCESS_STATUSES,
   FIRST_CHARGE_SENT_DETAIL,
+  OPEN_CHECKOUT_STATUSES,
   type AccessRecord,
   type BillingStore,
   type CheckoutRecord,
@@ -226,6 +227,12 @@ export function createMemoryBillingStore(clock: () => Date = () => new Date()) {
     },
     async hasCheckoutAudit(checkoutId, action) {
       return audits.some((row) => row.subjectType === 'subscription_checkout' && row.subjectId === checkoutId && row.action === action)
+    },
+    async listOpenCheckouts(subject) {
+      return [...checkouts.values()]
+        .filter((row) => sameSubject(row.subject, subject) && OPEN_CHECKOUT_STATUSES.includes(row.status))
+        .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+        .map((row) => ({ ...row }))
     },
     async hasOpenReplacement(checkoutId, since) {
       return [...checkouts.values()].some((row) => row.replacesCheckoutId === checkoutId && ['created', 'pending_approval'].includes(row.status)

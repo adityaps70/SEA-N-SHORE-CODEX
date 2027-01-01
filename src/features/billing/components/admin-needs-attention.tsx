@@ -11,6 +11,8 @@ const KIND_TONES: Record<NeedsAttentionKind, 'danger' | 'warning'> = {
   payment_late: 'warning',
   first_charge_moved: 'warning',
   short_payment: 'danger',
+  lifetime_mandate: 'danger',
+  founding_order_waiting: 'danger',
 }
 
 /** How many checked items are shown under "Checked" (the newest marks first). */
@@ -22,7 +24,7 @@ function ItemRow({ item }: { item: NeedsAttentionItem }) {
     <li className="grid gap-3 px-4 py-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] lg:items-start" data-testid="needs-attention-item" data-key={item.key}>
       <div className="min-w-0">
         <Link href={item.subjectHref} className="font-semibold text-ocean-700 hover:underline">{item.subjectName}</Link>
-        <p className="text-sm text-navy-800">{PLAN_LABELS[item.planCode]} {INTERVAL_LABELS[item.interval].adjective.toLowerCase()}</p>
+        <p className="text-sm text-navy-800">{PLAN_LABELS[item.planCode]} {item.interval ? INTERVAL_LABELS[item.interval].adjective.toLowerCase() : 'Founding Member (lifetime)'}</p>
         <div className="mt-1 flex flex-wrap gap-1.5">
           <AdminChip tone={KIND_TONES[item.kind]}>{NEEDS_ATTENTION_KIND_LABELS[item.kind]}</AdminChip>
           {item.environment === 'sandbox' ? <AdminChip tone="neutral">Sandbox</AdminChip> : null}
@@ -34,7 +36,7 @@ function ItemRow({ item }: { item: NeedsAttentionItem }) {
         <dd className="font-medium text-navy-950">{formatMoney(item.amountMinor, 'INR')}</dd>
         <dt className="text-muted">Date</dt>
         <dd className="font-medium text-navy-950">{formatAdminDate(item.at)}</dd>
-        <dt className="text-muted">Cashfree id</dt>
+        <dt className="text-muted">{item.kind === 'founding_order_waiting' ? 'Cashfree order' : 'Cashfree id'}</dt>
         <dd className="break-all font-mono text-xs text-navy-900">{item.providerSubscriptionId}</dd>
         {item.checked ? (
           <>

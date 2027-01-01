@@ -16,5 +16,6 @@ export const foundingMemberService = createFoundingMemberService({
       if (!(error instanceof NothingToCancelError)) throw error
     }
   },
+  closeOpenMandates: (profileId) => subscriptionService.closeMandatesForLifetimePlan({ kind: 'profile', profileId }),
   returnSiteUrl: currentSiteOrigin,
 })

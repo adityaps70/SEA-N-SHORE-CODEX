@@ -5,6 +5,7 @@ import { isBillingInterval, isPaidPlanCode, subjectKey, type BillingSubject } fr
 import {
   CHECKOUT_STATUSES,
   FIRST_CHARGE_SENT_DETAIL,
+  OPEN_CHECKOUT_STATUSES,
   type AccessPatch,
   type AccessRecord,
   type AccessStatus,
@@ -559,6 +560,17 @@ export function createSqlBillingStore(tx: DatabaseQueryClient): BillingStore {
         [checkoutId, action],
       )
       return row?.found === true
+    },
+
+    async listOpenCheckouts(subject) {
+      const { column, id } = subjectColumns(subject)
+      const found = await tx.query<Row>(
+        `select * from public.subscription_checkouts
+         where ${column} = $1::uuid and status = any($2::text[])
+         order by created_at asc`,
+        [id, [...OPEN_CHECKOUT_STATUSES]],
+      )
+      return found.rows.map(mapCheckout)
     },
 
     async hasOpenReplacement(checkoutId, since) {

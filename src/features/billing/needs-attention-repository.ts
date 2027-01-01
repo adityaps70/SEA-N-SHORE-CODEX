@@ -5,8 +5,10 @@ import {
   AMOUNT_MISMATCH_ACTION,
   FIRST_CHARGE_MOVED_ACTION,
   FIRST_CHARGE_SENT_DETAIL,
+  FOUNDING_ORDER_WAITING_MINUTES,
   kindOfKey,
   LATE_PAYMENT_DAYS,
+  LIFETIME_MANDATE_ACTIONS,
   NEEDS_ATTENTION_CHECKED_ACTION,
   NEEDS_ATTENTION_SUBJECT_TYPE,
   needsAttentionItems,
@@ -17,12 +19,13 @@ import {
   type NeedsAttentionCandidates,
   type NeedsAttentionItem,
 } from './needs-attention'
+import { listLifetimeOrdersWaitingTooLong } from './founding-member-repository'
 import { mapCheckout, mapPayment } from './subscription-store'
-import { DUPLICATE_CYCLE_RAW_STATUS } from './subscription-types'
+import { DUPLICATE_CYCLE_RAW_STATUS, LIFETIME_PLAN_MANDATE_CLOSED } from './subscription-types'
 
 /**
  * Admin › Billing › "Needs attention" (owner, 31 Dec): reads the candidates for each case (needs-attention.ts has the
- * rules) and the "Mark as checked" marks. Every statement here is a SELECT, except recordNeedsAttentionChecked, which
+ * rules) and the "Mark as checked" marks (and, Founding Member review, paid Founding Member orders still waiting for access). Every statement here is a SELECT, except recordNeedsAttentionChecked, which
  * only inserts its own payment_audit_events row: no billing table is ever updated or inserted into.
  */
 
@@ -75,7 +78,7 @@ export function createNeedsAttentionRepository(input: { query?: Query } = {}) {
          and event.action = any($1::text[])
        order by event.created_at desc
        limit $2::int`,
-      [[SET_ASIDE_CANCEL_FAILED_ACTION, ...REFUND_REVIEW_ACTIONS, FIRST_CHARGE_MOVED_ACTION, AMOUNT_MISMATCH_ACTION], EVENT_LIMIT],
+      [[SET_ASIDE_CANCEL_FAILED_ACTION, ...REFUND_REVIEW_ACTIONS, FIRST_CHARGE_MOVED_ACTION, AMOUNT_MISMATCH_ACTION, ...LIFETIME_MANDATE_ACTIONS], EVENT_LIMIT],
     )
   }
 
@@ -178,9 +181,21 @@ export function createNeedsAttentionRepository(input: { query?: Query } = {}) {
     )
   }
 
+  /** Founding Member review: paid Founding Member orders still without lifetime access after FOUNDING_ORDER_WAITING_MINUTES. */
+  async function foundingOrdersWaiting(now: Date) {
+    const client = { query: async (text: string, values?: readonly unknown[]) => ({ rows: await queryRows(text, values) }) } as unknown as Pick<DatabaseQueryClient, 'query'>
+    return listLifetimeOrdersWaitingTooLong(client, { now, olderThanMinutes: FOUNDING_ORDER_WAITING_MINUTES, limit: CANDIDATE_LIMIT })
+  }
+
   async function loadCandidates(now: Date): Promise<NeedsAttentionCandidates> {
-    const [events, closedCharges, late, firstCharges, shortPayments] = await Promise.all([auditEvents(), closedMandateChargeRows(), latePaymentRows(now), firstChargeRows(), shortPaymentRows()])
-    const candidates: NeedsAttentionCandidates = { setAsideCancelFailed: [], refundReview: [], closedMandateCharges: [], latePayments: [], firstChargeMoved: [], shortPayments: [] }
+    const [events, closedCharges, late, firstCharges, shortPayments, waitingOrders] = await Promise.all([
+      auditEvents(), closedMandateChargeRows(), latePaymentRows(now), firstChargeRows(), shortPaymentRows(), foundingOrdersWaiting(now),
+    ])
+    const candidates: NeedsAttentionCandidates = {
+      setAsideCancelFailed: [], refundReview: [], closedMandateCharges: [], latePayments: [], firstChargeMoved: [], shortPayments: [],
+      lifetimeMandates: [], foundingOrdersWaiting: waitingOrders,
+    }
+    const lifetimeMandates = new Map<string, NeedsAttentionCandidates['lifetimeMandates'][number]>()
 
     const cancelFailed = new Map<string, NeedsAttentionCandidates['setAsideCancelFailed'][number]>()
     for (const row of events) {
@@ -208,12 +223,24 @@ export function createNeedsAttentionRepository(input: { query?: Query } = {}) {
           checkout, subjectName, audited: true, everPaid: false,
           sentAt: iso(info[FIRST_CHARGE_SENT_DETAIL]), cashfreeAt: iso(info.nextScheduleDate),
         })
+      } else if ((LIFETIME_MANDATE_ACTIONS as readonly string[]).includes(action)) {
+        const seen = lifetimeMandates.get(checkout.id) ?? { checkout, subjectName, triggers: [], closedAt: eventAt, cancelFailures: 0 }
+        if (action === LIFETIME_PLAN_MANDATE_CLOSED) {
+          const trigger = info.trigger
+          if ((trigger === 'approved' || trigger === 'reread' || trigger === 'charged' || trigger === 'lifetime_started') && !seen.triggers.includes(trigger)) seen.triggers.push(trigger)
+          if (eventAt < seen.closedAt || !seen.triggers.length) seen.closedAt = eventAt
+        } else {
+          seen.cancelFailures += 1
+        }
+        lifetimeMandates.set(checkout.id, seen)
       } else if (action === AMOUNT_MISMATCH_ACTION && payment) {
         const expected = Number(info.expectedAmountMinor)
         candidates.shortPayments.push({ checkout, subjectName, payment, audited: true, expectedMinor: Number.isFinite(expected) && expected > 0 ? expected : null })
       }
     }
     candidates.setAsideCancelFailed.push(...cancelFailed.values())
+    // A mandate with only cancel failures (its closing row beyond the scan) still shows, as closed when lifetime started.
+    candidates.lifetimeMandates.push(...[...lifetimeMandates.values()].map((entry) => entry.triggers.length ? entry : { ...entry, triggers: ['lifetime_started' as const] }))
 
     for (const row of closedCharges) {
       const checkoutRow = objectRow(row.checkout_row)

@@ -3,7 +3,17 @@ import { describe, expect, it, vi } from 'vitest'
 import type { DatabaseQueryClient } from '@/lib/db/client'
 import { PaymentProviderError, PaymentVerificationError } from '@/features/payments/types'
 import { CashfreeSubscriptionsError, type CashfreeSubscriptionsClient } from './cashfree-subscriptions'
-import { BILLING_ATTENTION_LOG, CURRENT_ACCESS_STATUSES, EARLIER_PAYMENT_NOT_KEPT, isSetAsideForEarlierPayment, SET_ASIDE_FOR_EARLIER_PAYMENT, type CheckoutRecord } from './subscription-types'
+import {
+  BILLING_ATTENTION_LOG,
+  CHARGE_WHILE_LIFETIME_PLAN,
+  CURRENT_ACCESS_STATUSES,
+  EARLIER_PAYMENT_NOT_KEPT,
+  isSetAsideForEarlierPayment,
+  LIFETIME_PLAN_MANDATE_CANCEL_FAILED,
+  LIFETIME_PLAN_MANDATE_CLOSED,
+  SET_ASIDE_FOR_EARLIER_PAYMENT,
+  type CheckoutRecord,
+} from './subscription-types'
 import type { SubscriptionRepository } from './subscription-repository'
 import {
   AlreadySubscribedError,
@@ -12,6 +22,7 @@ import {
   ContactDetailsRequiredError,
   CouponRefusedError,
   createSubscriptionService,
+  FoundingMemberOrderOpenError,
   NothingToCancelError,
   PlanChangeNotNowError,
   PlanPriceUnavailableError,
@@ -56,6 +67,8 @@ function setup(options: {
   configured?: boolean; phone?: string | null; email?: string | null; client?: ReturnType<typeof fakeClient>; chargeMode?: 'auto' | 'merchant'; mailer?: null; clock?: () => Date; partialDiscountsForMembers?: boolean
   /** Auto-pay free trials: the plan_trials_2027 setting (defaults otherwise), the subject's region, and the store's clock. */
   trialSettings?: Partial<PlanTrials2027>; outsideIndia?: boolean; storeClock?: () => Date
+  /** Founding Member review (1 Jan 2027): the member's Founding Member order, and the hourly finishing of waiting orders. */
+  foundingMemberOrder?: 'open' | 'paid' | null; finishFoundingMemberOrders?: () => Promise<{ checked: number; started: number }>
 } = {}) {
   const memory = createMemoryBillingStore(options.storeClock ?? (() => NOW))
   const couponGate = createMemoryCouponGate(memory.checkouts, () => NOW)
@@ -100,6 +113,14 @@ function setup(options: {
     getCheckoutByProviderSubscriptionId: vi.fn(async (id: string) => checkoutsOf().find((row) => row.providerSubscriptionId === id) ?? null),
     listCheckoutsToReconcile: vi.fn(async () => checkoutsOf().filter((row) => ['created', 'pending_approval', 'active', 'on_hold', 'replaced'].includes(row.status))),
     listChargesDue: vi.fn(async () => checkoutsOf().filter((row) => row.status === 'active' && row.nextChargeAt).map((checkout) => ({ checkout, paidCycles: 1 }))),
+    // Founding Member review (1 Jan 2027): the real query's rule (subscription-repository.ts listLifetimeMembersWithOpenMandates).
+    listLifetimeMembersWithOpenMandates: vi.fn(async (at: Date) => {
+      const lifetime = [...memory.access.values()].filter((row) => row.billingProvider === 'lifetime' && CURRENT_ACCESS_STATUSES.includes(row.status)
+        && (!row.periodEndsAt || Date.parse(row.periodEndsAt) > at.getTime()) && row.subject.kind === 'profile')
+      return lifetime
+        .filter((row) => checkoutsOf().some((checkout) => JSON.stringify(checkout.subject) === JSON.stringify(row.subject) && ['created', 'pending_approval', 'active', 'on_hold', 'paused'].includes(checkout.status)))
+        .map((row) => row.subject)
+    }),
     // Plan coupons, Part B: the advance notices (the SQL versions are in subscription-repository.ts).
     listChargeNoticesDue: vi.fn(async (at: Date) => [...memory.payments.values()]
       .filter((payment) => {
@@ -169,6 +190,8 @@ function setup(options: {
     partialDiscountsForMembers: async () => options.partialDiscountsForMembers ?? true,
     trialSettings: async () => ({ ...SITE_SETTING_DEFAULTS.plan_trials_2027, ...options.trialSettings }),
     subjectOutsideIndia: async () => options.outsideIndia ?? false,
+    foundingMemberOrder: async () => options.foundingMemberOrder ?? null,
+    ...(options.finishFoundingMemberOrders ? { finishFoundingMemberOrders: options.finishFoundingMemberOrders } : {}),
     loadConfig: async () => (options.configured === false ? null : config),
     createClient: () => client,
     repository: repository as unknown as SubscriptionRepository,
@@ -2689,5 +2712,197 @@ describe('a new auto-pay replacing a paid-up, auto-renewing plan (owner review o
     expect(context.memory.checkouts.get(coupon.id)).toMatchObject({ status: 'active', replacesCheckoutId: checkout.id })
     expect(context.memory.audits.some((entry) => entry.action === SET_ASIDE_FOR_EARLIER_PAYMENT || entry.action === EARLIER_PAYMENT_NOT_KEPT)).toBe(false)
     expect(context.memory.checkouts.get(checkout.id)).toMatchObject({ status: 'replaced' })
+  })
+})
+
+describe('Founding Member review (owner, 1 Jan 2027): the ledger never changes a lifetime plan', () => {
+  const LIFETIME_ORDER = 'pln_founding_placeholder_0001'
+  const lifetime = (context: ReturnType<typeof setup>) => context.memory.seedAccess({
+    subject, planCode: 'creator_pro', status: 'active', billingProvider: 'lifetime', providerSubscriptionId: LIFETIME_ORDER,
+    periodStartedAt: NOW.toISOString(), periodEndsAt: null, cancelAtPeriodEnd: false,
+  })
+  const untouched = (context: ReturnType<typeof setup>, id: string) => expect(context.memory.access.get(id)).toMatchObject({
+    billingProvider: 'lifetime', providerSubscriptionId: LIFETIME_ORDER, status: 'active', periodEndsAt: null, cancelAtPeriodEnd: false,
+  })
+  const closedFor = (context: ReturnType<typeof setup>, checkoutId: string) => context.memory.audits
+    .filter((entry) => entry.subjectId === checkoutId && entry.action === LIFETIME_PLAN_MANDATE_CLOSED).map((entry) => entry.details?.trigger)
+  const chargeWebhook = (subscriptionId: string, paymentId: string, amount = 100) => signed({
+    data: {
+      subscription_id: subscriptionId, payment_id: paymentId, cf_payment_id: `cf_${paymentId}`, payment_type: 'CHARGE', payment_amount: amount,
+      payment_currency: 'INR', payment_status: 'SUCCESS', payment_initiated_date: '2026-10-01T12:30:00+05:30',
+    },
+    event_time: '2026-10-01T12:40:00+05:30',
+    type: 'SUBSCRIPTION_PAYMENT_SUCCESS',
+  })
+
+  it('(a) a monthly mandate approved after lifetime started gives no access, is closed, cancelled at Cashfree and raised', async () => {
+    const context = setup()
+    const row = lifetime(context)
+    const checkout = context.memory.seedCheckout({ price: monthly, subject, status: 'pending_approval' })
+    await context.service.handleWebhook(signed(statusWebhook(checkout.providerSubscriptionId, 'ACTIVE')))
+    untouched(context, row.id)
+    expect(context.memory.currentRows(subject)).toHaveLength(1)
+    expect(context.memory.checkouts.get(checkout.id)).toMatchObject({ status: 'replaced', activatedAt: null, cancelledAt: NOW.toISOString(), providerStatus: 'CANCELLED' })
+    expect(context.client.cancelSubscription).toHaveBeenCalledWith(checkout.providerSubscriptionId)
+    expect(closedFor(context, checkout.id)).toEqual(['approved'])
+    // Turning off auto-renew afterwards: there is nothing on auto-pay, and the lifetime plan stays exactly as it was.
+    await expect(context.service.cancelAutoRenew({ subject, actorProfileId: profileId })).rejects.toBeInstanceOf(NothingToCancelError)
+    await expect(context.service.cancelAutoRenew({ subject, actorProfileId: profileId, endNow: true })).rejects.toBeInstanceOf(NothingToCancelError)
+    untouched(context, row.id)
+  })
+
+  it('(b) an already active mandate re-read by the daily job is closed and cancelled; the lifetime row is never relinked', async () => {
+    const context = setup()
+    // The mandate was approved before lifetime started (its own access was ended by the hand-over), and is still live.
+    const checkout = context.memory.seedCheckout({ price: monthly, subject, status: 'active', activatedAt: '2026-09-01T06:00:00.000Z', paidThroughAt: '2026-10-20T00:00:00.000Z' })
+    const row = lifetime(context)
+    const summary = await context.service.runSweep()
+    untouched(context, row.id)
+    expect(context.memory.checkouts.get(checkout.id)).toMatchObject({ status: 'replaced', providerStatus: 'CANCELLED' })
+    expect(closedFor(context, checkout.id)).toEqual(['reread'])
+    expect(summary.failures).toBe(0)
+    await expect(context.service.cancelAutoRenew({ subject, actorProfileId: profileId })).rejects.toBeInstanceOf(NothingToCancelError)
+    untouched(context, row.id)
+  })
+
+  it('(c) a charge that succeeds on such a mandate extends nothing, is listed for a refund, and the mandate is closed', async () => {
+    const context = setup()
+    const checkout = context.memory.seedCheckout({ price: monthly, subject, status: 'active', activatedAt: '2026-09-01T06:00:00.000Z', paidThroughAt: '2026-10-01T00:00:00.000Z' })
+    const row = lifetime(context)
+    await context.service.handleWebhook(chargeWebhook(checkout.providerSubscriptionId, 'renewal_1'))
+    untouched(context, row.id)
+    expect(context.memory.checkouts.get(checkout.id)).toMatchObject({ status: 'replaced', paidThroughAt: '2026-10-01T00:00:00.000Z', providerStatus: 'CANCELLED' })
+    const [paid] = [...context.memory.payments.values()]
+    expect(paid).toMatchObject({ status: 'success', periodStart: null, periodEnd: null, amountMinor: 10000 })
+    expect(context.memory.audits.filter((entry) => entry.action === CHARGE_WHILE_LIFETIME_PLAN).map((entry) => entry.details?.paymentId)).toEqual([paid!.id])
+    expect(closedFor(context, checkout.id)).toEqual(['charged'])
+    expect(context.log).toHaveBeenCalledWith(BILLING_ATTENTION_LOG, { reason: CHARGE_WHILE_LIFETIME_PLAN, checkoutId: checkout.id })
+    // Auto-renew off afterwards: nothing to cancel, no end date put on the lifetime plan.
+    await expect(context.service.cancelAutoRenew({ subject, actorProfileId: profileId })).rejects.toBeInstanceOf(NothingToCancelError)
+    untouched(context, row.id)
+    // A second report of the same charge changes nothing.
+    await context.service.handleWebhook(chargeWebhook(checkout.providerSubscriptionId, 'renewal_1'))
+    expect(context.memory.payments.size).toBe(1)
+    untouched(context, row.id)
+  })
+
+  it('retries a failed cancel every hour, raising each failure, until Cashfree cancels it', async () => {
+    const cancelSubscription = vi.fn(async (): Promise<null> => { throw new PaymentProviderError('provider_unreachable') })
+    const client = fakeClient({ cancelSubscription: cancelSubscription as never })
+    const context = setup({ client })
+    const row = lifetime(context)
+    const checkout = context.memory.seedCheckout({ price: monthly, subject, status: 'pending_approval' })
+    await context.service.handleWebhook(signed(statusWebhook(checkout.providerSubscriptionId, 'ACTIVE')))
+    const failures = () => context.memory.audits.filter((entry) => entry.subjectId === checkout.id && entry.action === LIFETIME_PLAN_MANDATE_CANCEL_FAILED).length
+    expect(failures()).toBe(1)
+    expect(context.memory.checkouts.get(checkout.id)).toMatchObject({ status: 'replaced', providerStatus: 'ACTIVE' })
+    await context.service.runSweep()
+    expect(failures()).toBe(2)
+    cancelSubscription.mockImplementation(async () => null)
+    await context.service.runSweep()
+    expect(context.memory.checkouts.get(checkout.id)).toMatchObject({ status: 'replaced', providerStatus: 'CANCELLED' })
+    expect(failures()).toBe(2)
+    untouched(context, row.id)
+  })
+
+  it('a refused cancel of a setup Cashfree already ended is recorded, not raised', async () => {
+    const client = fakeClient({
+      cancelSubscription: vi.fn(async () => { throw new CashfreeSubscriptionsError(400, 'subscription cannot be cancelled', 'request_failed', 'invalid_request_error') }) as never,
+      getSubscription: vi.fn(async (id: string) => ({ subscriptionId: id, cfSubscriptionId: 'cf1', sessionId: null, status: 'LINK_EXPIRED', nextScheduleDate: null, firstChargeTime: null, paymentMethod: null, authorizationStatus: 'FAILED' })) as never,
+    })
+    const context = setup({ client })
+    lifetime(context)
+    const stale = context.memory.seedCheckout({ price: monthly, subject, status: 'created' })
+    await context.service.closeMandatesForLifetimePlan(subject)
+    expect(context.memory.checkouts.get(stale.id)).toMatchObject({ status: 'replaced', providerStatus: 'LINK_EXPIRED' })
+    expect(context.memory.audits.some((entry) => entry.action === LIFETIME_PLAN_MANDATE_CANCEL_FAILED)).toBe(false)
+  })
+
+  it('when lifetime starts, closes EVERY open mandate of the member: old pending approvals, lapsed waiting access, on hold, paused', async () => {
+    const context = setup()
+    const other = { kind: 'profile' as const, profileId: '77777777-7777-4777-8777-777777777777' }
+    const oldPending = context.memory.seedCheckout({ price: monthly, subject, status: 'pending_approval' })
+    context.memory.checkouts.set(oldPending.id, { ...oldPending, createdAt: new Date(NOW.getTime() - 9 * 86_400_000).toISOString() })
+    const lapsed = context.memory.seedCheckout({ price: yearly, subject, status: 'active', activatedAt: '2026-08-01T06:00:00.000Z', paidThroughAt: '2026-09-01T00:00:00.000Z' })
+    context.memory.seedAccess({ subject, planCode: 'creator_pro', status: 'expired', billingProvider: 'cashfree', providerSubscriptionId: lapsed.providerSubscriptionId, periodStartedAt: null, periodEndsAt: '2026-09-04T00:00:00.000Z', cancelAtPeriodEnd: false })
+    const onHold = context.memory.seedCheckout({ price: monthly, subject, status: 'on_hold', activatedAt: '2026-08-01T06:00:00.000Z' })
+    const paused = context.memory.seedCheckout({ price: monthly, subject, status: 'paused', activatedAt: '2026-08-01T06:00:00.000Z' })
+    const created = context.memory.seedCheckout({ price: monthly, subject, status: 'created' })
+    const failed = context.memory.seedCheckout({ price: monthly, subject, status: 'failed' })
+    const someoneElse = context.memory.seedCheckout({ price: monthly, subject: other, status: 'active', activatedAt: '2026-08-01T06:00:00.000Z' })
+
+    // Without a current lifetime plan nothing is touched.
+    await expect(context.service.closeMandatesForLifetimePlan(subject)).resolves.toBe(0)
+    expect(context.memory.checkouts.get(onHold.id)!.status).toBe('on_hold')
+
+    const row = lifetime(context)
+    await expect(context.service.closeMandatesForLifetimePlan(subject)).resolves.toBe(5)
+    for (const checkout of [oldPending, lapsed, onHold, paused, created]) {
+      expect(context.memory.checkouts.get(checkout.id)).toMatchObject({ status: 'replaced', providerStatus: 'CANCELLED' })
+      expect(closedFor(context, checkout.id)).toEqual(['lifetime_started'])
+      expect(context.client.cancelSubscription).toHaveBeenCalledWith(checkout.providerSubscriptionId)
+    }
+    expect(context.memory.checkouts.get(failed.id)!.status).toBe('failed')
+    expect(context.memory.checkouts.get(someoneElse.id)!.status).toBe('active')
+    untouched(context, row.id)
+    // Nothing is left open: a second run finds nothing.
+    await expect(context.service.closeMandatesForLifetimePlan(subject)).resolves.toBe(0)
+  })
+
+  it('the hourly billing job closes a mandate left open when lifetime started (the close after the grant failed)', async () => {
+    const context = setup()
+    const row = lifetime(context)
+    // Older than 7 days: the job's usual re-read skips it, the lifetime step does not.
+    const pending = context.memory.seedCheckout({ price: monthly, subject, status: 'pending_approval' })
+    context.memory.checkouts.set(pending.id, { ...pending, createdAt: new Date(NOW.getTime() - 30 * 86_400_000).toISOString(), lastCheckedAt: NOW.toISOString() })
+    context.repository.listCheckoutsToReconcile.mockImplementation(async () => [])
+    const summary = await context.service.runSweep()
+    expect(summary.lifetimeMandatesClosed).toBe(1)
+    expect(context.memory.checkouts.get(pending.id)).toMatchObject({ status: 'replaced', providerStatus: 'CANCELLED' })
+    untouched(context, row.id)
+  })
+
+  it('after a Founding Member refund the lifetime plan ends and no closed mandate comes back', async () => {
+    const context = setup()
+    const row = lifetime(context)
+    const checkout = context.memory.seedCheckout({ price: monthly, subject, status: 'active', activatedAt: '2026-09-01T06:00:00.000Z', paidThroughAt: '2026-10-20T00:00:00.000Z' })
+    await context.service.closeMandatesForLifetimePlan(subject)
+    // The refund is confirmed: the Founding Member repository ends the lifetime row (revokeAccessLocked).
+    context.memory.access.set(row.id, { ...context.memory.access.get(row.id)!, status: 'cancelled', periodEndsAt: NOW.toISOString(), cancelAtPeriodEnd: true })
+    // Cashfree still reports the old mandate active, and it even takes a payment.
+    await context.service.handleWebhook(signed(statusWebhook(checkout.providerSubscriptionId, 'ACTIVE', '2026-10-01T12:00:00+05:30')))
+    await context.service.handleWebhook(chargeWebhook(checkout.providerSubscriptionId, 'late_renewal'))
+    await context.service.runSweep()
+    expect(context.memory.checkouts.get(checkout.id)!.status).toBe('replaced')
+    expect(context.memory.currentRows(subject)).toHaveLength(0)
+    expect(context.memory.access.get(row.id)).toMatchObject({ billingProvider: 'lifetime', status: 'cancelled' })
+    expect(context.memory.audits.some((entry) => entry.subjectId === checkout.id && entry.action === 'charge_on_replaced_mandate')).toBe(true)
+    await expect(context.service.cancelAutoRenew({ subject, actorProfileId: profileId })).rejects.toBeInstanceOf(NothingToCancelError)
+  })
+
+  it('refuses a new Creator Pro checkout while a Founding Member payment is open or paid', async () => {
+    for (const state of ['open', 'paid'] as const) {
+      const context = setup({ foundingMemberOrder: state })
+      await expect(startMonthly(context.service)).rejects.toEqual(new FoundingMemberOrderOpenError(state))
+      expect(context.client.createSubscription).not.toHaveBeenCalled()
+      expect(context.memory.checkouts.size).toBe(0)
+    }
+    const none = setup({ foundingMemberOrder: null })
+    await expect(startMonthly(none.service)).resolves.toMatchObject({ mode: 'sandbox' })
+  })
+
+  it('the hourly billing job finishes paid Founding Member orders still waiting, and a failure does not stop the job', async () => {
+    const finish = vi.fn(async () => ({ checked: 2, started: 1 }))
+    const context = setup({ finishFoundingMemberOrders: finish })
+    await expect(context.service.runSweep()).resolves.toMatchObject({ foundingOrdersChecked: 2, foundingOrdersStarted: 1, failures: 0 })
+    expect(finish).toHaveBeenCalledTimes(1)
+    finish.mockRejectedValueOnce(new Error('database unavailable'))
+    const summary = await context.service.runSweep()
+    expect(summary).toMatchObject({ foundingOrdersChecked: 0, failures: 1 })
+    expect(context.log).toHaveBeenCalledWith('billing_founding_orders_failed', { message: 'database unavailable' })
+    // Without Cashfree set up the waiting orders are still tried.
+    const off = setup({ configured: false, finishFoundingMemberOrders: finish })
+    await off.service.runSweep()
+    expect(finish).toHaveBeenCalledTimes(3)
   })
 })
