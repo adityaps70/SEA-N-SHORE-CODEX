@@ -16,7 +16,7 @@ vi.mock('./founding-member-runtime', () => ({ foundingMemberService: { startChec
 const { startFoundingMemberCheckoutAction, confirmFoundingMemberPaymentAction, requestFoundingMemberRefundAction } = await import('./founding-member-actions')
 const { FoundingOfferClosedError } = await import('./founding-member')
 const { LifetimeRefundRefusedError } = await import('./founding-member-repository')
-const { FOUNDING_MEMBER_TERMS_VERSION } = await import('./founding-member-terms')
+const { FOUNDING_MEMBER_TERMS, FOUNDING_MEMBER_TERMS_DRAFT, FOUNDING_MEMBER_TERMS_VERSION } = await import('./founding-member-terms')
 
 const ORDER = '22222222-2222-4222-8222-222222222222'
 const valid = { billing: { stateCode: '27' }, termsVersion: FOUNDING_MEMBER_TERMS_VERSION, termsAccepted: true as const }
@@ -25,6 +25,15 @@ beforeEach(() => {
   mocks.startCheckout.mockReset()
   mocks.confirmCheckout.mockReset()
   mocks.refund.mockReset()
+})
+
+describe('the Founding Member terms (approved by the owner, 1 Jan 2027)', () => {
+  it('are the final v2 wording as version 2027-01-v1, with no draft note', () => {
+    expect(FOUNDING_MEMBER_TERMS_VERSION).toBe('2027-01-v1')
+    expect(FOUNDING_MEMBER_TERMS_DRAFT).toBe(false)
+    expect(FOUNDING_MEMBER_TERMS).toHaveLength(5)
+    expect(FOUNDING_MEMBER_TERMS[0]).toBe('You pay ₹50,000 once, GST included. There are no renewals and no further charges for this plan.')
+  })
 })
 
 describe('startFoundingMemberCheckoutAction', () => {
