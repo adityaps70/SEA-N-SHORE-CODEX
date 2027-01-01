@@ -161,6 +161,15 @@ describe('billing page view', () => {
     expect(forever.actions.choosePlan).toBe(false)
   })
 
+  it('shows a Founding Member lifetime plan as paid once, not as given by the team', () => {
+    const lifetime = view({ access: access({ billingProvider: 'lifetime', providerSubscriptionId: 'pln_' + '0'.repeat(32), periodEndsAt: null }), accessIsCurrent: true })
+    expect(lifetime).toMatchObject({ state: 'manual', statusLabel: 'Active — Founding Member, for life', actions: { choosePlan: false, cancelAutoRenew: false } })
+    expect(lifetime.statusHelp).toBe('Paid once as a Founding Member. There are no renewals and no further payments for this plan.')
+    expect(lifetime.statusLabel).not.toContain('given by the Sea N Shore team')
+    const team = view({ access: access({ billingProvider: null, providerSubscriptionId: null, periodEndsAt: null }), accessIsCurrent: true })
+    expect(team.statusLabel).toBe('Active — given by the Sea N Shore team')
+  })
+
   it('shows a mandate waiting for the bank', () => {
     // A setup started before the first charge date fix (31 Dec): nothing is known before approval (next_charge_at null).
     const waiting = view({ pendingCheckout: checkout({ id: 'c2', status: 'pending_approval', interval: 'year', amountMinor: 100000, paidThroughAt: null, nextChargeAt: null }) })
