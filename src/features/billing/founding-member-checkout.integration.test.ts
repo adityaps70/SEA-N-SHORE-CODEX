@@ -166,6 +166,8 @@ describe('starting the checkout', () => {
     await switchOn()
     const profileId = member()
     await expect(start(profileId, { termsVersion: 'founding-old' })).rejects.toBeInstanceOf(FoundingTermsOutdatedError)
+    // The v2 draft a member may still have open in a tab: the approved text is version 2027-01-v1.
+    await expect(start(profileId, { termsVersion: 'draft-2026-12-29-v2' })).rejects.toBeInstanceOf(FoundingTermsOutdatedError)
     expect(await db.query(`select 1 from public.lifetime_plan_orders where profile_id = $1`, [profileId])).toHaveLength(0)
   })
 
