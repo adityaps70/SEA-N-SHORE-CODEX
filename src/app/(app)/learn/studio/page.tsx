@@ -6,6 +6,7 @@ import { MobilePageBar } from '@/components/navigation/mobile-page-bar'
 import { requireAwsUser } from '@/features/auth/aws-queries'
 import { PlanHiddenBanner } from '@/features/billing/components/plan-hidden-banner'
 import { PageActionsSheet } from '@/features/learning/components/page-actions-sheet'
+import { CourseAudienceBadge } from '@/features/learning/components/course-audience-badge'
 import { StudioToolsMenu } from '@/features/learning/components/studio-tools-menu'
 import { assignmentGradingRepository } from '@/features/learning/assignment-grading-repository'
 import { courseRepository, type MentorCourseSummary } from '@/features/learning/course-repository'
@@ -81,6 +82,9 @@ function CourseCard({ course }: { course: MentorCourseSummary }) {
           </p>
           <h3 className="mt-1 text-card-title font-semibold text-navy-950">{course.title}</h3>
           {course.subtitle ? <p className="mt-1 text-sm leading-6 text-muted">{course.subtitle}</p> : null}
+          {course.audience ? (
+            <div className="mt-2"><CourseAudienceBadge audience={course.audience} publicReviewRequested={course.publicReviewRequested} /></div>
+          ) : null}
         </div>
         <span className={`rounded-full border px-2.5 py-1 text-xs font-bold ${statusClasses(course.status)}`}>
           {statusLabel(course.status)}

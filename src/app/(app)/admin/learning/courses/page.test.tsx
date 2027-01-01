@@ -5,6 +5,7 @@ import type { CourseReviewItem } from '@/features/learning/admin-repository'
 const mocks = vi.hoisted(() => ({
   requireAwsUser: vi.fn(),
   listCoursesForReview: vi.fn(),
+  listPublicReviewRequests: vi.fn(),
 }))
 
 // Round GP (Part C): pages check access through requireAdminAccess; here it follows the existing mock above.
@@ -32,6 +33,11 @@ vi.mock('@/features/learning/admin-repository', async (importOriginal) => {
     },
   }
 })
+// Private training 3c: staff-only courses asking to become public.
+vi.mock('@/features/learning/company-training/public-review-repository', () => ({
+  publicReviewRepository: { listRequests: mocks.listPublicReviewRequests },
+}))
+vi.mock('@/features/learning/company-training/public-review-actions', () => ({ decideCoursePublicReview: vi.fn() }))
 vi.mock('@/features/learning/components/course-review-controls', () => ({
   CourseReviewControls: ({ courseId, status }: { courseId: string; status: string }) => (
     <div data-testid="course-review-controls">review:{courseId}:{status}</div>
@@ -78,6 +84,7 @@ describe('/admin/learning/courses', () => {
     vi.clearAllMocks()
     mocks.requireAwsUser.mockResolvedValue({ id: 'admin-1', cognitoSub: 'admin-sub', email: 'admin@example.com' })
     mocks.listCoursesForReview.mockResolvedValue([course])
+    mocks.listPublicReviewRequests.mockResolvedValue([])
   })
 
   it('opens on the submitted course queue and surfaces maritime quality evidence', async () => {
@@ -274,5 +281,44 @@ describe('/admin/learning/courses', () => {
     expect(screen.getByText('Organization')).toBeInTheDocument()
     expect(screen.getByText('Ocean Training Institute')).toBeInTheDocument()
     expect(screen.queryByText(/Trainer record ID/)).not.toBeInTheDocument()
+  })
+
+  it('shows who each course is for: staff only, everyone, or not asked (private training 3c)', async () => {
+    mocks.listCoursesForReview.mockResolvedValueOnce([
+      { ...course, courseId: 'staff-course', title: 'Placeholder staff course', publisherType: 'organization', mentorId: null, audience: 'staff' },
+      { ...course, courseId: 'everyone-course', title: 'Placeholder public course', publisherType: 'organization', mentorId: null, audience: 'everyone' },
+      { ...course, courseId: 'personal-course', title: 'Placeholder personal course' },
+    ])
+    render(await LearningCoursesAdminPage({ searchParams: Promise.resolve({}) }))
+
+    expect(screen.getAllByTestId('course-audience').map((element) => element.textContent)).toEqual([
+      'For: Only the organization’s staff',
+      'For: Everyone on Sea N Shore',
+      'Not asked',
+    ])
+  })
+
+  it('lists staff-only courses asking to become public, with approve and decline for a platform administrator', async () => {
+    mocks.listPublicReviewRequests.mockResolvedValueOnce([{
+      courseId: '66666666-6666-4666-8666-666666666666',
+      title: 'Placeholder ballast water course',
+      slug: 'placeholder-ballast-water',
+      status: 'published',
+      organizationName: 'Placeholder Marine Org',
+      requestedAt: '2026-12-29T10:00:00.000Z',
+      requestedByName: 'Placeholder Org Owner',
+    }])
+    render(await LearningCoursesAdminPage({ searchParams: Promise.resolve({}) }))
+
+    expect(mocks.listPublicReviewRequests).toHaveBeenCalledWith('admin-1')
+    expect(screen.getByRole('heading', { name: 'Staff-only courses asking to become public' })).toBeInTheDocument()
+    expect(screen.getByText('Placeholder ballast water course')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Approve: make it public/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Decline: keep it staff only/ })).toBeInTheDocument()
+  })
+
+  it('shows no request section when nothing is waiting', async () => {
+    render(await LearningCoursesAdminPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.queryByRole('heading', { name: 'Staff-only courses asking to become public' })).not.toBeInTheDocument()
   })
 })

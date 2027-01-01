@@ -1,26 +1,67 @@
 'use client'
 
 import { useState, useTransition } from 'react'
-import { Loader2, LockKeyhole } from 'lucide-react'
-import { setCourseStaffOnly } from '../company-training/private-training-actions'
-import { STAFF_ONLY_HELP, STAFF_ONLY_LABEL } from '../company-training/private-training-rules'
+import { Clock3, Loader2, LockKeyhole } from 'lucide-react'
+import { cancelCoursePublicReview, setCourseAudience } from '../company-training/private-training-actions'
+import {
+  PUBLIC_REVIEW_WAITING,
+  STAFF_ONLY_HELP,
+  STAFF_ONLY_LABEL,
+  type CourseAudience,
+} from '../company-training/private-training-rules'
+import { CourseAudienceQuestion } from './course-audience-question'
 
 /**
- * Private training (29 Dec 2026): the "Staff only" switch on an organization course. Shown only to the organization's
- * training managers when private training is on (or the course is already staff only).
+ * Private training (29 Dec 2026): the "Staff only" setting on an organization course, asked as "Who is this course
+ * for?" (3c). Shown only to the organization's training managers when private training is on (or the course is
+ * already staff only). A published staff-only course goes public only after Sea N Shore's review; meanwhile the panel
+ * shows the request and lets them cancel it.
  */
-export function StaffOnlyPanel({ courseId, initialStaffOnly, privateTrainingOn }: { courseId: string; initialStaffOnly: boolean; privateTrainingOn: boolean }) {
-  const [staffOnly, setStaffOnly] = useState(initialStaffOnly)
+export function StaffOnlyPanel({
+  courseId,
+  initialAudience,
+  privateTrainingOn,
+  everPublished = false,
+  initialPublicReviewRequested = false,
+}: {
+  courseId: string
+  initialAudience: CourseAudience | null
+  privateTrainingOn: boolean
+  everPublished?: boolean
+  initialPublicReviewRequested?: boolean
+}) {
+  const [audience, setAudience] = useState<CourseAudience | null>(initialAudience)
+  const [reviewRequested, setReviewRequested] = useState(initialPublicReviewRequested)
   const [message, setMessage] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null)
   const [pending, startTransition] = useTransition()
 
-  function change(next: boolean) {
-    if (!next && !window.confirm('Make this course public? Once published, anyone can find and join it.')) return
+  function change(next: CourseAudience) {
+    if (next === audience) return
+    if (next === 'everyone' && audience === 'staff') {
+      const question = everPublished
+        ? 'Ask Sea N Shore to make this course public? It stays staff only until Sea N Shore approves it. Then anyone can find and join it.'
+        : 'Make this course public? Once published, anyone can find and join it.'
+      if (!window.confirm(question)) return
+    }
     setMessage(null)
     startTransition(async () => {
-      const result = await setCourseStaffOnly(courseId, next)
+      const result = await setCourseAudience(courseId, next)
       if (result.ok) {
-        setStaffOnly(result.staffOnly)
+        setAudience(result.audience)
+        setReviewRequested(result.publicReviewRequested)
+        setMessage({ tone: 'ok', text: result.message })
+      } else {
+        setMessage({ tone: 'error', text: result.error })
+      }
+    })
+  }
+
+  function cancelRequest() {
+    setMessage(null)
+    startTransition(async () => {
+      const result = await cancelCoursePublicReview(courseId)
+      if (result.ok) {
+        setReviewRequested(false)
         setMessage({ tone: 'ok', text: result.message })
       } else {
         setMessage({ tone: 'error', text: result.error })
@@ -35,17 +76,34 @@ export function StaffOnlyPanel({ courseId, initialStaffOnly, privateTrainingOn }
         <div className="min-w-0 flex-1">
           <h2 id="staff-only-heading" className="text-lg font-bold text-navy-950">{STAFF_ONLY_LABEL}</h2>
           <p className="mt-1 text-sm leading-6 text-muted">{STAFF_ONLY_HELP}</p>
-          <label className="mt-4 inline-flex min-h-11 items-center gap-3 text-sm font-semibold text-navy-950">
-            <input
-              type="checkbox"
-              className="size-5 rounded border-mist-300 text-teal-700 focus:ring-teal-500"
-              checked={staffOnly}
-              disabled={pending || (!staffOnly && !privateTrainingOn)}
-              onChange={(event) => change(event.target.checked)}
+          <div className="mt-4">
+            <CourseAudienceQuestion
+              value={audience}
+              onChange={change}
+              disabled={pending || reviewRequested}
+              staffDisabled={!privateTrainingOn}
             />
-            Only my staff can see and open this course
-            {pending ? <Loader2 aria-hidden="true" className="size-4 animate-spin text-muted" /> : null}
-          </label>
+          </div>
+          {pending ? <Loader2 aria-label="Saving" className="mt-2 size-4 animate-spin text-muted" /> : null}
+          {audience === null && privateTrainingOn ? (
+            <p className="mt-2 text-sm font-semibold text-amber-800">Answer this before you send the course for review.</p>
+          ) : null}
+          {reviewRequested ? (
+            <div className="mt-3 rounded-xl border border-sky-200 bg-sky-50 p-3 text-sm text-sky-950">
+              <p className="flex items-center gap-2 font-bold">
+                <Clock3 aria-hidden="true" className="size-4 shrink-0" /> {PUBLIC_REVIEW_WAITING}
+              </p>
+              <p className="mt-1 leading-6">Until Sea N Shore approves it, only your staff can find and open this course.</p>
+              <button
+                type="button"
+                onClick={cancelRequest}
+                disabled={pending}
+                className="mt-2 inline-flex min-h-11 items-center rounded-xl border border-sky-300 bg-white px-4 py-2 text-sm font-bold text-navy-950 transition hover:border-teal-400 disabled:opacity-60"
+              >
+                Cancel the request
+              </button>
+            </div>
+          ) : null}
           {!privateTrainingOn ? (
             <p className="mt-2 text-sm text-amber-800">Private training is switched off for your organization, so staff can’t open this course right now.</p>
           ) : null}

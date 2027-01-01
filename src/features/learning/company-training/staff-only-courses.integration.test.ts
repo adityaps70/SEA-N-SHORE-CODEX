@@ -219,13 +219,46 @@ describe('the "Staff only" setting', () => {
     await db.query(`delete from public.learning_enrollments where id = $1`, [enrollmentId])
 
     expect(await repository.setStaffOnly(org.owner, course.courseId, true)).toEqual({ changed: true })
-    expect(await repository.staffOnlyPanel(org.owner, course.courseId)).toEqual({ courseId: course.courseId, staffOnly: true, privateTrainingOn: true })
+    expect(await repository.staffOnlyPanel(org.owner, course.courseId)).toEqual({
+      courseId: course.courseId,
+      staffOnly: true,
+      privateTrainingOn: true,
+      audience: 'staff',
+      publicReviewRequestedAt: null,
+      everPublished: true,
+      inReview: false,
+    })
     expect(await repository.staffOnlyPanel(member, course.courseId)).toBeNull()
     const [audit] = await db.query(`select action, metadata from public.audit_events where target_id = $1 and action = 'course.staff_only_changed'`, [course.courseId])
     expect(audit?.metadata).toMatchObject({ staffOnly: true })
-    // Turning it off makes it a normal course again.
-    expect(await repository.setStaffOnly(org.owner, course.courseId, false)).toEqual({ changed: true })
-    expect(await marketplace().getPublishedCourseBySlug(course.slug)).not.toBeNull()
+    // Part 3c (owner, 29 Dec): turning it off on a published course asks Sea N Shore's review; it stays staff only
+    // until then (course-audience.integration.test.ts covers the review).
+    expect(await repository.setStaffOnly(org.owner, course.courseId, false)).toEqual({ changed: false, publicReviewRequested: true })
+    expect(await marketplace().getPublishedCourseBySlug(course.slug)).toBeNull()
+  }, 120_000)
+
+  it('refuses while someone outside the organization runs one of its classes, naming who must be removed (owner, 29 Dec)', async () => {
+    const org = await organization()
+    await privateTraining(org.companyId)
+    const repository = createPrivateTrainingRepository({ query: db.query, transaction: db.transaction })
+    const course = await staffOnlyCourse(org.companyId, org.owner)
+    const [batch] = await db.query(
+      `insert into public.learning_course_batches (course_id, title, starts_at, ends_at, time_zone, status)
+       values ($1, 'Placeholder class', now(), now() + interval '30 days', 'Asia/Kolkata', 'running') returning id`,
+      [course.courseId],
+    )
+    const outsideTrainer = await createProfile(db.query, 'Placeholder Outside Trainer')
+    const teamTrainer = await createProfile(db.query, 'Placeholder Team Trainer')
+    await db.query(`insert into public.company_members (company_id, user_id, role, approved_at) values ($1, $2, 'member', now())`, [org.companyId, teamTrainer])
+    await db.query(`insert into public.learning_batch_instructors (batch_id, profile_id) values ($1, $2), ($1, $3)`, [batch!.id, outsideTrainer, teamTrainer])
+
+    await expect(repository.setStaffOnly(org.owner, course.courseId, true)).rejects.toMatchObject({ code: 'staff_only_outside_runners', names: ['Placeholder Outside Trainer'] })
+    await expect(repository.setCourseAudience(org.owner, course.courseId, 'staff')).rejects.toMatchObject({ code: 'staff_only_outside_runners' })
+    const [still] = await db.query(`select staff_only from public.learning_courses where id = $1`, [course.courseId])
+    expect(still?.staff_only).toBe(false)
+
+    await db.query(`delete from public.learning_batch_instructors where batch_id = $1 and profile_id = $2`, [batch!.id, outsideTrainer])
+    expect(await repository.setStaffOnly(org.owner, course.courseId, true)).toEqual({ changed: true })
   }, 120_000)
 
   it('the database refuses a paid staff-only course and a personal one', async () => {

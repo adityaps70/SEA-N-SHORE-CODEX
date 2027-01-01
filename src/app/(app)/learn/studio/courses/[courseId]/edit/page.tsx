@@ -264,7 +264,8 @@ export default async function EditMentorCoursePage({
   // edit page works on the course it revises). Announcements need a course learners can be enrolled in.
   const liveCourseId = course.revisionOf?.courseId ?? course.id
   const liveCourseHasLearners = isRevision || course.status === 'published' || course.status === 'archived'
-  // Private training (29 Dec 2026): the "Staff only" switch, on the live course, for its organization's training managers.
+  // Private training (29 Dec 2026): the "Staff only" setting ("Who is this course for?"), on the live course, for its
+  // organization's training managers.
   const staffOnlyPanel = course.companyId && !course.revisionClosed
     ? await privateTrainingRepository.staffOnlyPanel(user.id, liveCourseId).catch(() => null)
     : null
@@ -343,7 +344,13 @@ export default async function EditMentorCoursePage({
 
         {staffOnlyPanel ? (
           <div id="course-staff-only" className="mt-5 scroll-mt-24">
-            <StaffOnlyPanel courseId={staffOnlyPanel.courseId} initialStaffOnly={staffOnlyPanel.staffOnly} privateTrainingOn={staffOnlyPanel.privateTrainingOn} />
+            <StaffOnlyPanel
+              courseId={staffOnlyPanel.courseId}
+              initialAudience={staffOnlyPanel.audience}
+              privateTrainingOn={staffOnlyPanel.privateTrainingOn}
+              everPublished={staffOnlyPanel.everPublished}
+              initialPublicReviewRequested={Boolean(staffOnlyPanel.publicReviewRequestedAt)}
+            />
           </div>
         ) : null}
 

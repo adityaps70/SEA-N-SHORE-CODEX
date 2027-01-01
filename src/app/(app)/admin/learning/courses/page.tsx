@@ -23,6 +23,9 @@ import type { CourseStatus } from '@/features/learning/course-workflow'
 import { formatMoney } from '@/features/payments/currency'
 import { requireAdminAccess } from '@/features/admin/admin-access'
 import { allows } from '@/features/country-admins/sections'
+import { courseAudienceReviewLabel } from '@/features/learning/company-training/private-training-rules'
+import { publicReviewRepository, type PublicReviewRequest } from '@/features/learning/company-training/public-review-repository'
+import { PublicReviewRequests } from '@/features/learning/components/public-review-requests'
 
 export const metadata: Metadata = { title: 'Course review · Admin' }
 
@@ -333,6 +336,13 @@ function CourseCard({ course, canDecide }: { course: CourseReviewItem; canDecide
             </p>
             <p className="mt-2 text-sm font-bold text-navy-950">{course.mentorName}</p>
             {course.mentorId ? <p className="mt-1 break-all text-xs font-semibold text-muted">Trainer record ID {course.mentorId}</p> : null}
+            {/* Private training 3c: the organization's answer to "Who is this course for?". */}
+            <p
+              data-testid="course-audience"
+              className={`mt-2 inline-flex rounded-full px-2.5 py-1 text-xs font-bold ${course.audience === 'staff' ? 'bg-navy-950 text-white' : course.audience === 'everyone' ? 'bg-teal-100 text-teal-900' : 'bg-white text-muted'}`}
+            >
+              {courseAudienceReviewLabel(course.audience ?? null)}
+            </p>
           </section>
 
           <LiveCourseChanges course={course} />
@@ -387,7 +397,11 @@ export default async function LearningCoursesAdminPage({
   const canDecide = access.kind === 'platform' || allows(access.permissions, 'learning', 'act')
   const params = await searchParams
   const status = selectedStatus(params.status)
-  const listed = await learningAdminRepository.listCoursesForReview(user.id, status)
+  const [listed, publicReviewRequests] = await Promise.all([
+    learningAdminRepository.listCoursesForReview(user.id, status),
+    // Private training 3c: staff-only courses asking to become public. Decisions: platform administrators only.
+    publicReviewRepository.listRequests(user.id).catch((): PublicReviewRequest[] => []),
+  ])
   // Rich-text articles are shown formatted: sanitized again here, with their images signed.
   const courses = await Promise.all(listed.map(async (course) => ({
     ...course,
@@ -467,6 +481,8 @@ export default async function LearningCoursesAdminPage({
           </Link>
         ))}
       </nav>
+
+      <PublicReviewRequests requests={publicReviewRequests} canDecide={access.kind === 'platform'} />
 
       <section className="space-y-4">
         <div className="flex flex-wrap items-end justify-between gap-3">

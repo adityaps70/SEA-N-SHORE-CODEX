@@ -49,6 +49,12 @@ export type LearningNotificationDetails = {
   verificationCode?: string | null
   /** course_approved / course_changes_requested for changes to a published course. */
   revision?: boolean
+  /**
+   * Private training 3c: course_approved / course_changes_requested for a request to make a staff-only course public
+   * (approved: it is public now; changes_requested: declined, it stays staff only). `reviewerNote` is the reason given.
+   */
+  publicReview?: boolean
+  reviewerNote?: string | null
   /** certificate_expiring: when it expires, and how many days were left when the reminder went out. */
   expiresAt?: string | null
   daysLeft?: number

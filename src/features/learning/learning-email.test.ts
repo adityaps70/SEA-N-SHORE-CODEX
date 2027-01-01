@@ -42,4 +42,16 @@ describe('learning notification words and email', () => {
       { Name: 'List-Unsubscribe-Post', Value: 'List-Unsubscribe=One-Click' },
     ])
   })
+
+  it('words a decision on making a staff-only course public (private training 3c)', () => {
+    const details = { courseTitle: 'Placeholder Course', courseSlug: 'placeholder-course', studioCourseId: 'c3', publicReview: true }
+    expect(learningNotificationCopy('course_approved', details)).toMatchObject({
+      message: 'Sea N Shore approved making Placeholder Course public. Anyone on Sea N Shore can find and join it now.',
+      path: '/learn/studio/courses/c3/edit',
+    })
+    const declined = learningNotificationCopy('course_changes_requested', { ...details, reviewerNote: 'Placeholder reason.' })
+    expect(declined.message).toBe('Sea N Shore didn’t approve making Placeholder Course public. It stays for your staff only.')
+    expect(declined.detail).toBe('Placeholder reason.')
+  })
 })
+
