@@ -11,7 +11,18 @@ import { coursePrice, type CoursePrice } from './course-pricing'
 import { courseOpenToNewLearnersSql } from './course-publication'
 import { listStoredPlansWithQuery } from './course-plan-repository'
 import { DEFAULT_PLAN_NAME, planPrice, type AccessMonths, type CoursePlan } from './course-plans'
-import { lockedPromoDiscount, lockPromoCodeForCourse, promoUsageRefusal, redeemPromoUse, releasePromoUse, reservePromoUse, type LockedPromoCode } from './promo-code-repository'
+import {
+  freePromoRedemptionsSupported,
+  lockedPromoDiscount,
+  lockPromoCodeForCourse,
+  promoUsageRefusal,
+  redeemFreePromoUse,
+  redeemPromoUse,
+  releasePromoUse,
+  reservePromoUse,
+  type LockedPromoCode,
+} from './promo-code-repository'
+import { withPromoAttemptLimit } from './promo-code-attempts'
 import { normalisePromoCode, type PromoCodeRefusal } from './promo-codes'
 import { GATEWAY_ORDER_LIFETIME_MINUTES } from '@/features/payments/event-payment-rules'
 import { notifyEnrolled } from './learning-notifications'
@@ -98,7 +109,9 @@ export type CourseConfirmOutcome =
 export type CoursePaymentActor = { type: PaymentAuditActorType; profileId?: string | null }
 
 export class CoursePurchaseError extends Error {
-  constructor(readonly code: CoursePurchaseBlocker | PromoCodeRefusal | BillingRefusal | 'plan_not_found' | 'checkout_in_progress' | 'order_not_found' | 'refund_not_allowed' | 'refund_in_progress') {
+  constructor(readonly code: CoursePurchaseBlocker | PromoCodeRefusal | BillingRefusal | 'plan_not_found' | 'checkout_in_progress' | 'order_not_found' | 'refund_not_allowed' | 'refund_in_progress'
+    /** Free codes (0132): the code makes the plan free, so it is used with "Enrol free", not a checkout; or the reverse. */
+    | 'promo_free_enrolment' | 'promo_not_free') {
     super(code)
     this.name = 'CoursePurchaseError'
   }
@@ -413,6 +426,8 @@ export type CheckoutQuote = {
   promo: { codeId: string; code: string; discountMinor: number } | null
   amountMinor: number
   currency: PaymentCurrency
+  /** Free codes (0132): the code covers the whole price, so the member enrols free with it (no order, no gateway). */
+  free: boolean
 }
 
 /**
@@ -427,10 +442,15 @@ async function quoteCheckout(client: DatabaseQueryClient, input: {
   promoCode?: string | null
   currencies?: readonly PaymentCurrency[]
   now: Date
-}): Promise<{ course: LockedCourse; quote: CheckoutQuote; code: LockedPromoCode | null }> {
+  /** The database has 0132: a code covering the whole price makes it free instead of ₹1 / $1. */
+  allowFree?: boolean
+  /** "Enrol free with this code": stricter enrolment rules (freeCodeEnrollmentBlocker). */
+  forFreeCode?: boolean
+}): Promise<{ course: LockedCourse; quote: CheckoutQuote; code: LockedPromoCode | null; enrollment: EnrollmentRow | null }> {
   const course = await lockCourseForPurchase(client, input.courseId, input.profileId)
   const enrollment = course ? await lockEnrollment(client, course.id, input.profileId) : null
   const blocker = checkoutBlocker(course, enrollment, input.currencies)
+    ?? (input.forFreeCode ? freeCodeEnrollmentBlocker(enrollment, input.now) : null)
   if (blocker) throw new CoursePurchaseError(blocker)
   const plan = await resolvePlan(client, course!, input.planId)
   const price = planPrice(plan)
@@ -443,23 +463,55 @@ async function quoteCheckout(client: DatabaseQueryClient, input: {
   if (typed) {
     code = await lockPromoCodeForCourse(client, { code: typed, course: { id: course!.id, mentorId: course!.mentorId, companyId: course!.companyId } })
     if (!code) throw new CoursePurchaseError('promo_not_found')
-    const discount = lockedPromoDiscount(code, price.amountMinor, price.currency)
+    const discount = lockedPromoDiscount(code, price.amountMinor, price.currency, { allowFree: input.allowFree === true })
     if (!discount.ok) throw new CoursePurchaseError(discount.reason)
     promo = { codeId: code.id, code: code.code, discountMinor: discount.discountMinor }
   }
+  const amountMinor = price.amountMinor - (promo?.discountMinor ?? 0)
   return {
     course: course!,
     code,
+    enrollment,
     quote: {
       plan,
       listPriceMinor: price.listPriceMinor,
       discountPriceMinor: price.discountPriceMinor,
       baseMinor: price.amountMinor,
       promo,
-      amountMinor: price.amountMinor - (promo?.discountMinor ?? 0),
+      amountMinor,
       currency: price.currency,
+      free: promo !== null && amountMinor === 0,
     },
   }
+}
+
+/**
+ * Free codes (owner, 28 Dec): on top of the purchase rules, a member whose access was removed (status 'revoked', for
+ * any reason, a refunded purchase included) cannot get back in with a free code, and a member whose access is still
+ * running has the course already (a second press of the button changes nothing). Time-limited access that has ended
+ * may be renewed with a free code. Former course-team access ('admin') is not access to the course.
+ */
+function freeCodeEnrollmentBlocker(enrollment: EnrollmentRow | null, now: Date): 'already_enrolled' | 'enrollment_revoked' | null {
+  if (!enrollment) return null
+  if (enrollment.status === 'revoked') return 'enrollment_revoked'
+  if (enrollment.enrollment_source === 'admin') return null
+  const expiresAt = enrollment.access_expires_at ? new Date(enrollment.access_expires_at).getTime() : null
+  return expiresAt === null || expiresAt > now.getTime() ? 'already_enrolled' : null
+}
+
+/** A promo code typed with a request, normalised (empty = none). */
+function typedCode(value: string | null | undefined) {
+  return value ? normalisePromoCode(value) : ''
+}
+
+/** Runs a request that checks a typed code under the wrong-code attempt limit (no limit without a code). */
+function underAttemptLimit<T>(input: { profileId: string; courseId: string; promoCode?: string | null }, work: () => Promise<T>) {
+  if (!typedCode(input.promoCode)) return work()
+  return withPromoAttemptLimit(
+    (text, values) => query(text, values),
+    { profileId: input.profileId, courseId: input.courseId, refuse: () => new CoursePurchaseError('promo_attempts_exceeded') },
+    work,
+  )
 }
 
 /** The price a buyer would pay for a plan with a code, without starting a checkout (course page "Apply"). */
@@ -471,12 +523,16 @@ async function previewCheckout(input: {
   now?: Date
 }): Promise<CheckoutQuote> {
   const now = input.now ?? new Date()
-  return withTransaction(async (client) => {
-    const { quote, code } = await quoteCheckout(client, { ...input, now })
+  return underAttemptLimit(input, () => withTransaction(async (client) => {
+    const allowFree = typedCode(input.promoCode) ? await freePromoRedemptionsSupported(client) : false
+    const { quote, code, enrollment } = await quoteCheckout(client, { ...input, now, allowFree })
     const refusal = code ? await promoUsageRefusal(client, code, { profileId: input.profileId, now }) : null
     if (refusal) throw new CoursePurchaseError(refusal)
+    // A free code is used with "Enrol free": say now if this member cannot enrol free.
+    const freeBlocker = quote.free ? freeCodeEnrollmentBlocker(enrollment, now) : null
+    if (freeBlocker) throw new CoursePurchaseError(freeBlocker)
     return quote
-  })
+  }))
 }
 
 /**
@@ -522,8 +578,11 @@ async function prepareCheckoutOrder(input: {
   const now = input.now ?? new Date()
   const actor: CoursePaymentActor = { type: 'member', profileId: input.profileId }
   try {
-    return await withTransaction(async (client) => {
-      const { course, quote, code } = await quoteCheckout(client, { ...input, now })
+    return await underAttemptLimit(input, () => withTransaction(async (client) => {
+      const allowFree = typedCode(input.promoCode) ? await freePromoRedemptionsSupported(client) : false
+      const { course, quote, code } = await quoteCheckout(client, { ...input, now, allowFree })
+      // A code that makes the plan free is never charged (not even ₹1): it is used with "Enrol free with this code".
+      if (quote.free) throw new CoursePurchaseError('promo_free_enrolment')
       const resolved = resolveOrderBilling(input.billing, quote.currency)
       if (!resolved.ok) throw new CoursePurchaseError(resolved.reason)
       const billing = resolved.billing
@@ -607,11 +666,128 @@ async function prepareCheckoutOrder(input: {
         },
       })
       return { order, reused: false }
-    })
+    }))
   } catch (error) {
     if (isUniqueViolation(error)) throw new CoursePurchaseError('checkout_in_progress')
     throw error
   }
+}
+
+/** The open checkout a free-code enrolment cancelled, for the service to stop at the gateway. */
+export type CancelledCheckout = { orderId: string; provider: PaymentProviderName; providerOrderId: string }
+
+export type FreeCodeEnrolment = {
+  enrollmentId: string
+  courseId: string
+  redemptionId: string
+  /** The member's unfinished checkout of this course, cancelled here (null when there was none at the gateway). */
+  cancelledCheckout: CancelledCheckout | null
+}
+
+/** failure_reason of a checkout cancelled because its buyer enrolled free with a code; a late payment is refunded. */
+export const FREE_CODE_SUPERSEDED_REASON = 'superseded_free_code'
+
+/**
+ * "Enrol free with this code" (owner, 28 Dec; needs 0132). With the course, the member's enrolment and the code row
+ * locked, as at checkout: the purchase rules and the stricter free-code rules, the code must cover the whole current
+ * price, then its dates, total limit and per-member limit. Any unfinished checkout of this course by this member is
+ * cancelled (a payment that still arrives for it is refunded) and gives its reserved use back. The member is
+ * enrolled ('free', no order: no invoice, no earning, not a sale) for the plan's access period and the chosen batch,
+ * and the use is redeemed and counted, all in one transaction. A second press waits on the locks, then finds the
+ * member enrolled ('already_enrolled'), so it adds neither an enrolment nor a use.
+ */
+async function enrolWithFreeCode(input: {
+  profileId: string
+  courseId: string
+  planId?: string | null
+  promoCode: string
+  batchId?: string | null
+  now?: Date
+}): Promise<FreeCodeEnrolment> {
+  const now = input.now ?? new Date()
+  const actor: CoursePaymentActor = { type: 'member', profileId: input.profileId }
+  if (!typedCode(input.promoCode)) throw new CoursePurchaseError('promo_not_found')
+  return underAttemptLimit(input, () => withTransaction(async (client) => {
+    // Before 0132 a code never makes a plan free, so this refuses with promo_not_free (the code keeps ₹1 / $1).
+    const allowFree = await freePromoRedemptionsSupported(client)
+    const { course, quote, code, enrollment } = await quoteCheckout(client, { ...input, now, allowFree, forFreeCode: true })
+    if (!code || !quote.promo || !quote.free) throw new CoursePurchaseError('promo_not_free')
+
+    const open = await client.query<OrderRow>(`
+      select ${ORDER_COLUMNS}, ${ORDER_DOCUMENT_COLUMNS}
+      from public.course_payment_orders o
+      where o.course_id = $1::uuid and o.profile_id = $2::uuid and o.status = 'created' and o.seat_company_id is null
+      for update
+    `, [input.courseId, input.profileId])
+    const existing = open.rows[0] ? mapCourseOrder(open.rows[0]) : null
+    if (existing) {
+      await client.query(`
+        update public.course_payment_orders
+        set status = 'cancelled', failure_reason = $2::text, updated_at = now()
+        where id = $1::uuid and status = 'created'
+      `, [existing.id, FREE_CODE_SUPERSEDED_REASON])
+      await releasePromoUse(client, existing.id)
+      await audit(client, existing, 'checkout_superseded', { actor, fromStatus: 'created', toStatus: 'cancelled', details: { reason: FREE_CODE_SUPERSEDED_REASON } })
+    }
+
+    // Counted with the code row locked, after any cancelled checkout gave its reserved use back.
+    const refusal = await promoUsageRefusal(client, code, { profileId: input.profileId, now })
+    if (refusal) throw new CoursePurchaseError(refusal)
+
+    const batchId = course.batchMode === 'batches'
+      ? await checkoutBatchId(client, { courseId: course.id, profileId: input.profileId, batchId: input.batchId ?? null, excludeOrderId: existing?.id ?? null })
+      : null
+    const enrollmentId = await enrolForPlan(client, {
+      enrollment,
+      courseId: course.id,
+      profileId: input.profileId,
+      source: 'free',
+      paymentOrderId: null,
+      planId: quote.plan.id,
+      accessMonths: quote.plan.accessMonths,
+      batchId,
+      now,
+    })
+    const redemptionId = await redeemFreePromoUse(client, {
+      codeId: code.id,
+      enrollmentId,
+      profileId: input.profileId,
+      courseId: course.id,
+      discountMinor: quote.promo.discountMinor,
+      currency: quote.currency,
+      now,
+    })
+    await recordPaymentAudit(client, {
+      actorType: 'member',
+      actorProfileId: input.profileId,
+      subjectType: 'learning_promo_redemption',
+      subjectId: redemptionId,
+      action: 'free_code_enrolled',
+      amountMinor: 0,
+      currency: quote.currency,
+      details: {
+        courseId: course.id,
+        codeId: code.id,
+        promoCode: code.code,
+        enrollmentId,
+        planId: quote.plan.id,
+        accessMonths: quote.plan.accessMonths,
+        discountMinor: quote.promo.discountMinor,
+        cancelledOrderId: existing?.id ?? null,
+      },
+    })
+    await notifyEnrolled(
+      async (text, values) => (await client.query(text, values ? [...values] : undefined)).rows,
+      { learnerId: input.profileId, courseId: course.id, enrollmentId, occasion: `free-code-${redemptionId}` },
+      { inTransaction: true },
+    )
+    return {
+      enrollmentId,
+      courseId: course.id,
+      redemptionId,
+      cancelledCheckout: existing?.providerOrderId ? { orderId: existing.id, provider: existing.provider, providerOrderId: existing.providerOrderId } : null,
+    }
+  }))
 }
 
 /**
@@ -848,6 +1024,64 @@ async function findOrderByProviderOrderId(client: DatabaseQueryClient, provider:
 }
 
 /**
+ * Enrols (or re-enrols) a learner for a plan: a paid order ('purchase', tied to its order) or a free code ('free', no
+ * order). One rule for both, so a free-code enrolment gets exactly the access a purchase of that plan would.
+ */
+async function enrolForPlan(client: DatabaseQueryClient, input: {
+  enrollment: EnrollmentRow | null
+  courseId: string
+  profileId: string
+  source: 'purchase' | 'free'
+  paymentOrderId: string | null
+  planId: string | null
+  accessMonths: AccessMonths
+  /** Round D: the batch to join (null on a self-paced course). */
+  batchId: string | null
+  now: Date
+}) {
+  const { enrollment, now } = input
+  // A fixed word, never input: the SQL stays exactly the purchase statement for a paid order.
+  const source = input.source === 'free' ? 'free' : 'purchase'
+  // Round C (C3): the plan's access period. A renewal of time-limited access that is still running extends it
+  // from its current end; otherwise it runs from now. A lifetime plan (or an order before plans) has no end.
+  const accessExpiresSql = `case when $4::integer is null then null
+      else greatest(coalesce(case when status <> 'revoked' then access_expires_at end, $3::timestamptz), $3::timestamptz)
+           + make_interval(months => $4::integer) end`
+  let enrollmentId: string
+  if (enrollment) {
+    // A refunded purchase bought again, former team access bought, or time-limited access renewed: the same
+    // enrollment (and its progress) becomes this purchase (or this free code's enrolment).
+    const reactivated = await client.query<{ id: string } & QueryResultRow>(`
+      update public.learning_enrollments
+      set access_expires_at = ${accessExpiresSql},
+        status = case when completed_at is not null then 'completed' else 'active' end,
+        enrollment_source = '${source}', revoked_at = null, payment_order_id = $2::uuid, plan_id = $5::uuid,
+        enrolled_at = case when status = 'revoked' then now() else enrolled_at end, updated_at = now()
+      where id = $1::uuid
+      returning id
+    `, [enrollment.id, input.paymentOrderId, now.toISOString(), input.accessMonths, input.planId])
+    enrollmentId = reactivated.rows[0]?.id ?? enrollment.id
+  } else {
+    const inserted = await client.query<{ id: string } & QueryResultRow>(`
+      insert into public.learning_enrollments (course_id, learner_id, enrollment_source, status, payment_order_id, plan_id, access_expires_at, enrolled_at, created_at, updated_at)
+      values ($1::uuid, $2::uuid, '${source}', 'active', $3::uuid, $5::uuid,
+              case when $6::integer is null then null else $4::timestamptz + make_interval(months => $6::integer) end,
+              now(), now(), now())
+      returning id
+    `, [input.courseId, input.profileId, input.paymentOrderId, now.toISOString(), input.planId, input.accessMonths])
+    enrollmentId = inserted.rows[0]!.id
+  }
+  // Round D: the enrolment joins the batch, unless the learner already has one (a renewal keeps its batch). A paid
+  // order always enrols, even when that goes over the seat limit.
+  if (input.batchId) await client.query(`
+    update public.learning_enrollments enrollment
+    set batch_id = $2::uuid, updated_at = now()
+    where enrollment.id = $1::uuid and (enrollment.batch_id is null or $3::boolean)
+  `, [enrollmentId, input.batchId, enrollment?.status === 'revoked'])
+  return enrollmentId
+}
+
+/**
  * Records a successful payment and enrolls the learner (source 'purchase') in the
  * same transaction, then records the seller's earning. Idempotent: an order that is
  * already paid or refunded returns its stored outcome without changing anything.
@@ -892,6 +1126,9 @@ async function confirmPaidOrder(client: DatabaseQueryClient, input: {
   if (current.seatPack) return confirmSeatPack(client, current, { amountMatches, actor, now })
 
   let reason: CourseRefundDueReason | null = amountMatches ? null : 'amount_mismatch'
+  // Free codes (owner, 28 Dec): the buyer enrolled free with a code instead of finishing this checkout. A payment
+  // that still arrives for it is never kept: it is refunded, and it changes neither the enrolment nor the code's uses.
+  if (!reason && current.status === 'cancelled' && current.failureReason === FREE_CODE_SUPERSEDED_REASON) reason = 'free_code_enrolled'
   const course = current.courseId && current.profileId ? await lockCourseForPurchase(client, current.courseId, current.profileId) : null
   const enrollment = course && current.profileId ? await lockEnrollment(client, course.id, current.profileId) : null
   if (!reason) reason = !course || !course.visible || !current.profileId ? 'course_not_found' : enrollmentBlocker(enrollment)
@@ -908,44 +1145,17 @@ async function confirmPaidOrder(client: DatabaseQueryClient, input: {
     return { state: 'refund_due', order, reason }
   }
 
-  // Round C (C3): the plan's access period. A renewal of time-limited access that is still running extends it
-  // from its current end; otherwise it runs from now. A lifetime plan (or an order before plans) has no end.
-  const accessExpiresSql = `case when $4::integer is null then null
-      else greatest(coalesce(case when status <> 'revoked' then access_expires_at end, $3::timestamptz), $3::timestamptz)
-           + make_interval(months => $4::integer) end`
-  let enrollmentId: string
-  if (enrollment) {
-    // A refunded purchase bought again, former team access bought, or time-limited access renewed: the same
-    // enrollment (and its progress) becomes this purchase.
-    const reactivated = await client.query<{ id: string } & QueryResultRow>(`
-      update public.learning_enrollments
-      set access_expires_at = ${accessExpiresSql},
-        status = case when completed_at is not null then 'completed' else 'active' end,
-        enrollment_source = 'purchase', revoked_at = null, payment_order_id = $2::uuid, plan_id = $5::uuid,
-        enrolled_at = case when status = 'revoked' then now() else enrolled_at end, updated_at = now()
-      where id = $1::uuid
-      returning id
-    `, [enrollment.id, current.id, now.toISOString(), current.accessMonths, current.planId])
-    enrollmentId = reactivated.rows[0]?.id ?? enrollment.id
-  } else {
-    const inserted = await client.query<{ id: string } & QueryResultRow>(`
-      insert into public.learning_enrollments (course_id, learner_id, enrollment_source, status, payment_order_id, plan_id, access_expires_at, enrolled_at, created_at, updated_at)
-      values ($1::uuid, $2::uuid, 'purchase', 'active', $3::uuid, $5::uuid,
-              case when $6::integer is null then null else $4::timestamptz + make_interval(months => $6::integer) end,
-              now(), now(), now())
-      returning id
-    `, [course!.id, current.profileId, current.id, now.toISOString(), current.planId, current.accessMonths])
-    enrollmentId = inserted.rows[0]!.id
-  }
-  // Round D: the enrolment joins the order's batch, unless the learner already has one (a renewal keeps its batch). A
-  // paid order always enrols, even when that goes over the seat limit.
-  if (course!.batchMode === 'batches') await client.query(`
-    update public.learning_enrollments enrollment
-    set batch_id = paid_order.batch_id, updated_at = now()
-    from public.course_payment_orders paid_order
-    where enrollment.id = $1::uuid and paid_order.id = $2::uuid and paid_order.batch_id is not null
-      and (enrollment.batch_id is null or $3::boolean)
-  `, [enrollmentId, current.id, enrollment?.status === 'revoked'])
+  const enrollmentId = await enrolForPlan(client, {
+    enrollment,
+    courseId: course!.id,
+    profileId: current.profileId!,
+    source: 'purchase',
+    paymentOrderId: current.id,
+    planId: current.planId,
+    accessMonths: current.accessMonths,
+    batchId: course!.batchMode === 'batches' ? await orderBatchId(client, current.id) : null,
+    now,
+  })
   // Round C (C2): the code's reserved use becomes a redemption.
   if (current.promoCode) await redeemPromoUse(client, current.id)
 
@@ -1308,6 +1518,7 @@ async function getCourseSlug(courseId: string | null) {
 
 export const coursePaymentRepository = {
   prepareCheckoutOrder,
+  enrolWithFreeCode,
   previewCheckout,
   prepareSeatCheckoutOrder,
   previewSeatPack,

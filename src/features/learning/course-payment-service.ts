@@ -30,6 +30,7 @@ import {
   type CourseConfirmOutcome,
   type CoursePaymentActor,
   type CoursePaymentOrder,
+  type FreeCodeEnrolment,
 } from './course-payment-repository'
 
 type Repository = typeof coursePaymentRepository
@@ -197,6 +198,37 @@ export function createCoursePaymentService(deps: {
       description: prepared.order.courseTitle || 'Sea N Shore course',
       notes: { sns_order_id: prepared.order.id, sns_course_id: input.courseId, sns_profile_id: input.profileId },
     })
+  }
+
+  /**
+   * "Enrol free with this code" (owner, 28 Dec): no gateway and no order. The repository enrols the member and counts
+   * the use in one transaction, cancelling any unfinished checkout of this course. That checkout is then stopped at
+   * its gateway where the gateway can (Cashfree: terminate), after the transaction and without blocking the
+   * enrolment; a payment that still arrives for it is refunded by confirmPaidOrder ('free_code_enrolled').
+   */
+  async function enrolWithFreeCode(input: {
+    profileId: string
+    courseId: string
+    planId?: string | null
+    promoCode: string
+    batchId?: string | null
+  }): Promise<FreeCodeEnrolment> {
+    const enrolment = await repository.enrolWithFreeCode({ ...input, planId: input.planId ?? null, batchId: input.batchId ?? null, now: now() })
+    const cancelled = enrolment.cancelledCheckout
+    if (cancelled) {
+      try {
+        const gateway = await deps.getGatewayByName(cancelled.provider)
+        if (gateway?.cancelOrder) await gateway.cancelOrder(cancelled.providerOrderId)
+      } catch (error) {
+        // Not blocking: the order can no longer be kept even if paid (it is refunded). No ids of the payment or secrets.
+        log('course_free_code_gateway_cancel_failed', {
+          orderId: cancelled.orderId,
+          provider: cancelled.provider,
+          message: error instanceof PaymentProviderError ? `${error.code}:${error.status ?? ''}` : error instanceof Error ? error.message : null,
+        })
+      }
+    }
+    return enrolment
   }
 
   /** Reopens a reused checkout, or creates the gateway order for a new one. */
@@ -432,6 +464,7 @@ export function createCoursePaymentService(deps: {
 
   return {
     startCheckout,
+    enrolWithFreeCode,
     confirmCheckout,
     confirmByProviderOrderId,
     refundOrder,

@@ -207,6 +207,65 @@ export async function refundCoursePaymentAction(orderId: string): Promise<Refund
   }
 }
 
+export type FreeCodeEnrolResult =
+  | { ok: true; courseSlug: string | null; alreadyEnrolled: boolean }
+  | { ok: false; error: string }
+
+/**
+ * "Enrol free with this code" (owner, 28 Dec): a promo code that covers the whole price enrols the member at once,
+ * with no payment, no billing form and no gateway. Every rule is checked again on the server (the code's dates and
+ * limits, the member's access, the wrong-code attempt limit). A second press finds the member enrolled and goes to
+ * the course without a second enrolment or use.
+ */
+export async function enrolWithFreeCodeAction(
+  courseId: string,
+  options: { planId?: string | null; promoCode?: string | null; batchId?: string | null } = {},
+): Promise<FreeCodeEnrolResult> {
+  const id = uuidSchema.safeParse(courseId)
+  const plan = planSchema.safeParse(options.planId)
+  const promo = promoCodeSchema.safeParse(options.promoCode)
+  const batch = uuidSchema.nullable().optional().safeParse(options.batchId)
+  if (!id.success) return { ok: false, error: coursePurchaseBlockerMessage('course_not_found') }
+  if (!plan.success) return { ok: false, error: 'This plan is no longer on sale. Refresh the page and choose a plan.' }
+  if (!promo.success || !promo.data) return { ok: false, error: promoRefusalMessage('promo_not_found') }
+  if (!batch.success) return { ok: false, error: batchRefusalMessage('batch_not_found')! }
+  try {
+    const user = await requireAwsUser()
+    if (!await userCan(user.id, 'course.enroll')) {
+      return { ok: false, error: 'Your account cannot enroll in courses right now.' }
+    }
+    if (await canAccessPlatformAdmin(user.id)) {
+      return { ok: false, error: 'You are on the Sea N Shore team, so you already have access to this course. Use Open course instead.' }
+    }
+    let alreadyEnrolled = false
+    try {
+      await coursePaymentService.enrolWithFreeCode({
+        profileId: user.id,
+        courseId: id.data,
+        planId: plan.data ?? null,
+        promoCode: promo.data,
+        batchId: batch.data ?? null,
+      })
+    } catch (error) {
+      // A second press (or a second tab): the member already has the course, so nothing more is done.
+      if (!(error instanceof CoursePurchaseError && error.code === 'already_enrolled')) throw error
+      alreadyEnrolled = true
+    }
+    const courseSlug = await coursePaymentRepository.getCourseSlug(id.data)
+    refresh(courseSlug)
+    return { ok: true, courseSlug, alreadyEnrolled }
+  } catch (error) {
+    if (!(error instanceof CoursePurchaseError) && !(error instanceof BatchError)) {
+      console.error('course_free_code_enrol_failed', { message: error instanceof Error ? error.message : null })
+    }
+    if (error instanceof CoursePurchaseError && error.code === 'enrollment_revoked') {
+      return { ok: false, error: 'Your access to this course was removed, so a promo code cannot give it back. Contact the Sea N Shore team.' }
+    }
+    if (error instanceof CoursePurchaseError || error instanceof BatchError) return { ok: false, error: checkoutError(error) }
+    return { ok: false, error: 'We could not enrol you just now. Nothing was charged. Please try again.' }
+  }
+}
+
 export type CoursePriceQuoteResult =
   | {
       ok: true
@@ -219,6 +278,8 @@ export type CoursePriceQuoteResult =
       discountLabel: string | null
       totalLabel: string
       amountMinor: number
+      /** Free codes (0132): the code makes this plan free; the member uses "Enrol free with this code". */
+      free: boolean
     }
   | { ok: false; error: string }
 
@@ -243,8 +304,9 @@ export async function previewCoursePriceAction(courseId: string, options: { plan
       saleLabel: quote.discountPriceMinor === null ? null : formatMoney(quote.discountPriceMinor, quote.currency),
       codeLabel: quote.promo?.code ?? null,
       discountLabel: quote.promo ? `−${formatMoney(quote.promo.discountMinor, quote.currency)}` : null,
-      totalLabel: formatMoney(quote.amountMinor, quote.currency),
+      totalLabel: quote.free ? 'Free' : formatMoney(quote.amountMinor, quote.currency),
       amountMinor: quote.amountMinor,
+      free: quote.free,
     }
   } catch (error) {
     if (!(error instanceof CoursePurchaseError)) console.error('course_price_preview_failed', { message: error instanceof Error ? error.message : null })

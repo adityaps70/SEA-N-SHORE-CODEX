@@ -21,6 +21,8 @@ export type CoursePurchaseBlocker =
 
 /** Why a payment that arrived could not unlock the course (the learner is refunded). */
 export type CourseRefundDueReason = 'course_not_found' | 'already_enrolled' | 'enrollment_revoked' | 'amount_mismatch'
+  /** The buyer enrolled free with a promo code instead of finishing this checkout. */
+  | 'free_code_enrolled'
 
 export function coursePurchaseBlockerMessage(code: string) {
   switch (code) {
@@ -42,6 +44,7 @@ export function courseRefundReasonLabel(code: string | null) {
     case 'already_enrolled': return 'You already had this course, so this was a duplicate payment.'
     case 'enrollment_revoked': return 'Access to this course had been removed from your account.'
     case 'amount_mismatch': return 'The amount paid did not match the course price.'
+    case 'free_code_enrolled': return 'You enrolled free with a promo code instead, so this payment is refunded.'
     default: return code ? 'The course could not be unlocked.' : ''
   }
 }

@@ -1,7 +1,7 @@
 import { cache } from 'react'
 import type { Metadata } from 'next'
 import Link from '@/components/navigation/intent-link'
-import { notFound, redirect } from 'next/navigation'
+import { notFound, permanentRedirect, redirect } from 'next/navigation'
 import { BookOpen, CheckCircle2, ChevronRight, GraduationCap } from 'lucide-react'
 import { MobilePageBar } from '@/components/navigation/mobile-page-bar'
 import { canAccessPlatformAdmin } from '@/features/admin/access'
@@ -38,6 +38,7 @@ import { LearnerSessionsPanel } from '@/features/learning/sessions/components/le
 import { DeviceTimeZoneSync } from '@/features/learning/sessions/components/device-time-zone-sync'
 import { cdnImageSrc } from '@/lib/media-cdn/media-cdn'
 import { courseVideoSource } from '@/features/learning/lesson-media-source'
+import { incidentPath, isIncidentInvestigation } from '@/features/learning/course-categories'
 
 type LearnerCoursePageProps = {
   params: Promise<{ slug: string }>
@@ -134,6 +135,8 @@ export default async function LearnerCoursePage({ params, searchParams }: Learne
   ])
   const { user, course } = await loadCourse(slug)
   if (!course) return notFound()
+  // Incidents (26 Dec) are watched and answered on their own page (src/proxy.ts redirects first; this is the fallback).
+  if (isIncidentInvestigation(course)) permanentRedirect(incidentPath(course.slug))
   // Course team access (no purchase) lasts only while the person is still on the team.
   if (course.enrollmentSource === 'admin') {
     const stillOnTeam = await coursePaymentRepository.isCourseManager(user.id, course.courseId)

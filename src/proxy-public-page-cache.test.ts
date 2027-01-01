@@ -10,7 +10,7 @@ vi.mock('@/lib/auth/cognito-proxy', () => ({
 }))
 vi.mock('@/lib/db/client', () => ({ query: vi.fn(async () => ({ rows: [] })) }))
 
-import { ORGANIZATION_PAGE_CACHE_CONTROL, PUBLIC_PAGE_CACHE_CONTROL } from '@/lib/http/public-page-cache'
+import { ORGANIZATION_PAGE_CACHE_CONTROL, PER_VISITOR_PAGE_CACHE_CONTROL, PUBLIC_PAGE_CACHE_CONTROL } from '@/lib/http/public-page-cache'
 import { proxy } from './proxy'
 
 const document = { 'sec-fetch-dest': 'document', accept: 'text/html' }
@@ -148,5 +148,25 @@ describe('CloudFront page cache: public organization pages (Round ARCH, Phase 2)
 
     mocks.updateCognitoRouteSession.mockImplementationOnce(async () => NextResponse.redirect('https://seanshore.in/auth/sign-in'))
     expect((await proxy(page('/organizations/harbour-minds'))).headers.get('cache-control')).toBeNull()
+  })
+
+  it('keeps every incident page out of shared caches, signed out and signed in, so neither version is served to the other (Incident Investigation, members only)', async () => {
+    expect(PER_VISITOR_PAGE_CACHE_CONTROL).toBe('private, no-cache, no-store, max-age=0, must-revalidate')
+    const path = '/learn/incidents/made-up-engine-room-fire'
+    for (const request of [
+      page(path),
+      page(path, { cookie: 'sns_cognito_access=token' }),
+      page(path, { cookie: 'sns_cognito_refresh=token' }),
+      new NextRequest(`https://seanshore.in${path}`, { headers: { rsc: '1' } }),
+      new NextRequest(`https://seanshore.in${path}?_rsc=abc12`, { headers: document }),
+      new NextRequest(`https://seanshore.in${path}`, { headers: { 'next-router-prefetch': '1', accept: 'text/html' } }),
+    ]) {
+      const response = await proxy(request)
+      const cacheControl = response.headers.get('cache-control')
+      expect(cacheControl).toBe(PER_VISITOR_PAGE_CACHE_CONTROL)
+      expect(cacheControl).not.toMatch(/public|s-maxage|stale-while-revalidate/)
+    }
+    // The list of incidents is the same for everyone and keeps Next's own private default.
+    expect((await proxy(page('/learn/incidents'))).headers.get('cache-control')).toBeNull()
   })
 })

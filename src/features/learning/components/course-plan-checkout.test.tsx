@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   previewCoursePriceAction: vi.fn(),
   startCourseCheckoutAction: vi.fn(),
   confirmCoursePaymentAction: vi.fn(),
+  enrolWithFreeCodeAction: vi.fn(),
 }))
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: mocks.push, refresh: mocks.refresh }) }))
@@ -14,6 +15,7 @@ vi.mock('../course-payment-actions', () => ({
   previewCoursePriceAction: mocks.previewCoursePriceAction,
   startCourseCheckoutAction: mocks.startCourseCheckoutAction,
   confirmCoursePaymentAction: mocks.confirmCoursePaymentAction,
+  enrolWithFreeCodeAction: mocks.enrolWithFreeCodeAction,
 }))
 
 import { CoursePlanCheckout, type CoursePlanOffer } from './course-plan-checkout'
@@ -210,6 +212,40 @@ describe('CoursePlanCheckout', () => {
       billing: { stateCode: '27', company: 'Fixture Shipping LLP', gstin: '27aasfb2030k1ze' },
     }))
   })
+
+  it('offers "Enrol free with this code" for a code that makes the plan free: no billing form, no payment, straight to the course', async () => {
+    mocks.previewCoursePriceAction.mockResolvedValue(quote({ codeLabel: 'FIXTURE100', discountLabel: '−₹4,000', totalLabel: 'Free', amountMinor: 0, free: true }))
+    let finish: (value: unknown) => void = () => undefined
+    mocks.enrolWithFreeCodeAction.mockReturnValue(new Promise((resolve) => { finish = resolve }))
+    renderCheckout()
+    openAndApply('fixture100')
+
+    const enrol = await screen.findByRole('button', { name: 'Enrol free with this code' })
+    expect(screen.getByText('You pay nothing')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Billing state')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Buy course/ })).not.toBeInTheDocument()
+
+    // Pressed twice: the button is disabled while the first press runs, so the server is asked once.
+    fireEvent.click(enrol)
+    fireEvent.click(enrol)
+    await waitFor(() => expect(enrol).toBeDisabled())
+    expect(mocks.enrolWithFreeCodeAction).toHaveBeenCalledTimes(1)
+    expect(mocks.enrolWithFreeCodeAction).toHaveBeenCalledWith(courseId, { planId: lifetimePlanId, promoCode: 'FIXTURE100' })
+    finish({ ok: true, courseSlug: 'fixture-course', alreadyEnrolled: false })
+    await waitFor(() => expect(mocks.push).toHaveBeenCalledWith('/learn/courses/fixture-course/learn'))
+    expect(mocks.startCourseCheckoutAction).not.toHaveBeenCalled()
+  })
+
+  it('shows why a free enrolment was refused and stays on the page', async () => {
+    mocks.previewCoursePriceAction.mockResolvedValue(quote({ codeLabel: 'FIXTURE100', totalLabel: 'Free', amountMinor: 0, free: true }))
+    mocks.enrolWithFreeCodeAction.mockResolvedValue({ ok: false, error: 'This code has been fully used.' })
+    renderCheckout()
+    openAndApply('fixture100')
+    fireEvent.click(await screen.findByRole('button', { name: 'Enrol free with this code' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('This code has been fully used.')
+    expect(mocks.push).not.toHaveBeenCalled()
+  })
+
 })
 
 function openAndApplyTyped(code: string) {
