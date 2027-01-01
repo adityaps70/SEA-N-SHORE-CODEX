@@ -16,6 +16,16 @@ export type RenditionStatus = 'queued' | 'processing' | 'ready' | 'error' | 'unr
 export const RENDITION_KINDS: readonly RenditionKind[] = ['course_trailer', 'lesson_video']
 /** Source minutes per month the worker may transcode (about US$9 at Basic-tier HD/SD rates, under the US$11.40 budget). */
 export const DEFAULT_MONTHLY_TRANSCODE_MINUTES = 240
+/**
+ * Private training, part 4 (owner, 29 Dec 2026): THE SEAM for the separate monthly conversion allowance for staff-only
+ * course videos (2,000 minutes), which the owner approves as an infra and budget change when a customer signs. Until
+ * then it is 0 and nothing reads it: staff-only videos are converted under the shared cap above, like every course
+ * video. When approved, the sweep below lets queued staff-only videos start while this month's staff-only minutes are
+ * under this allowance, even when the shared cap is reached (see the note at the cap check in runTranscodeSweep).
+ */
+export function privateTrainingTranscodeAllowanceMinutes(): number {
+  return 0
+}
 /** Jobs running at once. */
 export const MAX_CONCURRENT_TRANSCODES = 2
 export const MAX_TRANSCODE_ATTEMPTS = 2
@@ -239,6 +249,8 @@ export async function runTranscodeSweep(deps: TranscodeSweepDeps) {
   const monthSeconds = Number(counts?.month_seconds ?? 0)
   const capSeconds = (deps.monthlyMinuteCap ?? DEFAULT_MONTHLY_TRANSCODE_MINUTES) * 60
   const slots = Math.max(0, MAX_CONCURRENT_TRANSCODES - running)
+  // Private training seam: privateTrainingTranscodeAllowanceMinutes() (0 today) plugs in here as a second allowance
+  // for staff-only course videos. No infra, budget or behaviour change until the owner approves it.
   if (monthSeconds >= capSeconds) {
     deps.log(`MEDIA_TRANSCODE_MONTHLY_CAP_REACHED month_minutes=${Math.floor(monthSeconds / 60)}`)
   } else if (slots > 0) {
