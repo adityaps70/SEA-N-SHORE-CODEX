@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { foundingMemberPlanSchema, isSiteSettingKey, parseSiteSetting, SITE_SETTING_DEFAULTS } from '@/features/site-settings/schemas'
+import { FOUNDING_MEMBER_DEFAULT_ENDS_AT, foundingMemberPlanSchema, isSiteSettingKey, parseSiteSetting, SITE_SETTING_DEFAULTS } from '@/features/site-settings/schemas'
 import {
   FOUNDING_MEMBER_PRICE_MINOR,
   FOUNDING_MEMBER_SEAT_HOLD_MINUTES,
@@ -16,10 +16,12 @@ const NOW = new Date('2027-01-05T06:00:00.000Z')
 const OPEN = { enabled: true, seatLimit: 50, endsAt: '2027-02-28T18:29:59.000Z' }
 
 describe('Founding Member settings (site setting founding_member_plan)', () => {
-  it('is off by default, with 10 places and no end date', () => {
+  it('is off by default, with 10 places and the last date 31 March 2027, 11:59 PM India time', () => {
     expect(isSiteSettingKey('founding_member_plan')).toBe(true)
-    expect(SITE_SETTING_DEFAULTS.founding_member_plan).toEqual({ enabled: false, seatLimit: 10, endsAt: null })
-    expect(parseSiteSetting('founding_member_plan', undefined)).toEqual({ enabled: false, seatLimit: 10, endsAt: null })
+    expect(FOUNDING_MEMBER_DEFAULT_ENDS_AT).toBe(new Date('2027-03-31T23:59:00+05:30').toISOString())
+    expect(SITE_SETTING_DEFAULTS.founding_member_plan).toEqual({ enabled: false, seatLimit: 10, endsAt: '2027-03-31T18:29:00.000Z' })
+    expect(parseSiteSetting('founding_member_plan', undefined)).toEqual({ enabled: false, seatLimit: 10, endsAt: '2027-03-31T18:29:00.000Z' })
+    // A saved value without an end date keeps none (and so cannot be switched on).
     expect(parseSiteSetting('founding_member_plan', {})).toEqual({ enabled: false, seatLimit: 10, endsAt: null })
   })
 
