@@ -295,7 +295,7 @@ describe('Membership & billing from 1 Jan 2027 (auto-pay trials, PR 4)', () => {
 })
 
 describe('Plan & billing: Founding Member card (owner, 29 Dec 2026)', () => {
-  const ENDS_AT = '2027-02-28T18:29:59.000Z'
+  const ENDS_AT = '2027-03-31T18:29:00.000Z' // 31 March 2027, 11:59 PM India time (the default last date)
   const OPEN = { visible: true, status: 'open', seatLimit: 10, seatsLeft: 3, endsAt: ENDS_AT }
   const founding = () => screen.getByRole('region', { name: 'Founding Member' })
 
@@ -308,7 +308,7 @@ describe('Plan & billing: Founding Member card (owner, 29 Dec 2026)', () => {
     mocks.foundingCard.mockResolvedValue(OPEN)
     render(await BillingSettingsPage({ searchParams: params('founding_member') }))
     expect(founding()).toHaveTextContent('3 of 10 places left')
-    expect(founding()).toHaveTextContent('Available until 28 February 2027')
+    expect(founding()).toHaveTextContent('Available until 31 March 2027')
     // The terms are approved (2027-01-v1): no draft note.
     expect(founding()).not.toHaveTextContent('Draft wording')
     expect(within(founding()).getByRole('group', { name: 'Billing details' })).toBeInTheDocument()

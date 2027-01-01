@@ -24,6 +24,7 @@ const { createFoundingMemberRepository, recordLifetimeSecondPayment } = await im
 const { FOUNDING_MEMBER_TERMS_VERSION } = await import('./founding-member-terms')
 const { FOUNDING_MEMBER_PRICE_MINOR } = await import('./founding-member')
 const { FoundingMemberCard } = await import('./components/founding-member-card')
+const { SITE_SETTING_DEFAULTS } = await import('@/features/site-settings/schemas')
 
 const NOW = new Date('2027-01-05T06:00:00.000Z')
 const ENDS_AT = '2027-02-28T18:29:59.000Z'
@@ -183,13 +184,14 @@ describe('the last date on the card comes from the Admin setting (owner, 1 Jan 2
   }
 
   it('shows the saved date in India time, and follows the setting when Admin changes it', async () => {
-    // 11:59 PM India time is 18:29 UTC on the same day: the card must still say that day.
-    await settings({ enabled: true, seatLimit: 10, endsAt: '2027-01-31T18:29:00.000Z' })
-    expect(await cardText()).toContain('Available until 31 January 2027')
+    // The default: 31 March 2027, 11:59 PM India time, which is 18:29 UTC on the same day; the card must say that day.
+    await settings({ ...SITE_SETTING_DEFAULTS.founding_member_plan, enabled: true })
+    const saved = await cardText()
+    expect(saved).toContain('Available until 31 March 2027')
 
-    await settings({ enabled: true, seatLimit: 10, endsAt: '2027-03-31T18:29:00.000Z' })
+    await settings({ enabled: true, seatLimit: 10, endsAt: '2027-02-28T18:29:00.000Z' })
     const changed = await cardText()
-    expect(changed).toContain('Available until 31 March 2027')
-    expect(changed).not.toContain('31 January')
+    expect(changed).toContain('Available until 28 February 2027')
+    expect(changed).not.toContain('31 March')
   })
 })

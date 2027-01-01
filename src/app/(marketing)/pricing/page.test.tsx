@@ -148,7 +148,7 @@ describe('/pricing trial wording switches at 1 Jan 2027 00:00 IST (auto-pay tria
 })
 
 describe('/pricing: Founding Member card (owner, 29 Dec 2026)', () => {
-  const ENDS_AT = '2027-02-28T18:29:59.000Z'
+  const ENDS_AT = '2027-03-31T18:29:00.000Z' // 31 March 2027, 11:59 PM India time (the default last date)
   const OPEN = { visible: true, status: 'open', seatLimit: 10, seatsLeft: 7, endsAt: ENDS_AT }
   const RETURN = '/settings/billing?plan=founding_member#founding-member'
   const founding = () => screen.getByRole('region', { name: 'Founding Member' })
@@ -168,8 +168,8 @@ describe('/pricing: Founding Member card (owner, 29 Dec 2026)', () => {
     expect(founding()).toHaveTextContent('Founding Member badge')
     expect(founding()).toHaveTextContent('Full refund if you ask within 7 days')
     expect(founding()).toHaveTextContent('7 of 10 places left')
-    // The last date from the Admin setting, in India time (23:59:59 IST on 28 Feb here).
-    expect(founding()).toHaveTextContent('Available until 28 February 2027')
+    // The last date from the Admin setting, in India time.
+    expect(founding()).toHaveTextContent('Available until 31 March 2027')
     expect(card('Creator Pro')).toHaveTextContent('₹99 / month')
     expect(card('Creator Pro')).toHaveTextContent('or ₹999 / year')
   })
