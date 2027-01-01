@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { PDFPage } from 'pdf-lib'
 import { taxDocumentEmail } from './tax-document-email'
+import { COURSE_SAC } from './gst'
 import { buildTaxInvoicePdf, creditNoteContent, taxInvoiceContent } from './tax-document-pdf'
 import { getInvoiceForViewer } from './tax-document-queries'
 import { LIFETIME_PLAN_INVOICE_DESCRIPTION, LIFETIME_PLAN_SAC } from './tax-document-repository'
@@ -44,8 +45,12 @@ describe('the SAC on a Founding Member invoice (owner, 1 Jan 2027: always 998439
   const founding = (buyer: { buyerCompany: string | null; buyerGstin: string | null }) =>
     sampleInvoice({ ...buyer, orderId: null, lifetimeOrderId: LIFETIME_ORDER, orderReference: 'pln_44444444444444448444444444444444', description: LIFETIME_PLAN_INVOICE_DESCRIPTION, sac: LIFETIME_PLAN_SAC, totalMinor: 5_000_000 })
 
-  it('is 998439, not the course code', () => {
+  it('is 998439, while course invoices keep 999293', () => {
     expect(LIFETIME_PLAN_SAC).toBe('998439')
+    expect(COURSE_SAC).toBe('999293')
+    const course = sampleInvoice()
+    expect(taxInvoiceContent(course).line.sac).toBe('999293')
+    expect(creditNoteContent(sampleCreditNote(course), course).line.sac).toBe('999293')
   })
 
   it.each([
