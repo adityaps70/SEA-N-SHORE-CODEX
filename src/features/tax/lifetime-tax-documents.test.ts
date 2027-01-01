@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
+import { PDFPage } from 'pdf-lib'
 import { taxDocumentEmail } from './tax-document-email'
+import { buildTaxInvoicePdf, creditNoteContent, taxInvoiceContent } from './tax-document-pdf'
 import { getInvoiceForViewer } from './tax-document-queries'
-import { sampleInvoice } from './tax-test-fixtures'
+import { LIFETIME_PLAN_INVOICE_DESCRIPTION, LIFETIME_PLAN_SAC } from './tax-document-repository'
+import { FIXTURE_BUYER_GSTIN, sampleCreditNote, sampleInvoice } from './tax-test-fixtures'
 
 vi.mock('@/lib/db/client', () => ({ query: vi.fn(), withTransaction: vi.fn() }))
 
@@ -33,6 +36,40 @@ describe('lifetime plan invoice email', () => {
     const email = taxDocumentEmail({ invoice: sampleInvoice(), courseTitle: 'Engine Room Basics' })
     expect(email.text).toContain('Thank you for buying "Engine Room Basics".')
     expect(email.text).toContain('My purchases:')
+  })
+})
+
+describe('the SAC on a Founding Member invoice (owner, 1 Jan 2027: always 998439)', () => {
+  /** A Founding Member invoice as issueInvoiceForLifetimeOrder stores it, for the given buyer. */
+  const founding = (buyer: { buyerCompany: string | null; buyerGstin: string | null }) =>
+    sampleInvoice({ ...buyer, orderId: null, lifetimeOrderId: LIFETIME_ORDER, orderReference: 'pln_44444444444444448444444444444444', description: LIFETIME_PLAN_INVOICE_DESCRIPTION, sac: LIFETIME_PLAN_SAC, totalMinor: 5_000_000 })
+
+  it('is 998439, not the course code', () => {
+    expect(LIFETIME_PLAN_SAC).toBe('998439')
+  })
+
+  it.each([
+    ['without a GSTIN (individual member)', { buyerCompany: null, buyerGstin: null }, 'Unregistered (B2C)'],
+    ['with a company GSTIN added', { buyerCompany: 'Fixture Shipping Pvt Ltd', buyerGstin: FIXTURE_BUYER_GSTIN }, 'Registered (B2B)'],
+  ])('shows 998439 on the invoice and its credit note %s', async (_case, buyer, buyerKind) => {
+    const invoice = founding(buyer)
+    const content = taxInvoiceContent(invoice)
+    expect(content.supply).toContainEqual({ label: 'Buyer', value: buyerKind })
+    expect(content.line).toMatchObject({ description: LIFETIME_PLAN_INVOICE_DESCRIPTION, sac: '998439' })
+    expect(creditNoteContent(sampleCreditNote(invoice), invoice).line.sac).toBe('998439')
+    const drawn: string[] = []
+    const drawText = PDFPage.prototype.drawText
+    const spy = vi.spyOn(PDFPage.prototype, 'drawText').mockImplementation(function (this: PDFPage, text, options) {
+      drawn.push(text)
+      return drawText.call(this, text, options)
+    })
+    try {
+      await buildTaxInvoicePdf(invoice)
+    } finally {
+      spy.mockRestore()
+    }
+    expect(drawn).toContain('998439')
+    expect(drawn).not.toContain('999293')
   })
 })
 

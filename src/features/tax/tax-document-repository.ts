@@ -110,8 +110,11 @@ export const INVOICE_ORDER_REFERENCE_SQL = `coalesce(
     invoice.order_id::text
   )`
 
-/** SAC for the lifetime Creator Pro plan. The same as courses until the accountant confirms the code (owner to confirm). */
-export const LIFETIME_PLAN_SAC = COURSE_SAC
+/**
+ * SAC for the lifetime Creator Pro plan (Founding Member). Owner, 1 Jan 2027: 998439 on every Founding Member invoice,
+ * with or without a company GSTIN (no other code is ever used for this plan). Courses keep COURSE_SAC.
+ */
+export const LIFETIME_PLAN_SAC = '998439'
 
 export const INVOICE_COLUMNS = `
   invoice.id, invoice.invoice_number, invoice.financial_year, invoice.order_id, invoice.buyer_profile_id, invoice.invoice_date,

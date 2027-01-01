@@ -225,6 +225,9 @@ describe('the payment', () => {
       supply_type: 'intra_state',
       currency: 'INR',
       description: 'Creator Pro, lifetime (Founding Member): Sea N Shore membership',
+      buyer_company: null,
+      buyer_gstin: null,
+      sac: '998439',
     })
     expect(Number(invoice!.total_minor)).toBe(5_000_000)
     expect(Number(invoice!.cgst_minor) + Number(invoice!.sgst_minor) + Number(invoice!.taxable_minor)).toBe(5_000_000)
@@ -234,6 +237,20 @@ describe('the payment', () => {
     await paid(orderId)
     expect(await lifetimeAccess(profileId)).toHaveLength(1)
     expect(await invoicesFor(orderId)).toHaveLength(1)
+  })
+
+  it('keeps SAC 998439 on the invoice when the member adds a company GSTIN (owner, 1 Jan 2027)', async () => {
+    await switchOn()
+    const profileId = member()
+    const { orderId } = await service().startCheckout({
+      profileId,
+      customer: customer(profileId),
+      billing: { stateCode: '27', company: 'Fixture Shipping LLP', gstin: '27AASFB2030K1ZE' },
+      termsVersion: FOUNDING_MEMBER_TERMS_VERSION,
+    })
+    await paid(orderId)
+    const [invoice] = await invoicesFor(orderId)
+    expect(invoice).toMatchObject({ buyer_company: 'Fixture Shipping LLP', buyer_gstin: '27AASFB2030K1ZE', supply_type: 'intra_state', sac: '998439' })
   })
 
   it('keeps the order open after a failed attempt, so the member can try again', async () => {
