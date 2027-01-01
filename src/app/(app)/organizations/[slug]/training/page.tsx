@@ -6,6 +6,7 @@ import { canUsePlatformAdminAuthority } from '@/features/admin/mfa-gate'
 import { getAccessContext } from '@/features/access/server'
 import { requireAwsUser } from '@/features/auth/aws-queries'
 import { BuySeatsForm } from '@/features/learning/company-training/components/buy-seats-form'
+import { CrewCsvImport } from '@/features/learning/company-training/components/crew-csv-import'
 import {
   AssignSeatsForm,
   CancelInvitationButton,
@@ -326,6 +327,11 @@ export default async function CompanyTrainingPage({ params, searchParams }: { pa
                 <h2 id="assign-heading" className="text-base font-bold text-navy-950">Assign seats</h2>
                 <p className="mt-0.5 mb-4 text-sm text-muted">Each learner is enrolled straight away with the plan the seat was bought with.</p>
                 <AssignSeatsForm companyId={workspace.id} courses={assignOptions ?? []} />
+              </section>
+              <section aria-labelledby="csv-import-heading" className={`${card} xl:col-span-2`}>
+                <h2 id="csv-import-heading" className="text-base font-bold text-navy-950">Add staff from a CSV file</h2>
+                <p className="mt-0.5 mb-4 text-sm text-muted">Each person gets an invitation email with their own rank and vessel. Check the list first; nothing is sent until you choose Send.</p>
+                <CrewCsvImport companyId={workspace.id} />
               </section>
             </div>
           ) : null}
