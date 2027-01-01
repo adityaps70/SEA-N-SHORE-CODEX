@@ -60,6 +60,7 @@ export const COURSE_CATEGORY_DEPARTMENTS: Record<string, readonly string[]> = {
   offshore: ['deck', 'engine'],
   'sire 2 0': ['deck'],
   safety: ['deck', 'engine', 'electrical', 'catering'],
+  'incident investigation': ['deck', 'engine', 'electrical', 'shore'],
   leadership: ['deck', 'engine', 'electrical', 'shore'],
   'shore careers': ['shore'],
   'maritime law': ['shore'],

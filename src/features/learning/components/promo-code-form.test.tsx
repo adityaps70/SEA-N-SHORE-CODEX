@@ -153,4 +153,21 @@ describe('PromoCodeForm', () => {
     expect(field(/^Code/)).toHaveValue('x')
     expect(mocks.refresh).not.toHaveBeenCalled()
   })
+
+  it('warns while a 100% code has no total limit or no end date', () => {
+    render(<PromoCodeForm courses={[courseA]} canCodeAllCourses />)
+    const warning = 'This code makes the course free for anyone who has it. Set a total limit and an end date.'
+    expect(screen.queryByRole('note')).not.toBeInTheDocument()
+    fireEvent.change(field(/Percentage off/), { target: { value: '100' } })
+    expect(screen.getByRole('note')).toHaveTextContent(warning)
+    fireEvent.change(field(/Total uses/), { target: { value: '25' } })
+    expect(screen.getByRole('note')).toHaveTextContent(warning)
+    fireEvent.change(field(/Valid until/), { target: { value: '2027-01-31' } })
+    expect(screen.queryByRole('note')).not.toBeInTheDocument()
+    fireEvent.change(field(/Total uses/), { target: { value: '' } })
+    expect(screen.getByRole('note')).toHaveTextContent(warning)
+    // A maximum discount leaves something to pay: no warning.
+    fireEvent.change(field(/Maximum discount/), { target: { value: '500' } })
+    expect(screen.queryByRole('note')).not.toBeInTheDocument()
+  })
 })

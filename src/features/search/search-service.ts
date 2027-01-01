@@ -1,4 +1,5 @@
 import { createMediaImageSrc } from '@/lib/images/media-image-src'
+import { incidentPath } from '@/features/learning/course-categories'
 import { createResultCache } from './result-cache'
 import type { SuggestItem, SuggestResponse } from './search-client'
 import { SearchTimeoutError, searchRepository, type SearchHit } from './search-repository'
@@ -24,13 +25,16 @@ export const TAB_KIND: Record<Exclude<SearchTab, 'all'>, SearchKind> = {
 }
 export const ALL_TAB_LIMITS: Record<SearchKind, number> = { person: 6, post: 5, job: 4, org: 4, community: 4, course: 3, event: 3 }
 
-export function hrefFor(hit: Pick<SearchHit, 'kind' | 'id' | 'slug'>): string {
+export function hrefFor(hit: Pick<SearchHit, 'kind' | 'id' | 'slug' | 'incident'>): string {
   switch (hit.kind) {
     case 'person': return hit.slug ? `/people/${hit.slug}` : '/network'
     case 'org': return hit.slug ? `/organizations/${hit.slug}` : '/organizations'
     case 'community': return hit.slug ? `/community/${hit.slug}` : '/community'
     case 'job': return `/jobs/${hit.id}`
-    case 'course': return hit.slug ? `/learn/courses/${hit.slug}` : '/learn'
+    case 'course':
+      // Incidents (26 Dec) open on their own page.
+      if (hit.incident && hit.slug) return incidentPath(hit.slug)
+      return hit.slug ? `/learn/courses/${hit.slug}` : '/learn'
     case 'event': return `/events/${hit.id}`
     case 'post': return `/posts/${hit.id}`
   }
@@ -44,7 +48,7 @@ export function createSearchService(input: { repository?: Repository; sign?: Sig
   async function toItem(hit: SearchHit): Promise<SuggestItem> {
     let avatarUrl: string | null = null
     if (hit.avatarPath && hit.kind !== 'post') avatarUrl = await sign(hit.avatarPath).catch(() => null)
-    return { id: hit.id, kind: hit.kind, name: hit.name, subtitle: hit.subtitle, avatarUrl, href: hrefFor(hit) }
+    return { id: hit.id, kind: hit.kind, name: hit.name, subtitle: hit.subtitle, avatarUrl, href: hrefFor(hit), ...(hit.incident ? { incident: true as const } : {}) }
   }
 
   async function suggest(viewerId: string, raw: string): Promise<SuggestResponse> {

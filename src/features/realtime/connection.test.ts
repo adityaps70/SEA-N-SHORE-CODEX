@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { REALTIME_OTHER_REPLIES, REALTIME_PING_REPLY, REALTIME_TYPING_REPLIES } from './realtime-replies.fixture'
 import { createMessagingRealtimeConnection, MAX_TICKET_REFUSALS, REALTIME_HEARTBEAT_MS, RealtimeTicketRefusedError, SERVER_CLOSE_RECONNECT_SPREAD_MS, SLOW_RETRY_AFTER_FAILURES, SLOW_RETRY_MS, TICKET_REFUSED_RETRY_MS, TYPING_MIN_INTERVAL_MS } from './connection'
 
 const SIGNAL = JSON.stringify({
@@ -213,6 +214,26 @@ describe('heartbeat and reconnect spread (Round ARCH Phase 5)', () => {
     connection.stop()
     await vi.advanceTimersByTimeAsync(REALTIME_HEARTBEAT_MS * 3)
     expect(socket.send).toHaveBeenCalledTimes(2)
+  })
+
+  it('owner 26 Dec: ignores the ping answer and every typing reply the server now sends back, and keeps the socket open', async () => {
+    const onStatusChange = vi.fn()
+    const listener = vi.fn()
+    const connection = createMessagingRealtimeConnection({ requestTicket: ticket, createSocket: (url) => new FakeSocket(url), random: () => 0, onStatusChange })
+    connection.subscribe(listener)
+    await connection.start()
+    const socket = FakeSocket.instances[0]!
+    socket.open()
+    const replies = [REALTIME_PING_REPLY, ...Object.values(REALTIME_TYPING_REPLIES), ...Object.values(REALTIME_OTHER_REPLIES)]
+    expect(replies).toHaveLength(10)
+    for (const reply of replies) socket.message(reply)
+    expect(listener).not.toHaveBeenCalled()
+    expect(socket.close).not.toHaveBeenCalled()
+    expect(onStatusChange).toHaveBeenLastCalledWith('connected')
+    // A real event after them still arrives.
+    socket.message(SIGNAL)
+    expect(listener).toHaveBeenCalledTimes(1)
+    connection.stop()
   })
 
   it('spreads the reconnect after a server close of a working connection over up to 30 s, but not after a failed connect', async () => {

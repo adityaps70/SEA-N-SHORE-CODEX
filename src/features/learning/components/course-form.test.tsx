@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CourseDraftInput } from '../course-repository'
 
@@ -272,5 +272,19 @@ describe('CourseForm', () => {
       expect(screen.getByLabelText('Course URL slug')).toHaveValue(initial.slug)
       expect(mocks.suggestCourseSlug).not.toHaveBeenCalled()
     })
+  })
+
+  it('keeps "Incident Investigation" choosable in Learning Studio, while the public course filters leave it out (named test 4, Studio half)', () => {
+    render(<CourseForm courseId={courseId} initialValue={initial} />)
+    expect(within(screen.getByLabelText('Category')).getByRole('option', { name: 'Incident Investigation' })).toBeInTheDocument()
+  })
+
+  it('explains how to write incident courses only while that category is chosen', () => {
+    render(<CourseForm courseId={courseId} initialValue={initial} />)
+    expect(screen.queryByText(/published official reports/)).not.toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'Incident Investigation' } })
+    expect(screen.getByText(/published official reports/).textContent).toBe('For incident courses: use published official reports and name the source. Don’t name people, and don’t blame anyone.')
+    fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'Safety' } })
+    expect(screen.queryByText(/published official reports/)).not.toBeInTheDocument()
   })
 })

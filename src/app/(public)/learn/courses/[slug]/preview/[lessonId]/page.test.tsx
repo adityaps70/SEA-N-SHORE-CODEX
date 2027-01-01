@@ -4,12 +4,17 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   getPreviewLesson: vi.fn(),
   createMediaReadUrl: vi.fn(),
+  isPublishedIncidentSlug: vi.fn(async () => false),
+  permanentRedirect: vi.fn((path: string) => {
+    throw new Error(`NEXT_REDIRECT ${path}`)
+  }),
   notFound: vi.fn(() => {
     throw new Error('NEXT_NOT_FOUND')
   }),
 }))
 
-vi.mock('next/navigation', () => ({ notFound: mocks.notFound }))
+vi.mock('next/navigation', () => ({ notFound: mocks.notFound, permanentRedirect: mocks.permanentRedirect }))
+vi.mock('@/features/learning/incident-repository', () => ({ incidentRepository: { isPublishedIncidentSlug: mocks.isPublishedIncidentSlug } }))
 vi.mock('@/features/learning/public-course-repository', () => ({ publicCourseRepository: { getPreviewLesson: mocks.getPreviewLesson } }))
 vi.mock('@/lib/aws/storage', () => ({ createMediaReadUrl: mocks.createMediaReadUrl }))
 
@@ -97,6 +102,15 @@ describe('/learn/courses/[slug]/preview/[lessonId]', () => {
     mocks.getPreviewLesson.mockClear()
     await expect(CoursePreviewPage(params('not-a-uuid'))).rejects.toThrow('NEXT_NOT_FOUND')
     expect(mocks.getPreviewLesson).not.toHaveBeenCalled()
+  })
+
+  it('never serves an incident\'s material, even one marked "Free preview": the read gives nothing and the page sends to the incident (members only)', async () => {
+    // getPreviewLesson leaves incidents out in SQL (incidents.integration.test.ts); the page then redirects.
+    mocks.getPreviewLesson.mockResolvedValue(null)
+    mocks.isPublishedIncidentSlug.mockResolvedValue(true)
+    await expect(CoursePreviewPage({ params: Promise.resolve({ slug: 'made-up-engine-room-fire', lessonId }) })).rejects.toThrow('NEXT_REDIRECT /learn/incidents/made-up-engine-room-fire')
+    expect(mocks.createMediaReadUrl).not.toHaveBeenCalled()
+    mocks.isPublishedIncidentSlug.mockResolvedValue(false)
   })
 
   it('keeps previews out of search results, pointing search engines at the course page', async () => {

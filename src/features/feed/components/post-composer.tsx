@@ -1086,7 +1086,7 @@ export function PostComposer({
                   <ImagePlus aria-hidden="true" className="size-5 text-ocean-700 max-md:size-6 max-md:text-navy-800" />
                   <span className="max-md:sr-only">Photo / Video</span>
                 </label>
-                <span className="hidden text-xs text-muted sm:inline max-md:!hidden">Up to 10 photos</span>
+                <span className="hidden text-xs text-muted sm:inline max-md:!hidden">Up to 10 photos · MP4 or WebM video, up to 100 MB</span>
 
                 <input
                   ref={documentInputRef}

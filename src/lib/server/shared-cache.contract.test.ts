@@ -9,7 +9,8 @@ import { describe, expect, it } from 'vitest'
 const SHARED_CACHES: Record<string, string[]> = {
   'src/features/hashtags/repository.ts': ['hashtag_suggestions'],
   'src/features/community/category-repository.ts': ['community_directory_chips'],
-  'src/features/learning/marketplace-repository.ts': ['published_courses'],
+  // Incidents (26 Dec): the published incidents, like the course catalogue the same for every viewer.
+  'src/features/learning/marketplace-repository.ts': ['published_courses', 'published_incidents'],
   'src/features/site-settings/queries.ts': ['member_numbers'],
   'src/features/site-settings/share-settings.ts': ['share_settings'],
   // The section's mode (off, admins, on) and whether its tables exist; the role is asked for outside the cache.

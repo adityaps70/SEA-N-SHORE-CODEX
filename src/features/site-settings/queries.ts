@@ -4,6 +4,7 @@ import { query as databaseQuery } from '@/lib/db/client'
 import { siteSettingsRepository } from './repository'
 import { discoverableProfileSql, testAccountFlagReady } from '@/features/profiles/test-account-flag'
 import { SITE_SETTING_DEFAULTS, type AboutPageContent, type GrievanceOfficer, type MemberNumbersChoice } from './schemas'
+import { notIncidentCourseSql } from '@/features/learning/course-categories'
 
 /**
  * Round H (H7): public reads of the admin-edited settings. A database error (or a database without
@@ -69,7 +70,7 @@ async function readMemberNumbers(choice: MemberNumbersChoice, query: Query, flag
       `select
          case when $1::boolean then (select count(*) from public.profiles p where p.account_status = 'active' and p.onboarding_completed_at is not null and not p.is_load_test and ${counted}) else 0 end as members,
          case when $2::boolean then (select count(*) from public.companies c where c.is_verified = true and c.closed_at is null) else 0 end as organizations,
-         case when $3::boolean then (select count(*) from public.learning_courses lc where lc.status = 'published' and lc.removed_at is null and lc.revision_of_course_id is null) else 0 end as courses`,
+         case when $3::boolean then (select count(*) from public.learning_courses lc where lc.status = 'published' and lc.removed_at is null and lc.revision_of_course_id is null and ${notIncidentCourseSql('lc')}) else 0 end as courses`,
       [choice.members, choice.organizations, choice.courses],
     )
     const row = rows[0] ?? {}
