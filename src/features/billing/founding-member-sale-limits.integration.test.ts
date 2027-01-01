@@ -101,20 +101,16 @@ afterAll(async () => {
 })
 
 describe('the last date comes from the Admin setting (11:59 PM India time)', () => {
-  // Both dates the owner has named; the checkout follows whichever the setting holds.
-  it.each([
-    ['31 January 2027', '2027-01-31T18:29:00.000Z'],
-    ['31 March 2027', '2027-03-31T18:29:00.000Z'],
-  ])('%s: open at 11:58 PM, refused at 11:59 PM (the time saved) and at 12:00 AM the next day', async (_label, endsAt) => {
+  it('31 March 2027 (the default): open at 11:58 PM, refused at 11:59 PM (the time saved) and at 12:00 AM on 1 April', async () => {
     await db.query(`delete from public.lifetime_plan_orders`)
-    await saveSetting(endsAt)
-    const end = new Date(endsAt).getTime()
+    expect(SITE_SETTING_DEFAULTS.founding_member_plan.endsAt).toBe('2027-03-31T18:29:00.000Z')
+    await saveSetting(SITE_SETTING_DEFAULTS.founding_member_plan.endsAt!)
 
-    clock = new Date(end - MINUTE)
+    clock = new Date('2027-03-31T23:58:00+05:30')
     const before = member()
     await expect(start(before)).resolves.toMatchObject({ amountMinor: FOUNDING_MEMBER_PRICE_MINOR })
 
-    for (const at of [end, end + MINUTE]) {
+    for (const at of ['2027-03-31T23:59:00+05:30', '2027-04-01T00:00:00+05:30']) {
       clock = new Date(at)
       const late = member()
       await expect(start(late)).rejects.toMatchObject({ name: 'FoundingOfferClosedError', reason: 'ended' })
@@ -122,13 +118,27 @@ describe('the last date comes from the Admin setting (11:59 PM India time)', () 
     }
     expect(await sold()).toBe(1)
   })
+
+  it('follows the setting when Admin changes the date: one minute before is open, one minute after is refused', async () => {
+    await db.query(`delete from public.lifetime_plan_orders`)
+    const endsAt = '2027-02-28T18:29:00.000Z'
+    await saveSetting(endsAt)
+    const end = new Date(endsAt).getTime()
+
+    clock = new Date(end - MINUTE)
+    await expect(start(member())).resolves.toMatchObject({ amountMinor: FOUNDING_MEMBER_PRICE_MINOR })
+    clock = new Date(end + MINUTE)
+    const late = member()
+    await expect(start(late)).rejects.toMatchObject({ name: 'FoundingOfferClosedError', reason: 'ended' })
+    expect(await ordersOf(late)).toEqual([])
+  })
 })
 
 describe('10 places', () => {
   it('sells exactly 10 and refuses the 11th member before the last date', async () => {
     await db.query(`delete from public.lifetime_plan_orders`)
     await db.query(`delete from public.account_subscriptions where billing_provider = 'lifetime'`)
-    const endsAt = '2027-03-31T18:29:00.000Z'
+    const endsAt = SITE_SETTING_DEFAULTS.founding_member_plan.endsAt!
     await saveSetting(endsAt)
     expect(SITE_SETTING_DEFAULTS.founding_member_plan.seatLimit).toBe(10)
     clock = new Date('2027-01-05T06:00:00.000Z')
