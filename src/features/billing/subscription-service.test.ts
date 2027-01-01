@@ -191,7 +191,7 @@ function setup(options: {
     trialSettings: async () => ({ ...SITE_SETTING_DEFAULTS.plan_trials_2027, ...options.trialSettings }),
     subjectOutsideIndia: async () => options.outsideIndia ?? false,
     foundingMemberOrder: async () => options.foundingMemberOrder ?? null,
-    ...(options.finishFoundingMemberOrders ? { finishFoundingMemberOrders: options.finishFoundingMemberOrders } : {}),
+    finishFoundingMemberOrders: options.finishFoundingMemberOrders ?? (async () => ({ checked: 0, started: 0 })),
     loadConfig: async () => (options.configured === false ? null : config),
     createClient: () => client,
     repository: repository as unknown as SubscriptionRepository,

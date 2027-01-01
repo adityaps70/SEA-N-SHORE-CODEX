@@ -268,8 +268,10 @@ export function createSubscriptionService(deps: {
     ?? (async () => (await siteSettingsRepository.get('partial_discount_coupons')).enabledForMembers)
   const trialSettings = deps.trialSettings
   const subjectOutsideIndia = deps.subjectOutsideIndia ?? defaultSubjectOutsideIndia
-  const foundingMemberOrder = deps.foundingMemberOrder ?? (async () => null)
-  const finishFoundingMemberOrders = deps.finishFoundingMemberOrders ?? (async () => ({ checked: 0, started: 0 }))
+  const foundingMemberOrder = deps.foundingMemberOrder ?? ((profileId: string, at: Date) => foundingOrderBlockingPlanCheckout(profileId, at))
+  // Loaded when the job runs: the Founding Member service itself is built on the subscriptionService singleton below.
+  const finishFoundingMemberOrders = deps.finishFoundingMemberOrders
+    ?? (async () => (await import('./founding-member-runtime')).foundingMemberService.finishWaitingOrders())
 
   /**
    * Auto-pay free trials (owner 10 Dec): the free-until date of a trial checkout started at `at`, fixed now (it is the
@@ -1706,9 +1708,4 @@ export function billingPaths(subject: BillingSubject) {
 
 export type SubscriptionService = ReturnType<typeof createSubscriptionService>
 
-export const subscriptionService = createSubscriptionService({
-  returnSiteUrl: currentSiteOrigin,
-  foundingMemberOrder: (profileId, at) => foundingOrderBlockingPlanCheckout(profileId, at),
-  // Loaded when the job runs: the Founding Member service itself uses this one (stopping a plan's auto-pay).
-  finishFoundingMemberOrders: async () => (await import('./founding-member-runtime')).foundingMemberService.finishWaitingOrders(),
-})
+export const subscriptionService = createSubscriptionService({ returnSiteUrl: currentSiteOrigin })

@@ -23,6 +23,12 @@ vi.mock('@/lib/db/client', () => ({
     db.transaction((query) => work({ query: async (text, values) => ({ rows: await query(text, values) }) })),
 }))
 
+// The production default of the billing job's Founding Member step (checked below): the runtime's finishWaitingOrders.
+const runtimeFinish = vi.hoisted(() => ({ calls: 0 }))
+vi.mock('./founding-member-runtime', () => ({
+  foundingMemberService: { finishWaitingOrders: async () => { runtimeFinish.calls += 1; return { checked: 0, started: 0 } } },
+}))
+
 const { createFoundingMemberService } = await import('./founding-member-service')
 const { FOUNDING_MEMBER_TERMS_VERSION } = await import('./founding-member-terms')
 const { FOUNDING_MEMBER_PRICE_MINOR } = await import('./founding-member')
@@ -462,6 +468,14 @@ describe('no Creator Pro checkout while a Founding Member payment is open or pai
 })
 
 describe('the hourly billing job finishes waiting Founding Member orders (real schema)', () => {
+  it('is wired by default (as the subscriptionService singleton is built), with or without Cashfree set up', async () => {
+    const before = runtimeFinish.calls
+    const quiet = { syncVisibility: async () => undefined, trialSweep: async () => ({ closed: 0, reminders: 0, failures: 0 }), now: () => clock, log: () => undefined }
+    await createSubscriptionService({ ...quiet, loadConfig: async () => null }).runSweep()
+    await createSubscriptionService({ ...quiet, loadConfig: async () => CONFIG, createClient: () => subscriptionsClient as unknown as CashfreeSubscriptionsClient, chargeNotices: async () => null, setupEmails: async () => null }).runSweep()
+    expect(runtimeFinish.calls - before).toBe(2)
+  })
+
   it('retries the hand-over every hour, and lists an order waiting more than 2 hours in "Needs attention"', async () => {
     const { subscriptions, founding } = services()
     const profileId = member()
