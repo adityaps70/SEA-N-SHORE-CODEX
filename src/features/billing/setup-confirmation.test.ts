@@ -23,6 +23,20 @@ describe('the "auto-pay is set up" email (owner 7 Dec)', () => {
     ])
   })
 
+  it('a plain purchase (owner 31 Dec): the ₹1 check only when it was created with a first charge date; older ones unchanged', () => {
+    const plain = { ...yearly, startsAt: null, nextChargeAt: '2027-01-05T00:00:00.000Z' }
+    expect(setupConfirmationLines({ checkout: plain, firstScheduledFor: null, firstPaidAt: null, firstChargeSent: true })).toEqual([
+      'Cashfree took ₹1 to check your auto-pay. It’s refunded in 3–5 working days.',
+      'Your UPI app shows an auto-pay limit of up to ₹999 per year. That’s the most that can ever be taken, not a charge.',
+      'Your first real payment of ₹999 is taken on 5 Jan 2027.',
+    ])
+    // Created before the fix: no ₹1 check was asked for, and Cashfree's own date is told as before.
+    expect(setupConfirmationLines({ checkout: plain, firstScheduledFor: null, firstPaidAt: null })).toEqual([
+      'Your UPI app shows an auto-pay limit of up to ₹999 per year. That’s the most that can ever be taken, not a charge.',
+      'Your first payment of ₹999 is taken on 5 Jan 2027.',
+    ])
+  })
+
   it('a card mandate: the card issuer shows the limit', () => {
     expect(setupConfirmationLines({ checkout: { ...yearly, paymentMethod: 'card' }, firstScheduledFor: null, firstPaidAt: null })[1])
       .toBe('Your card issuer shows an auto-pay limit of up to ₹999 per year. That’s the most that can ever be taken, not a charge.')
