@@ -6,6 +6,7 @@ import { canUsePlatformAdminAuthority } from '@/features/admin/mfa-gate'
 import { getAccessContext } from '@/features/access/server'
 import { requireAwsUser } from '@/features/auth/aws-queries'
 import { BuySeatsForm } from '@/features/learning/company-training/components/buy-seats-form'
+import { TrainingReportFilters } from '@/features/learning/company-training/components/training-report-filters'
 import {
   AssignSeatsForm,
   CancelInvitationButton,
@@ -16,6 +17,8 @@ import {
 } from '@/features/learning/company-training/components/training-controls'
 import { crewRepository } from '@/features/learning/company-training/crew-repository'
 import { CERTIFICATE_EXPIRY_WINDOW_DAYS, trainingDashboardRepository, type AssignedSeat, type GroupProgress } from '@/features/learning/company-training/dashboard-repository'
+import { trainingReportRepository } from '@/features/learning/company-training/report-repository'
+import { REPORT_STATUSES, reportCsvHref, reportFiltersFrom, reportPageFrom, reportPageHref, reportStatusLabel, type ReportFilters, type ReportRow } from '@/features/learning/company-training/report-rules'
 import { SEAT_REASSIGN_MAX_PROGRESS, SEAT_REFUND_DAYS, SEAT_VALIDITY_MONTHS, volumeDiscountLabel } from '@/features/learning/company-training/seat-rules'
 import { trainingRepository } from '@/features/learning/company-training/training-repository'
 import { accessPeriodLabel, planPriceLabel } from '@/features/learning/course-plans'
@@ -28,17 +31,20 @@ import { getPaymentCapabilities } from '@/features/payments/provider'
 
 export const metadata: Metadata = { title: 'Crew training' }
 
-type View = 'overview' | 'seats' | 'crew'
-const VIEWS: Array<{ id: View; label: string }> = [
+type View = 'overview' | 'seats' | 'crew' | 'report'
+const VIEWS: Array<{ id: View; label: string; managersOnly?: boolean }> = [
   { id: 'overview', label: 'Overview' },
   { id: 'seats', label: 'Seats' },
   { id: 'crew', label: 'Crew' },
+  { id: 'report', label: 'Report', managersOnly: true },
 ]
 
 function viewFrom(value: string | string[] | undefined): View {
   const raw = Array.isArray(value) ? value[0] : value
-  return raw === 'seats' || raw === 'crew' ? raw : 'overview'
+  return raw === 'seats' || raw === 'crew' || raw === 'report' ? raw : 'overview'
 }
+
+type SearchParams = { view?: string | string[]; course?: string | string[]; status?: string | string[]; vessel?: string | string[]; rank?: string | string[]; page?: string | string[] }
 
 function date(value: string | null) {
   return value ? new Date(value).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }) : null
@@ -77,6 +83,38 @@ function StateChip({ seat }: { seat: AssignedSeat }) {
   return <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${style}`}>{label}</span>
 }
 
+function ReportStateChip({ row }: { row: ReportRow }) {
+  const style = row.status === 'completed'
+    ? 'bg-emerald-50 text-emerald-800'
+    : row.status === 'in_progress' ? 'bg-sky-50 text-sky-900'
+      : row.status === 'not_started' ? 'bg-amber-50 text-amber-900'
+        : row.status === 'not_in_class' ? 'bg-violet-50 text-violet-900' : 'bg-mist-100 text-navy-900'
+  return <span className={`whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-bold ${style}`}>{reportStatusLabel(row.status)}</span>
+}
+
+function ReportCounts({ slug, filters, counts }: { slug: string; filters: ReportFilters; counts: Record<string, number> & { total: number } }) {
+  const items = [{ id: null, label: 'All rows', value: counts.total }, ...REPORT_STATUSES.map((status) => ({ id: status.id, label: status.label, value: counts[status.id] ?? 0 }))]
+  return (
+    <ul aria-label="Rows by status" className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
+      {items.map((item) => {
+        const current = filters.status === item.id
+        return (
+          <li key={item.label}>
+            <Link
+              href={reportPageHref(slug, { ...filters, status: item.id })}
+              aria-current={current ? 'true' : undefined}
+              className={`block rounded-xl border px-3 py-2 transition ${current ? 'border-navy-950 bg-navy-950 text-white' : 'border-mist-200 bg-white text-navy-950 hover:border-ocean-300 hover:bg-ocean-50'}`}
+            >
+              <span className="block text-2xl font-bold tabular-nums">{item.value}</span>
+              <span className={`block text-xs font-semibold ${current ? 'text-white/80' : 'text-muted'}`}>{item.label}</span>
+            </Link>
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
 function GroupTable({ title, rows }: { title: string; rows: GroupProgress[] }) {
   return (
     <section aria-labelledby={`${title}-heading`} className={card}>
@@ -111,9 +149,12 @@ function GroupTable({ title, rows }: { title: string; rows: GroupProgress[] }) {
  * managers; platform admins see it read only. Progress is shown only for members who share it, and only for the
  * courses the company assigned them.
  */
-export default async function CompanyTrainingPage({ params, searchParams }: { params: Promise<{ slug: string }>; searchParams?: Promise<{ view?: string | string[] }> }) {
+export default async function CompanyTrainingPage({ params, searchParams }: { params: Promise<{ slug: string }>; searchParams?: Promise<SearchParams> }) {
   const { slug } = await params
-  const view = viewFrom((await searchParams)?.view)
+  const search = (await searchParams) ?? {}
+  const view = viewFrom(search.view)
+  const reportFilters = reportFiltersFrom(search)
+  const reportPage = reportPageFrom(search.page)
   const user = await requireAwsUser()
   const workspace = await organizationWorkspaceRepository.getBySlug(slug)
   if (!workspace) notFound()
@@ -127,7 +168,7 @@ export default async function CompanyTrainingPage({ params, searchParams }: { pa
   const writable = canManage && workspace.verified
   const blocked = !workspace.verified ? 'Crew training opens once Sea N Shore has verified this organization.' : !canManage ? 'You are viewing this as the Sea N Shore team, so it is read only.' : null
 
-  const [shell, dashboard, packs, summary, buyable, crew, assignOptions, payments] = await Promise.all([
+  const [shell, dashboard, packs, summary, buyable, crew, assignOptions, payments, report] = await Promise.all([
     loadManageShellContext(user.id, workspace.id, access),
     view === 'overview' ? trainingDashboardRepository.dashboard(actor, workspace.id) : null,
     view === 'seats' ? trainingRepository.seatPacks(actor, workspace.id) : null,
@@ -136,6 +177,8 @@ export default async function CompanyTrainingPage({ params, searchParams }: { pa
     view === 'crew' ? crewRepository.list(actor, workspace.id) : null,
     view === 'crew' || view === 'overview' ? trainingRepository.assignOptions(actor, workspace.id) : null,
     view === 'seats' && writable ? getPaymentCapabilities() : null,
+    // The training report is for the organization's own training managers only (not the Sea N Shore team).
+    view === 'report' && writable ? trainingReportRepository.report(actor, workspace.id, reportFilters, reportPage) : null,
   ])
   const crewNames = assignOptions?.flatMap((course) => course.eligible.map((person) => ({ ...person, courseId: course.courseId }))) ?? []
   const now = new Date().getTime()
@@ -151,7 +194,7 @@ export default async function CompanyTrainingPage({ params, searchParams }: { pa
       </div>
 
       <nav aria-label="Crew training sections" className="-mx-1 flex gap-1 overflow-x-auto px-1 [scrollbar-width:none]">
-        {VIEWS.map((item) => (
+        {VIEWS.filter((item) => !item.managersOnly || canManage).map((item) => (
           <Link
             key={item.id}
             href={`/organizations/${workspace.slug}/training${item.id === 'overview' ? '' : `?view=${item.id}`}`}
@@ -225,6 +268,97 @@ export default async function CompanyTrainingPage({ params, searchParams }: { pa
             )}
           </section>
         </>
+      ) : null}
+
+      {view === 'report' && !canManage ? (
+        <p role="status" className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-950">The training report is for this organization’s training managers.</p>
+      ) : null}
+
+      {report ? (
+        <section aria-labelledby="report-heading" className={`${card} grid gap-4`}>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 id="report-heading" className="text-base font-bold text-navy-950">Training report</h2>
+              <p className="mt-0.5 max-w-3xl text-sm text-muted">
+                Every staff member on every live staff-only course, and the courses you assigned seats for. A course someone has not opened shows “Not started”; a live class course shows “Not in a class yet” until you add them to a class. Staff who do not share their progress show as “Not sharing”, with nothing else.
+              </p>
+            </div>
+            {report.matching ? (
+              <a href={reportCsvHref(workspace.id, reportFilters)} className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-mist-200 bg-white px-3 text-sm font-bold text-navy-950 transition hover:border-ocean-300 hover:bg-ocean-50">
+                <Download aria-hidden="true" className="size-4" /> Download CSV
+              </a>
+            ) : null}
+          </div>
+
+          <TrainingReportFilters slug={workspace.slug} filters={reportFilters} options={report.options} />
+          <ReportCounts slug={workspace.slug} filters={reportFilters} counts={report.counts} />
+
+          {report.rows.length ? (
+            <>
+              <div className="-mx-4 overflow-x-auto px-4 sm:-mx-5 sm:px-5">
+                <table className="w-full min-w-[56rem] text-left text-sm">
+                  <thead className="border-b border-mist-100 text-xs font-bold uppercase tracking-wide text-muted">
+                    <tr>
+                      <th scope="col" className="py-2 pr-3">Staff</th>
+                      <th scope="col" className="py-2 pr-3">Course</th>
+                      <th scope="col" className="py-2 pr-3">Due date</th>
+                      <th scope="col" className="py-2 pr-3">Status</th>
+                      <th scope="col" className="py-2 pr-3">Progress</th>
+                      <th scope="col" className="py-2 pr-3">Best quiz score</th>
+                      <th scope="col" className="py-2 pr-3">Completed</th>
+                      <th scope="col" className="py-2">Certificate</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-mist-100">
+                    {report.rows.map((row) => (
+                      <tr key={`${row.profileId}:${row.courseId}`} className="align-top">
+                        <td className="py-2.5 pr-3">
+                          <span className="block font-semibold text-navy-950">{row.name}</span>
+                          <span className="block text-xs text-muted">{[row.rank, row.vessel].filter(Boolean).join(' · ') || 'No vessel or rank set'}</span>
+                        </td>
+                        <td className="py-2.5 pr-3">
+                          <span className="block font-semibold text-navy-900">{row.courseTitle}</span>
+                          <span className="block text-xs text-muted">{row.courseKind === 'staff_only' ? 'Staff only' : 'Seat'}</span>
+                        </td>
+                        <td className="py-2.5 pr-3 text-muted">{date(row.dueDate) ?? '—'}</td>
+                        <td className="py-2.5 pr-3"><ReportStateChip row={row} /></td>
+                        <td className="py-2.5 pr-3">{row.progress === null ? '—' : <ProgressBar percent={row.progress} label={`${row.name}: ${row.progress}% of ${row.courseTitle}`} />}</td>
+                        <td className="py-2.5 pr-3 tabular-nums">{row.bestQuizScore === null ? '—' : `${row.bestQuizScore}%`}</td>
+                        <td className="py-2.5 pr-3">{date(row.completedAt) ?? '—'}</td>
+                        <td className="py-2.5">
+                          {row.certificateNumber ? (
+                            <>
+                              <span className="block font-mono text-xs text-navy-950">{row.certificateNumber}</span>
+                              <span className="block text-xs text-muted">{row.certificateExpiresAt ? `Expires ${date(row.certificateExpiresAt)}` : 'Does not expire'}</span>
+                            </>
+                          ) : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <nav aria-label="Report pages" className="flex flex-wrap items-center justify-between gap-3 text-sm text-muted">
+                <span>
+                  Showing {(report.page - 1) * report.pageSize + 1}–{(report.page - 1) * report.pageSize + report.rows.length} of {report.matching}
+                </span>
+                {report.pageCount > 1 ? (
+                  <span className="flex items-center gap-2">
+                    {report.page > 1 ? <Link href={reportPageHref(workspace.slug, reportFilters, report.page - 1)} className="inline-flex min-h-10 items-center rounded-xl border border-mist-200 bg-white px-3 font-bold text-navy-950 hover:border-ocean-300 hover:bg-ocean-50">Previous</Link> : null}
+                    <span>Page {report.page} of {report.pageCount}</span>
+                    {report.page < report.pageCount ? <Link href={reportPageHref(workspace.slug, reportFilters, report.page + 1)} className="inline-flex min-h-10 items-center rounded-xl border border-mist-200 bg-white px-3 font-bold text-navy-950 hover:border-ocean-300 hover:bg-ocean-50">Next</Link> : null}
+                  </span>
+                ) : null}
+              </nav>
+            </>
+          ) : (
+            <p className="text-sm text-muted">
+              {report.counts.total
+                ? report.matching ? <>This page is empty. <Link href={reportPageHref(workspace.slug, reportFilters)} className="font-semibold text-ocean-700 hover:underline">Go to the first page</Link></> : 'No rows match these filters.'
+                : 'Nothing to report yet. Rows appear once you have staff on your list and a live staff-only course, or assign a seat.'}
+            </p>
+          )}
+        </section>
       ) : null}
 
       {packs && summary ? (

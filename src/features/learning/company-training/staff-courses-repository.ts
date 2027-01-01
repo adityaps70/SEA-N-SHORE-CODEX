@@ -54,12 +54,12 @@ export class StaffCourseError extends Error {
 }
 
 /** A published, live, not removed staff-only course (its organization verified and open). */
-const STAFF_COURSE_LIVE_SQL = `course.staff_only = true
+export const STAFF_COURSE_LIVE_SQL = `course.staff_only = true
   and course.revision_of_course_id is null
   and course.removed_at is null
   and ${publishedCourseVisibilitySql('course', 'mentor', 'application', 'company')}`
 
-const COURSE_JOINS = `left join public.learning_mentors mentor on mentor.id = course.mentor_id
+export const STAFF_COURSE_JOINS = `left join public.learning_mentors mentor on mentor.id = course.mentor_id
   left join public.learning_mentor_applications application on application.id = mentor.application_id and application.user_id = mentor.user_id
   left join public.companies company on company.id = course.company_id`
 
@@ -76,7 +76,7 @@ export function createStaffCoursesRepository(input: { query?: Query; transaction
        inner join public.companies company on company.id = learner.company_id
        where learner.profile_id = $1::uuid
          and learner.status in ('active', 'withdrawn')
-         and exists (select 1 from public.learning_courses course ${COURSE_JOINS}
+         and exists (select 1 from public.learning_courses course ${STAFF_COURSE_JOINS}
                      where course.company_id = learner.company_id and ${STAFF_COURSE_LIVE_SQL})
        order by lower(company.name)`,
       [profileId],
@@ -85,7 +85,7 @@ export function createStaffCoursesRepository(input: { query?: Query; transaction
     const courses = await query(
       `select course.id, course.slug, course.title, course.company_id, enrollment.status as enrollment_status, enrollment.completed_at
        from public.learning_courses course
-       ${COURSE_JOINS}
+       ${STAFF_COURSE_JOINS}
        left join public.learning_enrollments enrollment on enrollment.course_id = course.id and enrollment.learner_id = $1::uuid
        where course.company_id = any($2::uuid[]) and ${STAFF_COURSE_LIVE_SQL}
        order by lower(course.title)`,
@@ -159,7 +159,7 @@ export function createStaffCoursesRepository(input: { query?: Query; transaction
                   where learner.company_id = course.company_id and learner.profile_id = $2::uuid
                     and learner.status in ('active', 'withdrawn')) as consent_version
          from public.learning_courses course
-         ${COURSE_JOINS}
+         ${STAFF_COURSE_JOINS}
          where course.id = $1::uuid and ${STAFF_COURSE_LIVE_SQL}`,
         [courseId, profileId],
       )
