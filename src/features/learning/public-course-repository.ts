@@ -1,7 +1,7 @@
 import type { QueryResultRow } from 'pg'
 import { query as databaseQuery } from '@/lib/db/client'
 import { incidentCourseSql, notIncidentCourseSql } from './course-categories'
-import { courseOpenToNewLearnersSql } from './course-publication'
+import { courseOpenToNewLearnersSql, staffCourseAccessSql } from './course-publication'
 
 /**
  * What anyone (signed out included) may see of a course: its curriculum outline, and the materials
@@ -194,6 +194,24 @@ export function createPublicCourseRepository(input: { query?: Query } = {}) {
     return rows.length > 0
   }
 
+  /**
+   * Private training (29 Dec 2026): a signed-in member may load a course cover unless the course is staff only and
+   * they are not allowed into it (its staff, the course team, Sea N Shore administrators). Unknown covers stay
+   * allowed here: the storage read answers 404 for them, as before.
+   */
+  async function memberMayViewCourseThumbnail(storagePath: string, viewerId: string) {
+    const rows = await queryRows(
+      `select 1 as blocked
+       from public.learning_courses course
+       where course.thumbnail_path = $1
+         and course.staff_only
+         and not ${staffCourseAccessSql('course', '$2::uuid')}
+       limit 1`,
+      [storagePath, viewerId],
+    )
+    return rows.length === 0
+  }
+
   /** Public pages for the sitemap of one kind: courses (incidents left out) or incidents (owner, 26 Dec). */
   async function listPublicUrls(kind: 'courses' | 'incidents', limit: number) {
     const rows = await queryRows(
@@ -223,7 +241,7 @@ export function createPublicCourseRepository(input: { query?: Query } = {}) {
     return listPublicUrls('incidents', limit)
   }
 
-  return { getPublicCurriculum, getPreviewLesson, isPublicCourseThumbnail, listPublicCourseUrls, listPublicIncidentUrls }
+  return { getPublicCurriculum, getPreviewLesson, isPublicCourseThumbnail, memberMayViewCourseThumbnail, listPublicCourseUrls, listPublicIncidentUrls }
 }
 
 export const publicCourseRepository = createPublicCourseRepository()

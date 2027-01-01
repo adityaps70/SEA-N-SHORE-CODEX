@@ -32,6 +32,8 @@ import { CourseAnnouncementsPanel } from '@/features/learning/components/course-
 import { CourseCommunityPanel } from '@/features/learning/components/course-community-panel'
 import { CourseEditorSteps, type CourseEditorStep } from '@/features/learning/components/course-editor-steps'
 import type { MentorMaterialCurriculum } from '@/features/learning/mentor-material-repository'
+import { privateTrainingRepository } from '@/features/learning/company-training/private-training-repository'
+import { StaffOnlyPanel } from '@/features/learning/components/staff-only-panel'
 
 /** One load per request, shared by the page and its tab title. */
 const loadOwnedCourse = cache(async (courseId: string) => {
@@ -262,6 +264,10 @@ export default async function EditMentorCoursePage({
   // edit page works on the course it revises). Announcements need a course learners can be enrolled in.
   const liveCourseId = course.revisionOf?.courseId ?? course.id
   const liveCourseHasLearners = isRevision || course.status === 'published' || course.status === 'archived'
+  // Private training (29 Dec 2026): the "Staff only" switch, on the live course, for its organization's training managers.
+  const staffOnlyPanel = course.companyId && !course.revisionClosed
+    ? await privateTrainingRepository.staffOnlyPanel(user.id, liveCourseId).catch(() => null)
+    : null
   const [announcementData, communityLink] = course.revisionClosed
     ? [null, null]
     : await Promise.all([
@@ -334,6 +340,12 @@ export default async function EditMentorCoursePage({
             sellerFees={{ default: sellerFee }}
           />
         </div>
+
+        {staffOnlyPanel ? (
+          <div id="course-staff-only" className="mt-5 scroll-mt-24">
+            <StaffOnlyPanel courseId={staffOnlyPanel.courseId} initialStaffOnly={staffOnlyPanel.staffOnly} privateTrainingOn={staffOnlyPanel.privateTrainingOn} />
+          </div>
+        ) : null}
 
         <div className="mt-5">
           <CoursePricingPlansPanel courseId={course.id} paid={course.accessType === 'paid'} plans={plans} readOnly={!editable} />

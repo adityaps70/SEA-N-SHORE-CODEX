@@ -1,6 +1,7 @@
 import type { QueryResultRow } from 'pg'
 import { query as databaseQuery } from '@/lib/db/client'
 import { enrollmentAccessOpenSql } from '../course-access'
+import { staffCourseAccessSql } from '../course-publication'
 import { recordLearningNotification } from '../learning-notifications'
 import { DEFAULT_TIME_ZONE, isValidTimeZone } from './session-time'
 
@@ -30,7 +31,7 @@ export async function sweepSessionReminders(query: Query = (text, values) => dat
        inner join public.learning_course_batches batch on batch.id = session.batch_id and batch.status in ('upcoming', 'running')
        inner join public.learning_courses course on course.id = batch.course_id and course.batch_mode = 'batches'
        inner join public.learning_enrollments enrollment
-         on enrollment.batch_id = batch.id and enrollment.status in ('active', 'completed') and ${enrollmentAccessOpenSql('enrollment')}
+         on enrollment.batch_id = batch.id and enrollment.status in ('active', 'completed') and ${enrollmentAccessOpenSql('enrollment')} and ${staffCourseAccessSql('course', 'enrollment.learner_id')}
        inner join public.profiles profile on profile.id = enrollment.learner_id
        where session.status = 'scheduled'
          and session.starts_at > $1::timestamptz

@@ -1,4 +1,5 @@
 import { planVisibleSql } from '@/features/billing/plan-visibility'
+import { STAFF_COURSE_CONSENT_VERSIONS } from '@/features/learning/company-training/private-training-rules'
 
 export function publishedCourseVisibilitySql(
   courseAlias = 'course',
@@ -42,10 +43,12 @@ export function learnerCourseAccessSql(
   mentorAlias = 'mentor',
   applicationAlias = 'application',
   companyAlias = 'company',
+  enrollmentAlias = 'enrollment',
 ) {
-  return `((${publishedCourseVisibilitySql(courseAlias, mentorAlias, applicationAlias, companyAlias)})
+  return `(((${publishedCourseVisibilitySql(courseAlias, mentorAlias, applicationAlias, companyAlias)})
     or ${courseAlias}.status = 'archived'
-    or ${courseAlias}.removed_at is not null)`
+    or ${courseAlias}.removed_at is not null)
+    and ${staffCourseAccessSql(courseAlias, `${enrollmentAlias}.learner_id`)})`
 }
 
 /**
@@ -66,9 +69,10 @@ export function courseOpenToNewLearnersSql(
   applicationAlias = 'application',
   companyAlias = 'company',
 ) {
-  return `(${publishedCourseVisibilitySql(courseAlias, mentorAlias, applicationAlias, companyAlias)})
+  return `((${publishedCourseVisibilitySql(courseAlias, mentorAlias, applicationAlias, companyAlias)})
     and ${courseAlias}.removed_at is null
-    and ${planVisibleSql('course', courseAlias)}`
+    and ${courseAlias}.staff_only = false
+    and ${planVisibleSql('course', courseAlias)})`
 }
 
 /**
@@ -99,4 +103,54 @@ export function coursePublisherJoinsSql(
     left join public.learning_mentor_applications ${applicationAlias}
       on ${applicationAlias}.user_id = ${mentorAlias}.user_id and ${applicationAlias}.status = 'approved'
     left join public.companies ${companyAlias} on ${companyAlias}.id = ${courseAlias}.company_id`
+}
+
+/**
+ * Company private training (owner, 29 Dec 2026): is private training switched on for this organization? A site admin
+ * switches it on, optionally until an end date. It is sold separately from Organization Pro, so it follows only this
+ * switch, a verified organization and the organization not being closed.
+ */
+export function privateTrainingOpenSql(companyIdExpression: string) {
+  return `exists (
+    select 1 from public.company_private_training private_training
+    join public.companies private_company on private_company.id = private_training.company_id
+    where private_training.company_id = ${companyIdExpression}
+      and private_training.enabled
+      and (private_training.ends_at is null or private_training.ends_at > now())
+      and private_company.is_verified = true
+      and private_company.closed_at is null
+  )`
+}
+
+/**
+ * A staff-only course opens only for its organization's staff: a member on its Crew training list who has accepted
+ * the private-training consent (v2) at least once, while private training is on. Staff who stopped sharing keep access
+ * (owner, 29 Dec: the company sees "Not sharing"); removing someone from the staff list ends it. Other courses: always
+ * true. Their enrolment, progress and certificates are never touched; only access follows this rule.
+ *
+ * The course team always opens it (to check their own course, as with team access today): the organization's approved
+ * owners, administrators and learning managers, and Sea N Shore administrators.
+ */
+export function staffCourseAccessSql(courseAlias: string, profileExpression: string) {
+  const versions = STAFF_COURSE_CONSENT_VERSIONS.map((version) => `'${version}'`).join(', ')
+  return `(not ${courseAlias}.staff_only or (
+    exists (
+      select 1 from public.company_training_learners staff_access
+      where staff_access.company_id = ${courseAlias}.company_id
+        and staff_access.profile_id = ${profileExpression}
+        and staff_access.status in ('active', 'withdrawn')
+        and staff_access.consent_version in (${versions})
+    )
+    and ${privateTrainingOpenSql(`${courseAlias}.company_id`)}
+  ) or exists (
+    select 1 from public.company_members staff_course_manager
+    where staff_course_manager.company_id = ${courseAlias}.company_id
+      and staff_course_manager.user_id = ${profileExpression}
+      and staff_course_manager.approved_at is not null
+      and staff_course_manager.role::text in ('owner', 'administrator', 'lms_manager')
+  ) or exists (
+    select 1 from public.user_roles staff_course_platform_admin
+    where staff_course_platform_admin.user_id = ${profileExpression}
+      and staff_course_platform_admin.role::text = 'administrator'
+  ))`
 }
