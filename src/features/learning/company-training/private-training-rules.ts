@@ -31,6 +31,7 @@ export type StaffOnlyRefusal =
   | 'staff_only_not_organization'
   | 'staff_only_paid'
   | 'staff_only_outside_learners'
+  | 'staff_only_batches'
 
 export function staffOnlyRefusalMessage(code: StaffOnlyRefusal) {
   switch (code) {
@@ -42,5 +43,7 @@ export function staffOnlyRefusalMessage(code: StaffOnlyRefusal) {
       return 'A staff-only course must be free. Set the price to free first.'
     case 'staff_only_outside_learners':
       return 'This course already has learners who are not on your staff list, so it cannot become staff only. Make a new course for your staff instead.'
+    case 'staff_only_batches':
+      return 'For now, only a self-paced course can be staff only.'
   }
 }

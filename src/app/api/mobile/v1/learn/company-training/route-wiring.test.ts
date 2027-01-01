@@ -7,11 +7,13 @@ const mocks = vi.hoisted(() => ({
   accept: vi.fn(async () => Response.json({})),
   decline: vi.fn(async () => Response.json({})),
   stopSharing: vi.fn(async () => Response.json({})),
+  acceptTerms: vi.fn(async () => Response.json({})),
+  startStaffCourse: vi.fn(async () => Response.json({})),
 }))
 
 vi.mock('@/features/mobile-api/production-auth', () => ({ verifyMobileRequest: mocks.verifyMobileRequest }))
 vi.mock('@/features/mobile-api/production-company-training', () => ({
-  mobileCompanyTraining: { overview: mocks.overview, invitation: mocks.invitation, accept: mocks.accept, decline: mocks.decline, stopSharing: mocks.stopSharing },
+  mobileCompanyTraining: { overview: mocks.overview, invitation: mocks.invitation, accept: mocks.accept, decline: mocks.decline, stopSharing: mocks.stopSharing, acceptTerms: mocks.acceptTerms, startStaffCourse: mocks.startStaffCourse },
 }))
 vi.mock('@/features/auth/aws-queries', () => ({ AwsAuthenticationRequiredError: class extends Error {} }))
 
@@ -75,5 +77,23 @@ describe('mobile company crew training routes', () => {
     expect(mocks.decline).toHaveBeenCalledWith(USER, ID)
     await all.stop.POST!(request('POST'), byCompany)
     expect(mocks.stopSharing).toHaveBeenCalledWith(USER, ID)
+  })
+
+  it('private training: accept-terms and staff course start are POST only, refuse without a member, and pass the ids on', async () => {
+    const acceptPath = './[companyId]/accept-terms/route'
+    const startPath = '../staff-courses/[courseId]/start/route'
+    const acceptTerms = await import(acceptPath) as Module
+    const start = await import(startPath) as Module
+    expect([acceptTerms, start].map(methods)).toEqual([['POST'], ['POST']])
+    mocks.verifyMobileRequest.mockResolvedValue({ user: null, sessionRevoked: false, tokenPresent: false })
+    expect((await acceptTerms.POST!(request('POST'), byCompany)).status).toBe(401)
+    expect((await start.POST!(request('POST'), { params: Promise.resolve({ courseId: ID }) })).status).toBe(401)
+    expect(mocks.acceptTerms).not.toHaveBeenCalled()
+    expect(mocks.startStaffCourse).not.toHaveBeenCalled()
+    mocks.verifyMobileRequest.mockResolvedValue({ user: USER, sessionRevoked: false, tokenPresent: true })
+    await acceptTerms.POST!(request('POST'), byCompany)
+    expect(mocks.acceptTerms).toHaveBeenCalledWith(USER, ID)
+    await start.POST!(request('POST'), { params: Promise.resolve({ courseId: ID }) })
+    expect(mocks.startStaffCourse).toHaveBeenCalledWith(USER, ID)
   })
 })

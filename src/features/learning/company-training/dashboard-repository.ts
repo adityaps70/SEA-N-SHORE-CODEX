@@ -155,7 +155,7 @@ export function trainingCsv(seats: AssignedSeat[]) {
   for (const seat of seats) {
     lines.push([
       seat.learner.name, seat.learner.vessel, seat.learner.rank, seat.courseTitle, day(seat.assignedAt),
-      seat.sharing === 'active' ? 'Yes' : seat.sharing === 'withdrawn' ? 'Stopped sharing' : 'Left the crew',
+      seat.sharing === 'active' ? 'Yes' : seat.sharing === 'withdrawn' ? 'Not sharing' : 'Left the crew',
       seat.progress?.percent ?? null, status(seat), day(seat.progress?.completedAt ?? null),
       seat.progress?.certificate?.number ?? null, day(seat.progress?.certificate?.issuedAt ?? null), day(seat.progress?.certificate?.expiresAt ?? null),
       day(seat.progress?.accessExpiresAt ?? null),
