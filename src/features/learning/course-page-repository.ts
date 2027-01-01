@@ -4,6 +4,8 @@ import { query as databaseQuery } from '@/lib/db/client'
 import { organizationLogoUrl, organizationTagline } from '@/features/organizations/organization-page-profile'
 import { certificateSettingsFromRow, type CourseCertificateSettings } from './certificate-settings'
 import { LIST_PRICE_EVIDENCE_DAYS, type ListPriceSale } from './course-pricing'
+import type { CourseVideoFacts } from './course-videos'
+import { notIncidentCourseSql } from './course-categories'
 
 /**
  * Round H (H7): read-only extras for the public course page and the catalogue: evidence that a list price was
@@ -72,6 +74,35 @@ export function createCoursePageRepository(input: { query?: Query } = {}) {
   }
 
   /**
+   * Published videos of each course (uploaded, YouTube or Vimeo) and their total length: the length the trainer
+   * entered, or the one measured when an uploaded video was prepared for streaming.
+   */
+  async function listCourseVideoFacts(courseIds: readonly string[]): Promise<Map<string, CourseVideoFacts>> {
+    const ids = [...new Set(courseIds)].filter(Boolean)
+    if (!ids.length) return new Map()
+    const rows = await queryRows(
+      `select video.course_id, count(*)::int as video_count, count(video.seconds)::int as timed_count, sum(video.seconds)::int as seconds
+       from (
+         select section.course_id, coalesce(nullif(lesson.duration_seconds, 0), nullif(rendition.duration_seconds, 0)) as seconds
+         from public.learning_course_sections section
+         join public.learning_lessons lesson on lesson.section_id = section.id
+         left join public.learning_media_renditions rendition on rendition.source_path = lesson.asset_path and rendition.status = 'ready'
+         where section.course_id = any($1::uuid[])
+           and section.removed_at is null
+           and lesson.removed_at is null
+           and lesson.is_published = true
+           and (lesson.lesson_type = 'video' or (lesson.lesson_type = 'external_embed' and lesson.embed_kind in ('youtube', 'vimeo')))
+       ) video
+       group by video.course_id`,
+      [ids],
+    )
+    return new Map(rows.map((row) => [String(row.course_id), {
+      videoCount: Number(row.video_count),
+      durationSeconds: Number(row.timed_count) === Number(row.video_count) ? Number(row.seconds) : null,
+    }]))
+  }
+
+  /**
    * The trainer (approved mentor application: name, short bio, profile photo) or the publishing organization
    * (name, tagline, logo), with up to three of their other discoverable published courses.
    */
@@ -113,6 +144,8 @@ export function createCoursePageRepository(input: { query?: Query } = {}) {
          and course.removed_at is null
          and course.is_discoverable = true
          and ${planVisibleSql('course', 'course')}
+         -- Incidents (26 Dec) are not courses: never in "More courses by".
+         and ${notIncidentCourseSql('course')}
          and (
            ($2::uuid is not null and course.company_id = $2::uuid and company.is_verified = true)
            or ($2::uuid is null and course.company_id is null and course.mentor_id = $3::uuid and mentor.status = 'active')
@@ -152,7 +185,7 @@ export function createCoursePageRepository(input: { query?: Query } = {}) {
     }
   }
 
-  return { listRecentListPriceSales, getPublisherCard, getCertificatePreviewSettings }
+  return { listRecentListPriceSales, listCourseVideoFacts, getPublisherCard, getCertificatePreviewSettings }
 }
 
 export const coursePageRepository = createCoursePageRepository()

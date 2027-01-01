@@ -35,6 +35,7 @@ vi.mock('./course-repository', async (importOriginal) => {
 })
 
 import { createCourseDraft, submitCourseForReview, updateCourseDraft, withdrawCourseFromReview } from './course-actions'
+import { COURSE_CATEGORIES } from './course-categories'
 
 const courseId = '33333333-3333-4333-8333-333333333333'
 
@@ -110,6 +111,14 @@ describe('learning course server actions', () => {
   })
 
 
+
+  it('accepts every category of the shared list, Incident Investigation included, and no other', async () => {
+    for (const category of COURSE_CATEGORIES) await expect(createCourseDraft({ ...validInput(), category })).resolves.toEqual({ ok: true, courseId })
+    expect(mocks.createCourse).toHaveBeenCalledWith('user-1', expect.objectContaining({ category: 'Incident Investigation' }))
+    mocks.createCourse.mockClear()
+    await expect(createCourseDraft({ ...validInput(), category: 'Accidents' })).resolves.toMatchObject({ ok: false })
+    expect(mocks.createCourse).not.toHaveBeenCalled()
+  })
 
   it('creates an organization course draft with an explicit organization publisher', async () => {
     const companyId = '44444444-4444-4444-8444-444444444444'

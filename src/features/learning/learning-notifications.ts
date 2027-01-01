@@ -1,6 +1,7 @@
 import type { QueryResultRow } from 'pg'
 import { learnerCourseAccessSql } from './course-publication'
 import { dripAnchorSql } from './course-access'
+import { isIncidentInvestigation, notIncidentCourseSql } from './course-categories'
 
 /**
  * Learning notifications (learning round A, A6): an in-app notification and, unless the
@@ -152,21 +153,25 @@ export async function courseManagerIds(query: Query, courseId: string) {
   return rows.map((row) => String(row.profile_id))
 }
 
-type CourseRow = QueryResultRow & { id: string; title: string; slug: string; revision_of_course_id: string | null }
+type CourseRow = QueryResultRow & { id: string; title: string; slug: string; revision_of_course_id: string | null; category?: string | null }
 
 async function loadCourse(query: Query, courseId: string) {
   const rows = await query(
-    `select id, title, slug, revision_of_course_id from public.learning_courses where id = $1`,
+    `select id, title, slug, revision_of_course_id, category from public.learning_courses where id = $1`,
     [courseId],
   ) as CourseRow[]
   return rows[0] ?? null
 }
 
-/** A learner enrolled (free, or a confirmed purchase). `occasion` separates a repurchase after a refund. */
+/**
+ * A learner enrolled (free, or a confirmed purchase). `occasion` separates a repurchase after a refund.
+ * Incidents (owner, 26 Dec): enrolling in an incident is silent (it happens underneath when a member starts its quiz):
+ * no notice and no email, whichever path enrolled them.
+ */
 export async function notifyEnrolled(query: Query, input: { learnerId: string; courseId: string; enrollmentId: string; occasion?: string }, options: { inTransaction: boolean }) {
   return guarded(query, 'enrolled', options.inTransaction, async () => {
     const course = await loadCourse(query, input.courseId)
-    if (!course) return false
+    if (!course || isIncidentInvestigation({ category: course.category ?? '' })) return false
     return writeNotification(query, {
       recipientId: input.learnerId,
       kind: 'enrolled',
@@ -254,6 +259,8 @@ export async function notifyCertificateIssued(query: Query, input: {
 }) {
   return guarded(query, 'certificate_issued', true, async () => {
     const course = await loadCourse(query, input.courseId)
+    // Incidents issue no certificate (certificate-repository.ts); never announce one for an incident either.
+    if (course && isIncidentInvestigation({ category: course.category ?? '' })) return false
     return writeNotification(query, {
       recipientId: input.learnerId,
       kind: 'certificate_issued',
@@ -347,6 +354,8 @@ export async function sweepReleasedLessons(transaction: <T>(work: (query: Query)
            and course.revision_of_course_id is null
            and course.removed_at is null
            and ${learnerCourseAccessSql()}
+           -- Incidents (26 Dec): no reminder digests.
+           and ${notIncidentCourseSql('course')}
            and lesson.is_published = true
            and lesson.removed_at is null
            and ((lesson.release_mode = 'scheduled' and lesson.release_at is not null)
@@ -430,8 +439,11 @@ export async function sweepSubmissionsToGrade(transaction: <T>(work: (query: Que
        from public.learning_assignment_attempts attempt
        inner join public.learning_lessons lesson on lesson.id = attempt.lesson_id
        inner join public.learning_course_sections section on section.id = lesson.section_id
+       inner join public.learning_courses digest_course on digest_course.id = section.course_id
        where attempt.status = 'submitted'
          and attempt.trainer_digest_at is null
+         -- Incidents (26 Dec): no digests about them.
+         and ${notIncidentCourseSql('digest_course')}
        order by attempt.submitted_at asc, attempt.id asc
        limit $1
        for update of attempt skip locked`,
@@ -443,8 +455,10 @@ export async function sweepSubmissionsToGrade(transaction: <T>(work: (query: Que
        inner join public.learning_quizzes quiz on quiz.id = attempt.quiz_id
        inner join public.learning_lessons lesson on lesson.id = quiz.lesson_id
        inner join public.learning_course_sections section on section.id = lesson.section_id
+       inner join public.learning_courses digest_course on digest_course.id = section.course_id
        where attempt.status = 'awaiting_grading'
          and attempt.trainer_digest_at is null
+         and ${notIncidentCourseSql('digest_course')}
        order by attempt.submitted_at asc, attempt.id asc
        limit $1
        for update of attempt skip locked`,
@@ -529,6 +543,8 @@ export async function sweepExpiringCertificates(transaction: <T>(work: (query: Q
        from public.learning_certificates certificate
        left join public.learning_courses course on course.id = certificate.course_id
        where certificate.expires_at is not null
+         -- Incidents (26 Dec): no reminders; a certificate issued before stays valid and untouched.
+         and ${notIncidentCourseSql('course')}
          and certificate.expires_at > $1::timestamptz
          and certificate.expires_at <= $1::timestamptz + interval '30 days'
        order by certificate.expires_at asc, certificate.id asc

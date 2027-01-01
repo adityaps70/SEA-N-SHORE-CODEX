@@ -3,7 +3,7 @@ import type { Metadata } from 'next'
 import { cache } from 'react'
 import Image from 'next/image'
 import Link from '@/components/navigation/intent-link'
-import { notFound } from 'next/navigation'
+import { notFound, permanentRedirect } from 'next/navigation'
 import {
   ArrowLeft,
   Award,
@@ -24,6 +24,7 @@ import { getVerifiedUser } from '@/features/auth/queries'
 import { getLearnersAlsoTook } from '@/features/ranking/course-suggestions'
 import { jsonLdScript } from '@/components/marketing/faq/faq-data'
 import { courseJsonLd, courseMetadata } from '@/features/learning/course-seo'
+import { incidentPath, isIncidentInvestigation } from '@/features/learning/course-categories'
 import { authHrefWithReturn } from '@/lib/auth/return-path'
 import { publicCourseRepository, type PublicCurriculumSection } from '@/features/learning/public-course-repository'
 import { CourseTrailer } from '@/features/learning/components/course-trailer'
@@ -358,6 +359,7 @@ export async function generateMetadata({ params }: PublishedCoursePageProps): Pr
   const { slug } = await params
   const course = await loadPublishedCourse(slug)
   if (!course) return { title: 'Course not found', robots: { index: false } }
+  if (isIncidentInvestigation(course)) permanentRedirect(incidentPath(course.slug))
   return courseMetadata(course)
 }
 
@@ -367,6 +369,8 @@ export default async function PublishedCoursePage({ params, searchParams }: Publ
   const course = await loadPublishedCourse(slug)
 
   if (!course) return notFound()
+  // Incidents (26 Dec) have their own page (src/proxy.ts redirects first; this is the fallback).
+  if (isIncidentInvestigation(course)) permanentRedirect(incidentPath(course.slug))
 
   // Public page: signed-out visitors see the course and its free previews; enrolling needs an account.
   const user = await getVerifiedUser()
