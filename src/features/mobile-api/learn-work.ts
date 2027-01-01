@@ -10,6 +10,7 @@ import type { MarketplaceCourse } from '@/features/learning/marketplace-reposito
 import { moderationBlockMessage } from '@/features/moderation/automated'
 import { firstPlainIssue, plainFieldErrors } from '@/lib/validation/plain-messages'
 import { mobileError, mobileJson, readMobileJsonBody } from './http'
+import { notInAppAnswer, type IncludedOnWebsite } from './included-on-website'
 import { isAppCourse } from './learn'
 
 /**
@@ -22,6 +23,9 @@ import { isAppCourse } from './learn'
  * GET  /learn/courses/:slug/lessons/:id/assignment            { assignment: MobileAssignment }   the state plus `instructions`
  * POST /learn/courses/:slug/lessons/:id/assignment/uploads    { submissionId, file: { name, mimeType, size } } → { upload }
  * GET  /learn/assignment-attachments/:id                      { url }   a five-minute signed link, as the website's
+ * A course the member's organization gave them from its private training plan that is not in the app answers these
+ * routes with "Open this course on the website" (included-on-website.ts; owner, 30 Dec 2026).
+ *
  * POST /learn/answers   (written answers: one exact path for the edge firewall, every id in the body)
  *   { action: 'quiz_start', slug, lessonId }                                       → { session }
  *   { action: 'quiz_save', slug, lessonId, sessionId, answers }                    → { savedAt } | { timeUp: true, result }
@@ -43,6 +47,13 @@ export type MobileQuiz = Pick<LearnerQuiz,
 export type MobileAssignment = LearnerAssignmentState & { instructions: string | null }
 
 export type MobileLearnWorkDependencies = {
+  /**
+   * Private training (owner, 30 Dec 2026): true when the member's organization gave them this course free from its
+   * plan; with siteOrigin, a course that is not in the app then answers "Open this course on the website"
+   * (included-on-website.ts). Optional: left out, nothing changes.
+   */
+  includedOnWebsite?: IncludedOnWebsite
+  siteOrigin?: () => string
   getPublishedCourseBySlug: (slug: string) => Promise<MarketplaceCourse | null>
   getQuiz: (learnerId: string, slug: string, lessonId: string) => Promise<LearnerQuiz | null>
   startQuiz: (learnerId: string, slug: string, lessonId: string) => Promise<LearnerQuizSession>
@@ -125,6 +136,10 @@ function assignmentRefusal(error: unknown) {
 
 export function createMobileLearnWork(deps: MobileLearnWorkDependencies) {
   /** The website's learner repositories check enrolment and access; this keeps the app to the courses it shows. */
+  function notInApp(user: AwsVerifiedUser, slug: string) {
+    return notInAppAnswer({ check: deps.includedOnWebsite, user, slug, origin: deps.siteOrigin, notInAppMessage: NOT_IN_APP })
+  }
+
   async function inAppCourse(slug: string, lessonId: string) {
     if (!slugSchema.safeParse(slug).success || !uuid.safeParse(lessonId).success) return false
     const course = await deps.getPublishedCourseBySlug(slug)
@@ -186,7 +201,7 @@ export function createMobileLearnWork(deps: MobileLearnWorkDependencies) {
 
   return {
     async quiz(user: AwsVerifiedUser, slug: string, lessonId: string) {
-      if (!await inAppCourse(slug, lessonId)) return mobileError(404, 'not_found', NOT_IN_APP)
+      if (!await inAppCourse(slug, lessonId)) return notInApp(user, slug)
       const quiz = await deps.getQuiz(user.id, slug, lessonId)
       if (!quiz) return mobileError(403, 'not_permitted', 'This quiz is not available in your learning enrollment.')
       const result: MobileQuiz = {
@@ -208,7 +223,7 @@ export function createMobileLearnWork(deps: MobileLearnWorkDependencies) {
     },
 
     async assignment(user: AwsVerifiedUser, slug: string, lessonId: string) {
-      if (!await inAppCourse(slug, lessonId)) return mobileError(404, 'not_found', NOT_IN_APP)
+      if (!await inAppCourse(slug, lessonId)) return notInApp(user, slug)
       const [state, learner] = await Promise.all([deps.getAssignment(user.id, slug, lessonId), deps.getLearnerCourse(user.id, slug)])
       if (!state) return mobileError(403, 'not_permitted', 'This assignment is not available.')
       const lesson = learner?.sections.flatMap((section) => section.lessons).find((item) => item.id === lessonId)
@@ -218,7 +233,7 @@ export function createMobileLearnWork(deps: MobileLearnWorkDependencies) {
     },
 
     async upload(user: AwsVerifiedUser, slug: string, lessonId: string, request: Request) {
-      if (!await inAppCourse(slug, lessonId)) return mobileError(404, 'not_found', NOT_IN_APP)
+      if (!await inAppCourse(slug, lessonId)) return notInApp(user, slug)
       const body = await readMobileJsonBody(request)
       if (!body.ok) return body.response
       const parsed = uploadBody.safeParse(body.body)
@@ -247,7 +262,7 @@ export function createMobileLearnWork(deps: MobileLearnWorkDependencies) {
       const parsed = answersBody.safeParse(body.body)
       if (!parsed.success) return mobileError(400, 'invalid_request', 'Invalid quiz or assignment submission.')
       const input = parsed.data
-      if (!await inAppCourse(input.slug, input.lessonId)) return mobileError(404, 'not_found', NOT_IN_APP)
+      if (!await inAppCourse(input.slug, input.lessonId)) return notInApp(user, input.slug)
 
       const quiz = await quizAnswers(user, input)
       if (quiz) return quiz

@@ -1,3 +1,5 @@
+import { includedEnrollmentAccessSql, includedSeatKeepsOwnEnrollmentOpenSql } from './course-publication'
+
 export const COURSE_ORGANIZATION_MANAGER_ROLES = ['owner', 'administrator', 'lms_manager'] as const
 
 export function courseManagerAccessSql(courseAlias: string, actorParam: string) {
@@ -26,9 +28,16 @@ export function courseManagerAccessSql(courseAlias: string, actorParam: string) 
 /**
  * Round C (C3): an enrolment whose access period has ended keeps its progress, results and certificate, but opens
  * no material and records nothing new until the learner renews. Null = lifetime access.
+ *
+ * Private training (owner, 30 Dec 2026): an enrolment a free seat created opens a paid course only while that seat is
+ * open (includedEnrollmentAccessSql), so every lesson, quiz, assignment, SCORM and live-class path checks it too. A
+ * member's own enrolment whose period ran out opens again while a free seat for the course is open
+ * (includedSeatKeepsOwnEnrollmentOpenSql), without any change to the enrolment.
  */
 export function enrollmentAccessOpenSql(enrollmentAlias = 'enrollment') {
-  return `(${enrollmentAlias}.access_expires_at is null or ${enrollmentAlias}.access_expires_at > now())`
+  return `((${enrollmentAlias}.access_expires_at is null or ${enrollmentAlias}.access_expires_at > now()
+      or ${includedSeatKeepsOwnEnrollmentOpenSql(enrollmentAlias)})
+    and ${includedEnrollmentAccessSql(enrollmentAlias)})`
 }
 
 /**

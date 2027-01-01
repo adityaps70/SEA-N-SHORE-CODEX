@@ -18,6 +18,9 @@ import { STAFF_COURSE_JOINS, STAFF_COURSE_LIVE_SQL } from './staff-courses-repos
  *     whether they opened one.
  * - Seat courses: a row for each assigned seat, as on the dashboard, shown while the member shares (the v1 rule). A
  *   staff-only course is never a seat course, so no course is listed twice.
+ * - Our own courses given from the plan (owner, 30 Dec 2026): a row only for each staff member the organization gave
+ *   one to, while they share under the current consent, showing only progress, scores, completion and certificates
+ *   from the day it was given (shown_from). A course a paid seat also covers for them is listed once, as the seat.
  * - "Not sharing" and "Not in a class yet" rows, and courses not opened, carry no progress, score, completion or
  *   certificate.
  *
@@ -64,7 +67,8 @@ const REPORT_CTE = `
            staff.shares_staff_courses as sharing,
            case when staff.shares_staff_courses then enrollment.id end as enrollment_id,
            (staff.shares_staff_courses and staff_course.is_class and enrollment.batch_id is null
-             and enrollment.status is distinct from 'completed' and enrollment.completed_at is null) as waiting_for_class
+             and enrollment.status is distinct from 'completed' and enrollment.completed_at is null) as waiting_for_class,
+           null::timestamptz as shown_from
     from staff
     cross join staff_courses staff_course
     left join public.learning_enrollments enrollment
@@ -73,14 +77,36 @@ const REPORT_CTE = `
     select staff.profile_id, course.id, course.title, 'seat'::text,
            staff.shares_seat_courses,
            case when staff.shares_seat_courses then seat.enrollment_id end,
-           false
+           false,
+           null::timestamptz
     from public.company_training_seats seat
     inner join staff on staff.profile_id = seat.learner_id
     inner join public.learning_courses course on course.id = seat.course_id
     where seat.company_id = $1::uuid and seat.status = 'assigned' and course.staff_only = false
+    union all
+    -- Our own courses the organization gave from its plan (owner, 30 Dec 2026): only the staff it gave them to, and
+    -- only what happened from the day it gave them (rule 3: someone who already had the course shows nothing older).
+    -- Shown while the member shares under the current consent; a course a paid seat also covers is listed once.
+    select staff.profile_id, course.id, course.title, 'included'::text,
+           staff.shares_staff_courses,
+           case when staff.shares_staff_courses then enrollment.id end,
+           false,
+           included.assigned_at
+    from public.company_training_included_seats included
+    inner join staff on staff.profile_id = included.learner_id
+    inner join public.learning_courses course on course.id = included.course_id
+    left join public.learning_enrollments enrollment
+      on enrollment.course_id = included.course_id and enrollment.learner_id = included.learner_id
+     and enrollment.status in ('active', 'completed')
+    where included.company_id = $1::uuid and included.status = 'assigned'
+      and not exists (
+        select 1 from public.company_training_seats paid_seat
+        where paid_seat.company_id = $1::uuid and paid_seat.status = 'assigned'
+          and paid_seat.course_id = included.course_id and paid_seat.learner_id = included.learner_id
+      )
   ),
   shared_enrollments as (
-    select distinct pairs.enrollment_id from pairs where pairs.enrollment_id is not null
+    select distinct pairs.enrollment_id, pairs.shown_from from pairs where pairs.enrollment_id is not null
   ),
   lesson_totals as (
     select section.course_id, count(*)::int as total
@@ -91,7 +117,7 @@ const REPORT_CTE = `
     group by section.course_id
   ),
   lessons_done as (
-    select progress.enrollment_id, count(*)::int as done
+    select progress.enrollment_id, shared.shown_from, count(*)::int as done
     from public.learning_progress progress
     inner join shared_enrollments shared on shared.enrollment_id = progress.enrollment_id
     inner join public.learning_enrollments enrollment on enrollment.id = progress.enrollment_id
@@ -100,13 +126,15 @@ const REPORT_CTE = `
     inner join public.learning_course_sections section
       on section.id = lesson.section_id and section.removed_at is null and section.course_id = enrollment.course_id
     where progress.completed = true
-    group by progress.enrollment_id
+      and (shared.shown_from is null or progress.completed_at >= shared.shown_from)
+    group by progress.enrollment_id, shared.shown_from
   ),
   best_scores as (
-    select attempt.enrollment_id, max(attempt.percentage)::int as best
+    select attempt.enrollment_id, shared.shown_from, max(attempt.percentage)::int as best
     from public.learning_quiz_attempts attempt
     inner join shared_enrollments shared on shared.enrollment_id = attempt.enrollment_id
-    group by attempt.enrollment_id
+    where shared.shown_from is null or attempt.submitted_at >= shared.shown_from
+    group by attempt.enrollment_id, shared.shown_from
   ),
   report as (
     select pairs.profile_id, pairs.course_id, pairs.course_title, pairs.course_kind, pairs.sharing,
@@ -114,29 +142,31 @@ const REPORT_CTE = `
            case
              when not pairs.sharing then 'not_sharing'
              when pairs.waiting_for_class then 'not_in_class'
-             when enrollment.status = 'completed' or enrollment.completed_at is not null then 'completed'
+             when pairs.shown_from is null and (enrollment.status = 'completed' or enrollment.completed_at is not null) then 'completed'
+             when pairs.shown_from is not null and enrollment.completed_at >= pairs.shown_from then 'completed'
              when coalesce(lessons_done.done, 0) > 0 then 'in_progress'
              else 'not_started'
            end as status,
            -- Null (an empty cell) when there is nothing to show: not sharing, no class yet, or a staff-only course not opened.
            case
              when not pairs.sharing or pairs.waiting_for_class then null
-             when pairs.course_kind = 'staff_only' and enrollment.id is null then null
-             when enrollment.status = 'completed' or enrollment.completed_at is not null then 100
+             when pairs.course_kind in ('staff_only', 'included') and enrollment.id is null then null
+             when pairs.shown_from is null and (enrollment.status = 'completed' or enrollment.completed_at is not null) then 100
+             when pairs.shown_from is not null and enrollment.completed_at >= pairs.shown_from then 100
              when coalesce(lesson_totals.total, 0) = 0 then 0
              else least(100, round(100.0 * coalesce(lessons_done.done, 0) / lesson_totals.total))::int
            end as progress,
            best_scores.best as best_quiz_score,
-           enrollment.completed_at,
-           certificate.certificate_number,
-           certificate.expires_at as certificate_expires_at
+           case when pairs.shown_from is null or enrollment.completed_at >= pairs.shown_from then enrollment.completed_at end as completed_at,
+           case when pairs.shown_from is null or certificate.issued_at >= pairs.shown_from then certificate.certificate_number end as certificate_number,
+           case when pairs.shown_from is null or certificate.issued_at >= pairs.shown_from then certificate.expires_at end as certificate_expires_at
     from pairs
     inner join staff on staff.profile_id = pairs.profile_id
     inner join public.profiles profile on profile.id = pairs.profile_id
     left join public.learning_enrollments enrollment on enrollment.id = pairs.enrollment_id
     left join lesson_totals on lesson_totals.course_id = pairs.course_id and pairs.enrollment_id is not null
-    left join lessons_done on lessons_done.enrollment_id = pairs.enrollment_id
-    left join best_scores on best_scores.enrollment_id = pairs.enrollment_id
+    left join lessons_done on lessons_done.enrollment_id = pairs.enrollment_id and lessons_done.shown_from is not distinct from pairs.shown_from
+    left join best_scores on best_scores.enrollment_id = pairs.enrollment_id and best_scores.shown_from is not distinct from pairs.shown_from
     left join public.learning_certificates certificate on certificate.enrollment_id = pairs.enrollment_id
   )`
 
@@ -185,7 +215,7 @@ function mapRow(row: QueryResultRow): ReportRow {
     vessel: row.vessel ? String(row.vessel) : null,
     courseId: String(row.course_id),
     courseTitle: String(row.course_title ?? ''),
-    courseKind: row.course_kind === 'seat' ? 'seat' : 'staff_only',
+    courseKind: row.course_kind === 'seat' ? 'seat' : row.course_kind === 'included' ? 'included' : 'staff_only',
     dueDate: null,
     status,
     progress: shown ? Math.max(0, Math.min(100, Number(row.progress ?? 0))) : null,

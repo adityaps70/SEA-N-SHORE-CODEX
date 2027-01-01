@@ -21,6 +21,13 @@ import {
 import { checkAutoPayStatus } from './auto-pay-status-check'
 import { futureDateProblem, indiaEndsOn, indiaToday, parsePrivateTrainingForm, type PrivateTrainingForm, type PrivateTrainingFormField } from '@/features/learning/company-training/private-training-admin-rules'
 import { PrivateTrainingAdminError, privateTrainingAdminRepository } from '@/features/learning/company-training/private-training-admin-repository'
+import { IncludedAdminError, includedCoursesRepository } from '@/features/learning/company-training/included-courses-repository'
+import {
+  INCLUDED_SWITCHED_OFF_MESSAGE,
+  INCLUDED_SWITCHED_ON_MESSAGE,
+  PLATFORM_COURSES_CLEARED_MESSAGE,
+  PLATFORM_COURSES_SET_MESSAGE,
+} from '@/features/learning/company-training/included-courses-rules'
 
 /**
  * Admin › Organizations › (organization): the "Private training" section and "Give Organization Pro until <date>"
@@ -104,6 +111,54 @@ export async function switchOffPrivateTraining(companyId: string): Promise<Priva
     return { ok: true, message: 'Private training is off. The organization’s staff-only courses are closed to its staff; nothing was deleted.' }
   } catch (error) {
     return { ok: false, error: privateTrainingError(error) }
+  }
+}
+
+function includedAdminError(error: unknown) {
+  if (error instanceof IncludedAdminError) {
+    switch (error.code) {
+      case 'admin_forbidden': return 'Only Sea N Shore administrators can change this.'
+      case 'company_not_found': return 'This organization could not be found.'
+      case 'company_not_verified': return 'Only a verified organization that is not closed can be Sea N Shore’s own organization.'
+      case 'private_training_not_set_up': return 'Switch private training on for this organization first.'
+    }
+  }
+  return 'The change could not be saved. Please try again.'
+}
+
+/**
+ * Our own public courses free for staff (owner, 30 Dec 2026), rule 6: make this organization Sea N Shore's own
+ * (`set`), or clear the setting (`clear`). Platform administrators only (second factor here, the role again inside the
+ * write); every change is logged with the old and new organization id.
+ */
+export async function setPlatformCoursesOrganization(companyId: string, change: 'set' | 'clear'): Promise<PrivateTrainingAdminResult> {
+  const company = companyIdSchema.safeParse(companyId)
+  if (!company.success || (change !== 'set' && change !== 'clear')) return { ok: false, error: 'This organization could not be found.' }
+  try {
+    const admin = await adminId()
+    if (!admin.ok) return { ok: false, error: admin.error }
+    const result = await includedCoursesRepository.setPlatformCoursesCompany(admin.id, change === 'set' ? company.data : null)
+    refresh()
+    if (!result.changed) return { ok: true, message: 'Nothing changed.' }
+    return { ok: true, message: change === 'set' ? PLATFORM_COURSES_SET_MESSAGE : PLATFORM_COURSES_CLEARED_MESSAGE }
+  } catch (error) {
+    return { ok: false, error: includedAdminError(error) }
+  }
+}
+
+/** The organization's "Sea N Shore's courses" switch (off by default; counts only while its private training is on). */
+export async function setIncludedPlatformCourses(companyId: string, on: boolean): Promise<PrivateTrainingAdminResult> {
+  const company = companyIdSchema.safeParse(companyId)
+  if (!company.success || typeof on !== 'boolean') return { ok: false, error: 'This organization could not be found.' }
+  try {
+    const admin = await adminId()
+    if (!admin.ok) return { ok: false, error: admin.error }
+    const result = await includedCoursesRepository.setIncludesPlatformCourses(admin.id, company.data, on)
+    refresh()
+    if (!result.changed) return { ok: true, message: 'Nothing changed.' }
+    return { ok: true, message: on ? INCLUDED_SWITCHED_ON_MESSAGE : INCLUDED_SWITCHED_OFF_MESSAGE }
+  } catch (error) {
+    return { ok: false, error: includedAdminError(error) }
   }
 }
 

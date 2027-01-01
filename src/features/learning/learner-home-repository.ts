@@ -1,6 +1,6 @@
 import type { QueryResultRow } from 'pg'
 import { query as databaseQuery } from '@/lib/db/client'
-import { learnerCourseAccessSql } from './course-publication'
+import { includedSeatKeepsOwnEnrollmentOpenSql, learnerCourseAccessSql } from './course-publication'
 import { learnerCourseRepository, type LearnerCourse, type LearnerLesson } from './learner-course-repository'
 import { curriculumLessons, resumePoint, type ResumePoint } from './next-lesson'
 import { dripAnchorSql } from './course-access'
@@ -71,7 +71,8 @@ export function createLearnerHomeRepository(input: {
          on company.id = course.company_id
        where enrollment.learner_id = $1
          and enrollment.status = 'active'
-         and (enrollment.access_expires_at is null or enrollment.access_expires_at > $2::timestamptz)
+         and (enrollment.access_expires_at is null or enrollment.access_expires_at > $2::timestamptz
+           or ${includedSeatKeepsOwnEnrollmentOpenSql('enrollment')})
          and ${learnerCourseAccessSql()}
          -- Incidents (26 Dec) are not courses: never the "Continue" card.
          and ${notIncidentCourseSql('course')}

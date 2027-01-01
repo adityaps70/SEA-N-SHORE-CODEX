@@ -6,7 +6,7 @@ import {
   type MaterialLockReason,
   type MaterialReleaseMode,
 } from './lms-material-policy'
-import { coursePublisherNameSql, learnerCourseAccessSql } from './course-publication'
+import { coursePublisherNameSql, effectiveAccessExpiresSql, learnerCourseAccessSql } from './course-publication'
 import { createScormContentToken } from './scorm-content-link'
 import { dripAnchorSql } from './course-access'
 
@@ -267,7 +267,8 @@ export function createLearnerCourseRepository(input: {
          course.staff_only,
          enrollment.enrolled_at,
          ${dripAnchorSql()} as drip_anchor_at,
-         enrollment.access_expires_at,
+         -- Change A (30 Dec 2026): a period that ran out reads as open while a free seat keeps it open.
+         ${effectiveAccessExpiresSql('enrollment')} as access_expires_at,
          course.id as course_id,
          course.slug,
          course.title,

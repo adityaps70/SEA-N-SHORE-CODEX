@@ -22,7 +22,8 @@ const ADMIN_ACTION_MODULES: Array<[path: string, exports: string[]]> = [
   ['src/features/admin/actions.ts', ['reviewCompanyAccessRequest', 'reviewOrganizationApplication', 'moderateContent']],
   ['src/features/admin/membership-actions.ts', ['grantAdminEntitlement', 'revokeAdminEntitlement']],
   // Company private training, part 5 (owner, 29 Dec 2026): the private training switch and "Give Organization Pro until <date>".
-  ['src/features/admin/private-training-admin-actions.ts', ['savePrivateTraining', 'switchOffPrivateTraining', 'giveOrganizationProUntil']],
+  // Our own public courses free for staff (owner, 30 Dec 2026): "our own" organization and the per-organization switch.
+  ['src/features/admin/private-training-admin-actions.ts', ['savePrivateTraining', 'switchOffPrivateTraining', 'giveOrganizationProUntil', 'setPlatformCoursesOrganization', 'setIncludedPlatformCourses']],
   ['src/features/learning/admin-actions.ts', ['reviewMentorApplication', 'reviewCourse']],
   ['src/features/verifications/actions.ts', ['reviewCreatorVerificationApplication']],
   ['src/features/organizations/access-request-actions.ts', ['decideOrganizationAccessRequest']],

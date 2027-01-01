@@ -3,7 +3,7 @@ import { query as databaseQuery } from '@/lib/db/client'
 import type { PaymentCurrency } from '@/features/payments/types'
 import { mapPlan } from '../course-plan-repository'
 import { DEFAULT_PLAN_NAME, type CoursePlan } from '../course-plans'
-import { courseOpenToNewLearnersSql } from '../course-publication'
+import { courseOpenToNewLearnersSql, includedEnrollmentAccessSql } from '../course-publication'
 import { loadTrainingCompany, type Query, type TrainingActor, type TrainingCompany } from './company-access'
 import { seatRefundableUntil } from './seat-rules'
 
@@ -241,7 +241,8 @@ export function createTrainingRepository(input: { query?: Query } = {}) {
          inner join public.company_training_learners learner
            on learner.profile_id = enrollment.learner_id and learner.company_id = $1::uuid and learner.status = 'active'
          where enrollment.course_id = any($2::uuid[]) and enrollment.status <> 'revoked'
-           and (enrollment.access_expires_at is null or enrollment.access_expires_at > now())`,
+           and (enrollment.access_expires_at is null or enrollment.access_expires_at > now())
+           and ${includedEnrollmentAccessSql('enrollment')}`,
         [companyId, ids],
       ),
       query(
