@@ -18,7 +18,7 @@ export const NOTIFICATION_FILTER_LABELS: Record<NotificationFilter, string> = {
 }
 
 export const NOTIFICATION_FILTER_TYPES: Record<Exclude<NotificationFilter, 'all'>, readonly NetworkNotificationType[]> = {
-  jobs: ['job_alert_match'],
+  jobs: ['job_alert_match', 'job_closing_soon'],
   my_posts: ['post_comment', 'comment_reply', 'post_reaction', 'comment_reaction'],
   mentions: ['post_mention', 'comment_mention', 'photo_tag', 'organization_mention'],
   learning: [

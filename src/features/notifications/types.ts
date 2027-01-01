@@ -53,6 +53,11 @@ export type NetworkNotificationType =
   | 'opportunity_changes_requested'
   | 'opportunity_listing_rejected'
   | 'opportunity_listing_taken_down'
+  /**
+   * Owner, 29 Dec 2026: a live job the recipient posted closes to applications in 2 days (its joining date or last
+   * date to apply). Written only once migration 0133 has added the type (features/jobs/job-closing-reminders.ts).
+   */
+  | 'job_closing_soon'
 
 export type NotificationActor = {
   id: string

@@ -24,6 +24,8 @@ export type JobLifecycleSnapshot = {
   applyUntil: string | null
   /** YYYY-MM-DD or null. */
   joiningUntil: string | null
+  /** YYYY-MM-DD or null: the joining date, which ends the joining window when there is no joining-until date. */
+  joiningFrom?: string | null
   applicantCount: number
   /** The viewer posted the job, or is an owner/administrator of the organization that owns it. */
   canDelete: boolean
@@ -97,6 +99,68 @@ export function jobClosedReason(job: { applyUntil: string | null; joiningFrom: s
 export const JOB_CLOSED_LABELS: Record<JobClosedReason, string> = {
   apply_by_passed: 'Applications closed',
   joining_passed: 'Joining date passed',
+}
+
+/** The form field that holds the date a job closed (or will close) on, and the words for it. */
+export type JobClosingDateField = 'joiningFrom' | 'applyUntil'
+
+const CLOSING_DATE_NAMES: Record<JobClosedReason, { field: JobClosingDateField; name: string; fixLabel: string }> = {
+  joining_passed: { field: 'joiningFrom', name: 'the joining date', fixLabel: 'Change the joining date' },
+  apply_by_passed: { field: 'applyUntil', name: 'the last date to apply', fixLabel: 'Change the last date to apply' },
+}
+
+/** What closed a live job's applications, for the employer: the reason, the date, its field and the sentence. */
+export type JobClosedNotice = {
+  reason: JobClosedReason
+  /** YYYY-MM-DD: the date that has passed. */
+  date: string
+  field: JobClosingDateField
+  /** "Change the joining date" / "Change the last date to apply". */
+  fixLabel: string
+  /** "Live, but closed to applications: the joining date (28 Dec 2026) has passed." */
+  message: string
+}
+
+type JobDates = { applyUntil: string | null; joiningFrom?: string | null; joiningUntil?: string | null }
+
+/**
+ * Owner, 29 Dec 2026: a live job closed by its joining date or its last date to apply says so to the employer,
+ * with the date and a way to the field. Null while the job still takes applications. When both dates have passed,
+ * the joining date is named, as jobClosedReason does.
+ */
+export function jobClosedNotice(job: JobDates, today: string): JobClosedNotice | null {
+  const reason = jobClosedReason({ applyUntil: job.applyUntil, joiningFrom: job.joiningFrom ?? null, joiningUntil: job.joiningUntil ?? null }, today)
+  if (!reason) return null
+  const date = reason === 'joining_passed' ? (job.joiningUntil ?? job.joiningFrom)! : job.applyUntil!
+  const names = CLOSING_DATE_NAMES[reason]
+  return {
+    reason,
+    date,
+    field: names.field,
+    fixLabel: names.fixLabel,
+    message: `Live, but closed to applications: ${names.name} (${formatLifecycleDate(date)}) has passed.`,
+  }
+}
+
+/**
+ * The last day a job takes applications: the earlier of its last date to apply and the end of its joining window
+ * (joining-until, else the joining date), with the date that sets it. Null when neither is set.
+ */
+export function jobLastOpenDay(job: JobDates): { date: string; reason: JobClosedReason } | null {
+  const joiningEnd = job.joiningUntil ?? job.joiningFrom ?? null
+  if (joiningEnd && (!job.applyUntil || joiningEnd <= job.applyUntil)) return { date: joiningEnd, reason: 'joining_passed' }
+  if (job.applyUntil) return { date: job.applyUntil, reason: 'apply_by_passed' }
+  return null
+}
+
+/** "the joining date" / "the last date to apply". */
+export function closingDateName(reason: JobClosedReason) {
+  return CLOSING_DATE_NAMES[reason].name
+}
+
+/** The edit page's id for a date field (hiring-job-form.tsx), so a link can open the form at it. */
+export function jobDateFieldAnchor(field: JobClosingDateField) {
+  return `hiring-job-${field}`
 }
 
 function notAllowedMessage(action: JobLifecycleAction, status: JobListingStatus) {
@@ -206,9 +270,14 @@ export type JobStatusPresentation = {
   label: string
   description: string
   badgeClassName: string
+  /** A live job closed by a date: the field to change, and the button's words. */
+  fix?: { field: JobClosingDateField; label: string }
 }
 
-export function jobStatusPresentation(snapshot: Pick<JobLifecycleSnapshot, 'status' | 'deleted' | 'moderationRemoved' | 'applyUntil'>, today: string): JobStatusPresentation {
+export function jobStatusPresentation(
+  snapshot: Pick<JobLifecycleSnapshot, 'status' | 'deleted' | 'moderationRemoved' | 'applyUntil'> & Partial<Pick<JobLifecycleSnapshot, 'joiningFrom' | 'joiningUntil'>>,
+  today: string,
+): JobStatusPresentation {
   if (snapshot.deleted) {
     return { key: 'deleted', label: 'Deleted', description: 'This job has been deleted.', badgeClassName: 'bg-mist-100 text-muted' }
   }
@@ -236,12 +305,15 @@ export function jobStatusPresentation(snapshot: Pick<JobLifecycleSnapshot, 'stat
       badgeClassName: 'bg-mist-100 text-navy-800',
     }
   }
-  if (!isApplyUntilOpen(snapshot.applyUntil, today)) {
+  // Owner, 29 Dec 2026: a job whose joining date has passed is closed too (jobClosedReason), not "accepting applications".
+  const closed = jobClosedNotice(snapshot, today)
+  if (closed) {
     return {
       key: 'expired',
       label: 'Applications closed',
-      description: `The apply-by date (${formatLifecycleDate(snapshot.applyUntil ?? today)}) has passed. Edit the date to reopen applications, or archive the job.`,
+      description: closed.message,
       badgeClassName: 'bg-amber-50 text-amber-900',
+      fix: { field: closed.field, label: closed.fixLabel },
     }
   }
   return {

@@ -143,10 +143,14 @@ function mutationFailure(error: unknown): HiringActionFailure {
   return { ok: false, error: safeMutationError(error) }
 }
 
-/** One problem as it is; several as "Before you publish: 2 things to fix. …". */
+/**
+ * One problem as it is; several as "Before you publish: 2 things to fix. …". A problem shown on two fields (the
+ * last date to apply after the joining date) is one problem here.
+ */
 function publishProblemsMessage(errors: JobFormIssue[]) {
-  if (errors.length === 1) return errors[0]!.message
-  return `Before you publish: ${thingsToFix(errors.length)}. ${errors.map((issue) => issue.message).join(' ')}`
+  const messages = [...new Set(errors.map((issue) => issue.message))]
+  if (messages.length === 1) return messages[0]!
+  return `Before you publish: ${thingsToFix(messages.length)}. ${messages.join(' ')}`
 }
 
 function safeMutationError(error: unknown) {
@@ -395,6 +399,10 @@ export async function updateHiringJob(
       const rules = validateJobPublish(jobInput, {
         today,
         savedJoiningFrom: publishingDraft ? null : job.joiningFrom ?? null,
+        // Owner, 29 Dec 2026: dates saved before the "no applying after the joining date" check stay editable.
+        ...(publishingDraft ? {} : { savedApplyUntil: job.applyUntil }),
+        joiningUntil: jobInput.joiningFrom === (job.joiningFrom ?? null) ? job.joiningUntil : null,
+        live: job.status === 'published',
         requireDepartment: publishingDraft,
         checkApplyUntil: false,
       })
@@ -420,7 +428,11 @@ export async function updateHiringJob(
     if (moderation.decision === 'block') throw new HiringValidationError(moderationBlockMessage())
 
     await requirePublishCapability(user.id, job.companyId)
-    await hiringRepository.updateJob(user.id, parsedJobId.data, { ...jobInput, joiningUntil: job.joiningUntil }, {
+    // Owner, 2 Jan 2027: an older job may carry a joining-until date the form has no field for, and it ends the joining
+    // window (job-lifecycle.ts isJoiningWindowOpen). Saving a new joining date clears it, so the job closes after the
+    // date the employer sees, and a job that joining-until had closed opens again. An unchanged joining date keeps it.
+    const joiningUntil = jobInput.joiningFrom === (job.joiningFrom ?? null) ? job.joiningUntil : null
+    await hiringRepository.updateJob(user.id, parsedJobId.data, { ...jobInput, joiningUntil }, {
       expectedStatus: job.status,
       nextStatus,
     })
@@ -466,9 +478,12 @@ export async function changeHiringJobStatus(
       if (!details) throw new Error('hiring_forbidden')
       // Hotfix P2: drafts can be saved incomplete, so publishing from the jobs list runs the full checks.
       const publishingDraft = job.status === 'draft'
-      const rules = validateJobPublish(details, {
+      // A new apply-by date chosen in the confirmation step is checked against the joining date too.
+      const rules = validateJobPublish({ ...details, applyUntil: transition.applyUntil }, {
         today: todayIsoDate(),
         savedJoiningFrom: publishingDraft ? null : details.joiningFrom ?? null,
+        ...(publishingDraft ? {} : { savedApplyUntil: details.applyUntil }),
+        joiningUntil: details.joiningUntil ?? null,
         requireDepartment: publishingDraft,
         checkApplyUntil: false,
       })
