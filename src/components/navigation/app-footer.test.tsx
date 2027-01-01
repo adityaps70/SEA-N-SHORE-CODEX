@@ -33,7 +33,7 @@ function expectSocialIcons(root: HTMLElement) {
   expect(links.map((link) => link.getAttribute('href'))).toEqual([
     'https://www.linkedin.com/company/beaufort-marine-services',
     'https://www.instagram.com/seaandshore.in',
-    'https://www.facebook.com/seaandshore.in',
+    'https://www.facebook.com/seanshore.in',
     'https://x.com/inseaandshore',
   ])
   for (const link of links) {
