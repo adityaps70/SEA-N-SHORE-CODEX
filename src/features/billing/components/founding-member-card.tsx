@@ -5,8 +5,8 @@ import type { FoundingCardState } from '../founding-member-repository'
 /**
  * The Founding Member card (owner, 29 Dec 2026): sold on the website only, next to Creator Pro at ₹99 a month and ₹999
  * a year (which do not change). ₹50,000 once, GST included; Creator Pro for life; the Founding Member badge; a full
- * refund within 7 days. The real places left out of the limit, or "Sold out" with no buy button. `action` is the button
- * or checkout for the page it is on; it is not shown when sold out.
+ * refund within 7 days. The real places left out of the limit and the last date from the Admin setting, or "Sold out"
+ * with no buy button. `action` is the button or checkout for the page it is on; it is not shown when sold out.
  */
 
 export const FOUNDING_CARD_ANCHOR = 'founding-member'
@@ -15,6 +15,16 @@ export const FOUNDING_PLAN_RETURN_PATH = `/settings/billing?plan=founding_member
 export function foundingPlacesLine(state: Extract<FoundingCardState, { visible: true }>) {
   if (state.seatsLeft <= 0) return `All ${state.seatLimit} places are taken`
   return `${state.seatsLeft} of ${state.seatLimit} ${state.seatLimit === 1 ? 'place' : 'places'} left`
+}
+
+const INDIA_DATE = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Kolkata' })
+
+/**
+ * The last date to buy, from the Admin setting (`founding_member_plan.endsAt`), never fixed text: "Available until
+ * 31 March 2027". Formatted in India time, so an end at 11:59 PM IST (18:29 UTC) shows that day.
+ */
+export function foundingAvailableUntil(endsAt: string) {
+  return `Available until ${INDIA_DATE.format(new Date(endsAt))}`
 }
 
 const BENEFITS = [
@@ -75,7 +85,10 @@ export function FoundingMemberCard({
       {soldOut ? (
         <p className="mt-5 text-sm font-semibold text-navy-950">Sold out. Every Founding Member place has been taken.</p>
       ) : state.status === 'open' ? (
-        <p className="mt-4 text-sm leading-6 text-muted">{foundingPlacesLine(state)}. Creator Pro at ₹99 a month or ₹999 a year stays available as it is.</p>
+        <>
+          <p className="mt-4 text-sm font-semibold text-navy-950">{foundingAvailableUntil(state.endsAt)}</p>
+          <p className="mt-1 text-sm leading-6 text-muted">{foundingPlacesLine(state)}. Creator Pro at ₹99 a month or ₹999 a year stays available as it is.</p>
+        </>
       ) : null}
 
       {!soldOut && action ? <div className="mt-5">{action}</div> : null}

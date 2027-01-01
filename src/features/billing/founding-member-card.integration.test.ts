@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { QueryResultRow } from 'pg'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { createTestDatabase, type TestDatabase } from '@/lib/db/test-database'
 import type { CheckoutClient, CreateCheckoutInput, PaymentGateway, RefundInput } from '@/features/payments/types'
 
@@ -21,6 +23,7 @@ const { createFoundingMemberService } = await import('./founding-member-service'
 const { createFoundingMemberRepository, recordLifetimeSecondPayment } = await import('./founding-member-repository')
 const { FOUNDING_MEMBER_TERMS_VERSION } = await import('./founding-member-terms')
 const { FOUNDING_MEMBER_PRICE_MINOR } = await import('./founding-member')
+const { FoundingMemberCard } = await import('./components/founding-member-card')
 
 const NOW = new Date('2027-01-05T06:00:00.000Z')
 const ENDS_AT = '2027-02-28T18:29:59.000Z'
@@ -169,4 +172,24 @@ describe('Founding Member card before migration 0118', () => {
       await old.close()
     }
   }, 120_000)
+})
+
+describe('the last date on the card comes from the Admin setting (owner, 1 Jan 2027)', () => {
+  /** The card as Pricing and Plan & billing render it for a visitor, from the saved setting. */
+  async function cardText() {
+    const state = await repository.card(null, NOW)
+    if (!state.visible) throw new Error('card hidden')
+    return renderToStaticMarkup(createElement(FoundingMemberCard, { state }))
+  }
+
+  it('shows the saved date in India time, and follows the setting when Admin changes it', async () => {
+    // 11:59 PM India time is 18:29 UTC on the same day: the card must still say that day.
+    await settings({ enabled: true, seatLimit: 10, endsAt: '2027-01-31T18:29:00.000Z' })
+    expect(await cardText()).toContain('Available until 31 January 2027')
+
+    await settings({ enabled: true, seatLimit: 10, endsAt: '2027-03-31T18:29:00.000Z' })
+    const changed = await cardText()
+    expect(changed).toContain('Available until 31 March 2027')
+    expect(changed).not.toContain('31 January')
+  })
 })

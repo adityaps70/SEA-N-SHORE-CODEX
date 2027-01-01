@@ -168,6 +168,8 @@ describe('/pricing: Founding Member card (owner, 29 Dec 2026)', () => {
     expect(founding()).toHaveTextContent('Founding Member badge')
     expect(founding()).toHaveTextContent('Full refund if you ask within 7 days')
     expect(founding()).toHaveTextContent('7 of 10 places left')
+    // The last date from the Admin setting, in India time (23:59:59 IST on 28 Feb here).
+    expect(founding()).toHaveTextContent('Available until 28 February 2027')
     expect(card('Creator Pro')).toHaveTextContent('₹99 / month')
     expect(card('Creator Pro')).toHaveTextContent('or ₹999 / year')
   })

@@ -308,7 +308,9 @@ describe('Plan & billing: Founding Member card (owner, 29 Dec 2026)', () => {
     mocks.foundingCard.mockResolvedValue(OPEN)
     render(await BillingSettingsPage({ searchParams: params('founding_member') }))
     expect(founding()).toHaveTextContent('3 of 10 places left')
-    expect(founding()).toHaveTextContent('Draft wording')
+    expect(founding()).toHaveTextContent('Available until 28 February 2027')
+    // The terms are approved (2027-01-v1): no draft note.
+    expect(founding()).not.toHaveTextContent('Draft wording')
     expect(within(founding()).getByRole('group', { name: 'Billing details' })).toBeInTheDocument()
     expect(within(founding()).getByRole('button', { name: 'Accept the terms to continue' })).toBeDisabled()
 
