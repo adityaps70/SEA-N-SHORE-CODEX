@@ -2,7 +2,7 @@ import type { QueryResultRow } from 'pg'
 import { query as databaseQuery, withTransaction, type DatabaseQueryClient } from '@/lib/db/client'
 import { privateTrainingOpenSql, publishedCourseVisibilitySql, staffCourseAccessSql } from '../course-publication'
 import type { Query } from './company-access'
-import { PRIVATE_TRAINING_CONSENT_VERSION, STAFF_COURSE_CONSENT_VERSIONS } from './private-training-rules'
+import { PRIVATE_TRAINING_CONSENT_VERSION, STAFF_CLASS_WAITING, STAFF_COURSE_CONSENT_VERSIONS } from './private-training-rules'
 
 /**
  * Company private training (owner, 29 Dec 2026), the member's side: the staff-only courses of the organizations whose
@@ -12,6 +12,8 @@ import { PRIVATE_TRAINING_CONSENT_VERSION, STAFF_COURSE_CONSENT_VERSIONS } from 
  * - Everyone accepts v2 before they first open a staff-only course. Staff who accepted v1 accept v2 with one tap here;
  *   staff who stopped sharing under v1 need a new invitation (accepting again is sharing again).
  * - When private training is off or past its end date, the organization's staff courses are closed.
+ * - Live classes (batch courses): staff do not start these themselves; a training manager adds them to a class from the
+ *   staff list (course-roster-repository). My Learning shows their class once they are in one.
  */
 
 type Transaction = <T>(work: (query: Query) => Promise<T>) => Promise<T>
@@ -20,13 +22,34 @@ function clientQuery(client: DatabaseQueryClient): Query {
   return async (text, values) => (await client.query(text, values ? [...values] : undefined)).rows
 }
 
+function iso(value: unknown) {
+  if (value === null || value === undefined) return null
+  const date = value instanceof Date ? value : new Date(String(value))
+  return Number.isFinite(date.getTime()) ? date.toISOString() : null
+}
+
 export type StaffCourseState = 'not_started' | 'in_progress' | 'completed'
+
+/** The class (batch) a member is in on a staff-only batch course. Dates are ISO; the time zone is the batch's. */
+export type StaffCourseClass = {
+  title: string
+  startsAt: string
+  endsAt: string | null
+  timeZone: string
+}
 
 export type StaffCourse = {
   courseId: string
   slug: string
   title: string
   state: StaffCourseState
+  /**
+   * Live classes (29 Dec 2026): 'batches' when the course runs as dated classes. Staff cannot start such a course
+   * themselves; until a training manager adds them to a class it shows "Your training manager will add you to a class".
+   */
+  batchMode: 'self_paced' | 'batches'
+  /** The member's class on a batch course, once they are enrolled in one (null otherwise). */
+  batch: StaffCourseClass | null
 }
 
 export type StaffTraining = {
@@ -44,7 +67,12 @@ export type StaffTraining = {
   courses: StaffCourse[]
 }
 
-export type StaffCourseRefusal = 'staff_course_not_found' | 'staff_training_closed' | 'staff_consent_needed' | 'staff_enrollment_revoked'
+export type StaffCourseRefusal =
+  | 'staff_course_not_found'
+  | 'staff_training_closed'
+  | 'staff_consent_needed'
+  | 'staff_enrollment_revoked'
+  | 'staff_course_class_only'
 
 export class StaffCourseError extends Error {
   constructor(readonly code: StaffCourseRefusal | 'staff_member_not_found') {
@@ -83,10 +111,14 @@ export function createStaffCoursesRepository(input: { query?: Query; transaction
     )
     if (!companies.length) return []
     const courses = await query(
-      `select course.id, course.slug, course.title, course.company_id, enrollment.status as enrollment_status, enrollment.completed_at
+      `select course.id, course.slug, course.title, course.company_id, course.batch_mode,
+              enrollment.status as enrollment_status, enrollment.completed_at,
+              class.title as class_title, class.starts_at as class_starts_at, class.ends_at as class_ends_at, class.time_zone as class_time_zone
        from public.learning_courses course
        ${COURSE_JOINS}
        left join public.learning_enrollments enrollment on enrollment.course_id = course.id and enrollment.learner_id = $1::uuid
+       left join public.learning_course_batches class
+         on class.id = enrollment.batch_id and class.course_id = course.id and course.batch_mode = 'batches'
        where course.company_id = any($2::uuid[]) and ${STAFF_COURSE_LIVE_SQL}
        order by lower(course.title)`,
       [profileId, companies.map((row) => String(row.company_id))],
@@ -106,13 +138,22 @@ export function createStaffCoursesRepository(input: { query?: Query; transaction
         courses: open
           ? courses
             .filter((course) => String(course.company_id) === companyId && course.enrollment_status !== 'revoked')
-            .map((course) => ({
+            .map((course): StaffCourse => ({
               courseId: String(course.id),
               slug: String(course.slug),
               title: String(course.title),
               state: course.completed_at || course.enrollment_status === 'completed'
                 ? 'completed'
                 : course.enrollment_status ? 'in_progress' : 'not_started',
+              batchMode: course.batch_mode === 'batches' ? 'batches' : 'self_paced',
+              batch: course.class_title
+                ? {
+                  title: String(course.class_title),
+                  startsAt: iso(course.class_starts_at) ?? new Date(0).toISOString(),
+                  endsAt: iso(course.class_ends_at),
+                  timeZone: String(course.class_time_zone ?? 'Asia/Kolkata'),
+                }
+                : null,
             }))
           : [],
       } satisfies StaffTraining
@@ -170,12 +211,13 @@ export function createStaffCoursesRepository(input: { query?: Query; transaction
         if (!STAFF_COURSE_CONSENT_VERSIONS.includes(String(course.consent_version) as (typeof STAFF_COURSE_CONSENT_VERSIONS)[number])) throw new StaffCourseError('staff_consent_needed')
         throw new StaffCourseError('staff_course_not_found')
       }
-      if (course.batch_mode !== 'self_paced') throw new StaffCourseError('staff_course_not_found')
       const [existing] = await tx(
         `select status from public.learning_enrollments where course_id = $1::uuid and learner_id = $2::uuid`,
         [courseId, profileId],
       )
       if (existing?.status === 'revoked') throw new StaffCourseError('staff_enrollment_revoked')
+      // Live classes: staff do not pick a class; their training manager adds them to one. Once added, Continue opens it.
+      if (!existing && course.batch_mode !== 'self_paced') throw new StaffCourseError('staff_course_class_only')
       if (!existing) {
         await tx(
           `insert into public.learning_enrollments (course_id, learner_id, enrollment_source, status, enrolled_at, created_at, updated_at)
@@ -205,5 +247,7 @@ export function staffCourseRefusalMessage(code: StaffCourseError['code']) {
       return 'Your access to this course has ended. Contact your organization.'
     case 'staff_member_not_found':
       return 'You are not on this organization’s staff list.'
+    case 'staff_course_class_only':
+      return STAFF_CLASS_WAITING
   }
 }

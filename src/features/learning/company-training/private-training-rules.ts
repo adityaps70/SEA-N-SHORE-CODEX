@@ -31,10 +31,12 @@ export type StaffOnlyRefusal =
   | 'staff_only_not_organization'
   | 'staff_only_paid'
   | 'staff_only_outside_learners'
-  | 'staff_only_batches'
+  | 'staff_only_outside_runners'
 
-export function staffOnlyRefusalMessage(code: StaffOnlyRefusal) {
+export function staffOnlyRefusalMessage(code: StaffOnlyRefusal, names: readonly string[] = []) {
   switch (code) {
+    case 'staff_only_outside_runners':
+      return `Only people on your organization's team can run a staff-only class. Remove ${names.length ? names.join(', ') : 'the outside trainers and class managers'} from this course's classes first, or add them to your team.`
     case 'private_training_off':
       return 'Private training is not switched on for your organization. Contact Sea N Shore to set it up.'
     case 'staff_only_not_organization':
@@ -43,7 +45,17 @@ export function staffOnlyRefusalMessage(code: StaffOnlyRefusal) {
       return 'A staff-only course must be free. Set the price to free first.'
     case 'staff_only_outside_learners':
       return 'This course already has learners who are not on your staff list, so it cannot become staff only. Make a new course for your staff instead.'
-    case 'staff_only_batches':
-      return 'For now, only a self-paced course can be staff only.'
   }
 }
+
+/**
+ * Live classes in staff-only courses (owner, 29 Dec 2026): staff cannot choose a class themselves; the organization's
+ * training managers add them to a batch from the staff list.
+ */
+export const STAFF_CLASS_WAITING = 'Your training manager will add you to a class.'
+
+/** The roster's refusal when someone who is not eligible is added to a staff-only course. */
+export const STAFF_ONLY_ROSTER_REFUSAL = 'Only people on your staff list who accepted the sharing terms can join this course.'
+
+/** The most staff a training manager adds to a staff-only course in one go from the staff list. */
+export const STAFF_PICKER_MAX = 100

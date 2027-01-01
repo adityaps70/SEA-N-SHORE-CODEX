@@ -64,7 +64,7 @@ describe('staff courses in My Learning', () => {
 
     const [entry] = await staffCourses().staffTrainingForMember(active)
     expect(entry).toMatchObject({ companyId, sharing: 'active', open: true, needsNewConsent: false })
-    expect(entry!.courses).toEqual([{ courseId: course.courseId, slug: course.slug, title: expect.any(String), state: 'not_started' }])
+    expect(entry!.courses).toEqual([{ courseId: course.courseId, slug: course.slug, title: expect.any(String), state: 'not_started', batchMode: 'self_paced', batch: null }])
 
     expect(await staffCourses().startStaffCourse(active, course.courseId)).toEqual({ slug: course.slug, alreadyEnrolled: false })
     expect(await staffCourses().startStaffCourse(active, course.courseId)).toEqual({ slug: course.slug, alreadyEnrolled: true })

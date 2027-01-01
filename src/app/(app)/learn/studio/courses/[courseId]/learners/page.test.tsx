@@ -5,6 +5,8 @@ const mocks = vi.hoisted(() => ({
   requireAwsUser: vi.fn(),
   canUsePlatformAdminAuthority: vi.fn(),
   list: vi.fn(),
+  staffCandidates: vi.fn(),
+  addStaffToCourse: vi.fn(),
   enrolLearnerByEmail: vi.fn(),
   cancelCourseInvitation: vi.fn(),
   postCourseAnnouncement: vi.fn(),
@@ -17,8 +19,9 @@ const mocks = vi.hoisted(() => ({
 vi.mock('next/navigation', () => ({ notFound: mocks.notFound, useRouter: () => ({ refresh: mocks.refresh, push: vi.fn() }) }))
 vi.mock('@/features/auth/aws-queries', () => ({ requireAwsUser: mocks.requireAwsUser }))
 vi.mock('@/features/admin/mfa-gate', () => ({ canUsePlatformAdminAuthority: mocks.canUsePlatformAdminAuthority }))
-vi.mock('@/features/learning/course-roster-repository', () => ({ courseRosterRepository: { list: mocks.list } }))
+vi.mock('@/features/learning/course-roster-repository', () => ({ courseRosterRepository: { list: mocks.list, staffCandidates: mocks.staffCandidates } }))
 vi.mock('@/features/learning/course-roster-actions', () => ({
+  addStaffToCourse: mocks.addStaffToCourse,
   enrolLearnerByEmail: mocks.enrolLearnerByEmail,
   cancelCourseInvitation: mocks.cancelCourseInvitation,
 }))
@@ -31,7 +34,7 @@ import CourseLearnersPage from './page'
 const courseId = '22222222-2222-4222-8222-222222222222'
 const invitationId = '77777777-7777-4777-8777-777777777777'
 
-const course: RosterCourse = { id: courseId, title: 'Fixture Course', slug: 'fixture-course', openToNewLearners: true, canManage: true, batchMode: 'self_paced' as const }
+const course: RosterCourse = { id: courseId, title: 'Fixture Course', slug: 'fixture-course', openToNewLearners: true, canManage: true, batchMode: 'self_paced' as const, staffOnly: false, openToStaff: false, companyId: null }
 
 const learning: RosterLearner = {
   enrollmentId: '80000000-0000-4000-8000-000000000001',
@@ -78,8 +81,8 @@ const invitation: RosterInvitation = {
   emailStatus: 'failed',
 }
 
-function renderPage(id = courseId) {
-  return CourseLearnersPage({ params: Promise.resolve({ courseId: id }) })
+function renderPage(id = courseId, searchParams: { batch?: string; staff?: string } = {}) {
+  return CourseLearnersPage({ params: Promise.resolve({ courseId: id }), searchParams: Promise.resolve(searchParams) })
 }
 
 afterEach(() => cleanup())
@@ -174,6 +177,37 @@ describe('/learn/studio/courses/[courseId]/learners', () => {
     fireEvent.click(within(invitations).getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(mocks.cancelCourseInvitation).toHaveBeenCalledWith(courseId, invitationId))
     await waitFor(() => expect(mocks.refresh).toHaveBeenCalled())
+  })
+
+  it('does not offer the staff list on a normal course', async () => {
+    render(await renderPage())
+    expect(mocks.staffCandidates).not.toHaveBeenCalled()
+    expect(screen.queryByRole('region', { name: 'Add from staff list' })).not.toBeInTheDocument()
+  })
+
+  it('a staff-only course: "Add from staff list" with the search, and the email form says no invitations are sent', async () => {
+    const staffCourse: RosterCourse = { ...course, openToNewLearners: false, staffOnly: true, openToStaff: true, companyId: '33333333-3333-4333-8333-333333333333' }
+    mocks.list.mockResolvedValue({ course: staffCourse, learners: [], invitations: [] })
+    mocks.staffCandidates.mockResolvedValue({
+      candidates: [{ profileId: '90000000-0000-4000-8000-000000000003', name: 'Placeholder Crew Member', vessel: 'MT Placeholder', rank: 'Second Officer', sharing: 'active' }],
+      more: false,
+      waitingForConsent: 0,
+    })
+    render(await renderPage(courseId, { staff: '  Placeholder ' }))
+    expect(mocks.staffCandidates).toHaveBeenCalledWith({ actorId: 'user-1', courseId, allCourses: false }, 'Placeholder')
+    const picker = screen.getByRole('region', { name: 'Add from staff list' })
+    expect(within(picker).getByText('Placeholder Crew Member')).toBeInTheDocument()
+    expect(within(picker).getByRole('searchbox', { name: 'Search the staff list' })).toHaveValue('Placeholder')
+    expect(screen.getByText(/No invitations are sent for this course\./)).toBeInTheDocument()
+    expect(screen.queryByText('Learners can be added once the course is published and open to new learners.')).not.toBeInTheDocument()
+  })
+
+  it('a staff-only course while private training is off: nothing can be added', async () => {
+    const closed: RosterCourse = { ...course, openToNewLearners: false, staffOnly: true, openToStaff: false, companyId: '33333333-3333-4333-8333-333333333333' }
+    mocks.list.mockResolvedValue({ course: closed, learners: [], invitations: [] })
+    render(await renderPage())
+    expect(mocks.staffCandidates).not.toHaveBeenCalled()
+    expect(screen.getByText('Staff can be added once the course is published and private training is on for your organization.')).toBeInTheDocument()
   })
 
   it('offers "Message all learners" while someone is still on the course', async () => {
