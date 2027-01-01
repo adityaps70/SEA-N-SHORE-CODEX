@@ -191,6 +191,12 @@ describe('Cognito protected route proxy', () => {
     '/learn/studio',
     '/learn/studio/courses/33333333-3333-4333-8333-333333333333/edit',
     '/learn/teach',
+    // The old page is a next.config.ts redirect (it runs before this proxy); the proxy itself no longer opens it.
+    '/learn/incident-investigation',
+    '/learn/incident-investigation/anything-new',
+    '/learn/incidents/lem-verbena-engine-room-fire/quiz',
+    '/learn/incidents/lem-verbena-engine-room-fire/anything-new',
+    '/learn/incidents/Not_A_Slug',
     '/learn/courses/sire-2-0/learn',
     '/learn/courses/sire-2-0/preview/not-a-uuid',
     '/learn/courses/sire-2-0/anything-new',
@@ -288,9 +294,12 @@ describe('Cognito protected route proxy', () => {
 
   it.each([
     '/learn',
+    '/learn/incidents',
+    // Its public teaser: the page itself keeps the members-only material out without a session.
+    '/learn/incidents/lem-verbena-engine-room-fire',
     '/learn/courses/sire-2-0-practical-vessel-inspection-readiness',
     '/learn/courses/sire-2-0/preview/33333333-3333-4333-8333-333333333333',
-  ])('%s is public (catalogue, course page and free previews)', async (path) => {
+  ])('%s is public (catalogue, the Incident Investigation list and an incident teaser, course page and free previews)', async (path) => {
     const getVerifiedPrincipal = vi.fn(async () => null)
     const handler = createCognitoProxyHandler({ getVerifiedPrincipal, refreshSession: vi.fn(async () => false) })
 

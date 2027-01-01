@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   listPublicCourseUrls: vi.fn(),
+  listPublicIncidentUrls: vi.fn(),
   listSitemapJobs: vi.fn(),
   listSearchIndexableProfiles: vi.fn(),
   listPublicSitemapOrganizations: vi.fn(),
@@ -11,7 +12,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('@/features/learning/public-course-repository', () => ({
-  publicCourseRepository: { listPublicCourseUrls: mocks.listPublicCourseUrls },
+  publicCourseRepository: { listPublicCourseUrls: mocks.listPublicCourseUrls, listPublicIncidentUrls: mocks.listPublicIncidentUrls },
 }))
 vi.mock('@/features/jobs/repository', () => ({ listSitemapJobs: mocks.listSitemapJobs }))
 vi.mock('@/features/profiles/repository', () => ({ listSearchIndexableProfiles: mocks.listSearchIndexableProfiles }))
@@ -39,6 +40,7 @@ describe('sitemap.xml and robots.txt', () => {
     vi.clearAllMocks()
     vi.stubEnv('NEXT_PUBLIC_SITE_URL', 'https://seanshore.in/')
     mocks.listPublicCourseUrls.mockResolvedValue([])
+    mocks.listPublicIncidentUrls.mockResolvedValue([])
     mocks.listSitemapJobs.mockResolvedValue([])
     mocks.listSearchIndexableProfiles.mockResolvedValue([])
     mocks.listPublicSitemapOrganizations.mockResolvedValue([])
@@ -56,6 +58,20 @@ describe('sitemap.xml and robots.txt', () => {
     expect(urls).toEqual(expect.arrayContaining(['https://seanshore.in', 'https://seanshore.in/learn', 'https://seanshore.in/pricing']))
     expect(entries).toContainEqual({ url: 'https://seanshore.in/learn/courses/sire-2-readiness', lastModified: '2026-10-01T08:00:00.000Z', changeFrequency: 'weekly', priority: 0.8 })
     expect(urls.some((url) => /\/(auth|admin|api|home)\b|\/preview\//.test(url))).toBe(false)
+  })
+
+  it('lists /learn/incidents and every published incident page (its public teaser) only once one is published, never the old Incident Investigation page', async () => {
+    const list = 'https://seanshore.in/learn/incidents'
+    const pages = async () => (await sitemap({ id: Promise.resolve('pages') })).map((entry) => entry.url)
+    expect(await pages()).not.toContain(list)
+    mocks.listPublicIncidentUrls.mockResolvedValue([{ slug: 'lem-verbena-engine-room-fire', updatedAt: '2026-12-20T08:00:00.000Z' }])
+    const entries = await sitemap({ id: Promise.resolve('pages') })
+    expect(entries.map((entry) => entry.url)).toContain(list)
+    expect(entries).toContainEqual({ url: 'https://seanshore.in/learn/incidents/lem-verbena-engine-room-fire', lastModified: '2026-12-20T08:00:00.000Z', changeFrequency: 'monthly', priority: 0.7 })
+    expect(entries.map((entry) => entry.url).some((url) => url.includes('incident-investigation') || url.includes('/learn/courses/lem-verbena'))).toBe(false)
+    mocks.listPublicIncidentUrls.mockRejectedValue(new Error('db down'))
+    expect(await pages()).toEqual(expect.arrayContaining(['https://seanshore.in/learn']))
+    expect(await pages()).not.toContain(list)
   })
 
   it('still lists the fixed pages if the course lookup fails', async () => {

@@ -250,3 +250,21 @@ describe('Cashfree customer phone', () => {
     expect(cashfreeCustomerPhone('+447700900123')).toBe('+447700900123')
   })
 })
+
+describe('Cashfree terminate order (free codes, 28 Dec)', () => {
+  it('terminates an unpaid order with PATCH order_status TERMINATED', async () => {
+    const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async () => jsonResponse(orderEntity({ order_status: 'TERMINATION_REQUESTED' })))
+    await createCashfreeGateway(config, fetchMock).cancelOrder!(orderId)
+    const [url, init] = fetchMock.mock.calls[0]!
+    expect(url).toBe(`https://sandbox.cashfree.com/pg/orders/${orderId}`)
+    expect(init?.method).toBe('PATCH')
+    expect(JSON.parse(String(init?.body))).toEqual({ order_status: 'TERMINATED' })
+    expect((init?.headers as Record<string, string>)['x-api-version']).toBe(CASHFREE_API_VERSION)
+  })
+
+  it('reports a refusal (for example an order that was already paid) as a provider error', async () => {
+    const gateway = createCashfreeGateway(config, async () => jsonResponse({ message: 'order is already paid', code: 'order_paid', type: 'invalid_request_error' }, 400))
+    await expect(gateway.cancelOrder!(orderId)).rejects.toMatchObject({ code: 'provider_request_failed', status: 400 })
+    await expect(createCashfreeGateway(config, vi.fn()).cancelOrder!('not an order id')).rejects.toBeInstanceOf(PaymentProviderError)
+  })
+})

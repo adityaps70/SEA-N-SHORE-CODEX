@@ -26,6 +26,8 @@ const SIGN_UP = 'aws_lambda_function.cognito_pre_sign_up_link'
 const EMAIL = 'aws_lambda_function.cognito_resend_email_sender'
 const RESERVED = { [AUTHORIZER]: 100, [CONNECTION]: 100, [LAMBDA]: 50, [SIGN_UP]: 25, [EMAIL]: 25 }
 const LAMBDAS = [LAMBDA, CONNECTION, AUTHORIZER, SIGN_UP, EMAIL]
+const ROUTE = 'aws_apigatewayv2_route.realtime_default'
+const ROUTE_RESPONSE = 'aws_apigatewayv2_route_response.realtime_default'
 const ARCHIVES = [ARCHIVE, CONNECTION_ARCHIVE, 'data.archive_file.realtime_authorizer', 'data.archive_file.cognito_pre_sign_up_link', 'data.archive_file.cognito_resend_email_sender']
 
 test('guarded, exact-head, plan by default, four targets, applies only the classified plan', () => {
@@ -35,7 +37,11 @@ test('guarded, exact-head, plan by default, four targets, applies only the class
   assert.deepEqual(script.match(/-target="\$[A-Z_]+"/g), [
     '-target="$LAMBDA_ADDRESS"', '-target="$CONNECTION_LAMBDA_ADDRESS"', '-target="$AUTHORIZER_LAMBDA_ADDRESS"',
     '-target="$SIGN_UP_LAMBDA_ADDRESS"', '-target="$EMAIL_LAMBDA_ADDRESS"', '-target="$POLICY_ADDRESS"', '-target="$RULE_ADDRESS"',
+    '-target="$ROUTE_ADDRESS"', '-target="$ROUTE_RESPONSE_ADDRESS"',
   ])
+  assert.match(script, /^ROUTE_ADDRESS="aws_apigatewayv2_route\.realtime_default"$/m)
+  assert.match(script, /^ROUTE_RESPONSE_ADDRESS="aws_apigatewayv2_route_response\.realtime_default"$/m)
+  assert.match(script, /"\$RULE_ADDRESS" "\$RULE_ADDED_TYPES" "\$RESERVED" \\\n {4}"\$ROUTE_ADDRESS" "\$ROUTE_RESPONSE_ADDRESS"/)
   assert.equal(/^ARCHIVE_ADDRESSES="(.+)"$/m.exec(script)[1], ARCHIVES.join(','))
   // Phase 5: the reservations, and the account check that runs before any apply.
   assert.deepEqual(JSON.parse(/^RESERVED='(.+)'$/m.exec(script)[1]), RESERVED)
@@ -74,7 +80,7 @@ function classify(changes) {
   try {
     writeFileSync(join(dir, 'plan.json'), JSON.stringify({ resource_changes: changes }))
     // The same five Lambdas and archives the runner passes (asserted against the script below).
-    return spawnSync('python3', ['-I', classifier, join(dir, 'plan.json'), LAMBDAS.join(','), POLICY, ARCHIVES.join(','), SID, RULE, JSON.stringify(ADDED), JSON.stringify(RESERVED)], { encoding: 'utf8' })
+    return spawnSync('python3', ['-I', classifier, join(dir, 'plan.json'), LAMBDAS.join(','), POLICY, ARCHIVES.join(','), SID, RULE, JSON.stringify(ADDED), JSON.stringify(RESERVED), ROUTE, ROUTE_RESPONSE], { encoding: 'utf8' })
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -226,6 +232,68 @@ test('refuses any policy change but removing exactly the Scan statement', () => 
     assert.notEqual(result.status, 0)
     assert.match(result.stderr, reason)
   }
+})
+
+// Owner, 26 Dec 2026: the ping answer. The $default route gains only its response selection, and its route response is
+// created with key $default and nothing else.
+const route = (afterChanges = { route_response_selection_expression: '$default' }, actions = ['update'], afterUnknown = {}) => ({
+  address: ROUTE,
+  change: {
+    actions,
+    before: { api_id: 'a', route_key: '$default', authorization_type: 'NONE', target: 'integrations/i', route_response_selection_expression: null },
+    after: { api_id: 'a', route_key: '$default', authorization_type: 'NONE', target: 'integrations/i', ...afterChanges },
+    after_unknown: afterUnknown,
+  },
+})
+const routeResponse = (afterChanges = {}, actions = ['create'], afterUnknown = { id: true }) => ({
+  address: ROUTE_RESPONSE,
+  change: {
+    actions,
+    before: null,
+    after: { api_id: 'a', route_id: 'r', route_response_key: '$default', model_selection_expression: null, response_models: null, ...afterChanges },
+    after_unknown: afterUnknown,
+  },
+})
+
+test('ping answer: accepts the $default route response and the connection Lambda update together', () => {
+  const connectionRead = { address: CONNECTION_ARCHIVE, change: { actions: ['read'], before: null, after: {} } }
+  const accepted = classify([connectionRead, lambda({}, ['update'], undefined, CONNECTION), route(), routeResponse()])
+  assert.equal(accepted.status, 0, accepted.stderr)
+  assert.match(accepted.stdout, /^REALTIME_FANOUT_PLAN=CODE_AND_POLICY_UPDATE$/m)
+  assert.match(accepted.stdout, /^REALTIME_FANOUT_CODE_CHANGES=aws_lambda_function\.realtime_connection$/m)
+  assert.match(accepted.stdout, /^REALTIME_FANOUT_ROUTE_RESPONSE=added$/m)
+  const lambdaOnly = classify([lambda({})])
+  assert.match(lambdaOnly.stdout, /^REALTIME_FANOUT_ROUTE_RESPONSE=none$/m)
+  const done = classify([noop(CONNECTION), noop(ROUTE), noop(ROUTE_RESPONSE)])
+  assert.equal(done.stdout.trim(), 'REALTIME_FANOUT_PLAN=NO_CHANGES')
+})
+
+test('ping answer: refuses any other change to the route or the route response', () => {
+  for (const [changes, reason] of [
+    [[route({ route_response_selection_expression: '$default', authorization_type: 'CUSTOM' })], /route update changes \['authorization_type', 'route_response_selection_expression'\]/],
+    [[route({ route_response_selection_expression: '$request.body.action' })], /expected only route_response_selection_expression/],
+    [[route({ target: 'integrations/other' })], /route update changes/],
+    [[route(undefined, ['delete', 'create'])], /not an in-place update/],
+    [[route(undefined, ['update'], { target: true })], /unknown values/],
+    [[routeResponse({ route_response_key: 'other' })], /route response key is other/],
+    [[routeResponse({ response_models: { '$default': 'm' } })], /sets models/],
+    [[routeResponse({}, ['update'])], /not a create/],
+    [[routeResponse({}, ['create'], { id: true, route_id: true })], /unknown values other than its id/],
+    [[routeResponse(), routeResponse()], /Refusing: the plan changes/],
+    [[{ address: 'aws_apigatewayv2_route.realtime_connect', change: { actions: ['update'], before: {}, after: {} } }], /Refusing: the plan changes/],
+  ]) {
+    const result = classify(changes)
+    assert.notEqual(result.status, 0, JSON.stringify(changes.map((c) => c.address)))
+    assert.match(result.stderr, reason)
+  }
+})
+
+test('ping answer: the Terraform has exactly the route response the classifier allows', () => {
+  const terraform = read('../../infra/aws/app/realtime.tf')
+  assert.match(terraform, /resource "aws_apigatewayv2_route" "realtime_default" \{(?:(?!\nresource )[\s\S])*route_response_selection_expression = "\$default"\n\}/)
+  assert.match(terraform, /resource "aws_apigatewayv2_route_response" "realtime_default" \{\s*api_id\s*=\s*aws_apigatewayv2_api\.realtime\.id\s*route_id\s*=\s*aws_apigatewayv2_route\.realtime_default\.id\s*route_response_key = "\$default"\s*\}/)
+  assert.equal((terraform.match(/route_response_selection_expression/g) || []).length, 1)
+  assert.equal((terraform.match(/resource "aws_apigatewayv2_route_response"/g) || []).length, 1)
 })
 
 test('refuses any other resource, and a repeated address', () => {

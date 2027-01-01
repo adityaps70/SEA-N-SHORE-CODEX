@@ -1,5 +1,6 @@
 import type { QueryResultRow } from 'pg'
 import { query as databaseQuery } from '@/lib/db/client'
+import { incidentCourseSql, notIncidentCourseSql } from './course-categories'
 import { courseOpenToNewLearnersSql } from './course-publication'
 
 /**
@@ -91,7 +92,9 @@ export function createPublicCourseRepository(input: { query?: Query } = {}) {
     const rows = await queryRows(
       `select section.id as section_id, section.title as section_title,
               lesson.id as lesson_id, lesson.title as lesson_title, lesson.lesson_type,
-              lesson.duration_seconds, lesson.is_preview
+              lesson.duration_seconds,
+              -- Incident Investigation is members only (owner, 26 Dec): an incident's "Free preview" mark is ignored.
+              (lesson.is_preview = true and ${notIncidentCourseSql('course')}) as is_preview
        ${PUBLIC_COURSE_FROM}
        inner join public.learning_course_sections section
          on section.course_id = course.id
@@ -129,7 +132,8 @@ export function createPublicCourseRepository(input: { query?: Query } = {}) {
 
   /**
    * A free-preview material, for anyone. Null unless the course is open to new learners and the
-   * material is published, not removed, marked "Free preview" and a read-or-watch type.
+   * material is published, not removed, marked "Free preview" and a read-or-watch type. Never an incident's
+   * material (Incident Investigation is members only, owner 26 Dec): its "Free preview" mark is ignored.
    */
   async function getPreviewLesson(slug: string, lessonId: string): Promise<PreviewLesson | null> {
     const rows = await queryRows(
@@ -148,6 +152,7 @@ export function createPublicCourseRepository(input: { query?: Query } = {}) {
          and course.revision_of_course_id is null
          and ${courseOpenToNewLearnersSql()}
          and lesson.is_preview = true
+         and ${notIncidentCourseSql('course')}
          and lesson.is_published = true
          and lesson.removed_at is null
          and lesson.lesson_type = any($3::text[])
@@ -189,14 +194,15 @@ export function createPublicCourseRepository(input: { query?: Query } = {}) {
     return rows.length > 0
   }
 
-  /** Public courses for the sitemap: address and last change. */
-  async function listPublicCourseUrls(limit = 5000) {
+  /** Public pages for the sitemap of one kind: courses (incidents left out) or incidents (owner, 26 Dec). */
+  async function listPublicUrls(kind: 'courses' | 'incidents', limit: number) {
     const rows = await queryRows(
       `select course.slug, course.updated_at
        ${PUBLIC_COURSE_FROM}
        where course.revision_of_course_id is null
          and course.is_discoverable = true
          and ${courseOpenToNewLearnersSql()}
+         and ${kind === 'incidents' ? incidentCourseSql('course') : notIncidentCourseSql('course')}
        order by course.published_at desc nulls last, course.id desc
        limit $1`,
       [limit],
@@ -207,7 +213,17 @@ export function createPublicCourseRepository(input: { query?: Query } = {}) {
     }))
   }
 
-  return { getPublicCurriculum, getPreviewLesson, isPublicCourseThumbnail, listPublicCourseUrls }
+  /** Public courses for the sitemap: address and last change. Incidents are listed as incidents instead. */
+  async function listPublicCourseUrls(limit = 5000) {
+    return listPublicUrls('courses', limit)
+  }
+
+  /** Published incidents for the sitemap (their /learn/incidents/<slug> pages): address and last change. */
+  async function listPublicIncidentUrls(limit = 5000) {
+    return listPublicUrls('incidents', limit)
+  }
+
+  return { getPublicCurriculum, getPreviewLesson, isPublicCourseThumbnail, listPublicCourseUrls, listPublicIncidentUrls }
 }
 
 export const publicCourseRepository = createPublicCourseRepository()

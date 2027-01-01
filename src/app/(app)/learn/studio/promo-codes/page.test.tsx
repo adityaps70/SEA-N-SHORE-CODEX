@@ -24,7 +24,7 @@ vi.mock('@/features/organizations/repository', () => ({
 vi.mock('@/features/learning/promo-code-repository', () => ({
   promoCodeRepository: { listForManager: mocks.listForManager, listCodeCourses: mocks.listCodeCourses },
 }))
-vi.mock('@/features/learning/promo-code-actions', () => ({ createPromoCode: vi.fn(), setPromoCodeDisabled: vi.fn() }))
+vi.mock('@/features/learning/promo-code-actions', () => ({ createPromoCode: vi.fn(), setPromoCodeDisabled: vi.fn(), updatePromoCodeLimits: vi.fn() }))
 
 import type { PromoCodeSummary } from '@/features/learning/promo-code-repository'
 import PromoCodesPage from './page'
@@ -186,5 +186,26 @@ describe('/learn/studio/promo-codes', () => {
     expect(screen.getByText('We could not load your codes just now. Refresh the page to try again.')).toBeInTheDocument()
     expect(screen.queryByText('No codes yet.')).not.toBeInTheDocument()
     expect(console.error).toHaveBeenCalledWith('promo_codes_load_failed', { message: 'connection refused' })
+  })
+
+  it('warns about a 100% code with no total limit or no end date, and offers every code an edit of its limits', async () => {
+    const hundred = { discountType: 'percent' as const, percentOff: '100', amountOffMinor: null, currency: null, maxDiscountMinor: null }
+    mocks.listForManager.mockResolvedValue([
+      code({ id: '60000000-0000-4000-8000-000000000011', code: 'OPEN100', terms: hundred }),
+      code({ id: '60000000-0000-4000-8000-000000000012', code: 'NOEND100', terms: hundred, usageLimit: 20 }),
+      code({ id: '60000000-0000-4000-8000-000000000013', code: 'SAFE100', terms: hundred, usageLimit: 20, validUntil: '2099-01-31T18:29:59.000Z' }),
+      code({ id: '60000000-0000-4000-8000-000000000014', code: 'OFF100', terms: hundred, disabled: true }),
+      code({ id: '60000000-0000-4000-8000-000000000015', code: 'PLAIN20' }),
+    ])
+    render(await PromoCodesPage())
+    const warning = 'This code makes the course free for anyone who has it. Set a total limit and an end date.'
+    expect(within(card('OPEN100')).getByRole('note')).toHaveTextContent(warning)
+    expect(within(card('NOEND100')).getByRole('note')).toHaveTextContent(warning)
+    expect(within(card('SAFE100')).queryByRole('note')).not.toBeInTheDocument()
+    expect(within(card('OFF100')).queryByRole('note')).not.toBeInTheDocument()
+    expect(within(card('PLAIN20')).queryByRole('note')).not.toBeInTheDocument()
+    for (const text of ['OPEN100', 'NOEND100', 'SAFE100', 'OFF100', 'PLAIN20']) {
+      expect(within(card(text)).getByRole('button', { name: `Edit limits for ${text}` })).toBeInTheDocument()
+    }
   })
 })

@@ -8,6 +8,8 @@ import { AdminCancelSubscription, PlanPriceEditor } from '@/features/billing/com
 import { AdminTestPriceForm, AdminTestPriceSwitchOff } from '@/features/billing/components/admin-test-price-controls'
 import { EarlyAccessManager, PlanTrialSwitch, TestTrialDaysForm, type EarlyAccessListEntry } from '@/features/billing/components/admin-trial-settings'
 import { AdminTrialsList } from '@/features/billing/components/admin-trials-list'
+import { AdminNeedsAttention } from '@/features/billing/components/admin-needs-attention'
+import { needsAttentionRepository } from '@/features/billing/needs-attention-repository'
 import { INTERVAL_LABELS, PLAN_LABELS, PAID_PLAN_CODES, BILLING_INTERVALS, TRIAL_MONTHS } from '@/features/billing/plans'
 import { subscriptionRepository } from '@/features/billing/subscription-repository'
 import { subscriptionService } from '@/features/billing/subscription-service'
@@ -80,7 +82,7 @@ export default async function AdminBillingPage({ searchParams }: { searchParams?
   const status = first(params.status) ?? null
   const trialType = parseTrialTypeFilter(first(params.trials))
   const trialTypeParam = TRIAL_TYPE_FILTERS.find((filter) => filter.value === trialType)?.param ?? null
-  const [prices, history, subscriptions, payments, configuration, trials, testPrices, trialSettings] = await Promise.all([
+  const [prices, history, subscriptions, payments, configuration, trials, testPrices, trialSettings, needsAttention] = await Promise.all([
     subscriptionRepository.listActivePrices(),
     subscriptionRepository.listPriceHistory(40),
     subscriptionRepository.listSubscriptionsForAdmin({ status, limit: 100 }),
@@ -90,6 +92,8 @@ export default async function AdminBillingPage({ searchParams }: { searchParams?
     subscriptionRepository.listAdminTestPrices().catch(() => []),
     // A failed read shows (and acts as) the defaults: nobody early, every switch off.
     loadPlanTrialSettings(),
+    // Owner (31 Dec): read-only; a failed read shows a message instead of the list.
+    needsAttentionRepository.list().catch(() => null),
   ])
   const chargeMode = subscriptionChargeMode()
   const now = new Date()
@@ -108,6 +112,17 @@ export default async function AdminBillingPage({ searchParams }: { searchParams?
 
       <p className="text-sm"><Link href="/admin/billing/coupons" className="font-semibold text-ocean-700 hover:underline">Coupons →</Link></p>
       <p className="text-sm"><Link href="/admin/billing/founding-members" className="font-semibold text-ocean-700 hover:underline">Founding Members →</Link></p>
+
+      {/* Owner (31 Dec): billing cases a person should look at. The list never charges, refunds or cancels anything. */}
+      <AdminPanel>
+        <div className="border-b border-mist-100 px-4 py-3">
+          <h3 className="font-semibold text-navy-950">
+            {needsAttention?.open.length ? `Needs attention (${needsAttention.open.length})` : 'Needs attention'}
+          </h3>
+          <p className="text-sm text-muted">A new auto-pay we could not cancel, payments to review for a refund, auto-pay payments more than 2 days late (bank mandates 5), first payments Cashfree moved more than 8 days, and payments for less than the price. Nothing here charges, refunds or cancels anything; refunds and cancellations are made in the Cashfree dashboard.</p>
+        </div>
+        <AdminNeedsAttention list={needsAttention} />
+      </AdminPanel>
 
       <AdminPanel className="p-4">
         <ul className="flex flex-wrap gap-2">

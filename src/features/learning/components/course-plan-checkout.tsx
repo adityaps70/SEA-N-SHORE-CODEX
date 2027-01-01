@@ -8,6 +8,7 @@ import { gstBreakup, supplyTypeFor } from '@/features/tax/gst'
 import { previewCoursePriceAction, type CoursePriceQuoteResult } from '../course-payment-actions'
 import { formatCourseAmount } from '../course-pricing'
 import { CourseCheckoutButton } from './course-checkout-button'
+import { FreeCodeEnrolButton } from './free-code-enrol-button'
 
 /** A plan as the course page shows it; every amount comes from the server. */
 export type CoursePlanOffer = {
@@ -86,6 +87,8 @@ export function CoursePlanCheckout({ courseId, courseSlug, courseTitle, plans, p
   const priceLabel = applied?.totalLabel ?? plan.priceLabel
   const planBlocked = blockedMessage ?? plan.unavailableMessage ?? undefined
   const disabled = Boolean(planBlocked)
+  // Free codes (0132): the code covers the whole price, so there is nothing to pay and no billing form.
+  const free = applied?.free === true && Boolean(applied.codeLabel)
   const currency = plan.currency === 'USD' ? 'USD' : 'INR'
   const amountMinor = applied?.amountMinor ?? plan.amountMinor ?? null
   const supplyType = supplyTypeFor({ currency, billingStateCode: billing.stateCode ?? null })
@@ -183,7 +186,7 @@ export function CoursePlanCheckout({ courseId, courseSlug, courseTitle, plans, p
                 <dd className="text-right">{applied.saleLabel ?? applied.listLabel}</dd>
                 <dt>Code {applied.codeLabel}</dt>
                 <dd className="text-right">{applied.discountLabel}</dd>
-                <dt className="font-bold">You pay</dt>
+                <dt className="font-bold">{free ? 'You pay nothing' : 'You pay'}</dt>
                 <dd className="text-right font-bold">{applied.totalLabel}</dd>
               </dl>
               <button
@@ -209,7 +212,7 @@ export function CoursePlanCheckout({ courseId, courseSlug, courseTitle, plans, p
         </button>
       )}
 
-      {disabled ? null : (
+      {disabled || free ? null : (
         <CheckoutBillingFields
           currency={currency}
           value={billing}
@@ -221,7 +224,7 @@ export function CoursePlanCheckout({ courseId, courseSlug, courseTitle, plans, p
         />
       )}
 
-      {breakup ? (
+      {breakup && !free ? (
         <p className="text-xs leading-5 text-muted" aria-live="polite">
           {breakup.supplyType === 'export_lut'
             ? 'Export of services: 0% GST under LUT. You pay '
@@ -235,20 +238,31 @@ export function CoursePlanCheckout({ courseId, courseSlug, courseTitle, plans, p
         </p>
       ) : null}
 
-      <CourseCheckoutButton
-        courseId={courseId}
-        courseSlug={courseSlug}
-        courseTitle={courseTitle}
-        priceLabel={priceLabel}
-        paymentsConfigured={paymentsConfigured}
-        blockedMessage={planBlocked ?? (batchRequired && !batchId ? 'Choose a batch above, then buy.' : undefined)}
-        planId={plan.id}
-        promoCode={applied?.codeLabel ?? null}
-        actionVerb={renewal ? 'Renew' : 'Buy course'}
-        billing={billing}
-        validate={checkBilling}
-        batchId={batchId}
-      />
+      {free ? (
+        <FreeCodeEnrolButton
+          courseId={courseId}
+          courseSlug={courseSlug}
+          planId={plan.id}
+          promoCode={applied!.codeLabel!}
+          batchId={batchId}
+          blockedMessage={batchRequired && !batchId ? 'Choose a batch above, then enrol.' : undefined}
+        />
+      ) : (
+        <CourseCheckoutButton
+          courseId={courseId}
+          courseSlug={courseSlug}
+          courseTitle={courseTitle}
+          priceLabel={priceLabel}
+          paymentsConfigured={paymentsConfigured}
+          blockedMessage={planBlocked ?? (batchRequired && !batchId ? 'Choose a batch above, then buy.' : undefined)}
+          planId={plan.id}
+          promoCode={applied?.codeLabel ?? null}
+          actionVerb={renewal ? 'Renew' : 'Buy course'}
+          billing={billing}
+          validate={checkBilling}
+          batchId={batchId}
+        />
+      )}
     </div>
   )
 }

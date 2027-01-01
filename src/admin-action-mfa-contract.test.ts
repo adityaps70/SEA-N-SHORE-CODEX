@@ -33,6 +33,8 @@ const ADMIN_ACTION_MODULES: Array<[path: string, exports: string[]]> = [
   ['src/features/billing/founding-member-admin-actions.ts', ['saveFoundingMemberSettingsAction', 'refundFoundingMemberOrderAction', 'finishFoundingMemberOrderAction']],
   // Auto-pay free trials (owner, 10 Dec): Admin › Billing › Free trials from 1 Jan 2027.
   ['src/features/billing/trial-admin-actions.ts', ['setPlanTrialSwitchAction', 'addEarlyAccessAction', 'removeEarlyAccessAction', 'setTestTrialDaysAction']],
+  // Owner (31 Dec): Admin › Billing › Needs attention › Mark as checked.
+  ['src/features/billing/needs-attention-actions.ts', ['markNeedsAttentionCheckedAction']],
   ['src/features/community/admin-actions.ts', ['createGroupAsAdmin', 'updateGroupAsAdmin', 'setGroupOwnerAsAdmin', 'archiveGroupAsAdmin', 'unarchiveGroupAsAdmin']],
   // Round I (I2): Admin › Communities › Categories.
   ['src/features/community/category-admin-actions.ts', ['createCommunityCategory', 'updateCommunityCategory', 'moveCommunityCategory', 'setCommunityCategoryHidden', 'moveCommunityCategoryCommunities', 'deleteCommunityCategory']],
