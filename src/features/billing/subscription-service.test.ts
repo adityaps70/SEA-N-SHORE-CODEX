@@ -2157,6 +2157,219 @@ describe('the first charge date of a plain purchase (owner 31 Dec)', () => {
   })
 })
 
+describe('trial fallback, switched off by default: new trials charged by our billing job (owner 31 Dec)', () => {
+  // 5 Jan 2027, 11:30 IST: trials are in effect. The trial ends a month later.
+  const AFTER = new Date('2027-01-05T06:00:00.000Z')
+  const TRIAL_UNTIL = '2027-02-05T06:00:00.000Z'
+  const actor = { id: profileId, email: 'meera@example.com' }
+  const hex = (id: string) => id.replace(/-/g, '')
+  const idOf = (checkoutId: string) => `snss_${hex(checkoutId)}`
+  const call = (fn: unknown, index = 0) => (fn as ReturnType<typeof vi.fn>).mock.calls[index]![0]
+  const ist = (date: Date) => new Date(date.getTime() + 5.5 * 3600_000).toISOString().replace('Z', '+05:30')
+  const raisedIds = (client: ReturnType<typeof fakeClient>) => (client.raiseCharge as unknown as ReturnType<typeof vi.fn>).mock.calls.map(([input]) => input.paymentId as string)
+  const status = (checkoutId: string, subscriptionStatus: string, at: Date) => signed({
+    data: {
+      // Cashfree's date on an ON_DEMAND mandate means nothing: the job raises the charges.
+      subscription_details: { subscription_id: idOf(checkoutId), cf_subscription_id: 'cf1', subscription_status: subscriptionStatus, next_schedule_date: ist(new Date(at.getTime() + 2 * 86_400_000)) },
+      authorization_details: { authorization_status: subscriptionStatus === 'ACTIVE' ? 'ACTIVE' : 'PENDING', payment_method: 'upi' },
+    },
+    event_time: ist(at),
+    type: 'SUBSCRIPTION_STATUS_CHANGED',
+  })
+  const paymentWebhook = (checkoutId: string, paymentId: string, paymentStatus: 'SUCCESS' | 'FAILED', at: Date) => signed({
+    data: { subscription_id: idOf(checkoutId), payment_id: paymentId, cf_payment_id: `cf_${paymentId}`, payment_type: 'CHARGE', payment_amount: 100, payment_currency: 'INR', payment_status: paymentStatus, payment_initiated_date: ist(at) },
+    event_time: ist(new Date(at.getTime() + 60_000)),
+    type: paymentStatus === 'SUCCESS' ? 'SUBSCRIPTION_PAYMENT_SUCCESS' : 'SUBSCRIPTION_PAYMENT_FAILED',
+  })
+
+  function fallbackSetup(options: Parameters<typeof setup>[0] & { switchedOn?: boolean } = {}) {
+    let clock = AFTER
+    const { switchedOn = true, ...rest } = options
+    const context = setup({ clock: () => clock, storeClock: () => clock, ...rest, trialSettings: { merchantChargedTrials: switchedOn, ...rest.trialSettings } })
+    // The real query's rule: successful charges per mandate, and only 'merchant' mandates in auto mode.
+    context.repository.listChargesDue.mockImplementation((async (_at: Date, _hours: number, _limit: number, opts: { merchantOnly?: boolean } = {}) =>
+      [...context.memory.checkouts.values()]
+        .filter((row) => ['active', 'on_hold'].includes(row.status) && row.nextChargeAt && Date.parse(row.nextChargeAt) <= clock.getTime() + 48 * 3600_000 && (!opts.merchantOnly || row.chargeMode === 'merchant'))
+        .map((checkout) => ({
+          checkout,
+          paidCycles: [...context.memory.payments.values()].filter((p) => p.checkoutId === checkout.id && p.paymentType === 'CHARGE' && p.status === 'success').length,
+        }))) as never)
+    ;(context.client.raiseCharge as unknown as ReturnType<typeof vi.fn>).mockImplementation(async (input: { paymentId: string }) => ({ cfPaymentId: `cf_${input.paymentId}`, status: 'PENDING' }))
+    return { ...context, setClock: (next: Date) => { clock = next } }
+  }
+
+  async function approvedTrial(context: ReturnType<typeof fallbackSetup>) {
+    const started = await context.service.startCheckout({ subject, actor, interval: 'month', trial: true })
+    await context.service.handleWebhook(status(started.checkoutId, 'ACTIVE', AFTER))
+    return started
+  }
+
+  it('is off by default: a new trial stays a PERIODIC mandate Cashfree charges on the trial end, as today', async () => {
+    expect(SITE_SETTING_DEFAULTS.plan_trials_2027.merchantChargedTrials).toBe(false)
+    const { service, client, memory } = fallbackSetup({ switchedOn: false })
+    const started = await service.startCheckout({ subject, actor, interval: 'month', trial: true })
+    expect(call(client.createSubscription)).toMatchObject({ planId: `snsp_${hex(monthly.id)}`, firstChargeAt: new Date(TRIAL_UNTIL) })
+    expect(call(client.createSubscription)).not.toHaveProperty('authorizationOnly')
+    expect(memory.checkouts.get(started.checkoutId)).toMatchObject({ chargeMode: 'auto', trialUntil: TRIAL_UNTIL })
+  })
+
+  it('when on, a new trial is an ON_DEMAND mandate with the ₹1 authorization only, at the full price, on the coupon path', async () => {
+    const { service, client, memory } = fallbackSetup()
+    const started = await service.startCheckout({ subject, actor, interval: 'month', trial: true })
+    expect(started).toMatchObject({ trialUntil: TRIAL_UNTIL, startsAt: TRIAL_UNTIL, chargeMode: 'merchant', couponAmountMinor: null, couponPayments: null, amountMinor: 10000 })
+    expect(call(client.createPlan)).toMatchObject({ planId: `snsd_${hex(monthly.id)}`, planType: 'ON_DEMAND', amountMinor: 10000 })
+    expect(call(client.createSubscription)).toMatchObject({ planId: `snsd_${hex(monthly.id)}`, firstChargeAt: null, authorizationOnly: true })
+    expect(memory.checkouts.get(started.checkoutId)).toMatchObject({ chargeMode: 'merchant', couponAmountMinor: null, couponPayments: null, trialUntil: TRIAL_UNTIL, startsAt: TRIAL_UNTIL })
+    // A double click reopens the same setup: one Cashfree subscription.
+    await expect(service.startCheckout({ subject, actor, interval: 'month', trial: true })).resolves.toMatchObject({ checkoutId: started.checkoutId, chargeMode: 'merchant' })
+    expect(client.createSubscription).toHaveBeenCalledTimes(1)
+    // Plain purchases, renewals and coupons are not affected by the switch.
+    const other = { kind: 'profile' as const, profileId: '77777777-7777-4777-8777-777777777777' }
+    await service.startCheckout({ subject: other, actor: { id: other.profileId, email: 'ravi@example.com' }, interval: 'month' })
+    expect(call(client.createSubscription, 1)).not.toHaveProperty('authorizationOnly')
+  })
+
+  it('after approval: the trial starts, Pro until the trial end, the same set-up email; nothing is raised during the trial', async () => {
+    const context = fallbackSetup()
+    const { service, client, memory } = context
+    const started = await approvedTrial(context)
+    expect(memory.checkouts.get(started.checkoutId)).toMatchObject({ status: 'active', paidThroughAt: TRIAL_UNTIL, nextChargeAt: TRIAL_UNTIL })
+    expect([...memory.trials.values()]).toEqual([expect.objectContaining({ terms: 'mandate', checkoutId: started.checkoutId, endsAt: TRIAL_UNTIL })])
+    expect(memory.currentRows(subject)).toEqual([expect.objectContaining({ status: 'active', periodEndsAt: '2027-02-08T06:00:00.000Z', cancelAtPeriodEnd: false })])
+
+    await expect(service.runSweep()).resolves.toMatchObject({ chargesRaised: 0 })
+    expect(client.raiseCharge).not.toHaveBeenCalled()
+    // The trial set-up email tells the trial end as the first payment date, as for every trial.
+    expect(context.setupMailer).toHaveBeenCalledTimes(1)
+    expect(call(context.setupMailer).text).toContain('5 Feb 2027')
+
+    // The billing page: the trial, and the first payment on the trial end (no payment raised yet).
+    const view = buildPlanBillingView({
+      plan: 'creator_pro', prices: [monthly], configured: true, now: AFTER,
+      billing: { access: memory.currentRows(subject)[0]!, accessIsCurrent: true, checkout: memory.checkouts.get(started.checkoutId)!, pendingCheckout: null, payments: [], trial: [...memory.trials.values()][0]! },
+    } as never)
+    expect(view.current?.renewsOn).toBe('5 Feb 2027')
+  })
+
+  it('raises the first payment once for the trial end, at the full price; reruns and overlapping runs never raise it again', async () => {
+    const context = fallbackSetup()
+    const { service, client, mailer, setClock } = context
+    const started = await approvedTrial(context)
+    // Two days before the trial end the job raises it, for the trial end itself. A second run that starts while the
+    // first is still waiting for Cashfree's answer finds the reserved payment and raises nothing.
+    setClock(new Date('2027-02-03T07:00:00.000Z'))
+    let overlapping: Awaited<ReturnType<typeof service.runSweep>> | null = null
+    ;(client.raiseCharge as unknown as ReturnType<typeof vi.fn>).mockImplementationOnce(async (input: { paymentId: string }) => {
+      overlapping = await service.runSweep()
+      return { cfPaymentId: `cf_${input.paymentId}`, status: 'PENDING' }
+    })
+    await expect(service.runSweep()).resolves.toMatchObject({ chargesRaised: 1 })
+    expect(overlapping).toMatchObject({ chargesRaised: 0 })
+    await service.runSweep()
+    await service.runSweep()
+    expect(client.raiseCharge).toHaveBeenCalledTimes(1)
+    const raised = call(client.raiseCharge)
+    expect(raised).toMatchObject({ subscriptionId: idOf(started.checkoutId), paymentId: `sc${hex(started.checkoutId)}1`, amountMinor: 10000, remarks: 'Creator Pro payment 1' })
+    expect(raised.scheduleAt.toISOString()).toBe(TRIAL_UNTIL)
+    // One advance notice, at the full price, for the trial end.
+    expect(mailer).toHaveBeenCalledTimes(1)
+    expect(call(mailer).subject).toBe('Creator Pro: ₹100 will be charged on 5 Feb 2027')
+    expect(call(mailer).text).not.toContain('discounted')
+  })
+
+  it('a failed raise is raised again with the same payment id (Cashfree’s duplicate check), never as a second payment', async () => {
+    const context = fallbackSetup()
+    const { service, client, memory, setClock } = context
+    const started = await approvedTrial(context)
+    setClock(new Date('2027-02-03T07:00:00.000Z'))
+    ;(client.raiseCharge as unknown as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new PaymentProviderError('provider_unreachable'))
+    await expect(service.runSweep()).resolves.toMatchObject({ chargesRaised: 0, failures: 1 })
+    await expect(service.runSweep()).resolves.toMatchObject({ chargesRaised: 1 })
+    await service.runSweep()
+    expect(raisedIds(client)).toEqual([`sc${hex(started.checkoutId)}1`, `sc${hex(started.checkoutId)}1`])
+    expect([...memory.payments.values()].filter((row) => row.paymentType === 'CHARGE')).toHaveLength(1)
+  })
+
+  it('a late or repeated webhook neither charges again nor moves the plan twice; the next payment is a month later', async () => {
+    const context = fallbackSetup()
+    const { service, client, memory, setClock } = context
+    const started = await approvedTrial(context)
+    setClock(new Date('2027-02-03T07:00:00.000Z'))
+    await service.runSweep()
+    const paymentId = `sc${hex(started.checkoutId)}1`
+    const trialEnd = new Date(TRIAL_UNTIL)
+    setClock(new Date(trialEnd.getTime() + 3600_000))
+    await service.handleWebhook(paymentWebhook(started.checkoutId, paymentId, 'SUCCESS', trialEnd))
+    // The same payment reported again, and the approval reported late (an old event): nothing changes.
+    await service.handleWebhook(paymentWebhook(started.checkoutId, paymentId, 'SUCCESS', trialEnd))
+    await service.handleWebhook(status(started.checkoutId, 'ACTIVE', AFTER))
+    await service.refreshCheckout(started.checkoutId, { force: true })
+    const paidThrough = memory.checkouts.get(started.checkoutId)!.paidThroughAt!
+    expect(Date.parse(paidThrough)).toBeGreaterThanOrEqual(Date.parse('2027-03-05T06:00:00.000Z'))
+    expect(memory.checkouts.get(started.checkoutId)).toMatchObject({ nextChargeAt: paidThrough })
+    expect([...memory.payments.values()].filter((row) => row.paymentType === 'CHARGE')).toEqual([expect.objectContaining({ status: 'success', amountMinor: 10000 })])
+    // Nothing more until two days before the next payment; then payment 2, once.
+    await service.runSweep()
+    expect(raisedIds(client)).toEqual([paymentId])
+    setClock(new Date(Date.parse(paidThrough) - 47 * 3600_000))
+    await service.runSweep()
+    await service.runSweep()
+    expect(raisedIds(client)).toEqual([paymentId, `sc${hex(started.checkoutId)}2`])
+    expect(call(client.raiseCharge, 1)).toMatchObject({ amountMinor: 10000, remarks: 'Creator Pro payment 2' })
+  })
+
+  it('turning auto-pay off during the trial charges nothing: Pro until the trial end, then it lapses', async () => {
+    const context = fallbackSetup()
+    const { service, client, memory, setClock } = context
+    const started = await approvedTrial(context)
+    setClock(new Date('2027-01-20T06:00:00.000Z'))
+    const result = await service.cancelAutoRenew({ subject, actorProfileId: profileId })
+    expect(client.cancelSubscription).toHaveBeenCalledWith(idOf(started.checkoutId))
+    expect(result.access).toMatchObject({ status: 'active', cancelAtPeriodEnd: true, periodEndsAt: TRIAL_UNTIL })
+    setClock(new Date('2027-02-04T07:00:00.000Z'))
+    await service.runSweep()
+    expect(client.raiseCharge).not.toHaveBeenCalled()
+    expect(await memory.store.getCurrentAccess(subject, new Date(TRIAL_UNTIL))).toBeNull()
+  })
+
+  it('names the plan and the payment number in Cashfree’s remark; a coupon checkout’s remarks stay as before', async () => {
+    const context = fallbackSetup()
+    context.setClock(new Date('2027-02-03T07:00:00.000Z'))
+    // A 1–99% coupon on a trial checkout, after its 3 discounted payments: "renewal", exactly as before.
+    const coupon = context.memory.seedCheckout({
+      price: monthly, subject, status: 'active', chargeMode: 'merchant', couponAmountMinor: 8000, couponPayments: 3, trialUntil: '2026-10-05T06:00:00.000Z',
+      paidThroughAt: '2027-02-05T06:00:00.000Z', nextChargeAt: '2027-02-05T06:00:00.000Z',
+    })
+    for (let cycle = 1; cycle <= 3; cycle += 1) {
+      context.memory.payments.set(`paid-${cycle}`, {
+        id: `paid-${cycle}`, checkoutId: coupon.id, subject, providerPaymentId: `sc${hex(coupon.id)}${cycle}`, cfPaymentId: `cfpaid${cycle}`, paymentType: 'CHARGE',
+        amountMinor: 8000, currency: 'INR', status: 'success', rawStatus: 'SUCCESS', failureReason: null, periodStart: null, periodEnd: null,
+        scheduledFor: null, paidAt: '2027-01-05T06:00:00.000Z', createdAt: '2027-01-05T06:00:00.000Z', updatedAt: '2027-01-05T06:00:00.000Z',
+      })
+    }
+    await context.service.runSweep()
+    expect(call(context.client.raiseCharge)).toMatchObject({ paymentId: `sc${hex(coupon.id)}4`, amountMinor: 10000, remarks: 'Creator Pro renewal' })
+  })
+
+  it('a trial started while the switch was on is still charged by the job after it is turned off; one started before keeps Cashfree’s date', async () => {
+    const on = fallbackSetup()
+    const started = await approvedTrial(on)
+    // Turned off: only the creation of new checkouts reads the switch.
+    const off = fallbackSetup({ switchedOn: false })
+    expect(off.memory.checkouts.size).toBe(0)
+    on.setClock(new Date('2027-02-03T07:00:00.000Z'))
+    await on.service.runSweep()
+    expect(raisedIds(on.client)).toEqual([`sc${hex(started.checkoutId)}1`])
+
+    // A PERIODIC trial (started while off) is never charged by the job, even once the switch is on.
+    const periodic = fallbackSetup({ switchedOn: false })
+    await approvedTrial(periodic)
+    periodic.setClock(new Date('2027-02-04T07:00:00.000Z'))
+    await periodic.service.runSweep()
+    expect(periodic.client.raiseCharge).not.toHaveBeenCalled()
+  })
+})
+
 describe('first charge date over a current plan: plan changes within a day and "Use a different payment method" (owner 31 Dec, second part)', () => {
   // NOW is 1 Oct 2026, 11:30 IST: Cashfree's earliest is 2 Oct 2026, 11:45 IST (06:15Z).
   const EARLIEST = '2026-10-02T06:15:00.000Z'

@@ -228,6 +228,12 @@ export default async function AdminBillingPage({ searchParams }: { searchParams?
             label="48-hour refund after the first trial payment"
             explanation="Shows the 48-hour refund sentence in Refunds & cancellation and marks eligible payments in the trials list. Refunds are made by hand."
           />
+          <PlanTrialSwitch
+            setting="merchantChargedTrials"
+            enabled={trialSettings.merchantChargedTrials}
+            label="Charge new auto-pay trials from our billing job (fallback)"
+            explanation="Off by default. When on, a new trial’s auto-pay is set up with no date at Cashfree, and our billing job takes the first payment when the trial ends (as for coupon discounts). Trials already started keep Cashfree’s date. It can only be turned on after its database change is applied."
+          />
           <section className="space-y-2 border-t border-mist-100 pt-4" aria-labelledby="early-access-heading">
             <h4 id="early-access-heading" className="text-sm font-semibold text-navy-950">Early access</h4>
             <p className="text-sm text-muted">

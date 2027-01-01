@@ -77,6 +77,19 @@ export class PlanChangeNotNowError extends Error {
 }
 
 /**
+ * The words after the plan's name in a raised charge's Cashfree remark ("Creator Pro payment 2 coupon"): a coupon's
+ * discounted payment, and (owner 31 Dec) every payment of a fallback trial checkout (charged by our billing job at the
+ * full price; its first payment is no renewal); every other raised charge keeps "renewal", exactly as before.
+ */
+function chargeRemark(checkout: CheckoutRecord, cycle: number, discounted: boolean) {
+  if (discounted) return `payment ${cycle} coupon`
+  // Only the fallback's own checkouts (a trial, no coupon discount): a coupon checkout keeps its wording after its
+  // discounted payments, as before.
+  if (checkout.chargeMode === 'merchant' && checkout.trialUntil && !hasStoredDiscount(checkout)) return `payment ${cycle}`
+  return 'renewal'
+}
+
+/**
  * Owner (31 Dec, after review): a new auto-pay replacing the current auto-renewing one is refused while that one's next
  * payment is due within 3 days: once Cashfree has sent its pre-debit notice it may not be able to stop that payment.
  */
@@ -270,6 +283,14 @@ export function createSubscriptionService(deps: {
     if (offer.kind === 'none') throw new TrialNotAvailableError(offer.reason)
     if (offer.kind !== 'mandate') throw new TrialNotAvailableError('mandate_not_offered')
     return offer.endsAt
+  }
+
+  /**
+   * Owner (31 Dec): the trial fallback switch (plan_trials_2027.merchantChargedTrials, off by default). A failed read is
+   * off: today's PERIODIC trial.
+   */
+  async function merchantChargedTrials() {
+    return (await loadPlanTrialSettings(trialSettings)).merchantChargedTrials === true
   }
 
   /** Owner (2 Dec): a 1–99% coupon is used on a member price only once the admin switch is on (fails closed). */
@@ -490,7 +511,12 @@ export function createSubscriptionService(deps: {
     // Part B (owner 1 Dec): only a 1–99% coupon checkout is charged by the app ('merchant'); every other checkout stays on
     // Cashfree's own charging, exactly as before.
     const discount = terms?.discount ?? null
-    const merchant = Boolean(discount)
+    // Owner (31 Dec), the trial fallback (switched off by default): while plan_trials_2027.merchantChargedTrials is on, a
+    // NEW trial checkout is a 'merchant' one too: an ON_DEMAND mandate with the ₹1 authorization only and nothing
+    // scheduled at Cashfree, whose first payment (at the trial end, or a free-time coupon's later end) and every later
+    // one are raised by the billing job, exactly like a 1–99% coupon checkout, at the full price.
+    const merchantTrial = Boolean(trialUntil) && !discount && await merchantChargedTrials()
+    const merchant = Boolean(discount) || merchantTrial
     // Owner (31 Dec): a plain purchase (no trial, no coupon, no current plan, not an admin-only test price) now always
     // sends Cashfree a first charge date (T+1, T+2 after 9 PM IST; Cashfree moves it for eNACH). Without one Cashfree
     // took only the ₹1 authorization and charged a whole plan interval after approval. Trials, coupons, renewals over a
@@ -597,8 +623,9 @@ export function createSubscriptionService(deps: {
         replacesCheckoutId,
         couponFreeUntil: terms && !discount ? terms.freeUntil : null,
         // Part B: the discounted price is worked out once, here, and stored; the price shown, the charges raised and
-        // the ledger's check all read it.
+        // the ledger's check all read it. A fallback trial (owner 31 Dec) is 'merchant' at the full price (no discount).
         ...(discount ? { chargeMode: 'merchant' as const, couponAmountMinor: discount.amountMinor, couponPayments: discount.payments } : {}),
+        ...(merchantTrial ? { chargeMode: 'merchant' as const, couponAmountMinor: null, couponPayments: null } : {}),
         ...(trialUntil ? { trialUntil } : {}),
         ...(sentFirstChargeAt ? { firstChargeAt: sentFirstChargeAt } : {}),
       })
@@ -1476,7 +1503,7 @@ export function createSubscriptionService(deps: {
         amountMinor,
         scheduleAt,
         // Cashfree refused "(coupon)" on 5 Dec: the client sends this as letters and digits only ("CreatorProPayment1Coupon").
-        remarks: `${discounted ? `${PLAN_LABELS[checkout.planCode]} payment ${cycle} coupon` : `${PLAN_LABELS[checkout.planCode]} renewal`}${retry ? ' retry' : ''}`,
+        remarks: `${PLAN_LABELS[checkout.planCode]} ${chargeRemark(checkout, cycle, discounted)}${retry ? ' retry' : ''}`,
       })
       await transaction((tx) => storeFor(tx).updatePayment(reserved.id, {
         rawStatus: raised.status.slice(0, 60),

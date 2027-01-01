@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   enforceMfa: vi.fn(),
   update: vi.fn(),
   findAccount: vi.fn(),
+  merchantTrialsReady: vi.fn(),
   revalidatePath: vi.fn(),
 }))
 vi.mock('next/cache', () => ({ revalidatePath: mocks.revalidatePath }))
@@ -27,7 +28,7 @@ vi.mock('@/features/site-settings/repository', async (importOriginal) => ({
   ...(await importOriginal() as object),
   siteSettingsRepository: { update: mocks.update },
 }))
-vi.mock('./trial-admin-repository', () => ({ trialAdminRepository: { findAccount: mocks.findAccount } }))
+vi.mock('./trial-admin-repository', () => ({ trialAdminRepository: { findAccount: mocks.findAccount, merchantTrialsReady: mocks.merchantTrialsReady } }))
 
 const { SiteSettingValidationError } = await import('@/features/site-settings/repository')
 const { addEarlyAccessAction, removeEarlyAccessAction, setPlanTrialSwitchAction, setTestTrialDaysAction } = await import('./trial-admin-actions')
@@ -43,6 +44,7 @@ beforeEach(() => {
   mocks.requireAwsUser.mockResolvedValue({ id: ADMIN })
   mocks.isPlatformAdministrator.mockResolvedValue(true)
   mocks.enforceMfa.mockResolvedValue(undefined)
+  mocks.merchantTrialsReady.mockResolvedValue(false)
   mocks.update.mockImplementation(async (key: string, change: (current: PlanTrials2027) => unknown, actorId: string) => {
     expect(key).toBe('plan_trials_2027')
     expect(actorId).toBe(ADMIN)
@@ -65,6 +67,7 @@ afterEach(() => {
 const everyAction = () => [
   setPlanTrialSwitchAction({ setting: 'trialsOutsideIndia', enabled: true }),
   setPlanTrialSwitchAction({ setting: 'refundWindow48h', enabled: true }),
+  setPlanTrialSwitchAction({ setting: 'merchantChargedTrials', enabled: true }),
   addEarlyAccessAction({ kind: 'profile', account: MEMBER_ID }),
   removeEarlyAccessAction({ kind: 'profile', id: MEMBER_ID }),
   setTestTrialDaysAction({ days: '7' }),
@@ -111,6 +114,31 @@ describe('the two switches', () => {
     expect(stored).toEqual({ ...SITE_SETTING_DEFAULTS.plan_trials_2027, earlyAccessProfileIds: [MEMBER_ID], testTrialDays: 5, refundWindow48h: true })
     expect(mocks.revalidatePath).toHaveBeenCalledWith('/refunds')
     await expect(setPlanTrialSwitchAction({ setting: 'refundWindow48h', enabled: false })).resolves.toMatchObject({ ok: true, message: expect.stringContaining('48-hour refund is off') })
+  })
+
+  it('owner 31 Dec: the trial fallback is off by default and refused until its database change is applied', async () => {
+    expect(SITE_SETTING_DEFAULTS.plan_trials_2027.merchantChargedTrials).toBe(false)
+    await expect(setPlanTrialSwitchAction({ setting: 'merchantChargedTrials', enabled: true })).resolves.toEqual({
+      ok: false, error: 'This can’t be turned on yet: the database change it needs has not been applied. Nothing was changed.',
+    })
+    expect(mocks.update).not.toHaveBeenCalled()
+    // The readiness check cannot be read: refused too, nothing saved, no names logged.
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    mocks.merchantTrialsReady.mockRejectedValueOnce(new Error('db down'))
+    await expect(setPlanTrialSwitchAction({ setting: 'merchantChargedTrials', enabled: true })).resolves.toMatchObject({ ok: false })
+    expect(error).toHaveBeenCalledWith('plan_trials_readiness_failed', { message: 'db down' })
+    error.mockRestore()
+    expect(mocks.update).not.toHaveBeenCalled()
+
+    mocks.merchantTrialsReady.mockResolvedValue(true)
+    await expect(setPlanTrialSwitchAction({ setting: 'merchantChargedTrials', enabled: true })).resolves.toEqual({
+      ok: true, message: 'New auto-pay trials are now charged by Sea N Shore’s billing job when the trial ends. Trials already started are not changed.',
+    })
+    expect(stored).toEqual({ ...SITE_SETTING_DEFAULTS.plan_trials_2027, merchantChargedTrials: true })
+    // Turning it off is always allowed, without the check.
+    mocks.merchantTrialsReady.mockResolvedValue(false)
+    await expect(setPlanTrialSwitchAction({ setting: 'merchantChargedTrials', enabled: false })).resolves.toMatchObject({ ok: true, message: expect.stringContaining('charged by Cashfree') })
+    expect(stored.merchantChargedTrials).toBe(false)
   })
 
   it('refuses an unknown setting or a value that is not on/off', async () => {

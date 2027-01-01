@@ -53,7 +53,32 @@ export function createTrialAdminRepository(input: { query?: Query } = {}) {
     ]
   }
 
-  return { findAccount, describeAccounts }
+  /**
+   * Owner (31 Dec): can the database hold a trial checkout charged by our billing job at the full price? Migration 0115's
+   * subscription_checkouts_coupon_discount_check allows charge_mode 'merchant' only with a 1–99% coupon discount, so
+   * the trial fallback (plan_trials_2027.merchantChargedTrials) may be switched on only once a migration has added a
+   * branch for a trial checkout ('merchant', no discount, trial_until set). Read from the constraint itself, so the
+   * switch can never be turned on before that migration is applied.
+   */
+  async function merchantTrialsReady(): Promise<boolean> {
+    const rows = await queryRows(
+      `select pg_get_constraintdef(oid) as definition from pg_constraint
+       where conname = 'subscription_checkouts_coupon_discount_check' and conrelid = 'public.subscription_checkouts'::regclass`,
+    )
+    const definition = typeof rows[0]?.definition === 'string' ? rows[0].definition : null
+    return merchantTrialConstraintAllows(definition)
+  }
+
+  return { findAccount, describeAccounts, merchantTrialsReady }
+}
+
+/**
+ * Owner (31 Dec): true when the checkout constraint (its pg_get_constraintdef text) lets a 'merchant' trial checkout have
+ * no coupon discount: a branch with trial_until IS NOT NULL. A missing constraint counts as not ready (unexpected
+ * schema: refuse, never guess).
+ */
+export function merchantTrialConstraintAllows(definition: string | null) {
+  return Boolean(definition && /trial_until\s+IS\s+NOT\s+NULL/i.test(definition))
 }
 
 export type TrialAdminRepository = ReturnType<typeof createTrialAdminRepository>

@@ -50,7 +50,7 @@ function Answer({ message }: { message: Message }) {
 
 /** One on/off setting of plan_trials_2027 (off by default). */
 export function PlanTrialSwitch({ setting, enabled, label, explanation }: {
-  setting: 'trialsOutsideIndia' | 'refundWindow48h'
+  setting: 'trialsOutsideIndia' | 'refundWindow48h' | 'merchantChargedTrials'
   enabled: boolean
   label: string
   explanation: string

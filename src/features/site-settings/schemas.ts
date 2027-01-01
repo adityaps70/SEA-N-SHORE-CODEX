@@ -207,6 +207,13 @@ export const planTrials2027Schema = z.object({
     .default(null),
   refundWindow48h: z.boolean().default(false),
   trialsOutsideIndia: z.boolean().default(false),
+  /**
+   * Owner (31 Dec): the switched-off fallback for auto-pay trials. On: NEW trial checkouts are set up as ON_DEMAND
+   * mandates charged by our billing job (the 'merchant' path of the 1–99% coupon checkouts), not as PERIODIC mandates
+   * with a first charge date a month away (Cashfree's FAQ asks for one within 14 days). Off (the default, also when the
+   * setting cannot be read): today's PERIODIC trials. Trials already started are never changed by it.
+   */
+  merchantChargedTrials: z.boolean().default(false),
 })
 export type PlanTrials2027 = z.infer<typeof planTrials2027Schema>
 
@@ -236,7 +243,7 @@ export const SITE_SETTING_DEFAULTS: { [K in SiteSettingKey]: SiteSettingValue<K>
   // Off until the owner switches it on after the supervised live test.
   partial_discount_coupons: { enabledForMembers: false },
   // Nobody early, no test length, no refund exception, nobody outside India: the owner turns each on.
-  plan_trials_2027: { earlyAccessProfileIds: [], earlyAccessCompanyIds: [], testTrialDays: null, refundWindow48h: false, trialsOutsideIndia: false },
+  plan_trials_2027: { earlyAccessProfileIds: [], earlyAccessCompanyIds: [], testTrialDays: null, refundWindow48h: false, trialsOutsideIndia: false, merchantChargedTrials: false },
   // Off until the owner switches it on, after the lawyer's review of its words.
   opportunities: { mode: 'off' },
 }
