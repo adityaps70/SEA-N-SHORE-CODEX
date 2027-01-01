@@ -14,7 +14,10 @@ export type StartPlanCheckoutResult =
       checkoutId: string
       subscriptionSessionId: string
       mode: 'sandbox' | 'production'
-      /** Set when the first charge is scheduled for later (a trial, or a plan starting later): Cashfree then takes ₹1. */
+      /**
+       * Set when a first charge date was sent (a trial, a plan starting later and, from 31 Dec, a plain purchase, whose
+       * notice says "on or after"): Cashfree then takes ₹1.
+       */
       firstCharge: FirstChargeNotice | null
       /** Plan coupons (owner 30 Nov): the coupon used for this checkout. */
       coupon?: { code: string; label: string } | null
@@ -61,6 +64,11 @@ export type TrialCheckoutDates = { trialEndsOn: string | null; firstChargeOn: st
 export type FirstChargeNotice = {
   amountLabel: string
   on: string | null
+  /**
+   * Owner (31 Dec): `on` is the earliest day, not the exact one: a plain purchase's first charge date sent to Cashfree,
+   * which Cashfree may move a few days later for the method used (eNACH T+4). Said as "on or after".
+   */
+  onOrAfter?: boolean
   discounted?: boolean
   discountPayments?: number
   limitLabel: string
@@ -106,7 +114,10 @@ export function autoPaySetupLines(notice: FirstChargeNotice, authorization = tru
     ? `on ${notice.on}`
     : bank ? 'in the next few working days'
       : authorization ? `about a day after you ${options.after ? 'approved' : 'approve'} auto-pay` : 'within 4 days of approving auto-pay'
-  const first = `Your ${check ? 'first real payment' : 'first payment'} of ${notice.amountLabel} is taken ${when}.`
+  // Owner (31 Dec): before approval a plain purchase only knows the earliest day of its first payment.
+  const first = notice.on && notice.onOrAfter
+    ? `Your first payment of ${notice.amountLabel} will be taken on or after ${notice.on}.`
+    : `Your ${check ? 'first real payment' : 'first payment'} of ${notice.amountLabel} is taken ${when}.`
   const lines = check ? [options.after ? AUTHORIZATION_DONE_LINE : AUTHORIZATION_LINE, limit, first] : [limit, first]
   if (options.after || options.method) return lines
   return [...lines, `${BANK_ACCOUNT_LEAD}${check ? ' There’s no ₹1 check.' : ''} ${BANK_ACCOUNT_LINE}`]
@@ -122,7 +133,17 @@ export const BANK_ACCOUNT_LINE = 'Your bank takes a few working days to approve 
  * starting later (a trial, the current period) starts with the ₹1 check and its first payment on that date; otherwise
  * the first payment is taken when the member approves, with no separate check. The limit is always the full price.
  */
-export function setupFor(input: { amount: number | null; interval: BillingInterval; startsOn: string | null; couponFirstCharge?: FirstChargeNotice | null }): { notice: FirstChargeNotice; authorization: boolean } | null {
+export function setupFor(input: {
+  amount: number | null
+  interval: BillingInterval
+  startsOn: string | null
+  couponFirstCharge?: FirstChargeNotice | null
+  /**
+   * Owner (31 Dec): for a plain purchase (no trial, coupon or current plan), the earliest day its first payment would be
+   * taken if started now (plans.ts plainPurchaseFirstChargeAt, formatted). The checkout then starts with the ₹1 check.
+   */
+  plainFirstChargeOn?: string | null
+}): { notice: FirstChargeNotice; authorization: boolean } | null {
   if (input.amount === null) return null
   const full = formatMoney(input.amount, 'INR')
   const limit = { limitLabel: full, per: INTERVAL_LABELS[input.interval].per }
@@ -130,6 +151,7 @@ export function setupFor(input: { amount: number | null; interval: BillingInterv
   // A free-time coupon always has a date and a Part B coupon always has a first charge: the ₹1 check either way.
   if (input.couponFirstCharge === null) return { notice: { amountLabel: full, on: input.startsOn, ...limit }, authorization: true }
   if (input.startsOn) return { notice: { amountLabel: full, on: input.startsOn, ...limit }, authorization: true }
+  if (input.plainFirstChargeOn) return { notice: { amountLabel: full, on: input.plainFirstChargeOn, onOrAfter: true, ...limit }, authorization: true }
   return { notice: { amountLabel: full, on: null, ...limit }, authorization: false }
 }
 
@@ -156,6 +178,17 @@ export const BILLING_NOT_CONFIGURED_MESSAGE = 'Sea N Shore is finishing its paym
 export const AUTOPAY_UNAVAILABLE_MESSAGE = 'Auto-pay isn’t available yet. We’re finishing setup with our payment provider — please try again later or contact info@beaufortmarine.in.'
 export const CONTACT_REQUIRED_MESSAGE = 'Our payment partner needs your mobile number and email address to set up auto-renew and send you payment notices.'
 export const EMAIL_INVALID_MESSAGE = 'Enter a valid email address, for example name@example.com.'
+
+/**
+ * Owner (31 Dec), word for word: a new payment method was set aside because the payment on the member's current auto-pay
+ * went through meanwhile (the plan continues on it, nothing was charged twice). Shown where the member sees the result
+ * of the change: the status check in the checkout, the banner after returning from Cashfree, and the billing page.
+ */
+export const EARLIER_PAYMENT_WENT_THROUGH_MESSAGE = 'Your earlier payment went through, so your plan continues and you were not charged again. You can change your payment method now; the new one will start when this period ends.'
+
+export function earlierPaymentWentThroughCopy(planLabel: string): CheckPlanCheckoutResult {
+  return { state: 'active', title: `${planLabel} continues`, message: EARLIER_PAYMENT_WENT_THROUGH_MESSAGE }
+}
 
 export function checkoutStateCopy(state: PlanCheckoutState, context: { planLabel: string; renewsOn?: string | null }): CheckPlanCheckoutResult {
   switch (state) {

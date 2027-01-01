@@ -550,3 +550,102 @@ describe('the date a charge was taken (owner 16 Dec)', () => {
     expect(late?.payment).toMatchObject({ paidAt: '2026-12-13T05:00:00.000Z', periodStart: '2026-12-13T05:00:00.000Z' })
   })
 })
+
+describe('waiting access before the first charge of a plain purchase (owner 31 Dec)', () => {
+  // A plain purchase created after the first charge date fix: its checkout_created audit row carries the date sent.
+  function newPlain(at = T0, sent = days(1, at)) {
+    const memory = createMemoryBillingStore(() => at)
+    const checkout = memory.seedCheckout({ price: yearly, subject, nextChargeAt: sent.toISOString(), firstChargeTimeSent: sent.toISOString() })
+    return { ...memory, checkout, sent }
+  }
+  const active = (at: Date, nextScheduleDate: Date | null, fromApi = true) => ({ providerStatus: 'ACTIVE', occurredAt: at, nextScheduleDate, paymentMethod: 'upi', fromApi })
+
+  it('gives the waiting days once: a later re-read of the same mandate (daily reconcile, webhook) never starts them again', async () => {
+    const { store, checkout, currentRows, audits } = newPlain()
+    const first = await applyMandateUpdate(store, checkout.id, active(T0, days(1)), T0)
+    // Cashfree's date (T+1) + 3 days of grace.
+    expect(first?.access?.periodEndsAt).toBe(days(4).toISOString())
+    expect(first?.checkout.nextChargeAt).toBe(days(1).toISOString())
+
+    // Within the window nothing changes; after it, no fresh window (today's rule would give another 8 days each time).
+    expect((await applyMandateUpdate(store, checkout.id, active(days(2), days(1)), days(2)))?.access?.periodEndsAt).toBe(days(4).toISOString())
+    for (const at of [days(5), days(6), days(26), days(60)]) {
+      await expireAllLapsedAccess(store, at)
+      const again = await applyMandateUpdate(store, checkout.id, active(at, days(1)), at)
+      expect(again).toMatchObject({ access: null, note: 'waiting_access_already_given' })
+      expect(currentRows(subject)).toHaveLength(0)
+    }
+    expect(audits.filter((entry) => entry.action === 'access_started')).toHaveLength(1)
+    expect(audits.filter((entry) => entry.action === 'access_restored')).toHaveLength(0)
+
+    // Cashfree's first charge succeeds late: the normal paid-through rules give the year (+ grace) from then.
+    const paid = await applyMandatePayment(store, checkout.id, { payment: charge({ amountMinor: 100000, scheduledFor: days(1).toISOString(), initiatedAt: days(60).toISOString(), completedAt: days(61).toISOString() }), occurredAt: days(61) }, days(61))
+    // Taken on 1 Dec 2026 (60 days late): a year from then, + 3 days of grace while auto-renew is on.
+    expect(paid?.checkout.paidThroughAt).toBe('2027-12-01T06:00:00.000Z')
+    expect(paid?.access).toMatchObject({ status: 'active', periodEndsAt: '2027-12-04T06:00:00.000Z' })
+  })
+
+  it('still covers a bank account (eNACH) mandate approved after 9 PM: Cashfree’s T+4/T+5 date plus 3 days of grace', async () => {
+    // Started 22:00 IST: the date sent is T+2. Approved 23:30 IST the same day; Cashfree's eNACH date is T+5.
+    const startedAt = new Date('2027-01-05T16:30:00.000Z')
+    const { store, checkout, sent } = newPlain(startedAt, new Date('2027-01-07T16:45:00.000Z'))
+    expect(sent.toISOString()).toBe('2027-01-07T16:45:00.000Z')
+    const approvedAt = new Date('2027-01-05T18:00:00.000Z')
+    const cashfreeDate = new Date('2027-01-10T16:45:00.000Z')
+    const result = await applyMandateUpdate(store, checkout.id, { ...active(approvedAt, cashfreeDate), paymentMethod: 'enach' }, approvedAt)
+    expect(Date.parse(result!.access!.periodEndsAt!)).toBeGreaterThanOrEqual(cashfreeDate.getTime() + 3 * 86_400_000)
+    expect(result?.access?.periodEndsAt).toBe('2027-01-13T16:45:00.000Z')
+
+    // The bank approves two days later instead, with T+4 counted from then: still covered.
+    const slow = newPlain(startedAt, new Date('2027-01-07T16:45:00.000Z'))
+    const bankApproved = new Date('2027-01-07T04:30:00.000Z')
+    const slowDate = new Date('2027-01-11T04:30:00.000Z')
+    const slowResult = await applyMandateUpdate(slow.store, slow.checkout.id, { ...active(bankApproved, slowDate), paymentMethod: 'enach' }, bankApproved)
+    expect(slowResult?.access?.periodEndsAt).toBe('2027-01-14T04:30:00.000Z')
+  })
+
+  it('a late approval (after the date sent has passed) can never become a free period, whatever date Cashfree reports', async () => {
+    const { store, checkout, audits, payments, currentRows } = newPlain()
+    // Worst case: Cashfree answers with a first charge one whole year away.
+    const approvedAt = days(5)
+    const result = await applyMandateUpdate(store, checkout.id, active(approvedAt, days(366)), approvedAt)
+    expect(result?.access?.periodEndsAt).toBe(days(13).toISOString())
+    expect(result?.checkout.nextChargeAt).toBe(days(366).toISOString())
+    expect(audits.filter((entry) => entry.action === 'first_charge_moved_by_cashfree')).toHaveLength(1)
+    expect(audits.find((entry) => entry.action === 'first_charge_moved_by_cashfree')?.details).toMatchObject({ firstChargeTimeSent: days(1).toISOString(), nextScheduleDate: days(366).toISOString() })
+    await expireAllLapsedAccess(store, days(14))
+    expect(await applyMandateUpdate(store, checkout.id, active(days(14), days(366)), days(14))).toMatchObject({ access: null })
+    expect(currentRows(subject)).toHaveLength(0)
+    expect(audits.filter((entry) => entry.action === 'first_charge_moved_by_cashfree')).toHaveLength(1)
+    // The ledger never raises a charge itself.
+    expect(payments.size).toBe(0)
+
+    // Cashfree keeps the date that has passed: the usual minimum (4 days from approval), once.
+    const kept = newPlain()
+    const keptResult = await applyMandateUpdate(kept.store, kept.checkout.id, active(days(5), days(1)), days(5))
+    expect(keptResult?.access?.periodEndsAt).toBe(days(9).toISOString())
+  })
+
+  it('leaves every mandate created before the fix on today’s rule, including the rolling waiting days', async () => {
+    // Before the fix: no first charge date, Cashfree schedules the yearly charge a year after approval.
+    const memory = createMemoryBillingStore(() => T0)
+    const old = memory.seedCheckout({ price: yearly, subject })
+    const first = await applyMandateUpdate(memory.store, old.id, active(T0, days(365)), T0)
+    expect(first?.access?.periodEndsAt).toBe(days(8).toISOString())
+    expect(first?.checkout.nextChargeAt).toBe(days(365).toISOString())
+    await expireAllLapsedAccess(memory.store, days(9))
+    const again = await applyMandateUpdate(memory.store, old.id, active(days(9), days(365)), days(9))
+    expect(again?.access?.periodEndsAt).toBe(days(17).toISOString())
+    expect(again?.checkout).toMatchObject({ status: 'active', nextChargeAt: days(365).toISOString(), cancelledAt: null })
+    expect(memory.payments.size).toBe(0)
+    expect(memory.audits.some((entry) => entry.action === 'first_charge_moved_by_cashfree')).toBe(false)
+  })
+
+  it('trials and coupon free time still use their paid-through date, never the once-only rule', async () => {
+    const memory = createMemoryBillingStore(() => T0)
+    const coupon = memory.seedCheckout({ price: monthly, subject, startsAt: days(60), couponFreeUntil: days(60).toISOString() })
+    const result = await applyMandateUpdate(memory.store, coupon.id, active(T0, days(60)), T0)
+    expect(result?.access?.periodEndsAt).toBe(days(63).toISOString())
+    expect(result?.checkout.paidThroughAt).toBe(days(60).toISOString())
+  })
+})

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { CASHFREE_API_VERSION } from '@/features/payments/cashfree'
 import { cashfreeOnDemandPlanIdFor, cashfreePlanIdFor, chargeAttemptFromPaymentId, chargeCycleFromPaymentId, chargePaymentIdFor, chargeRetryPaymentIdFor } from './billing-config'
 import { PaymentProviderError } from '@/features/payments/types'
+import { plainPurchaseFirstChargeAt } from './plans'
 import {
   CashfreeSubscriptionsError,
   cashfreeIdempotencyKey,
@@ -127,6 +128,19 @@ describe('Cashfree subscriptions client', () => {
       subscription_note: 'Creator Pro (yearly)',
       subscription_tags: { sns_checkout_id: '0f7e5b1c-1111-4111-8111-111111111111' },
     })
+  })
+
+  it('owner 31 Dec: a plain purchase sends its first charge date (T+1 IST) with the refundable ₹1 authorization', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse(subscriptionEntity()))
+    const client = createCashfreeSubscriptionsClient(config, fetchMock)
+    const firstChargeAt = plainPurchaseFirstChargeAt(new Date('2027-01-05T06:00:00.000Z'))
+    await client.createSubscription({
+      subscriptionId, planId: 'snsp_22222222222242228222222222222222', customer: { name: 'Test Member', email: 'member@example.com', phoneE164: '+919876543210' },
+      returnUrl: null, firstChargeAt, paymentMethods: ['upi', 'card', 'enach'], note: 'Creator Pro (yearly)', tags: {},
+    })
+    const body = call(fetchMock).body
+    expect(body.subscription_first_charge_time).toBe('2027-01-06T06:15:00Z')
+    expect(body.authorization_details).toEqual({ payment_methods: ['upi', 'card', 'enach'], authorization_amount: 1, authorization_amount_refund: true })
   })
 
   it('reuses the subscription when a retried create hits "already exists"', async () => {

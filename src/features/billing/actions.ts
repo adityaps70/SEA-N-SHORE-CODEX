@@ -16,6 +16,7 @@ import {
   CONTACT_REQUIRED_MESSAGE,
   EMAIL_INVALID_MESSAGE,
   checkoutStateCopy,
+  earlierPaymentWentThroughCopy,
   type CancelAutoRenewResult,
   type CheckPlanCheckoutResult,
   type FirstChargeNotice,
@@ -47,6 +48,7 @@ import { subscriptionRepository } from './subscription-repository'
 import { chargeAmountForCycle, couponPriceLine, couponRefusalMessage, hasStoredDiscount } from './plan-coupons'
 import {
   AlreadySubscribedError,
+  PlanChangeNotNowError,
   BillingGatewayError,
   CouponRefusedError,
   BillingNotConfiguredError,
@@ -56,7 +58,7 @@ import {
   PlanPriceUnavailableError,
   subscriptionService,
 } from './subscription-service'
-import type { CheckoutRecord } from './subscription-types'
+import { isSetAsideForEarlierPayment, type CheckoutRecord } from './subscription-types'
 
 const targetSchema = z.union([
   z.object({ kind: z.literal('personal') }),
@@ -71,6 +73,8 @@ const startSchema = z.object({
   couponCode: z.string().trim().max(40).optional(),
   /** Auto-pay free trials: start the subject's one-month free trial with this mandate. */
   trial: z.boolean().optional(),
+  /** Owner (31 Dec): "Use a different payment method" on the member's current plan (same plan, new mandate). */
+  paymentMethodChange: z.boolean().optional(),
 })
 
 type Authorized = { user: Awaited<ReturnType<typeof requireAwsUser>>; subject: BillingSubject; label: string | null }
@@ -116,7 +120,7 @@ function sameSubject(checkout: CheckoutRecord, subject: BillingSubject) {
  * coupons, Part B: a coupon checkout charged by Sea N Shore always starts with the ₹1 authorization, and its first
  * payment is the discounted price.
  */
-function firstChargeOf(checkout: { amountMinor: number; interval: BillingInterval; startsAt: string | null; chargeMode?: 'auto' | 'merchant'; couponAmountMinor?: number | null; couponPayments?: number | null }): FirstChargeNotice | null {
+function firstChargeOf(checkout: { amountMinor: number; interval: BillingInterval; startsAt: string | null; chargeMode?: 'auto' | 'merchant'; couponAmountMinor?: number | null; couponPayments?: number | null; firstChargeAt?: string | null }): FirstChargeNotice | null {
   const on = formatBillingDate(checkout.startsAt)
   const limit = { limitLabel: formatMoney(checkout.amountMinor, 'INR'), per: INTERVAL_LABELS[checkout.interval].per }
   if (checkout.chargeMode === 'merchant') {
@@ -124,7 +128,19 @@ function firstChargeOf(checkout: { amountMinor: number; interval: BillingInterva
       ? { amountLabel: formatMoney(chargeAmountForCycle(checkout, 1), 'INR'), on, discounted: true, discountPayments: checkout.couponPayments, ...limit }
       : { amountLabel: formatMoney(chargeAmountForCycle(checkout, 1), 'INR'), on, discounted: false, ...limit }
   }
-  return on ? { amountLabel: formatMoney(checkout.amountMinor, 'INR'), on, ...limit } : null
+  if (on) return { amountLabel: formatMoney(checkout.amountMinor, 'INR'), on, ...limit }
+  // Owner (31 Dec): a plain purchase: "Your first payment of ₹999 will be taken on or after 2 Jan 2027."
+  const plain = formatBillingDate(checkout.firstChargeAt)
+  return plain ? { amountLabel: formatMoney(checkout.amountMinor, 'INR'), on: plain, onOrAfter: true, ...limit } : null
+}
+
+/**
+ * Owner (31 Dec): the first charge date sent to Cashfree for a plain purchase that is not approved yet: its
+ * next_charge_at, which only such a checkout has before approval (every other one gets it when Cashfree approves).
+ */
+function plainFirstChargeOf(checkout: CheckoutRecord | null) {
+  if (!checkout || checkout.chargeMode === 'merchant' || checkout.startsAt || checkout.trialUntil || checkout.couponFreeUntil) return null
+  return checkout.status === 'created' || checkout.status === 'pending_approval' ? checkout.nextChargeAt : null
 }
 
 /**
@@ -189,6 +205,7 @@ export async function startPlanCheckoutAction(input: {
   email?: string
   couponCode?: string
   trial?: boolean
+  paymentMethodChange?: boolean
 }): Promise<StartPlanCheckoutResult> {
   const parsed = startSchema.safeParse(input)
   if (!parsed.success) return { ok: false, error: 'Choose monthly, half-yearly or yearly, then try again.' }
@@ -204,6 +221,7 @@ export async function startPlanCheckoutAction(input: {
       couponCode: parsed.data.couponCode || null,
       allowAdminOnlyPrices: await mayUseAdminTestPrice(user.id, parsed.data.interval),
       ...(parsed.data.trial ? { trial: true } : {}),
+      ...(parsed.data.paymentMethodChange ? { paymentMethodChange: true } : {}),
     })
     refresh(subject)
     return {
@@ -233,6 +251,7 @@ export async function startPlanCheckoutAction(input: {
           : 'This plan was given to you by the Sea N Shore team without an end date, so there is nothing to pay for.',
       }
     }
+    if (error instanceof PlanChangeNotNowError) return { ok: false, error: PLAN_CHANGE_NOT_NOW_MESSAGES[error.code] }
     if (error instanceof ContactDetailsRequiredError) {
       const message = error.invalid.phone
         ? (parsed.data.phone ? PHONE_INVALID_MESSAGE : PHONE_REJECTED_MESSAGE)
@@ -248,6 +267,13 @@ export async function startPlanCheckoutAction(input: {
     return { ok: false, error: 'We couldn’t start auto-pay just now. No money was taken. Please try again.' }
   }
 }
+
+/** Owner (31 Dec): a new auto-pay refused while the current one may still take a payment (never charged twice). */
+const PLAN_CHANGE_NOT_NOW_MESSAGES = {
+  payment_due: 'Your plan’s next payment is due within 3 days. So that you’re never charged twice, you can make this change once that payment has gone through. Nothing new was set up.',
+  payment_in_progress: 'A payment on your current auto-pay is still being processed. So that you’re never charged twice, please try again once it has gone through or failed. Nothing new was set up.',
+  payment_unconfirmed: 'We couldn’t check your current auto-pay just now. Nothing new was set up and no money was taken. Please try again in a few minutes.',
+} as const
 
 /**
  * Plan coupons (owner 30 Nov): what a code gives, before checkout. Computed by the server exactly as the checkout will,
@@ -360,6 +386,7 @@ export async function checkPlanCheckoutAction(checkoutId: string): Promise<Check
     }
     const state = stateOf(checkout)
     if (state !== 'waiting') refresh(subject)
+    if (isSetAsideForEarlierPayment(checkout)) return earlierPaymentWentThroughCopy(PLAN_LABELS[checkout.planCode])
     return checkoutStateCopy(state, {
       planLabel: PLAN_LABELS[checkout.planCode],
       renewsOn: formatBillingDate(checkout.nextChargeAt),
@@ -425,7 +452,10 @@ export async function restartPlanCheckoutAction(checkoutId: string): Promise<Res
 export async function reopenPlanCheckoutAction(checkoutId: string): Promise<ReopenPlanCheckoutResult> {
   try {
     const own = await ownCheckout(checkoutId, 'buy')
-    if (!own || own.checkout.status !== 'created' || !own.checkout.sessionId) {
+    // Owner (31 Dec): a plain purchase whose first charge date (next_charge_at before approval) has passed is not
+    // reopened: approving it now would be a late approval of a date already gone. "Start again" sets a fresh date.
+    const plainFirstCharge = plainFirstChargeOf(own?.checkout ?? null)
+    if (!own || own.checkout.status !== 'created' || !own.checkout.sessionId || (plainFirstCharge && Date.parse(plainFirstCharge) <= Date.now())) {
       return { ok: false, error: 'This setup can’t be reopened any more. Select “Start again” to set up auto-pay afresh.' }
     }
     return {
@@ -433,7 +463,7 @@ export async function reopenPlanCheckoutAction(checkoutId: string): Promise<Reop
       checkoutId: own.checkout.id,
       subscriptionSessionId: own.checkout.sessionId,
       mode: own.checkout.environment,
-      firstCharge: firstChargeOf(own.checkout),
+      firstCharge: firstChargeOf({ ...own.checkout, firstChargeAt: plainFirstCharge }),
     }
   } catch (error) {
     if (error instanceof BillingForbiddenError) return { ok: false, error: error.userMessage }
