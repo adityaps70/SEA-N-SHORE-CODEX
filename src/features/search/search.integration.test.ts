@@ -44,7 +44,7 @@ async function post(authorId: string, body: string, groupId: string | null = nul
 const people = (hits: Array<{ kind: string; name: string }>) => hits.filter((hit) => hit.kind === 'person').map((hit) => hit.name)
 
 beforeEach(async () => {
-  for (const table of ['search_documents', 'post_hashtags', 'posts', 'community_group_memberships', 'community_groups', 'user_blocks', 'connections', 'jobs', 'maritime_profiles', 'profiles']) {
+  for (const table of ['search_documents', 'post_hashtags', 'posts', 'community_group_memberships', 'community_groups', 'user_blocks', 'connections', 'jobs', 'maritime_profiles', 'companies', 'profiles']) {
     await db.query(`delete from public.${table}`)
   }
 })
@@ -94,6 +94,35 @@ describe('search (round G)', () => {
     const ids = (await repository.search({ viewerId: viewer, query: 'ships', limits: { post: 5 } })).map((hit) => hit.id)
     expect(ids).toEqual([newer, older])
     expect((await repository.search({ viewerId: viewer, query: 'writer placeholder', limits: { post: 5 } })).length).toBe(2)
+  })
+
+  it("finds an organization's posts by the organization's name, never by the member who wrote them (0130)", async () => {
+    const viewer = await member('Placeholder Viewer')
+    const writer = await member('Quillwright Placeholder')
+    const [organization] = await db.query(
+      `insert into public.companies (slug, name, created_by) values ('placeholder-search-org', 'Harbourline Placeholder Org', $1) returning id`,
+      [writer],
+    )
+    const [organizationPost] = await db.query(
+      `insert into public.posts (author_id, body, category, company_id) values ($1, 'Dry dock schedule for the fleet', 'maritime_news', $2) returning id`,
+      [writer, organization!.id],
+    )
+    const ownPost = await post(writer, 'My own notes from the dry dock')
+    const postsFor = async (text: string) => (await repository.search({ viewerId: viewer, query: text, limits: { post: 5 } })).map((hit) => ({ id: hit.id, name: hit.name }))
+
+    expect(await postsFor('quillwright')).toEqual([{ id: ownPost, name: 'Quillwright Placeholder' }])
+    expect(await postsFor('harbourline')).toEqual([{ id: organizationPost!.id, name: 'Harbourline Placeholder Org' }])
+    expect((await postsFor('dry dock')).map((hit) => hit.id).sort()).toEqual([organizationPost!.id, ownPost].sort())
+
+    // A name change re-indexes the member's own posts only; the organization's post never holds either name.
+    await db.query(`update public.profiles set full_name = 'Renamedquill Placeholder' where id = $1`, [writer])
+    expect(await postsFor('renamedquill')).toEqual([{ id: ownPost, name: 'Renamedquill Placeholder' }])
+    expect(await postsFor('quillwright')).toEqual([])
+
+    // The migration's one-time re-index gives the same result.
+    await db.query(`select public.search_refresh_posts(array(select id from public.posts where company_id is not null and post_type <> 'repost'))`)
+    expect(await postsFor('renamedquill')).toEqual([{ id: ownPost, name: 'Renamedquill Placeholder' }])
+    expect(await postsFor('harbourline')).toEqual([{ id: organizationPost!.id, name: 'Harbourline Placeholder Org' }])
   })
 
   it('a post in a private community never shows to a non-member; members find it', async () => {
