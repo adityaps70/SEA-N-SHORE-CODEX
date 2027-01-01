@@ -6,6 +6,7 @@ const migrations = [
   '0130_search_org_posts_without_writer',
   '0133_job_closing_soon_notification_type',
   '0134_company_private_training',
+  '0135_private_training_included_courses',
 ]
 // Files that each hold exactly one CREATE INDEX CONCURRENTLY, run outside a transaction by the concurrent-index step.
 const concurrentIndexes = [
@@ -26,7 +27,7 @@ const statementsOf = (sql) => sql.split('-- statement-breakpoint')
 const APPROVED = [
   // None. 0130 replaces two functions and re-indexes organization posts through one of them (no row of a member table
   // is rewritten; only the derived search index rows of organization posts). 0133 adds one enum value. 0134 only adds
-  // (its checks ride on their new columns) and replaces the course search function and trigger.
+  // (its checks ride on their new columns) and replaces the course search function and trigger. 0135 only adds.
 ]
 
 assert.ok(['plan', 'migrate-once'].includes(guard))
@@ -181,6 +182,32 @@ for (const file of readdirSync('infra/aws/database/migrations').filter((f) => f.
   const text = fs.readFileSync(`infra/aws/database/migrations/${file}`, 'utf8')
   assert.doesNotMatch(text, /function\s+public\.search_refresh_courses\b|trigger\s+search_learning_courses\b/, `${file} does not redefine the course search 0134 replaces`)
 }
+
+// 0135 (owner, 30 Dec): only adds a switch column (default off), the free-seat table and a nullable enrollment link.
+// It touches no existing row, function, trigger or constraint, never carries an order, price or earning, and the
+// runner checks every new object after apply.
+const includedSql = fs.readFileSync('infra/aws/database/migrations/0135_private_training_included_courses.sql', 'utf8')
+assert.doesNotMatch(includedSql, /[^\x00-\x7f]/, '0135 is plain ASCII for the Data API')
+const includedStatements = statementsOf(includedSql)
+assert.equal(includedStatements.length, 8, '0135 holds the eight reviewed statements')
+assert.doesNotMatch(includedStatements.join('\n'), /\bdrop\b|\btruncate\b|\bdelete\s+from\b|\bupdate\s+public\.|\bgrant\b|\brevoke\b|\bfunction\b|\btrigger\b|\breplace\b/i, '0135 drops, rewrites, grants and replaces nothing')
+assert.doesNotMatch(includedStatements.join('\n'), /\b(order_id|price\w*|amount\w*|earnings?|invoice\w*)\b/i, 'a free seat carries no order, price or earning')
+assert.deepEqual(includedStatements.map((statement) => norm(statement).split(' ').slice(0, 7).join(' ')), [
+  'alter table public.company_private_training add column if not',
+  'create table if not exists public.company_training_included_seats (',
+  'create unique index if not exists company_training_included_seats_assigned_key',
+  'create unique index if not exists company_training_included_seats_enrollment_key',
+  'create index if not exists company_training_included_seats_company_idx on',
+  'create index if not exists company_training_included_seats_learner_idx on',
+  'alter table public.learning_enrollments add column if not',
+  'create index if not exists learning_enrollments_company_included_seat_idx on',
+])
+assert.match(norm(includedStatements[0]), /add column if not exists includes_platform_courses boolean not null default false;$/)
+assert.match(norm(includedStatements[6]), /add column if not exists company_included_seat_id uuid references public\.company_training_included_seats\(id\) on delete set null;$/)
+for (const name of ['INCLUDED_SWITCH', 'INCLUDED_TABLE', 'INCLUDED_CHECKS', 'INCLUDED_INDEXES', 'INCLUDED_LINK', 'INCLUDED_APP_ACCESS']) {
+  assert.match(script, new RegExp(`\\[\\[ "\\$${name}" == "\\d" \\]\\] \\|\\| \\{`), `the runner checks ${name} after apply`)
+}
+assert.ok(script.indexOf('INCLUDED_APP_ACCESS') < script.indexOf('echo "JANUARY_MIGRATION_APPLY_VERIFIED=true"'), '0135 is checked before apply is reported')
 
 assert.match(script, /bash scripts\/aws\/branch-head\.sh refs\/heads\/feat\/aws-native-phase-0-1/)
 
