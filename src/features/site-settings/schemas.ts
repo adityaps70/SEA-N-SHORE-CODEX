@@ -214,6 +214,12 @@ export type PlanTrials2027 = z.infer<typeof planTrials2027Schema>
 export const FOUNDING_MEMBER_SEAT_LIMIT_MAX = 1000
 
 /**
+ * The last moment to buy the Founding Member plan (owner, 1 Jan 2027): 31 March 2027, 11:59 PM India time
+ * (2027-03-31T23:59:00+05:30). The default the Admin setting starts from; Admin can change it.
+ */
+export const FOUNDING_MEMBER_DEFAULT_ENDS_AT = '2027-03-31T18:29:00.000Z'
+
+/**
  * Founding Member, Lifetime (owner, Dec 2026): a one-time Creator Pro plan sold on the website only. Off by default.
  * - enabled: the switch. While off, nothing shows on the plans page and no order can be created; existing plans,
  *   trials and prices are not affected either way.
@@ -269,8 +275,9 @@ export const SITE_SETTING_DEFAULTS: { [K in SiteSettingKey]: SiteSettingValue<K>
   plan_trials_2027: { earlyAccessProfileIds: [], earlyAccessCompanyIds: [], testTrialDays: null, refundWindow48h: false, trialsOutsideIndia: false },
   // Off until the owner switches it on, after the lawyer's review of its words.
   opportunities: { mode: 'off' },
-  // Off, 10 places, no end date: the owner sets the end date and switches it on (not before about 5 January 2027).
-  founding_member_plan: { enabled: false, seatLimit: 10, endsAt: null },
+  // Off, 10 places, last date 31 March 2027 11:59 PM IST (owner, 1 Jan 2027): the owner switches it on in Admin.
+  // A saved value keeps its own end date (the schema does not fill one in), so it can never be on without one.
+  founding_member_plan: { enabled: false, seatLimit: 10, endsAt: FOUNDING_MEMBER_DEFAULT_ENDS_AT },
 }
 
 /** A stored value read through its schema; anything that no longer validates reads as the default. */
