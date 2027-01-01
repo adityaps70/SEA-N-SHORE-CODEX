@@ -38,6 +38,18 @@ beforeEach(() => {
 
 const input = (label: string) => screen.getByLabelText(label) as HTMLInputElement
 
+/**
+ * The server's answer (a field message, the confirm step) is shown a moment before React finishes the transition, and
+ * until then the buttons stay disabled, so a click that lands in that moment is ignored (a real admin can't click a
+ * disabled button either). Under a busy test run that moment is long enough to lose the click, so wait for the button
+ * to be enabled before clicking it.
+ */
+async function clickWhenEnabled(name: string) {
+  const button = (await screen.findByRole('button', { name })) as HTMLButtonElement
+  await waitFor(() => expect(button.disabled).toBe(false))
+  fireEvent.click(button)
+}
+
 describe('switching private training on', () => {
   it('leaves the staff limit, video hours and end date empty, and fills in only the two limits with defaults', () => {
     render(<AdminPrivateTrainingPanel companyId={companyId} verified closed={false} settings={null} usage={noUsage} />)
@@ -84,7 +96,7 @@ describe('switching private training on', () => {
     fireEvent.change(input('Staff limit'), { target: { value: '120' } })
     fireEvent.change(input('Video hours limit'), { target: { value: '30' } })
     fireEvent.change(input('End date'), { target: { value: '2099-06-30' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Switch on private training' }))
+    await clickWhenEnabled('Switch on private training')
     expect(await screen.findByText('Private training is on for this organization.')).toBeTruthy()
     expect(mocks.savePrivateTraining).toHaveBeenLastCalledWith(companyId, 'switch_on', {
       staffLimit: '120', videoHoursLimit: '30', activeCourseLimit: '40', dailyInviteLimit: '300', endsOn: '2099-06-30',
@@ -180,7 +192,7 @@ describe('Give Organization Pro until a date', () => {
     expect(mocks.giveOrganizationProUntil).toHaveBeenLastCalledWith({ companyId, until: '2099-01-31', reason: 'Placeholder pilot agreement' })
     expect((screen.getByRole('button', { name: 'Give Organization Pro' }) as HTMLButtonElement).disabled).toBe(true)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Yes, replace the free plan' }))
+    await clickWhenEnabled('Yes, replace the free plan')
     expect(await screen.findByText(/The free plan was replaced: Organization Pro until 2099-01-31/)).toBeTruthy()
     expect(mocks.giveOrganizationProUntil).toHaveBeenCalledTimes(2)
     expect(mocks.giveOrganizationProUntil).toHaveBeenLastCalledWith({ companyId, until: '2099-01-31', reason: 'Placeholder pilot agreement', replaceFreePlan: true })
@@ -204,10 +216,10 @@ describe('Give Organization Pro until a date', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Give Organization Pro' }))
     await screen.findByRole('group', { name: 'Confirm replacing the free plan' })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Keep the free plan' }))
+    await clickWhenEnabled('Keep the free plan')
     expect(screen.queryByRole('group', { name: 'Confirm replacing the free plan' })).toBeNull()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Give Organization Pro' }))
+    await clickWhenEnabled('Give Organization Pro')
     await screen.findByRole('group', { name: 'Confirm replacing the free plan' })
     fireEvent.change(screen.getByLabelText('Until'), { target: { value: '2099-02-28' } })
     expect(screen.queryByRole('group', { name: 'Confirm replacing the free plan' })).toBeNull()
@@ -241,7 +253,7 @@ describe('Give Organization Pro until a date', () => {
     expect(warning.getAttribute('role')).toBe('alert')
     expect(mocks.giveOrganizationProUntil).toHaveBeenCalledTimes(1)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Yes, replace the free trial' }))
+    await clickWhenEnabled('Yes, replace the free trial')
     expect(await screen.findByText(/The free trial was replaced/)).toBeTruthy()
     expect(mocks.giveOrganizationProUntil).toHaveBeenLastCalledWith({ companyId, until: '2099-01-31', reason: 'Placeholder pilot agreement', replaceFreePlan: true })
   })
