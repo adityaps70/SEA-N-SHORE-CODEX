@@ -22,7 +22,7 @@ export function SiteFooter({ signedIn }: { signedIn: boolean }) {
       <div className="mx-auto w-full max-w-page-wide px-4 py-10 sm:px-6">
         <div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.7fr)_minmax(0,20rem)] lg:gap-12">
           <div className="min-w-0">
-            <Wordmark compact />
+            <Wordmark compact signedIn={signedIn} />
             <p className="mt-3 max-w-sm text-sm leading-6 text-muted">
               A professional maritime community connecting identity, people, knowledge and opportunity across sea and shore.
             </p>

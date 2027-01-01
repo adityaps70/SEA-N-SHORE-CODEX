@@ -456,6 +456,9 @@ jobs:
           # Mobile app (16 Dec): the pool's "mobile" app client, printed by the mobile edge apply
           # (scripts/aws/mobile-edge-infra.sh). Public: the app ships it. Until it is set the app's sign-in routes answer 503.
           AWS_COGNITO_MOBILE_CLIENT_ID: 5rm7agrtrqj4bec68oro294sav
+          # App push notifications (owner, 25 Dec 2026; migration 0124 applied 22 Dec): the push routes answer instead of
+          # 404, so the app registers phones and shows its push switches. The web task never sends, so no Expo token.
+          MOBILE_PUSH_ENABLED: "1"
         run: |
           set -euo pipefail
           AURORA_USER_SECRET="${DB_CREDENTIALS_SECRET_ARN}:username::"
@@ -489,6 +492,7 @@ jobs:
             --arg APPLE_SIGN_IN_SECRETS "${APPLE_SIGN_IN_SECRETS:-false}" \
             --arg APP_CLOUDFRONT_DISTRIBUTION_ID "$APP_CLOUDFRONT_DISTRIBUTION_ID" \
             --arg AWS_COGNITO_MOBILE_CLIENT_ID "$AWS_COGNITO_MOBILE_CLIENT_ID" \
+            --arg MOBILE_PUSH_ENABLED "$MOBILE_PUSH_ENABLED" \
             '
             del(
               .taskDefinitionArn,
@@ -523,6 +527,7 @@ jobs:
                             and .name != "AURORA_SECRET_ARN"
                             and .name != "APP_CLOUDFRONT_DISTRIBUTION_ID"
                             and .name != "AWS_COGNITO_MOBILE_CLIENT_ID"
+                            and .name != "MOBILE_PUSH_ENABLED"
                             and .name != "TURNSTILE_SITE_KEY"
                           )))
                       + [
@@ -535,7 +540,8 @@ jobs:
                           {"name":"AURORA_SSL","value":"true"},
                           {"name":"AURORA_SECRET_ARN","value":$DB_CREDENTIALS_SECRET_ARN},
                           {"name":"APP_CLOUDFRONT_DISTRIBUTION_ID","value":$APP_CLOUDFRONT_DISTRIBUTION_ID},
-                          {"name":"AWS_COGNITO_MOBILE_CLIENT_ID","value":$AWS_COGNITO_MOBILE_CLIENT_ID}
+                          {"name":"AWS_COGNITO_MOBILE_CLIENT_ID","value":$AWS_COGNITO_MOBILE_CLIENT_ID},
+                          {"name":"MOBILE_PUSH_ENABLED","value":$MOBILE_PUSH_ENABLED}
                         ]
                       # Sign-up protection: the public Turnstile site key, only when the repository variable is set.
                       + (if $SIGNUP_SECRETS != "true" or $TURNSTILE_SITE_KEY == "" then [] else [{"name":"TURNSTILE_SITE_KEY","value":$TURNSTILE_SITE_KEY}] end)
@@ -619,6 +625,11 @@ jobs:
         if: env.DEPLOY_TO_ECS == 'true'
         env:
           WORKER_EXPECTED_IMAGE_URI: ${{ steps.image.outputs.uri }}
+          # App push notifications (owner, 25 Dec 2026): the outbox worker sends them through Expo with the access token
+          # the owner stored as "sea-n-shore/expo-push" (read at runtime under infra/aws/app/expo-push.tf; never a value
+          # here or in the task definition).
+          MOBILE_PUSH_ENABLED: "1"
+          EXPO_PUSH_SECRET_ID: sea-n-shore/expo-push
         shell: bash
         run: |
           set -euo pipefail
@@ -710,7 +721,7 @@ jobs:
           fi
 
           promote_worker "$OUTBOX_WORKER_TASK_DEFINITION" "outbox-worker" "OUTBOX_WORKER_TASK_ARN" \
-            "$(jq -cn --arg POOL "$COGNITO_USER_POOL_ID" '[{"name":"AWS_COGNITO_USER_POOL_ID","value":$POOL}]')" \
+            "$(jq -cn --arg POOL "$COGNITO_USER_POOL_ID" --arg PUSH "$MOBILE_PUSH_ENABLED" --arg EXPO "$EXPO_PUSH_SECRET_ID" '[{"name":"AWS_COGNITO_USER_POOL_ID","value":$POOL},{"name":"MOBILE_PUSH_ENABLED","value":$PUSH},{"name":"EXPO_PUSH_SECRET_ID","value":$EXPO}]')" \
             "$OUTBOX_WORKER_SECRETS"
           promote_worker "$NOTIFICATION_WORKER_TASK_DEFINITION" "notification-worker" "NOTIFICATION_WORKER_TASK_ARN" '[]'
 

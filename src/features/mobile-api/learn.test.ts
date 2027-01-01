@@ -185,7 +185,7 @@ const TODAY_SUMMARY = {
   publisherName: 'Ocean Academy', thumbnailUrl: 'https://media.example/learning/u/ballast/course_thumbnail/t.jpg', certificate: true,
 }
 const NEW_LIST_FIELDS = ['categories', 'recommended', 'resume']
-const NEW_COURSE_FIELDS = ['trailer', 'publisher', 'alsoTook', 'rating', 'discussion']
+const NEW_COURSE_FIELDS = ['trailer', 'publisher', 'alsoTook', 'rating', 'discussion', 'aboutTrainer']
 const without = (value: Record<string, unknown>, keys: string[]) => Object.fromEntries(Object.entries(value).filter(([key]) => !keys.includes(key)))
 
 describe('mobile learn: parity F1 and F3 on the course list', () => {
@@ -201,6 +201,7 @@ describe('mobile learn: parity F1 and F3 on the course list', () => {
     expect(body.myCourses.map((item: Record<string, unknown>) => without(item, ['group']))).toEqual([
       { ...TODAY_SUMMARY, thumbnailUrl: null, status: 'active', completedLessons: 1, totalLessons: 3, progressPercent: 33 },
     ])
+    // Incidents (26 Dec) are their own section in the app too, not a course category.
     expect(body.categories).toEqual(['Deck', 'Engine', 'Tankers', 'LNG/LPG', 'Offshore', 'SIRE 2.0', 'Safety', 'Maritime Law', 'Leadership', 'Human Factors', 'Shore Careers', 'Mental Health', 'Exams & Assessments'])
     expect(body.recommended).toBeNull()
     expect(body.resume).toBeNull()
@@ -444,5 +445,102 @@ describe('mobile learn: parity F3 announcements and discussion', () => {
       expect((await response.json()).error).toEqual({ code, message })
     }
     log.mockRestore()
+  })
+})
+
+describe('mobile learn: About the trainer (25 Dec)', () => {
+  const TRAINER_CARD = {
+    kind: 'person' as const, name: 'Placeholder Trainer', href: '/people/placeholder.trainer', bio: 'Twenty years teaching ballast operations.',
+    photoPath: 'avatars/trainer.webp', logoUrl: null,
+    otherCourses: [
+      { id: 'id-paid', slug: 'paid', title: 'Course paid' },
+      { id: 'id-other', slug: 'other', title: 'Course other' },
+      { id: 'id-live', slug: 'live', title: 'Course live' },
+    ],
+  }
+  const others = [course('paid', { accessType: 'paid', priceMinor: 99900 }), course('other'), course('live', { courseFormat: 'live_cohort' })]
+
+  function trainerSetup(overrides: Partial<MobileLearnDependencies> = {}) {
+    return setup({
+      getPublisherCard: vi.fn(async () => TRAINER_CARD),
+      coursesByIds: vi.fn(async () => others),
+      profileAvailable: vi.fn(async () => true),
+      ...overrides,
+    })
+  }
+
+  it('adds the website’s card for a trainer’s course, with only the trainer’s other free recorded courses', async () => {
+    const { learn, deps } = trainerSetup()
+    const { course: result } = await (await learn.course(viewer, 'ballast')).json()
+    expect(result.aboutTrainer).toEqual({
+      name: 'Placeholder Trainer', slug: 'placeholder.trainer', bio: 'Twenty years teaching ballast operations.',
+      photoUrl: 'https://media.example/avatars/trainer.webp', label: 'Verified trainer',
+      otherCourses: [{
+        id: 'id-other', slug: 'other', title: 'Course other', subtitle: null, category: 'Safety', level: 'beginner', language: 'English',
+        publisherName: 'Ocean Academy', thumbnailUrl: 'https://media.example/learning/u/other/course_thumbnail/t.jpg', certificate: true,
+      }],
+    })
+    expect(deps.getPublisherCard).toHaveBeenCalledWith('id-ballast')
+    expect(deps.coursesByIds).toHaveBeenCalledWith(['id-paid', 'id-other', 'id-live'])
+    expect(deps.profileAvailable).toHaveBeenCalledWith(viewer, 'placeholder.trainer')
+    // Paid courses never leave the server; nothing about buying or the website.
+    expect(JSON.stringify(result.aboutTrainer)).not.toMatch(/paid|price|99900|INR|buy|purchase|website|http[^"]*\/people/i)
+  })
+
+  it('keeps the name but drops the link when the member can’t open the trainer’s profile (blocked either way, suspended)', async () => {
+    for (const profileAvailable of [vi.fn(async () => false), vi.fn(async () => { throw new Error('down') })]) {
+      const { learn } = trainerSetup({ profileAvailable })
+      const { course: result } = await (await learn.course(viewer, 'ballast')).json()
+      expect(result.aboutTrainer).toMatchObject({ name: 'Placeholder Trainer', slug: null })
+    }
+    const noPage = trainerSetup({ getPublisherCard: vi.fn(async () => ({ ...TRAINER_CARD, href: null })) })
+    const { course: unlinked } = await (await noPage.learn.course(viewer, 'ballast')).json()
+    expect(unlinked.aboutTrainer.slug).toBeNull()
+    expect(noPage.deps.profileAvailable).not.toHaveBeenCalled()
+  })
+
+  it('is null for an organization’s course, without a card, or when the card cannot be read', async () => {
+    const cases: Array<Partial<MobileLearnDependencies>> = [
+      { getPublisherCard: vi.fn(async () => ({ ...TRAINER_CARD, kind: 'organization' as const, href: '/organizations/ocean-academy' })) },
+      { getPublisherCard: vi.fn(async () => null) },
+      { getPublisherCard: vi.fn(async () => { throw new Error('down') }) },
+    ]
+    for (const overrides of cases) {
+      const { learn, deps } = trainerSetup(overrides)
+      const response = await learn.course(viewer, 'ballast')
+      expect(response.status).toBe(200)
+      expect((await response.json()).course.aboutTrainer).toBeNull()
+      expect(deps.coursesByIds).not.toHaveBeenCalled()
+    }
+  })
+
+  it('shows the card with no other courses when they cannot be checked, and no photo when it cannot be signed', async () => {
+    const { learn } = trainerSetup({
+      coursesByIds: vi.fn(async () => { throw new Error('down') }),
+      readUrl: vi.fn(async (path: string) => { if (path === 'avatars/trainer.webp') throw new Error('down'); return `https://media.example/${path}` }),
+    })
+    const { course: result } = await (await learn.course(viewer, 'ballast')).json()
+    expect(result.aboutTrainer).toMatchObject({ name: 'Placeholder Trainer', photoUrl: null, otherCourses: [] })
+  })
+})
+
+describe('mobile learn: incidents are not courses (26 Dec)', () => {
+  it('leaves incidents out of courses, myCourses, categories and recommended, and keeps their detail route', async () => {
+    const incident = course('made-up-incident', { id: 'id-incident', category: 'Incident Investigation' })
+    const { learn } = setup({
+      listPublishedCourses: vi.fn(async () => [course('ballast'), incident]),
+      getPublishedCourseBySlug: vi.fn(async (slug: string) => (slug === 'made-up-incident' ? incident : slug === 'ballast' ? course('ballast') : null)),
+      listEnrollments: vi.fn(async () => [
+        { enrollmentId: 'e9', enrollmentStatus: 'active', courseId: 'id-incident', slug: 'made-up-incident', title: 'Incident', subtitle: null, category: 'Incident Investigation', level: 'all_levels', language: 'English', thumbnailPath: null, courseFormat: 'recorded', certificateEnabled: false, mentorName: 'Sea N Shore', totalLessons: 3, completedLessons: 3, progressPercent: 100 },
+      ] as unknown as LearnerCourseEnrollment[]),
+      getRecommendedCourses: vi.fn(async () => [{ course: incident, reason: 'For your rank' }]) as never,
+    })
+    const body = await (await learn.list(viewer, get('learn/courses'))).json()
+    expect(body.courses.map((item: { slug: string }) => item.slug)).toEqual(['ballast'])
+    expect(body.myCourses).toEqual([])
+    expect(body.categories).not.toContain('Incident Investigation')
+    expect(body.recommended).toEqual([])
+    // The quiz on the app's incident screen still uses the course routes.
+    expect((await learn.course(viewer, 'made-up-incident')).status).toBe(200)
   })
 })

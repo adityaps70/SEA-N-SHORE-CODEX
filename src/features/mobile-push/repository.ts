@@ -12,11 +12,14 @@ type Transaction = <T>(work: (query: Query) => Promise<T>) => Promise<T>
 
 export const MAX_DEVICES_PER_MEMBER = 10
 /** Activity pushes follow the notification row after this delay (a quick unlike or delete never pushes). */
-export const ACTIVITY_PUSH_DELAY_SECONDS = 30
+export const ACTIVITY_PUSH_DELAY_SECONDS = 10
 export const ACTIVITY_PUSH_LOOKBACK_MINUTES = 60
-/** A message pushes after this delay unless read meanwhile; at most one push per conversation per window. */
-export const MESSAGE_PUSH_DELAY_SECONDS = 30
-export const MESSAGE_PUSH_WINDOW_SECONDS = 300
+/**
+ * Chat-app speed (owner, 26 Dec 2026): a message pushes 5 seconds after it is sent unless read meanwhile; every
+ * message can push, at most one push per recipient and conversation every 10 seconds, always for the newest message.
+ */
+export const MESSAGE_PUSH_DELAY_SECONDS = 5
+export const MESSAGE_PUSH_THROTTLE_SECONDS = 10
 export const MESSAGE_PUSH_LOOKBACK_MINUTES = 15
 const MAX_ATTEMPTS = 5
 const STALE_AFTER_MINUTES = 60
@@ -37,6 +40,17 @@ const KIND_ENABLED_SQL = (preferenceRef: string, kindExpression: string) => `cas
   when 'mentions' then coalesce(${preferenceRef}.push_mentions, true)
   else false end`
 
+/**
+ * Only what happened after the recipient's phone registered (owner, 25 Dec 2026): a member gets no push for a
+ * notification or message created before they registered a phone, so switching pushes on (or registering a phone)
+ * never sends a backlog. registerDevice restarts created_at when a token moves to another member.
+ */
+const REGISTERED_BEFORE_SQL = (recipientRef: string, createdAtRef: string) => `exists (
+             select 1 from public.mobile_push_devices device
+             where device.profile_id = ${recipientRef}
+               and device.created_at <= ${createdAtRef}
+           )`
+
 /** A phone that may receive pushes: its sign-in is still current (not signed out). */
 const LIVE_DEVICE_SQL = `
   from public.mobile_push_devices device
@@ -54,6 +68,8 @@ export type PushDelivery = {
   kindEnabled: boolean
   sentLastHour: number
   stale: boolean
+  /** When the message was sent or the notification created: the log shows seconds from then to the push. */
+  sourceCreatedAt: Date | null
 }
 
 export type MessagePushDetails = {
@@ -78,10 +94,14 @@ export function createMobilePushRepository(input: { query?: Query; transaction?:
       if (!isExpoPushToken(device.token)) throw new Error('push_token_invalid')
       return transaction(async (query) => {
         await query(
-          `insert into public.mobile_push_devices (profile_id, auth_session_id, token, platform, app_version)
+          `insert into public.mobile_push_devices as existing (profile_id, auth_session_id, token, platform, app_version)
            values ($1, $2, $3, $4, $5)
            on conflict (token) do update
-             set profile_id = excluded.profile_id,
+             set created_at = case
+                   when existing.profile_id = excluded.profile_id then existing.created_at
+                   else now()
+                 end,
+                 profile_id = excluded.profile_id,
                  auth_session_id = excluded.auth_session_id,
                  platform = excluded.platform,
                  app_version = excluded.app_version,
@@ -140,7 +160,12 @@ export function createMobilePushRepository(input: { query?: Query; transaction?:
       return rows.length > 0
     },
 
-    /** One push per new, unread activity notification whose kind the recipient keeps on, for members with a phone. */
+    /**
+     * One push per new, unread activity notification whose kind the recipient keeps on, for members whose phone was
+     * registered before the notification was created. Read from members with a registered phone (their first
+     * registration time is the same test as REGISTERED_BEFORE_SQL), so each sweep is an index lookup per member with a
+     * phone, not a scan of every notification.
+     */
     async enqueueActivity(now: Date, limit = 200) {
       const rows = await queryRows(
         `insert into public.member_push_notifications (dedupe_key, recipient_id, kind, notification_id)
@@ -152,12 +177,19 @@ export function createMobilePushRepository(input: { query?: Query; transaction?:
                   else 'mentions'
                 end,
                 n.id
-         from public.notifications n
+         from (
+           select device.profile_id, min(device.created_at) as first_registered_at
+           from public.mobile_push_devices device
+           group by device.profile_id
+         ) phone
+         join public.notifications n
+           on n.recipient_id = phone.profile_id
+          and n.read_at is null
+          and n.created_at > $1::timestamptz - make_interval(mins => $2::int)
+          and n.created_at <= $1::timestamptz - make_interval(secs => $3::int)
+          and n.created_at >= phone.first_registered_at
          left join public.member_preferences preference on preference.profile_id = n.recipient_id
          where n.notification_type in ${ACTIVITY_TYPES_SQL}
-           and n.created_at > $1::timestamptz - make_interval(mins => $2::int)
-           and n.created_at <= $1::timestamptz - make_interval(secs => $3::int)
-           and n.read_at is null
            and n.actor_id is not null
            and n.actor_id <> n.recipient_id
            and case
@@ -165,7 +197,6 @@ export function createMobilePushRepository(input: { query?: Query; transaction?:
                  when n.notification_type in ('post_comment', 'comment_reply') then coalesce(preference.push_comments, true)
                  else coalesce(preference.push_mentions, true)
                end
-           and exists (select 1 from public.mobile_push_devices device where device.profile_id = n.recipient_id)
          order by n.created_at asc
          limit $4
          on conflict (dedupe_key) do nothing
@@ -176,34 +207,52 @@ export function createMobilePushRepository(input: { query?: Query; transaction?:
     },
 
     /**
-     * One push per recipient and conversation per 5-minute window, for the newest incoming message: not muted, the
-     * messages switch on, a phone registered. Whether it is still unread is checked when it is sent.
+     * Chat-app speed (owner, 26 Dec 2026): the newest incoming message of each conversation, 5 seconds after it was
+     * sent, becomes one push for each other participant (not muted, the messages switch on, a phone registered before
+     * the message was sent), unless that participant had a message push for the conversation in the last 10 seconds.
+     * One push per message (dedupe key), so a message is never pushed twice; a message held back by the 10 seconds is
+     * still the newest at a later sweep and is pushed then, unless a newer message replaced it. So the last message of
+     * a burst always pushes, and an older one never pushes after a newer one. Whether it is still unread is checked
+     * when it is sent. Read from conversations with a recent message (index on last_message_at) and each
+     * conversation's newest messages (index on conversation_id, created_at), not a scan of every message.
      */
     async enqueueMessages(now: Date, limit = 200) {
       const rows = await queryRows(
         `insert into public.member_push_notifications (dedupe_key, recipient_id, kind, payload)
-         select distinct on (participant.profile_id, message.conversation_id)
-                'message:' || participant.profile_id::text || ':' || message.conversation_id::text || ':'
-                  || floor(extract(epoch from message.created_at) / $4::int)::bigint::text,
+         select 'message:' || participant.profile_id::text || ':' || latest.id::text,
                 participant.profile_id,
                 'messages',
-                jsonb_build_object('conversationId', message.conversation_id::text, 'messageId', message.id::text)
-         from public.messages message
-         join public.conversation_participants participant
-           on participant.conversation_id = message.conversation_id
-          and participant.profile_id <> message.sender_profile_id
+                jsonb_build_object('conversationId', conversation.id::text, 'messageId', latest.id::text)
+         from public.conversations conversation
+         join public.conversation_participants participant on participant.conversation_id = conversation.id
+         join lateral (
+           select message.id, message.created_at
+           from public.messages message
+           where message.conversation_id = conversation.id
+             and message.deleted_at is null
+             and message.sender_profile_id <> participant.profile_id
+             and message.created_at > $1::timestamptz - make_interval(mins => $2::int)
+             and message.created_at <= $1::timestamptz - make_interval(secs => $3::int)
+           order by message.created_at desc, message.id desc
+           limit 1
+         ) latest on true
          left join public.member_preferences preference on preference.profile_id = participant.profile_id
-         where message.deleted_at is null
-           and message.created_at > $1::timestamptz - make_interval(mins => $2::int)
-           and message.created_at <= $1::timestamptz - make_interval(secs => $3::int)
+         where conversation.last_message_at > $1::timestamptz - make_interval(mins => $2::int)
            and participant.muted_at is null
            and coalesce(preference.push_messages, true)
-           and exists (select 1 from public.mobile_push_devices device where device.profile_id = participant.profile_id)
-         order by participant.profile_id, message.conversation_id, message.created_at desc
+           and ${REGISTERED_BEFORE_SQL('participant.profile_id', 'latest.created_at')}
+           and not exists (
+             select 1 from public.member_push_notifications recent
+             where recent.recipient_id = participant.profile_id
+               and recent.kind = 'messages'
+               and recent.created_at > $1::timestamptz - make_interval(secs => $4::int)
+               and recent.payload ->> 'conversationId' = conversation.id::text
+           )
+         order by latest.created_at asc
          limit $5
          on conflict (dedupe_key) do nothing
          returning id`,
-        [now.toISOString(), MESSAGE_PUSH_LOOKBACK_MINUTES, MESSAGE_PUSH_DELAY_SECONDS, MESSAGE_PUSH_WINDOW_SECONDS, Math.max(1, Math.min(500, Math.floor(limit)))],
+        [now.toISOString(), MESSAGE_PUSH_LOOKBACK_MINUTES, MESSAGE_PUSH_DELAY_SECONDS, MESSAGE_PUSH_THROTTLE_SECONDS, Math.max(1, Math.min(500, Math.floor(limit)))],
       )
       return rows.length
     },
@@ -242,7 +291,13 @@ export function createMobilePushRepository(input: { query?: Query; transaction?:
                 and recent.status = 'sent'
                 and recent.created_at > now() - interval '2 hours'
                 and recent.sent_at > now() - interval '1 hour') as sent_last_hour,
-             push.created_at < now() - make_interval(mins => $3::int) as stale`,
+             push.created_at < now() - make_interval(mins => $3::int) as stale,
+             case
+               when push.notification_id is not null then
+                 (select n.created_at from public.notifications n where n.id = push.notification_id)
+               when push.kind = 'messages' and push.payload ->> 'messageId' ~ '^[0-9a-fA-F-]{36}$' then
+                 (select m.created_at from public.messages m where m.id = (push.payload ->> 'messageId')::uuid)
+             end as source_created_at`,
           [bounded, MAX_ATTEMPTS, STALE_AFTER_MINUTES],
         )
         return rows.flatMap((row): PushDelivery[] => (isPushKind(row.kind)
@@ -256,6 +311,7 @@ export function createMobilePushRepository(input: { query?: Query; transaction?:
               kindEnabled: row.kind_enabled !== false,
               sentLastHour: Number(row.sent_last_hour ?? 0),
               stale: row.stale === true,
+              sourceCreatedAt: row.source_created_at ? new Date(row.source_created_at as string | Date) : null,
             }]
           : []))
       })

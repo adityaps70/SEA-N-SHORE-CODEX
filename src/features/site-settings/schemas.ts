@@ -169,7 +169,7 @@ export type PartialDiscountCoupons = z.infer<typeof partialDiscountCouponsSchema
 
 /**
  * Opportunities, phase 1 (Dec 2026): who can use the section. off: nobody (no menu entry, its pages answer not found,
- * its actions refuse). admins: platform administrators only, for testing. on: everyone the access rule allows.
+ * its actions refuse). admins: platform administrators only, for testing. on: every active member.
  */
 export const OPPORTUNITIES_MODES = ['off', 'admins', 'on'] as const
 export type OpportunitiesMode = (typeof OPPORTUNITIES_MODES)[number]

@@ -329,3 +329,25 @@ test('the job that waits for exact-head CI can read the Actions API (a job-level
     if (block) assert.match(block[1], /actions: (read|write)/, 'a job-level permissions block must keep actions: read for the CI wait')
   }
 })
+
+test('App push notifications: the web task and the outbox worker get MOBILE_PUSH_ENABLED=1, the worker the Expo secret id, never a value', () => {
+  const workflow = readFileSync(workflowPath, 'utf8')
+  // Web: drop-then-add, so a copy never doubles it; no Expo token (the web task never sends).
+  const web = workflow.slice(workflow.indexOf('- name: Create new ECS task definition revision'), workflow.indexOf('- name: Deploy ECS service and wait for stability'))
+  assert.match(web, /^ {10}MOBILE_PUSH_ENABLED: "1"$/m)
+  assert.match(web, /--arg MOBILE_PUSH_ENABLED "\$MOBILE_PUSH_ENABLED"/)
+  assert.match(web, /and \.name != "MOBILE_PUSH_ENABLED"/)
+  assert.match(web, /\{"name":"MOBILE_PUSH_ENABLED","value":\$MOBILE_PUSH_ENABLED\}/)
+  assert.doesNotMatch(web, /EXPO_PUSH/)
+
+  // Outbox worker: both as extra environment (promote_worker replaces entries of the same name); notification worker: none.
+  const workers = workflow.slice(workflow.indexOf('- name: Promote event worker task definitions'), workflow.indexOf('- name: Deploy event workers and wait for stability'))
+  assert.match(workers, /^ {10}MOBILE_PUSH_ENABLED: "1"$/m)
+  assert.match(workers, /^ {10}EXPO_PUSH_SECRET_ID: sea-n-shore\/expo-push$/m)
+  assert.match(workers, /\{"name":"MOBILE_PUSH_ENABLED","value":\$PUSH\},\{"name":"EXPO_PUSH_SECRET_ID","value":\$EXPO\}\]'\)" \\\n\s+"\$OUTBOX_WORKER_SECRETS"\n/)
+  assert.match(workers, /map\(select\(\.name as \$n \| \(\$EXTRA_ENVIRONMENT \| map\(\.name\) \| index\(\$n\)\) == null/)
+  assert.match(workers, /promote_worker "\$NOTIFICATION_WORKER_TASK_DEFINITION" "notification-worker" "NOTIFICATION_WORKER_TASK_ARN" '\[\]'\n/)
+  // The secret is read by the worker at runtime under its own IAM policy (infra/aws/app/expo-push.tf), never here.
+  assert.doesNotMatch(workflow, /EXPO_PUSH_ACCESS_TOKEN|get-secret-value|sea-n-shore\/expo-push"?\s*:\s*\{/)
+  assert.match(readFileSync('infra/aws/app/expo-push.tf', 'utf8'), /secret:sea-n-shore\/expo-push\*"/)
+})

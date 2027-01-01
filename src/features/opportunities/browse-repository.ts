@@ -5,7 +5,7 @@ import { activeMemberSql, PUBLIC_CONTENT_COLUMNS, publicContentFromRow, visibleL
 import type { OpportunityCard, OpportunityDetail } from './types'
 
 /**
- * What a member may read. The caller checks the plan first (memberCanBrowse); every query here also checks that the
+ * What a member may read. The caller checks the member first (memberCanBrowse, memberCanApply); every query here also checks that the
  * listing is live and not hidden by a block. The registration numbers are never selected.
  */
 
@@ -59,12 +59,13 @@ export function createBrowseRepository(input: RepositoryInput = {}) {
       return { sectors: values('sector'), cities: values('city') }
     },
 
-    async getBySlug(viewerId: string, slug: string): Promise<OpportunityDetail | null> {
+    /** Without `canApply` the documents are only counted, never named (the listing's own managers still see them). */
+    async getBySlug(viewerId: string, slug: string, viewer: { canApply: boolean } = { canApply: false }): Promise<OpportunityDetail | null> {
       const [row] = await read(
         `select o.id, o.slug, o.featured, ${PUBLIC_CONTENT_COLUMNS.map((column) => `v.${column}`).join(', ')}, v.id as version_id,
                 c.id as company_id, c.slug as company_slug, c.name as company_name, c.logo_path,
                 p.full_name as contact_name, p.slug as contact_slug, p.headline as contact_headline, p.avatar_path as contact_avatar,
-                ${activeMemberSql('$1::uuid', 'c.id')} as own_organization,
+                ${activeMemberSql('$1::uuid', 'c.id')} as own_organization, ${activeMemberSql('$1::uuid', 'c.id', true)} as manages,
                 (select max(i.decided_at) + make_interval(days => $3::int) from public.opportunity_interests i
                  where i.opportunity_id = o.id and i.member_profile_id = $1 and i.status = 'declined'
                    and i.decided_at > now() - make_interval(days => $3::int)) as ask_again_after,
@@ -92,7 +93,8 @@ export function createBrowseRepository(input: RepositoryInput = {}) {
           name: String(row.contact_name ?? 'Sea N Shore member'), slug: typeof row.contact_slug === 'string' ? row.contact_slug : null,
           headline: typeof row.contact_headline === 'string' ? row.contact_headline : null, avatarPath: typeof row.contact_avatar === 'string' ? row.contact_avatar : null,
         },
-        documents: documents.map((entry) => ({ id: String(entry.id), fileName: String(entry.file_name), sizeBytes: Number(entry.size_bytes) })),
+        documentCount: documents.length,
+        documents: (viewer.canApply || row.manages === true ? documents : []).map((entry) => ({ id: String(entry.id), fileName: String(entry.file_name), sizeBytes: Number(entry.size_bytes) })),
         ownOrganization: row.own_organization === true,
         interest: row.interest_id ? { id: String(row.interest_id), status: row.interest_status as InterestStatus, conversationId: row.conversation_id ? String(row.conversation_id) : null } : null,
         askAgainAfter: iso(row.ask_again_after),
@@ -113,10 +115,10 @@ export function createBrowseRepository(input: RepositoryInput = {}) {
 
     /**
      * Where a document's file is, for someone who may read it: a platform administrator (the only one who opens a
-     * registration certificate), an owner or administrator of its organization, or (canBrowse) a member who can see the listing, for a "show to members" document of its
+     * registration certificate), an owner or administrator of its organization, or (canApply) a member who can see the listing, for a "show to members" document of its
      * approved version. Null for anyone else, whatever the reason.
      */
-    async documentForViewer(viewerId: string, documentId: string, viewer: { canBrowse: boolean; administrator: boolean }): Promise<{ storagePath: string; fileName: string } | null> {
+    async documentForViewer(viewerId: string, documentId: string, viewer: { canApply: boolean; administrator: boolean }): Promise<{ storagePath: string; fileName: string } | null> {
       const [row] = await read(
         `select d.storage_path, d.file_name from public.opportunity_documents d
          join public.opportunity_versions v on v.id = d.version_id
@@ -127,7 +129,7 @@ export function createBrowseRepository(input: RepositoryInput = {}) {
            or (d.kind = 'document' and c.closed_at is null and ${activeMemberSql('$1::uuid', 'c.id', true)})
            or ($3::boolean and d.kind = 'document' and d.show_to_members and o.live_version_id = v.id and ${visibleListingSql('$1::uuid')})
          )`,
-        [viewerId, documentId, viewer.canBrowse, viewer.administrator],
+        [viewerId, documentId, viewer.canApply, viewer.administrator],
       )
       return row ? { storagePath: String(row.storage_path), fileName: String(row.file_name) } : null
     },

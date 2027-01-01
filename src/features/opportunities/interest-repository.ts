@@ -14,7 +14,7 @@ export function createInterestRepository(input: RepositoryInput = {}) {
   const transaction = input.transaction ?? runtimeTransaction
 
   return {
-    /** The caller has checked that the member may browse and accepted the notice shown now. */
+    /** The caller has checked that the member may apply and accepted the notice shown now. */
     async send(memberId: string, request: { opportunityId: string; note: string | null }): Promise<{ interestId: string }> {
       if (request.note && assessPlatformText([request.note]).decision === 'block') refuse('content_blocked')
       return transaction(async (query) => {

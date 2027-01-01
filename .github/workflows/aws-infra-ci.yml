@@ -103,6 +103,8 @@ jobs:
         run: node --test scripts/aws/audit-edge-state.test.mjs
       - name: Cashfree sandbox checkout E2E contract
         run: node --test scripts/aws/cashfree-sandbox-e2e.test.mjs
+      - name: Cashfree sandbox subscriptions schedule contract
+        run: node --test scripts/aws/cashfree-sandbox-subscriptions.test.mjs
       - name: Verify guarded Terraform state unlock contract
         run: node --test scripts/aws/terraform-state-unlock.test.mjs
       - name: Verify remote execution security contract
@@ -177,6 +179,8 @@ jobs:
         run: node --test scripts/aws/worker-drift-plan.test.mjs
       - name: Verify runtime error diagnostic contract (read-only; digests and CSP summaries)
         run: node --test scripts/aws/runtime-error-diagnostic.test.mjs
+      - name: Verify mobile push worker diagnostic is read-only
+        run: node --test scripts/aws/mobile-push-worker-diagnostic.test.mjs
       - name: Verify messaging settings counts contract (read-only; counts only)
         run: node --test scripts/aws/messaging-settings-counts.test.mjs
       - name: Verify recruiter conversations migration runner contract (0091)
@@ -194,7 +198,7 @@ jobs:
       - name: Verify admin step-up migration runner contract (0095)
         run: node --test scripts/aws/admin-step-up-migration.test.mjs
       - name: Verify host Terraform init and SHA-guard contracts
-        run: node --test scripts/aws/terraform-init-providers.test.mjs scripts/aws/round-9b-migration.test.mjs scripts/aws/learning-round-a-migration.test.mjs scripts/aws/learning-course-list-items.test.mjs scripts/aws/learning-round-b-migration.test.mjs scripts/aws/learning-round-c-migration.test.mjs scripts/aws/gst-tax-migration.test.mjs scripts/aws/learning-round-d-migration.test.mjs scripts/aws/company-training-migration.test.mjs scripts/aws/legacy-reminder-migration.test.mjs scripts/aws/site-fixes-round-f-migration.test.mjs scripts/aws/round-g-release-1-migration.test.mjs scripts/aws/round-g-release-2-migration.test.mjs scripts/aws/sire-course-transfer-migration.test.mjs scripts/aws/site-fixes-round-h-release-1-migration.test.mjs scripts/aws/site-fixes-round-h-release-2-migration.test.mjs scripts/aws/site-fixes-round-h-release-3-migration.test.mjs scripts/aws/site-fixes-round-h-h9-event-migration.test.mjs scripts/aws/round-db-indexes-migration.test.mjs scripts/aws/cost-trim-infra.test.mjs scripts/aws/app-role-timeouts-migration.test.mjs scripts/aws/p6-job-extra-ranks-migration.test.mjs scripts/aws/round-cap-counters-migration.test.mjs scripts/aws/single-renewal-migration.test.mjs scripts/aws/p6b-admin-ranks-migration.test.mjs scripts/aws/pymk-index-migration.test.mjs scripts/aws/member-countries-migration.test.mjs scripts/aws/country-admins-migration.test.mjs scripts/aws/country-admin-permissions-migration.test.mjs scripts/aws/organization-closure-migration.test.mjs scripts/aws/setup-email-migration.test.mjs scripts/aws/seo-round-1-migration.test.mjs scripts/aws/trial-terms-migration.test.mjs scripts/aws/message-reports-terms-migration.test.mjs scripts/aws/test-accounts-migration.test.mjs scripts/aws/mobile-push-migration.test.mjs scripts/aws/apple-client-id-migration.test.mjs scripts/aws/opportunities-migration.test.mjs
+        run: node --test scripts/aws/terraform-init-providers.test.mjs scripts/aws/round-9b-migration.test.mjs scripts/aws/learning-round-a-migration.test.mjs scripts/aws/learning-course-list-items.test.mjs scripts/aws/learning-round-b-migration.test.mjs scripts/aws/learning-round-c-migration.test.mjs scripts/aws/gst-tax-migration.test.mjs scripts/aws/learning-round-d-migration.test.mjs scripts/aws/company-training-migration.test.mjs scripts/aws/legacy-reminder-migration.test.mjs scripts/aws/site-fixes-round-f-migration.test.mjs scripts/aws/round-g-release-1-migration.test.mjs scripts/aws/round-g-release-2-migration.test.mjs scripts/aws/sire-course-transfer-migration.test.mjs scripts/aws/site-fixes-round-h-release-1-migration.test.mjs scripts/aws/site-fixes-round-h-release-2-migration.test.mjs scripts/aws/site-fixes-round-h-release-3-migration.test.mjs scripts/aws/site-fixes-round-h-h9-event-migration.test.mjs scripts/aws/round-db-indexes-migration.test.mjs scripts/aws/cost-trim-infra.test.mjs scripts/aws/app-role-timeouts-migration.test.mjs scripts/aws/p6-job-extra-ranks-migration.test.mjs scripts/aws/round-cap-counters-migration.test.mjs scripts/aws/single-renewal-migration.test.mjs scripts/aws/p6b-admin-ranks-migration.test.mjs scripts/aws/pymk-index-migration.test.mjs scripts/aws/member-countries-migration.test.mjs scripts/aws/country-admins-migration.test.mjs scripts/aws/country-admin-permissions-migration.test.mjs scripts/aws/organization-closure-migration.test.mjs scripts/aws/setup-email-migration.test.mjs scripts/aws/seo-round-1-migration.test.mjs scripts/aws/trial-terms-migration.test.mjs scripts/aws/message-reports-terms-migration.test.mjs scripts/aws/test-accounts-migration.test.mjs scripts/aws/mobile-push-migration.test.mjs scripts/aws/apple-client-id-migration.test.mjs scripts/aws/opportunities-migration.test.mjs scripts/aws/opportunity-registration-migration.test.mjs scripts/aws/promo-free-codes-migration.test.mjs scripts/aws/january-migration.test.mjs
       - name: Verify guarded migration runner template (evidence check per path)
         run: node --test scripts/aws/guarded-migration-template.test.mjs
       - name: Verify onboarding e2e guard contract
@@ -261,6 +265,8 @@ jobs:
         run: node --test scripts/aws/ecs-resend-secret-policy-release.test.mjs
       - name: Verify Cashfree secret policy release contract
         run: node --test scripts/aws/cashfree-secret-policy-release.test.mjs
+      - name: Verify Expo push secret policy release contract
+        run: node --test scripts/aws/expo-push-secret-policy-release.test.mjs
       - name: Verify newsletter signing secret release contract
         run: node --test scripts/aws/newsletter-signing-secret-release.test.mjs
       - name: Verify signed media CDN infra runner contract
@@ -293,6 +299,10 @@ jobs:
         run: node --test scripts/aws/admin-filters-report-guard.test.mjs
       - name: Verify billing test report runner contract (read only, counts only, no ids in the public log)
         run: node --test scripts/aws/billing-test-report-guard.test.mjs
+      - name: Verify billing unpaid mandates report runner contract (read only, Cashfree GET only, no ids in the public log)
+        run: node --test scripts/aws/billing-unpaid-mandates-report-guard.test.mjs
+      - name: Verify billing first-year-free data fix contract (one checkout, one transaction, Cashfree GET only)
+        run: node --test scripts/aws/billing-first-year-free-fix-guard.test.mjs
       - name: Verify domain move infra runner contract (import unchanged, then create only)
         run: node --test scripts/aws/domain-move-infra.test.mjs
       - name: Verify domain move Resend verify runner contract (mail.seanshore.net only, admin key never printed)

@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation'
 import { AlertCircle, Loader2 } from 'lucide-react'
 import { PAYMENT_CURRENCIES } from '@/features/payments/types'
 import { createCourseDraft, suggestCourseSlug, updateCourseDraft } from '../course-actions'
+import { COURSE_CATEGORIES, isIncidentInvestigation } from '../course-categories'
 import { slugifyCourseTitle } from '../course-slug'
 import type { CourseDraftInput } from '../course-repository'
 import { coursePrice, courseSellerNet, formatCourseAmount, formatFeePercent, type SellerFeeTerms } from '../course-pricing'
@@ -56,21 +57,6 @@ type FormState = {
   courseFormat: CourseDraftInput['courseFormat']
 }
 
-const categories = [
-  'Deck',
-  'Engine',
-  'Tankers',
-  'LNG/LPG',
-  'Offshore',
-  'SIRE 2.0',
-  'Safety',
-  'Maritime Law',
-  'Leadership',
-  'Human Factors',
-  'Shore Careers',
-  'Mental Health',
-  'Exams & Assessments',
-] as const
 
 function toFormState(value: CourseDraftInput): FormState {
   return {
@@ -418,7 +404,7 @@ export function CourseForm({ initialValue, courseId, publisherOptions = [], publ
         <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <label className="text-sm font-semibold text-navy-950">Category
             <select aria-label="Category" className={inputClassName()} value={form.category} onChange={(event) => update('category', event.target.value)}>
-              {categories.map((category) => <option key={category} value={category}>{category}</option>)}
+              {COURSE_CATEGORIES.map((category) => <option key={category} value={category}>{category}</option>)}
             </select>
           </label>
           <label className="text-sm font-semibold text-navy-950">Level
@@ -439,6 +425,14 @@ export function CourseForm({ initialValue, courseId, publisherOptions = [], publ
           <label className="text-sm font-semibold text-navy-950">Language
             <input aria-label="Language" className={inputClassName()} value={form.language} onChange={(event) => update('language', event.target.value)} />
           </label>
+        </div>
+        <div role="status">
+          {isIncidentInvestigation(form) ? (
+            <p className="mt-3 rounded-xl border border-teal-200 bg-teal-50 px-4 py-3 text-sm leading-6 text-navy-950">
+              <span className="font-semibold">For incident courses: </span>
+              use published official reports and name the source. Don’t name people, and don’t blame anyone.
+            </p>
+          ) : null}
         </div>
       </section>
 

@@ -13,6 +13,8 @@ import { opportunitiesModeCache } from './switch'
 
 /** Made-up numbers of the right shape. They belong to nobody. */
 export const FAKE_CIN = 'U00000XX0000XXX000000'
+export const FAKE_LLPIN = 'AAA-0000'
+export const FAKE_UDYAM = 'UDYAM-XX-00-0000000'
 export const FAKE_GSTIN = '27AAAAA0000A1Z2'
 
 export const listingContent = (overrides: Partial<ListingContent> = {}): ListingContent => ({
@@ -20,7 +22,7 @@ export const listingContent = (overrides: Partial<ListingContent> = {}): Listing
   regions: ['Placeholder City', 'Example Bay'], contactProfileId: null, trackRecord: 'Made-up record: three example outlets.', partnerGets: 'Training and equipment.',
   joiningFeeFrom: 100_000, joiningFeeTo: 200_000, setupCostFrom: 300_000, setupCostTo: 500_000, yearlyCostFrom: null, yearlyCostTo: 50_000,
   moneyNote: 'Example figures.', earningsModel: 'The partner sells food and drinks.', launchSteps: 'First call\nSite visit\nOpening day',
-  cin: FAKE_CIN, gstin: null, notAnOfferConfirmed: true, ...overrides,
+  cin: FAKE_CIN, llpin: null, gstin: null, registrationType: null, registrationNumber: null, notAnOfferConfirmed: true, ...overrides,
 })
 
 export function opportunitiesWorld(db: TestDatabase) {

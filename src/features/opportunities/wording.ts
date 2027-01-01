@@ -44,8 +44,12 @@ export const FIELD_LABELS = {
   earningsModel: 'Earnings model',
   launchSteps: 'Steps from first call to launch',
   cin: 'Company registration number (CIN)',
+  llpin: 'LLP identification number (LLPIN)',
   gstin: 'GST number',
-  certificate: 'Company’s registration certificate',
+  registrationKind: 'Type of registration',
+  registrationType: 'Name of the registration',
+  registrationNumber: 'Registration number',
+  certificate: 'Registration certificate',
   documents: 'Documents',
   notAnOfferConfirmed: 'Confirmation',
 } as const
@@ -61,8 +65,10 @@ export const FIELD_HINTS = {
   money: 'Whole rupees. Leave a box empty if it does not apply.',
   earningsModel: 'How the partner earns money. Do not promise an amount.',
   launchSteps: 'One step per line, from the first call to the opening day.',
-  registration: 'Fill in at least one. Only Sea N Shore’s reviewers and your organization’s owners and administrators see these.',
-  certificate: 'One PDF, up to 10 MB: the certificate of incorporation, or the GST registration certificate if the business has no CIN. Only Sea N Shore’s reviewers can open it.',
+  registration: 'Choose one. Only Sea N Shore’s reviewers and your organization’s owners and administrators see it.',
+  registrationType: 'For example Udyam, or partnership firm registration.',
+  registrationNumber: 'As printed on the certificate. Never an Aadhaar or PAN number.',
+  certificate: 'One PDF, up to 10 MB: the certificate for the registration you chose. Only Sea N Shore’s reviewers can open it.',
   documents: 'Up to 3 PDF files, 10 MB each. They stay private unless you choose “Show to members”.',
   /** By the certificate and the documents: Sea N Shore never asks for a person's identity papers here. */
   noIdentityPapers: 'Please don’t upload Aadhaar, PAN or passport copies. We don’t need them.',
@@ -79,18 +85,44 @@ export const BROWSE_COPY = {
   noFigures: 'No figures given',
   moneyFilterHint: 'Counts the lowest joining fee plus the lowest set-up cost. Listings without figures are left out.',
   featured: 'Featured',
+  accountLimited: 'Your account is restricted right now, so opportunities can’t be shown.',
 } as const
 
-/** What a member without a paid plan sees instead of the listings. It never names or counts a listing. */
-export const FREE_MEMBER_COPY = {
-  title: 'Opportunities are part of the paid plans',
-  text: 'Verified organizations list franchise, partnership and dealership opportunities here. With a paid plan you can read each listing and tell the business you’re interested. If it accepts, a conversation opens in Messages.',
-  points: [
-    'Sea N Shore checks the company’s registration and documents before a listing goes live.',
-    'You talk to the business directly. Any deal is made between you, outside Sea N Shore.',
-    'Members of an organization with Organization Pro can browse too.',
+/** "List your business" on the Opportunities page: for every active member. */
+export const LIST_BUSINESS_COPY = {
+  button: 'List your business',
+  chooseTitle: 'Which organization is it for?',
+  chooseText: 'Choose the organization that offers the opportunity.',
+  verified: 'Verified',
+  notVerified: 'Not verified yet',
+  registerAnother: 'Register another organization',
+  noneTitle: 'Register your organization first',
+  noneText: 'Any registered business can list a franchise, partnership or dealership opportunity here, not only marine businesses.',
+  steps: [
+    'Register your organization. Registering is free.',
+    'Sea N Shore verifies your organization first.',
+    'Then write your listing. Sea N Shore checks it before members see it.',
   ],
-  link: 'See the plans',
+  register: 'Register your organization',
+} as const
+
+/** The rule for "I'm interested", in the member's words. Shown when a member who cannot apply yet presses the button. */
+export const APPLY_COPY = {
+  title: 'Applying needs the yearly plan',
+  rule: 'Everyone can read the listings. Sending a request to a business is part of the yearly Creator Pro plan. The monthly plan, a free trial and Organization Pro don’t include it.',
+  /** One step for each plan a member can be on, with the words of the button to the billing page. */
+  steps: {
+    choose: { text: 'Choose the yearly price on the next page. You can apply once the first yearly payment has been taken.', link: 'Get the yearly plan' },
+    /** From 1 January 2027 a new member's first plan starts with the free trial. */
+    trialFirst: { text: 'Choose the yearly price on the next page. It starts with your free trial, and you can apply once the first yearly payment has been taken.', link: 'Get the yearly plan' },
+    monthly: { text: 'You are on the monthly plan. Switch to yearly on the next page. You can apply as soon as your yearly auto-pay is approved. The yearly payment is taken when the month you paid for ends.', link: 'Switch to yearly' },
+    monthlyUnpaid: { text: 'Your first monthly payment has not been taken yet. After it, switch to yearly, and you can apply as soon as your yearly auto-pay is approved.', link: 'See my plan' },
+    monthlyEnding: { text: 'Turn auto-renew back on with the yearly price on the next page. You can apply as soon as your yearly auto-pay is approved. The yearly payment is taken when the month you paid for ends.', link: 'Get the yearly plan' },
+    yearlyApproved: { text: (date: string | null) => `Your yearly auto-pay is set up. You can apply once the first yearly payment has been taken${date ? `, due on ${date}` : ''}.`, link: 'See my plan' },
+    trialRunning: { text: (date: string | null) => `You are on the free trial. You can switch to yearly after its first payment${date ? ` on ${date}` : ''}.`, link: 'See my plan' },
+    other: { text: 'You can see your plan and what you can change on the next page.', link: 'See my plan' },
+  },
+  documents: (count: number) => `${count === 1 ? '1 document' : `${count} documents`}. Members on the yearly Creator Pro plan can open ${count === 1 ? 'it' : 'them'}.`,
 } as const
 
 export const INTEREST_COPY = {
@@ -114,8 +146,8 @@ export const REQUESTS_COPY = {
   intro: 'The opportunities you asked about, and what the business answered.',
   emptyTitle: 'You haven’t asked about an opportunity yet.',
   emptyText: 'Open a listing and tap “I’m interested” to send your first request.',
-  /** A member whose paid plan ended still sees the state of their requests, without the listing. */
-  hiddenListing: 'Listing details are part of the paid plans.',
+  /** A restricted account still sees the state of its requests, without the listing. */
+  hiddenListing: 'Your account is restricted right now, so listing details aren’t shown.',
   listingGone: 'This listing is no longer open.',
   status: { waiting: 'Waiting', accepted: 'Accepted', declined: 'Not taken forward', withdrawn: 'Withdrawn' },
   statusText: {
@@ -182,7 +214,7 @@ export const REVIEW_COPY = {
   warningText: 'Words found in the listing:',
   safetyWarning: 'The safety filter marked this text for a closer look.',
   checklist: {
-    registration: 'Company registration checked against its certificate',
+    registration: 'Registration checked against its certificate',
     identity: 'Founder or contact person checked: Sea N Shore profile and role in the organization',
     documents: 'Documents checked',
     notPublicOffer: 'Not a public offer',
@@ -195,7 +227,7 @@ export const REVIEW_COPY = {
   needMore: 'Need more proof? Choose “Ask for changes” and say what is missing. Never ask for Aadhaar, PAN or passport copies.',
 } as const
 
-/** Notification texts. The member's ones never name the listing: listing details are for paid plans. */
+/** Notification texts. The member's ones never name the listing. */
 export const NOTIFICATION_COPY = {
   interestReceived: (title: string | null) => `A member is interested in ${title ? `“${title}”` : 'your listing'}. Accept or decline the request.`,
   interestAccepted: 'A business accepted your Opportunities request. You can now write to each other in Messages.',
@@ -219,11 +251,13 @@ export const ERROR_COPY = {
   failed: 'Something went wrong and nothing was changed. Please try again.',
   not_found: 'This listing is no longer available.',
   not_allowed: 'Only the owners and administrators of a verified organization can do this.',
-  plan_needed: 'Browsing opportunities is part of the paid plans.',
+  account_limited: 'Your account is restricted right now, so you can’t do this.',
+  yearly_needed: 'Applying needs the yearly Creator Pro plan. A free trial, the monthly plan and Organization Pro don’t include it.',
   not_editable: 'This listing can’t be edited while it is being reviewed. Take it back first.',
   listing_closed: 'This listing is closed, so it can’t be changed.',
   too_many_listings: 'Your organization has reached the number of listings it can have. Close or delete one first.',
   incomplete: 'Some information is missing. Please correct the highlighted fields.',
+  registration_later: 'This type of registration can’t be saved yet. Please use the CIN or the GST number for now.',
   contact_not_member: 'Choose a contact person who is an active member of your organization.',
   content_blocked: 'This text can’t be published. Please remove threats, abuse or requests for passwords and codes.',
   nothing_to_submit: 'There is nothing to send for review.',
@@ -251,4 +285,19 @@ export const ERROR_COPY = {
 export type OpportunityErrorCode = keyof typeof ERROR_COPY
 
 /** By the certificate when a listing is sent for review without it. */
-export const CERTIFICATE_MISSING = 'Add the company’s registration certificate.'
+export const CERTIFICATE_MISSING = 'Add the registration certificate.'
+
+/** The choice of registration on the listing form, and what is wrong with the number. */
+export const REGISTRATION_KIND_LABELS = { cin: 'CIN (company)', llpin: 'LLPIN (LLP)', gstin: 'GST number', other: 'Another government registration' } as const
+export const REGISTRATION_ERRORS = {
+  missing: 'Add the number of one registration.',
+  cin: 'Check the CIN: it has 21 letters and digits, for example U00000XX0000XXX000000.',
+  llpin: 'Check the LLPIN: it has 3 letters and 4 digits, for example AAA-0000.',
+  gstin: 'Check the GST number: it has 15 letters and digits.',
+  typeMissing: 'Write which registration this is.',
+  typeInvalid: 'Use only letters, digits and simple punctuation.',
+  numberMissing: 'Add the registration number.',
+  numberInvalid: 'Check the registration number: use letters, digits, spaces and / - . ( ) only.',
+  identity: 'Aadhaar and PAN are not accepted. Give a registration of the business instead.',
+  useGst: 'This is a GST number. Choose “GST number” above.',
+} as const

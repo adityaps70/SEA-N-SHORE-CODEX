@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
     startCheckout: vi.fn(),
     confirmCheckout: vi.fn(),
     refundOrder: vi.fn(),
+    enrolWithFreeCode: vi.fn(),
   },
   repository: {
     getOrderForManager: vi.fn(),
@@ -48,7 +49,7 @@ vi.mock('./course-payment-repository', () => {
 vi.mock('./enrollment-repository', () => ({ enrollmentRepository: { grantTeamAccess: mocks.grantTeamAccess, enrollFreeCourse: vi.fn() } }))
 
 import { CustomerPhoneRequiredError, PaymentsNotConfiguredError, RefundFailedError } from '@/features/payments/event-payment-service'
-import { confirmCoursePaymentAction, refundCoursePaymentAction, startCourseCheckoutAction } from './course-payment-actions'
+import { confirmCoursePaymentAction, enrolWithFreeCodeAction, refundCoursePaymentAction, startCourseCheckoutAction } from './course-payment-actions'
 import { CoursePurchaseError, type CoursePaymentOrder } from './course-payment-repository'
 import { openCourseAsTeamMember } from './enrollment-actions'
 
@@ -219,5 +220,39 @@ describe('startCourseCheckoutAction with a plan and a promo code (round C)', () 
     await startCourseCheckoutAction(courseId, { planId, promoCode: ' sire20 ' })
     expect(mocks.service.startCheckout).toHaveBeenCalledWith({ profileId: userId, courseId, customer, planId, promoCode: 'sire20', billing: null, batchId: null })
     await expect(startCourseCheckoutAction(courseId, { planId: 'not-a-plan' })).resolves.toMatchObject({ ok: false })
+  })
+})
+
+describe('enrolWithFreeCodeAction (owner, 28 Dec)', () => {
+  it('enrols the signed-in member with the code and the plan, and refreshes the course pages', async () => {
+    mocks.service.enrolWithFreeCode.mockResolvedValue({ enrollmentId: 'e', courseId, redemptionId: 'r', cancelledCheckout: null })
+    const planId = '44444444-4444-4444-8444-444444444444'
+    await expect(enrolWithFreeCodeAction(courseId, { planId, promoCode: ' fixture100 ' })).resolves.toEqual({ ok: true, courseSlug: 'sire-2-masterclass', alreadyEnrolled: false })
+    expect(mocks.service.enrolWithFreeCode).toHaveBeenCalledWith({ profileId: userId, courseId, planId, promoCode: 'fixture100', batchId: null })
+    expect(mocks.revalidatePath).toHaveBeenCalledWith('/learn/courses/sire-2-masterclass/learn')
+  })
+
+  it('treats a second press as done: the member already has the course', async () => {
+    mocks.service.enrolWithFreeCode.mockRejectedValue(new CoursePurchaseError('already_enrolled'))
+    await expect(enrolWithFreeCodeAction(courseId, { promoCode: 'FIXTURE100' })).resolves.toEqual({ ok: true, courseSlug: 'sire-2-masterclass', alreadyEnrolled: true })
+  })
+
+  it('explains each refusal in plain words', async () => {
+    mocks.service.enrolWithFreeCode.mockRejectedValueOnce(new CoursePurchaseError('enrollment_revoked'))
+    await expect(enrolWithFreeCodeAction(courseId, { promoCode: 'FIXTURE100' })).resolves.toEqual({ ok: false, error: 'Your access to this course was removed, so a promo code cannot give it back. Contact the Sea N Shore team.' })
+    mocks.service.enrolWithFreeCode.mockRejectedValueOnce(new CoursePurchaseError('promo_attempts_exceeded'))
+    await expect(enrolWithFreeCodeAction(courseId, { promoCode: 'FIXTURE100' })).resolves.toEqual({ ok: false, error: 'You have tried too many codes that did not work. Wait an hour, then try again.' })
+    mocks.service.enrolWithFreeCode.mockRejectedValueOnce(new CoursePurchaseError('promo_member_limit'))
+    await expect(enrolWithFreeCodeAction(courseId, { promoCode: 'FIXTURE100' })).resolves.toEqual({ ok: false, error: 'You have already used this code the maximum number of times.' })
+  })
+
+  it('refuses without a code, a member who cannot enrol, and the Sea N Shore team, before touching the service', async () => {
+    await expect(enrolWithFreeCodeAction(courseId, { promoCode: '  ' })).resolves.toMatchObject({ ok: false })
+    await expect(enrolWithFreeCodeAction('not-a-uuid', { promoCode: 'FIXTURE100' })).resolves.toMatchObject({ ok: false })
+    mocks.userCan.mockResolvedValueOnce(false)
+    await expect(enrolWithFreeCodeAction(courseId, { promoCode: 'FIXTURE100' })).resolves.toEqual({ ok: false, error: 'Your account cannot enroll in courses right now.' })
+    mocks.canAccessPlatformAdmin.mockResolvedValueOnce(true)
+    await expect(enrolWithFreeCodeAction(courseId, { promoCode: 'FIXTURE100' })).resolves.toMatchObject({ ok: false })
+    expect(mocks.service.enrolWithFreeCode).not.toHaveBeenCalled()
   })
 })

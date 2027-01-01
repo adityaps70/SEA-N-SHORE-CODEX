@@ -2,7 +2,8 @@ import { z } from 'zod'
 import { isValidGstin, normaliseGstin } from '@/features/tax/gst'
 import { plainFieldErrors, type PlainFieldErrors } from '@/lib/validation/plain-messages'
 import { LIMITS, OPPORTUNITY_SECTORS, OPPORTUNITY_TYPES, REPORT_REASONS } from './options'
-import { FIELD_LABELS, OPPORTUNITY_NOTICE_VERSION } from './wording'
+import { hasRegistration, looksLikeIdentityNumber, namesIdentityPaper } from './registration'
+import { FIELD_LABELS, OPPORTUNITY_NOTICE_VERSION, REGISTRATION_ERRORS } from './wording'
 
 const text = (max: number) => z.string().trim().max(max, { error: `Use at most ${max.toLocaleString('en-IN')} characters.` })
 
@@ -32,7 +33,7 @@ const cin = z.string().nullable().transform((value, context) => {
   const code = normaliseCode(value ?? '')
   if (!code) return null
   if (!CIN_PATTERN.test(code)) {
-    context.addIssue({ code: 'custom', message: 'Check the CIN: it has 21 letters and digits, for example U00000XX0000XXX000000.' })
+    context.addIssue({ code: 'custom', message: REGISTRATION_ERRORS.cin })
     return z.NEVER
   }
   return code
@@ -42,7 +43,47 @@ const gstin = z.string().nullable().transform((value, context) => {
   const code = normaliseGstin(value ?? '')
   if (!code) return null
   if (!isValidGstin(code)) {
-    context.addIssue({ code: 'custom', message: 'Check the GST number: it has 15 letters and digits.' })
+    context.addIssue({ code: 'custom', message: REGISTRATION_ERRORS.gstin })
+    return z.NEVER
+  }
+  return code
+})
+
+/** Stored as AAA-0000, however it was typed. */
+const llpin = z.string().nullable().transform((value, context) => {
+  const code = normaliseCode(value ?? '')
+  if (!code) return null
+  if (!/^[A-Z]{3}[0-9]{4}$/.test(code)) {
+    context.addIssue({ code: 'custom', message: REGISTRATION_ERRORS.llpin })
+    return z.NEVER
+  }
+  return `${code.slice(0, 3)}-${code.slice(3)}`
+})
+
+const oneLine = (value: string | null) => (value ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim()
+
+const registrationType = z.string().nullable().transform((value, context) => {
+  const text = oneLine(value)
+  if (!text) return null
+  const problem = text.length > LIMITS.registrationType ? `Use at most ${LIMITS.registrationType} characters.`
+    : namesIdentityPaper(text) || looksLikeIdentityNumber(text) ? REGISTRATION_ERRORS.identity
+      : !/^[\p{L}\p{M}0-9 .,&'’()/-]+$/u.test(text) || !/\p{L}/u.test(text) ? REGISTRATION_ERRORS.typeInvalid : null
+  if (problem) {
+    context.addIssue({ code: 'custom', message: problem })
+    return z.NEVER
+  }
+  return text
+})
+
+const registrationNumber = z.string().nullable().transform((value, context) => {
+  const code = oneLine(value).toUpperCase().replace(/[\u2010-\u2015]/g, '-')
+  if (!code) return null
+  const problem = code.length > LIMITS.registrationNumber ? `Use at most ${LIMITS.registrationNumber} characters.`
+    : isValidGstin(normaliseGstin(code)) ? REGISTRATION_ERRORS.useGst
+      : looksLikeIdentityNumber(code) ? REGISTRATION_ERRORS.identity
+        : !/^[A-Z0-9][A-Z0-9 ./()-]+$/.test(code) || !/[0-9]/.test(code) ? REGISTRATION_ERRORS.numberInvalid : null
+  if (problem) {
+    context.addIssue({ code: 'custom', message: problem })
     return z.NEVER
   }
   return code
@@ -86,7 +127,10 @@ export const listingDraftSchema = z.object({
   earningsModel: text(LIMITS.longText),
   launchSteps: text(LIMITS.longText),
   cin,
+  llpin,
   gstin,
+  registrationType,
+  registrationNumber,
   notAnOfferConfirmed: z.boolean(),
 }).superRefine((value, context) => {
   for (const [from, to] of MONEY_PAIRS) {
@@ -102,7 +146,7 @@ export type ListingContent = z.infer<typeof listingDraftSchema>
 /** What must be filled in before Sea N Shore reviews a listing. Checked again on the stored version. */
 export function missingForReview(content: ListingContent): PlainFieldErrors {
   const errors: PlainFieldErrors = {}
-  const need = (key: keyof ListingContent, message: string) => { errors[key] = [message] }
+  const need = (key: keyof ListingContent | 'registrationKind', message: string) => { errors[key] = [message] }
   if (!content.title) need('title', 'Write a title.')
   if (!content.summary) need('summary', 'Write a short summary.')
   if (!content.sector) need('sector', 'Choose a sector.')
@@ -112,7 +156,11 @@ export function missingForReview(content: ListingContent): PlainFieldErrors {
   if (!content.partnerGets) need('partnerGets', 'Say what the partner gets.')
   if (!content.earningsModel) need('earningsModel', 'Describe the earnings model.')
   if (!content.launchSteps) need('launchSteps', 'List the steps from the first call to launch.')
-  if (!content.cin && !content.gstin) need('cin', 'Add the CIN or the GST number.')
+  if (!hasRegistration(content)) {
+    if (content.registrationType) need('registrationNumber', REGISTRATION_ERRORS.numberMissing)
+    else if (content.registrationNumber) need('registrationType', REGISTRATION_ERRORS.typeMissing)
+    else need('registrationKind', REGISTRATION_ERRORS.missing)
+  }
   if (!content.notAnOfferConfirmed) need('notAnOfferConfirmed', 'Tick the box to confirm.')
   return errors
 }
@@ -148,7 +196,10 @@ export function readListingForm(formData: FormData) {
     earningsModel: string(formData, 'earningsModel'),
     launchSteps: string(formData, 'launchSteps'),
     cin: string(formData, 'cin') || null,
+    llpin: string(formData, 'llpin') || null,
     gstin: string(formData, 'gstin') || null,
+    registrationType: string(formData, 'registrationType') || null,
+    registrationNumber: string(formData, 'registrationNumber') || null,
     notAnOfferConfirmed: formData.get('notAnOfferConfirmed') === 'on',
   }
 }

@@ -159,10 +159,15 @@ describe('promo codes at checkout (C2)', () => {
     const mentor = await fixtures.createActiveMentor(db.query)
     const course = await fixtures.createPublishedCourse(db.query, mentor, { priceMinor: 50_000 })
     await code(mentor.mentorId, { course_id: course.courseId, code: 'FREE100', percent_off: 100 })
+    await code(mentor.mentorId, { course_id: course.courseId, code: 'ALMOST', discount_type: 'fixed', percent_off: null, amount_off_minor: 49_950, currency: 'INR' })
     await code(mentor.mentorId, { course_id: course.courseId, code: 'HALFMAX', percent_off: 50, max_discount_minor: 10_000, currency: 'INR' })
     await code(mentor.mentorId, { course_id: course.courseId, code: 'USD5', discount_type: 'fixed', percent_off: null, amount_off_minor: 500, currency: 'USD' })
     // One buyer per checkout: a second checkout within a minute of an unfinished one is refused as "in progress".
-    await expect(checkout(await buyer('Fixture Buyer G1'), course, { promoCode: 'FREE100' })).resolves.toMatchObject({ order: { amountMinor: 100, promoDiscountMinor: 49_900 } })
+    // A code that leaves less than ₹1 to pay still charges ₹1.
+    await expect(checkout(await buyer('Fixture Buyer G1'), course, { promoCode: 'ALMOST' })).resolves.toMatchObject({ order: { amountMinor: 100, promoDiscountMinor: 49_900 } })
+    // Owner, 28 Dec (changed): with migration 0132 a 100% code is never charged, not even ₹1. It enrols free instead
+    // (free-promo-codes.integration.test.ts; before 0132 it keeps ₹1: free-promo-codes-before-0132.integration.test.ts).
+    expect(await refusal(checkout(await buyer('Fixture Buyer G4'), course, { promoCode: 'FREE100' }))).toBe('promo_free_enrolment')
     await expect(checkout(await buyer('Fixture Buyer G2'), course, { promoCode: 'HALFMAX' })).resolves.toMatchObject({ order: { amountMinor: 40_000, promoDiscountMinor: 10_000 } })
     const learner = await buyer('Fixture Buyer G3')
     expect(await refusal(checkout(learner, course, { promoCode: 'USD5' }))).toBe('promo_currency')

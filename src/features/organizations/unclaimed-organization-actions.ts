@@ -6,8 +6,9 @@ import { requireAwsUser } from '@/features/auth/aws-queries'
 import type { LinkedOrganization } from '@/features/profiles/organization-link'
 import { organizationApplicationSchema } from './schemas'
 import type { OrganizationApplicationInput } from './types'
-import { unclaimedOrganizationSchema, UNCLAIMED_ORGANIZATIONS_PER_DAY, type UnclaimedOrganizationInput } from './unclaimed-organization-policy'
+import { unclaimedOrganizationSchema, type UnclaimedOrganizationInput } from './unclaimed-organization-policy'
 import { UnclaimedOrganizationError, unclaimedOrganizationRepository } from './unclaimed-organization-repository'
+import { createUnclaimedOrganizationFor, UNCLAIMED_ORGANIZATION_FAILED, UNCLAIMED_ORGANIZATION_INVALID } from './unclaimed-organization-service'
 import { plainFieldErrors } from '@/lib/validation/plain-messages'
 
 export type CreateUnclaimedOrganizationResult =
@@ -30,50 +31,41 @@ function signedOut(error: unknown) {
   return error instanceof Error && /authentication required/i.test(error.message)
 }
 
-function createErrorMessage(error: UnclaimedOrganizationError): string {
-  switch (error.code) {
-    case 'organization_duplicate_name':
-      return `${error.existing?.name ?? 'An organization with this name'} is already on Sea N Shore. Choose it instead of adding it again.`
-    case 'organization_duplicate_in_review':
-      return 'An organization with this name is already waiting for Sea N Shore review. Type the name without choosing from the list for now.'
-    case 'unclaimed_organization_rate_limited':
-      return `You can add up to ${UNCLAIMED_ORGANIZATIONS_PER_DAY} organizations a day. Try again tomorrow, or type the name without choosing from the list.`
-    default:
-      return 'We could not add this organization. Check your connection and try again.'
-  }
-}
-
 /**
  * "I just work there": adds an unclaimed organization page so the member can
  * link it as their current organization. Nobody manages the page until someone
- * who owns or manages the organization claims it.
+ * who owns or manages the organization claims it. The rules, words and write are
+ * createUnclaimedOrganizationFor (unclaimed-organization-service.ts), which the
+ * mobile app calls for the member behind its bearer token.
  */
 export async function createUnclaimedOrganization(input: UnclaimedOrganizationInput): Promise<CreateUnclaimedOrganizationResult> {
   const parsed = unclaimedOrganizationSchema.safeParse(input)
   if (!parsed.success) {
     return {
       ok: false,
-      error: 'Please correct the highlighted information and try again.',
+      error: UNCLAIMED_ORGANIZATION_INVALID,
       fieldErrors: plainFieldErrors(parsed.error),
     }
   }
 
+  let userId: string
   try {
-    const user = await requireAwsUser()
-    const organization = await unclaimedOrganizationRepository.createUnclaimedOrganization(user.id, parsed.data)
-    revalidatePath('/organizations')
-    return { ok: true, organization }
+    userId = (await requireAwsUser()).id
   } catch (error) {
-    if (error instanceof UnclaimedOrganizationError) {
-      return {
-        ok: false,
-        error: createErrorMessage(error),
-        ...(error.code === 'organization_duplicate_name' ? { fieldErrors: { name: [createErrorMessage(error)] } } : {}),
-        ...(error.existing ? { existing: error.existing } : {}),
-      }
-    }
     if (signedOut(error)) return { ok: false, error: 'Your session may have expired. Sign in again and add the organization again.' }
-    return { ok: false, error: 'We could not add this organization. Check your connection and try again.' }
+    return { ok: false, error: UNCLAIMED_ORGANIZATION_FAILED }
+  }
+
+  const outcome = await createUnclaimedOrganizationFor(userId, input)
+  if (outcome.ok) {
+    revalidatePath('/organizations')
+    return { ok: true, organization: outcome.organization }
+  }
+  return {
+    ok: false,
+    error: outcome.error,
+    ...(outcome.fieldErrors ? { fieldErrors: outcome.fieldErrors } : {}),
+    ...(outcome.existing ? { existing: outcome.existing } : {}),
   }
 }
 

@@ -1,5 +1,6 @@
 import { organizationOpenSql } from '@/features/organizations/organization-closure'
 import type { OpportunityType } from './options'
+import type { Registration } from './registration'
 import type { ListingContent } from './schemas'
 import { money, type Query } from './db'
 import { refuse } from './errors'
@@ -101,10 +102,36 @@ const CONTENT_COLUMNS: Array<[keyof ListingContent, string]> = [
   ['gstin', 'gstin'],
   ['notAnOfferConfirmed', 'not_an_offer_confirmed'],
 ]
-export const CONTENT_COLUMN_NAMES = CONTENT_COLUMNS.map(([, column]) => column)
+const CONTENT_COLUMN_NAMES = CONTENT_COLUMNS.map(([, column]) => column)
+/** The columns of migration 0131. The code runs before it too. */
+const REGISTRATION_COLUMNS: Array<[keyof ListingContent, string]> = [
+  ['llpin', 'llpin'],
+  ['registrationType', 'registration_type'],
+  ['registrationNumber', 'registration_number'],
+]
 
-export function contentValues(content: ListingContent): unknown[] {
-  return CONTENT_COLUMNS.map(([key]) => content[key])
+/** A version's fields for contentFromRow. Read through the row, a column that is not there yet is simply empty. */
+export function contentSelectSql(alias: string): string {
+  return [
+    ...CONTENT_COLUMN_NAMES.map((column) => `${alias}.${column}`),
+    ...REGISTRATION_COLUMNS.map(([, column]) => `to_jsonb(${alias}) ->> '${column}' as ${column}`),
+  ].join(', ')
+}
+
+/** Has migration 0131 run? It runs in one transaction, so one column stands for all three. */
+export async function hasRegistrationColumns(query: Query): Promise<boolean> {
+  const rows = await query(
+    `select 1 from pg_attribute where attrelid = to_regclass('public.opportunity_versions') and attname = 'registration_number' and not attisdropped`,
+  )
+  return rows.length > 0
+}
+
+/** The columns and values to store. Before migration 0131 only the first ones: another registration is refused. */
+export async function contentToStore(query: Query, content: ListingContent): Promise<{ columns: string[]; values: unknown[] }> {
+  const ready = await hasRegistrationColumns(query)
+  if (!ready && REGISTRATION_COLUMNS.some(([key]) => content[key] !== null)) refuse('registration_later')
+  const columns = ready ? [...CONTENT_COLUMNS, ...REGISTRATION_COLUMNS] : CONTENT_COLUMNS
+  return { columns: columns.map(([, column]) => column), values: columns.map(([key]) => content[key]) }
 }
 
 type Row = Record<string, unknown>
@@ -116,12 +143,15 @@ export function contentFromRow(row: Row): ListingContent {
     ...publicContentFromRow(row),
     contactProfileId: typeof row.contact_profile_id === 'string' ? row.contact_profile_id : null,
     cin: typeof row.cin === 'string' ? row.cin : null,
+    llpin: typeof row.llpin === 'string' ? row.llpin : null,
     gstin: typeof row.gstin === 'string' ? row.gstin : null,
+    registrationType: typeof row.registration_type === 'string' ? row.registration_type : null,
+    registrationNumber: typeof row.registration_number === 'string' ? row.registration_number : null,
     notAnOfferConfirmed: row.not_an_offer_confirmed === true,
   }
 }
 
-export type PublicListingContent = Omit<ListingContent, 'contactProfileId' | 'cin' | 'gstin' | 'notAnOfferConfirmed'>
+export type PublicListingContent = Omit<ListingContent, 'contactProfileId' | keyof Registration | 'notAnOfferConfirmed'>
 
 /** What members see. The columns it reads never include the registration numbers. */
 export function publicContentFromRow(row: Row): PublicListingContent {

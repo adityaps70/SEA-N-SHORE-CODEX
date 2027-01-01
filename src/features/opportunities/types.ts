@@ -97,8 +97,9 @@ export type OpportunityDetail = PublicListingContent & {
   featured: boolean
   company: { id: string; slug: string; name: string; logoPath: string | null }
   contact: { name: string; slug: string | null; headline: string | null; avatarPath: string | null }
-  /** Only the documents the business marked "Show to members". */
+  /** Only the documents the business marked "Show to members", and empty for a member who cannot apply (documentCount still counts them). */
   documents: Array<{ id: string; fileName: string; sizeBytes: number }>
+  documentCount: number
   ownOrganization: boolean
   interest: { id: string; status: InterestStatus; conversationId: string | null } | null
   /** Set while the member waits after a decline: they can ask again after this moment. */
@@ -113,7 +114,7 @@ export type MemberRequest = {
   createdAt: string
   decidedAt: string | null
   conversationId: string | null
-  /** Null when the member's plan no longer includes listings, or the listing is no longer visible. */
+  /** Null when the member's account is not active, or the listing is no longer visible. */
   listing: { title: string; slug: string; companyName: string } | null
 }
 

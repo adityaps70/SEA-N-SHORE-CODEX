@@ -435,6 +435,15 @@ resource "aws_apigatewayv2_route" "realtime_default" {
   route_key          = "$default"
   authorization_type = "NONE"
   target             = "integrations/${aws_apigatewayv2_integration.realtime_connection.id}"
+  # Owner, 26 Dec 2026: the Lambda's reply to a client message (the ping's {"pong":true}, a typing reply) reaches the
+  # client, so the app can tell a dead socket from a quiet one. Website tabs ignore every such reply.
+  route_response_selection_expression = "$default"
+}
+
+resource "aws_apigatewayv2_route_response" "realtime_default" {
+  api_id             = aws_apigatewayv2_api.realtime.id
+  route_id           = aws_apigatewayv2_route.realtime_default.id
+  route_response_key = "$default"
 }
 
 resource "aws_lambda_permission" "realtime_connection_apigateway" {

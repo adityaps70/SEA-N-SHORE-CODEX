@@ -15,6 +15,7 @@ import {
 } from './course-repository'
 import { CourseRevisionError, courseRevisionRepository } from './course-revision-repository'
 import { courseEditLockedCopy } from './course-workflow'
+import { COURSE_CATEGORIES } from './course-categories'
 import { slugifyCourseTitle } from './course-slug'
 import { verifyLearningMediaObject } from './media'
 import { learningMediaRepository } from './media-repository'
@@ -26,21 +27,7 @@ const coursePublisherSchema = z.discriminatedUnion('publisherType', [
   z.object({ publisherType: z.literal('personal'), companyId: z.null() }),
   z.object({ publisherType: z.literal('organization'), companyId: z.string().uuid() }),
 ])
-const courseCategories = new Set([
-  'Deck',
-  'Engine',
-  'Tankers',
-  'LNG/LPG',
-  'Offshore',
-  'SIRE 2.0',
-  'Safety',
-  'Maritime Law',
-  'Leadership',
-  'Human Factors',
-  'Shore Careers',
-  'Mental Health',
-  'Exams & Assessments',
-])
+const courseCategories = new Set<string>(COURSE_CATEGORIES)
 
 function normalizedList(maxItems: number, label: string) {
   return z.array(z.string(), { error: `${label}: add one item per line.` }).max(maxItems * 2, `${label}: use no more than ${maxItems} items.`).transform((values, context) => {

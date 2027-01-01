@@ -1,14 +1,21 @@
 import type { AccessContext } from '@/features/access/policy'
+import type { YearlyPlan } from './yearly-plan'
 
 /**
- * Who may browse and open listings, ask about them and read their documents. THE one place for this rule: the owner
- * may change it. Today: an active member with the paid personal plan, or an approved member of an open organization
- * on Organization Pro. A free trial counts as its plan (getAccessContext already reports it that way).
+ * Who may see the list, open listings and report them: every signed-in member with an active account, on any plan.
  */
-export function canBrowseOpportunities(access: Pick<AccessContext, 'accountActive' | 'personalPlan' | 'organizationMemberships'>): boolean {
-  if (!access.accountActive) return false
-  return access.personalPlan === 'creator_pro'
-    || access.organizationMemberships.some((membership) => membership.plan === 'organization_pro')
+export function canBrowseOpportunities(access: Pick<AccessContext, 'accountActive'>): boolean {
+  return access.accountActive
+}
+
+/**
+ * Who may apply ("I'm interested") and open a listing's documents. THE one place for this rule: the owner may change it.
+ * Today: only a member whose own Creator Pro plan is yearly and paid, or a paying monthly member whose yearly auto-pay
+ * is approved and not charged yet (yearly-plan.ts says exactly what counts).
+ * Organization Pro never counts, monthly or yearly, for owners, administrators or members.
+ */
+export function canApplyToOpportunities(access: Pick<AccessContext, 'accountActive'>, yearly: YearlyPlan): boolean {
+  return access.accountActive && (yearly.paid || yearly.approvedFromMonthly)
 }
 
 /** Owners and administrators of a verified organization list its opportunities. Its plan is not checked. */

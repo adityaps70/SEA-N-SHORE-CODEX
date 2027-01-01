@@ -3,6 +3,7 @@ import { FileText } from 'lucide-react'
 import { textLinkClass } from '@/components/ui/interactive-styles'
 import { OPPORTUNITY_TYPE_LABELS, rupeeRange } from '../options'
 import { opportunityDocumentHref } from '../paths'
+import { registrationLines, type Registration } from '../registration'
 import type { ListingCertificate } from '../types'
 import type { PublicListingContent } from '../sql'
 import { FIELD_LABELS, MONEY_LABELS } from '../wording'
@@ -28,14 +29,16 @@ function steps(value: string) {
 
 /**
  * Every field of a listing, in the order of the form. Members, the organization and the reviewers read the same
- * layout. `registration` (CIN, GST number, certificate) is passed only where the viewer may see it, and
- * `openCertificate` only for a reviewer: the organization reads the certificate's name.
+ * layout. `registration` (the number the business gave, and its certificate) is passed only where the viewer may see it, and
+ * `openCertificate` only for a reviewer: the organization reads the certificate's name. `documentsNote` stands in for documents
+ * the viewer may not open.
  */
-export function ListingFields({ content, contact, registration, documents }: {
+export function ListingFields({ content, contact, registration, documents, documentsNote }: {
   content: PublicListingContent
   contact: ReactNode
-  registration?: { cin: string | null; gstin: string | null; certificate: ListingCertificate | null; openCertificate?: boolean }
+  registration?: { given: Registration; certificate: ListingCertificate | null; openCertificate?: boolean }
   documents: Array<{ id: string; fileName: string; sizeBytes: number; showToMembers?: boolean }>
+  documentsNote?: string | null
 }) {
   const money = [
     [MONEY_LABELS.joiningFee, rupeeRange(content.joiningFeeFrom, content.joiningFeeTo)],
@@ -43,6 +46,7 @@ export function ListingFields({ content, contact, registration, documents }: {
     [MONEY_LABELS.yearlyCost, rupeeRange(content.yearlyCostFrom, content.yearlyCostTo)],
   ] as const
   const launch = steps(content.launchSteps)
+  const numbers = registration ? registrationLines(registration.given) : []
 
   return (
     <div className="space-y-4">
@@ -79,8 +83,9 @@ export function ListingFields({ content, contact, registration, documents }: {
       {registration ? (
         <Section title="Registration">
           <dl className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <div><dt className="text-sm text-muted">{FIELD_LABELS.cin}</dt><dd className="break-all font-semibold text-navy-950">{registration.cin ?? 'Not given'}</dd></div>
-            <div><dt className="text-sm text-muted">{FIELD_LABELS.gstin}</dt><dd className="break-all font-semibold text-navy-950">{registration.gstin ?? 'Not given'}</dd></div>
+            {(numbers.length ? numbers : [[FIELD_LABELS.registrationNumber, 'Not given']]).map(([label, number]) => (
+              <div key={label} className="min-w-0"><dt className="break-words text-sm text-muted">{label}</dt><dd className="break-all font-semibold text-navy-950">{number}</dd></div>
+            ))}
             <div className="min-w-0 sm:col-span-2">
               <dt className="text-sm text-muted">{FIELD_LABELS.certificate}</dt>
               <dd className="break-words font-semibold text-navy-950">
@@ -106,7 +111,7 @@ export function ListingFields({ content, contact, registration, documents }: {
               </li>
             ))}
           </ul>
-        ) : <p className="text-muted">No documents.</p>}
+        ) : <p className="text-muted">{documentsNote ?? 'No documents.'}</p>}
       </Section>
     </div>
   )

@@ -3,7 +3,7 @@ import { canUsePlatformAdminAuthority } from '@/features/admin/mfa-gate'
 import { getVerifiedUser } from '@/features/auth/queries'
 import { browseRepository } from '@/features/opportunities/browse-repository'
 import { createDocumentLink } from '@/features/opportunities/documents'
-import { memberCanBrowse, opportunitiesOpenNow } from '@/features/opportunities/server'
+import { memberCanApply, opportunitiesOpenNow } from '@/features/opportunities/server'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -23,8 +23,8 @@ export async function GET(_request: Request, context: { params: Promise<{ docume
   const unavailable = () => answer(404, 'This document is not available.')
   if (!parsed.success || !await opportunitiesOpenNow(viewer.id)) return unavailable()
   try {
-    const [canBrowse, administrator] = await Promise.all([memberCanBrowse(viewer.id), canUsePlatformAdminAuthority(viewer.id)])
-    const document = await browseRepository.documentForViewer(viewer.id, parsed.data, { canBrowse, administrator })
+    const [canApply, administrator] = await Promise.all([memberCanApply(viewer.id), canUsePlatformAdminAuthority(viewer.id)])
+    const document = await browseRepository.documentForViewer(viewer.id, parsed.data, { canApply, administrator })
     if (!document) return unavailable()
     return new Response(null, { status: 302, headers: { location: await createDocumentLink(document), 'cache-control': 'private, no-store', 'referrer-policy': 'no-referrer' } })
   } catch (error) {

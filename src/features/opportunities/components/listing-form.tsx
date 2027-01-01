@@ -1,13 +1,14 @@
 'use client'
 
-import { useActionState, useEffect, useRef, type ReactNode } from 'react'
+import { useActionState, useEffect, useRef, useState, type ReactNode } from 'react'
 import { FormErrorSummary, focusFirstFormError } from '@/components/ui/form-error-summary'
 import { buttonClass } from '@/components/ui/interactive-styles'
 import { submitWithoutReset } from '@/lib/forms/submit-without-reset'
 import type { ListingFormState } from '../listing-actions'
 import { LIMITS, OPPORTUNITY_SECTORS, OPPORTUNITY_TYPE_LABELS, OPPORTUNITY_TYPES } from '../options'
+import { FIRST_REGISTRATION_KINDS, REGISTRATION_KINDS, registrationKind, type RegistrationKind } from '../registration'
 import type { ListingContent } from '../schemas'
-import { BUSINESS_COPY, FIELD_HINTS, FIELD_LABELS, MONEY_LABELS, NOT_AN_OFFER_CONFIRMATION } from '../wording'
+import { BUSINESS_COPY, FIELD_HINTS, FIELD_LABELS, MONEY_LABELS, NOT_AN_OFFER_CONFIRMATION, REGISTRATION_KIND_LABELS } from '../wording'
 import { cardClass, fieldClass, textareaClass } from './styles'
 
 type FieldName = Exclude<keyof typeof FIELD_LABELS, 'documents' | 'certificate'>
@@ -38,9 +39,11 @@ const MONEY_ROWS = [
  * The one listing form. A draft may be incomplete; "Send for review" saves it first, then checks that everything is
  * filled in. What was typed stays on screen after an error (submitWithoutReset).
  */
-export function ListingForm({ action, content, contacts, certificate, hasCertificate, documents, isDraft }: {
+export function ListingForm({ action, content, everyRegistration, contacts, certificate, hasCertificate, documents, isDraft }: {
   action: (previous: ListingFormState, formData: FormData) => Promise<ListingFormState>
   content: ListingContent
+  /** False until migration 0131 has run: only the CIN and the GST number can be saved. */
+  everyRegistration: boolean
   contacts: Array<{ id: string; name: string }>
   /** The certificate and documents blocks: available once the draft is saved. */
   certificate: ReactNode
@@ -50,6 +53,7 @@ export function ListingForm({ action, content, contacts, certificate, hasCertifi
   isDraft: boolean
 }) {
   const [state, formAction, pending] = useActionState<ListingFormState, FormData>(action, { status: 'idle' })
+  const [kind, setKind] = useState<RegistrationKind>(() => registrationKind(content))
   const formRef = useRef<HTMLFormElement | null>(null)
   const failure = state.status === 'done' && !state.result.ok ? state.result : null
   const saved = state.status === 'done' && state.result.ok ? state.result.message : ''
@@ -67,6 +71,19 @@ export function ListingForm({ action, content, contacts, certificate, hasCertifi
     <Labelled name={name} label={FIELD_LABELS[name]} hint={FIELD_HINTS[name]} error={error(name)}>
       <textarea {...field(name, FIELD_HINTS[name])} rows={4} maxLength={LIMITS.longText} defaultValue={content[name]} className={textareaClass} />
     </Labelled>
+  )
+
+  const registrationInput = (name: 'cin' | 'llpin' | 'gstin' | 'registrationType' | 'registrationNumber', maxLength: number, hint?: string) => (
+    <Labelled name={name} label={FIELD_LABELS[name]} hint={hint} error={error(name)}>
+      <input {...field(name, hint)} type="text" autoComplete="off" autoCapitalize={name === 'registrationType' ? 'sentences' : 'characters'} spellCheck={false} maxLength={maxLength} defaultValue={content[name] ?? ''} className={fieldClass} />
+    </Labelled>
+  )
+  /** Only the chosen registration is sent; the others keep what was typed, in case the choice changes back. */
+  const registrationGroup = (value: RegistrationKind, children: ReactNode) => (
+    <fieldset key={value} hidden={kind !== value} disabled={kind !== value} className="min-w-0">
+      <legend className="sr-only">{REGISTRATION_KIND_LABELS[value]}</legend>
+      <div className="grid gap-4 sm:grid-cols-2">{children}</div>
+    </fieldset>
   )
 
   return (
@@ -145,14 +162,24 @@ export function ListingForm({ action, content, contacts, certificate, hasCertifi
           <h2 className="text-base font-bold text-navy-950">Registration</h2>
           <p className="mt-0.5 text-sm text-muted">{FIELD_HINTS.registration}</p>
         </div>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Labelled name="cin" label={FIELD_LABELS.cin} error={error('cin')}>
-            <input {...field('cin')} type="text" autoComplete="off" autoCapitalize="characters" spellCheck={false} maxLength={30} defaultValue={content.cin ?? ''} className={fieldClass} />
-          </Labelled>
-          <Labelled name="gstin" label={FIELD_LABELS.gstin} error={error('gstin')}>
-            <input {...field('gstin')} type="text" autoComplete="off" autoCapitalize="characters" spellCheck={false} maxLength={24} defaultValue={content.gstin ?? ''} className={fieldClass} />
-          </Labelled>
-        </div>
+        <Labelled name="registrationKind" label={FIELD_LABELS.registrationKind} error={error('registrationKind')}>
+          <select {...field('registrationKind')} value={kind} onChange={(event) => setKind(event.target.value as RegistrationKind)} className={fieldClass}>
+            {(everyRegistration ? REGISTRATION_KINDS : FIRST_REGISTRATION_KINDS).map((value) => <option key={value} value={value}>{REGISTRATION_KIND_LABELS[value]}</option>)}
+          </select>
+        </Labelled>
+        {registrationGroup('cin', registrationInput('cin', 30))}
+        {registrationGroup('gstin', registrationInput('gstin', 24))}
+        {everyRegistration ? (
+          <>
+            {registrationGroup('llpin', registrationInput('llpin', 12))}
+            {registrationGroup('other', (
+              <>
+                {registrationInput('registrationType', LIMITS.registrationType, FIELD_HINTS.registrationType)}
+                {registrationInput('registrationNumber', LIMITS.registrationNumber, FIELD_HINTS.registrationNumber)}
+              </>
+            ))}
+          </>
+        ) : null}
         <div className="grid grid-cols-1 gap-3">
           <div>
             <h3 className="text-sm font-semibold text-navy-950">{FIELD_LABELS.certificate}</h3>

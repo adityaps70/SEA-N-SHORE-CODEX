@@ -77,7 +77,7 @@ export async function exportOpportunityData(query: Query, profileId: string): Pr
        'opportunityViews', coalesce((
          select jsonb_agg(to_jsonb(w)) from public.opportunity_views w where w.viewer_profile_id = $1), '[]'::jsonb),
        'opportunityListingsWritten', coalesce((
-         select jsonb_agg(to_jsonb(v) - '{cin,gstin,warnings,reviewed_by,submitted_by,contact_profile_id,checked_registration,checked_identity,checked_documents,checked_not_public_offer}'::text[] order by v.created_at)
+         select jsonb_agg(to_jsonb(v) - '{cin,llpin,gstin,registration_type,registration_number,warnings,reviewed_by,submitted_by,contact_profile_id,checked_registration,checked_identity,checked_documents,checked_not_public_offer}'::text[] order by v.created_at)
          from public.opportunity_versions v where v.created_by = $1), '[]'::jsonb)
      ) as data`,
     [profileId],

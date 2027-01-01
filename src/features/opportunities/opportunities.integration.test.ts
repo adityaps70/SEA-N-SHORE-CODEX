@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createTestDatabase, type TestDatabase } from '@/lib/db/test-database'
 import { createMessagingRepository } from '@/features/messaging/repository'
+import { exportOpportunityData } from './account-data'
 import { createOpportunityConversationRepository } from './conversation-repository'
 import { REVIEW_CHECKS } from './options'
 import { opportunitiesModeCache, opportunitiesOpenFor, opportunitiesOpenNow, readOpportunitiesMode } from './switch'
-import { FAKE_CIN, FAKE_GSTIN, listingContent, opportunitiesWorld } from './test-fixtures'
+import { FAKE_CIN, FAKE_GSTIN, FAKE_LLPIN, FAKE_UDYAM, listingContent, opportunitiesWorld } from './test-fixtures'
 import { CERTIFICATE_MISSING, OPPORTUNITY_NOTICE, OPPORTUNITY_NOTICE_VERSION } from './wording'
 
 /** What pages read through (switch.ts): counted, and made to fail, by the switch tests. */
@@ -127,7 +128,7 @@ describe('draft to live', () => {
     const org = await world.organization()
     const id = await world.listings.createDraft(org.owner, org.id, listingContent({ title: '', cin: null, notAnOfferConfirmed: false }))
     await expect(world.listings.submit(org.owner, id)).rejects.toMatchObject({
-      code: 'incomplete', fieldErrors: { title: expect.any(Array), contactProfileId: expect.any(Array), cin: expect.any(Array), certificate: [CERTIFICATE_MISSING], notAnOfferConfirmed: expect.any(Array) },
+      code: 'incomplete', fieldErrors: { title: expect.any(Array), contactProfileId: expect.any(Array), registrationKind: expect.any(Array), certificate: [CERTIFICATE_MISSING], notAnOfferConfirmed: expect.any(Array) },
     })
   })
 
@@ -339,16 +340,19 @@ describe('documents', () => {
     expect(await world.listings.removeDocument(org.owner, id, third!.id)).toHaveLength(1)
     await world.addCertificate(org.owner, org.id, id)
     await world.listings.submit(org.owner, id)
-    const reader = { canBrowse: true, administrator: false }
+    const reader = { canApply: true, administrator: false }
     expect(await world.browse.documentForViewer(member, shown!.id, reader)).toBeNull()
     await world.approve(reviewer, id)
     expect(await world.browse.documentForViewer(member, shown!.id, reader)).toMatchObject({ fileName: 'shown.pdf' })
     expect(await world.browse.documentForViewer(member, hidden!.id, reader)).toBeNull()
-    expect(await world.browse.documentForViewer(member, shown!.id, { canBrowse: false, administrator: false })).toBeNull()
-    expect(await world.browse.documentForViewer(org.owner, hidden!.id, { canBrowse: false, administrator: false })).not.toBeNull()
-    expect(await world.browse.documentForViewer(reviewer, hidden!.id, { canBrowse: false, administrator: true })).not.toBeNull()
+    expect(await world.browse.documentForViewer(member, shown!.id, { canApply: false, administrator: false })).toBeNull()
+    expect(await world.browse.documentForViewer(org.owner, hidden!.id, { canApply: false, administrator: false })).not.toBeNull()
+    expect(await world.browse.documentForViewer(reviewer, hidden!.id, { canApply: false, administrator: true })).not.toBeNull()
     const slug = (await world.query(`select slug from public.opportunities where id = $1`, [id]))[0]!.slug as string
-    const seen = await world.browse.getBySlug(member, slug)
+    // Someone who cannot apply learns how many there are, never a name or an address; the listing's managers still see them.
+    expect(await world.browse.getBySlug(member, slug)).toMatchObject({ documents: [], documentCount: 1 })
+    expect((await world.browse.getBySlug(org.owner, slug))!.documents).toHaveLength(1)
+    const seen = await world.browse.getBySlug(member, slug, { canApply: true })
     expect(seen!.documents.map((entry) => entry.fileName)).toEqual(['shown.pdf'])
     expect(JSON.stringify(seen)).not.toMatch(new RegExp(`hidden|${FAKE_GSTIN}|${FAKE_CIN}`))
 
@@ -358,6 +362,49 @@ describe('documents', () => {
     expect(edit.documents.map((entry) => entry.fileName)).toEqual(['shown.pdf', 'hidden.pdf'])
     expect(await world.listings.removeDocument(org.owner, id, edit.documents[0]!.id)).toEqual([])
     expect(await world.browse.documentForViewer(member, shown!.id, reader)).not.toBeNull()
+  })
+})
+
+describe('the registration a business chooses', () => {
+  const OTHER = { cin: null, registrationType: 'Placeholder firm registration', registrationNumber: FAKE_UDYAM }
+
+  it('goes live with an LLPIN or another registration, kept in an edit, and no member ever receives it', async () => {
+    const admin = await world.administrator()
+    for (const given of [{ cin: null, llpin: FAKE_LLPIN }, OTHER]) {
+      const org = await world.organization()
+      const live = await world.liveListing(admin, org, given)
+      expect((await world.listings.getForManager(org.owner, org.id, live.id))!.live!.content).toMatchObject(given)
+      expect((await world.reviews.get(admin, live.id))!.listing.live!.content).toMatchObject(given)
+      await world.listings.startEdit(org.owner, live.id)
+      expect((await world.listings.getForManager(org.owner, org.id, live.id))!.working!.content).toMatchObject(given)
+
+      const viewer = await world.profile('Registration viewer')
+      const seen = JSON.stringify(await world.browse.getBySlug(viewer, live.slug))
+      expect(seen).toContain('Placeholder Harbour Cafe')
+      expect(seen).not.toMatch(new RegExp(`${FAKE_LLPIN}|${FAKE_UDYAM}|firm registration`))
+      const exported = JSON.stringify(await exportOpportunityData(world.query, org.owner))
+      expect(exported).toContain('Placeholder Harbour Cafe')
+      expect(exported).not.toMatch(new RegExp(`${FAKE_LLPIN}|${FAKE_UDYAM}|firm registration|registration_(type|number)|llpin`))
+      await expect(world.listings.getForManager(viewer, org.id, live.id)).rejects.toMatchObject({ code: 'not_allowed' })
+    }
+  })
+
+  it('still needs the certificate and a whole registration', async () => {
+    const org = await world.organization()
+    const id = await world.listings.createDraft(org.owner, org.id, listingContent({ ...OTHER, contactProfileId: org.owner }))
+    await expect(world.listings.submit(org.owner, id)).rejects.toMatchObject({ code: 'incomplete', fieldErrors: { certificate: [CERTIFICATE_MISSING] } })
+    await world.addCertificate(org.owner, org.id, id)
+    await world.listings.saveDraft(org.owner, id, listingContent({ ...OTHER, registrationNumber: null, contactProfileId: org.owner }))
+    await expect(world.listings.submit(org.owner, id)).rejects.toMatchObject({ code: 'incomplete', fieldErrors: { registrationNumber: [expect.any(String)] } })
+    await expect(world.query(`update public.opportunity_versions set state = 'submitted', submitted_at = now() where opportunity_id = $1`, [id])).rejects.toThrow(/opportunity_versions_complete_check/)
+  })
+
+  it('refuses an Aadhaar number or a PAN in the database too', async () => {
+    const org = await world.organization()
+    const id = await world.listings.createDraft(org.owner, org.id, listingContent())
+    const store = (number: string) => world.query(`update public.opportunity_versions set registration_number = $2 where opportunity_id = $1`, [id, number])
+    for (const number of ['234567890123', '2345 6789 0123', '2345-6789-0123-4567', 'AAAPA0000A', 'AAAPA 0000 A']) await expect(store(number), number).rejects.toThrow(/registration_number_check/)
+    for (const number of [FAKE_UDYAM, '123/2020', '2019/12345678', '000012345678']) await store(number)
   })
 })
 
@@ -383,9 +430,9 @@ describe('the registration certificate', () => {
     const slug = (await world.query(`select slug from public.opportunities where id = $1`, [id]))[0]!.slug as string
     expect(JSON.stringify(await world.browse.getBySlug(member, slug))).not.toContain('certificate')
     for (const viewer of [member, org.owner]) {
-      expect(await world.browse.documentForViewer(viewer, certificate!.id, { canBrowse: true, administrator: false })).toBeNull()
+      expect(await world.browse.documentForViewer(viewer, certificate!.id, { canApply: true, administrator: false })).toBeNull()
     }
-    expect(await world.browse.documentForViewer(reviewer, certificate!.id, { canBrowse: false, administrator: true })).toMatchObject({ fileName: 'secret-certificate.pdf' })
+    expect(await world.browse.documentForViewer(reviewer, certificate!.id, { canApply: false, administrator: true })).toMatchObject({ fileName: 'secret-certificate.pdf' })
 
     // An edit keeps it, so the business does not have to add it again.
     await world.listings.startEdit(org.owner, id)

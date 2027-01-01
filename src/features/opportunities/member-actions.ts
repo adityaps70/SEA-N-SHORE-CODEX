@@ -8,14 +8,14 @@ import { failureFrom, refuse, type OpportunityFailure } from './errors'
 import { interestRepository } from './interest-repository'
 import { OPPORTUNITIES_PATH } from './paths'
 import { interestSchema, reportSchema } from './schemas'
-import { requireBrowsingMember, requireOpportunitiesAction } from './server'
+import { requireApplyingMember, requireBrowsingMember, requireOpportunitiesAction } from './server'
 
 /** A member's own actions: ask about a listing, withdraw a request, report a listing. */
 export type MemberActionResult = { ok: true } | OpportunityFailure
 
 export async function sendInterestAction(input: unknown): Promise<MemberActionResult> {
   try {
-    const user = await requireBrowsingMember()
+    const user = await requireApplyingMember()
     const request = interestSchema.safeParse(input)
     if (!request.success) {
       const fields = plainFieldErrors(request.error)

@@ -54,7 +54,7 @@ describe('/help how-to videos', () => {
     expect(container.querySelector('#how-to-videos')).toBeNull()
     expect(container.querySelector('video')).toBeNull()
     expect(within(screen.getByRole('navigation', { name: 'Jump to' })).queryByRole('link', { name: 'How-to videos' })).toBeNull()
-    expect(screen.queryByRole('link', { name: /^Watch:/ })).toBeNull()
+    expect(screen.queryByRole('link', { name: /^Watch/ })).toBeNull()
     expect(container.textContent).not.toContain('[placeholder]')
   })
 
@@ -70,6 +70,7 @@ describe('/help how-to videos', () => {
     expect(within(jump).getByRole('link', { name: 'How-to videos' })).toHaveAttribute('href', '#how-to-videos')
 
     const faq = screen.getByRole('region', { name: 'Frequently asked questions' })
+    expect(within(faq).getByRole('link', { name: 'Watch how-to videos' })).toHaveAttribute('href', '/help#how-to-videos')
     const watch = within(faq).getAllByRole('link', { name: 'Watch: Create your profile' })
     expect(watch).toHaveLength(2)
     for (const link of watch) expect(link).toHaveAttribute('href', '/help#video-create-your-profile')
@@ -82,7 +83,7 @@ describe('/help how-to videos', () => {
   it('every "Watch" link and jump chip lands on an element of the page', async () => {
     slots.value = [profile]
     const { container } = await renderHelp()
-    const targets = [...container.querySelectorAll('a[href^="/help#video-"], a[href="#how-to-videos"]')].map((link) => link.getAttribute('href')!.split('#')[1])
+    const targets = [...container.querySelectorAll('a[href^="/help#"], a[href="#how-to-videos"]')].map((link) => link.getAttribute('href')!.split('#')[1])
     expect(targets.length).toBeGreaterThan(0)
     for (const id of targets) expect(container.querySelector(`#${id}`), id).not.toBeNull()
     expect(container.querySelector('#video-create-your-profile video source')).toHaveAttribute('src', '/api/help-videos/create-your-profile/video')

@@ -9,6 +9,7 @@ import { BUSINESS } from '@/config/business'
 import { getVerifiedUser } from '@/features/auth/queries'
 import { summarizePlanPrices } from '@/features/billing/components/plan-cards'
 import { loadPublicPlanPrices } from '@/features/billing/public-prices'
+import { HELP_VIDEO_SLOTS, configuredHelpVideos, withHelpVideoLinksOn } from '@/features/help/how-to-videos'
 import { getCognitoEnvironment } from '@/lib/env'
 import { DISPLAY_MODE_COOKIE, isStandaloneCookie } from '@/lib/pwa/display-mode'
 
@@ -89,7 +90,9 @@ export default async function Home() {
   // Round I (I3): the Home Screen app starts at "/". A member who is still signed in opens on their feed.
   if (signedIn && isStandaloneCookie((await cookies()).get(DISPLAY_MODE_COOKIE)?.value)) redirect('/home')
   const googleEnabled = isGoogleSignInEnabled()
-  const faqs = landingFaqs({ googleEnabled })
+  // As on /help: "Watch" links only for videos that are set up, and nothing about videos when none is.
+  const videos = configuredHelpVideos(HELP_VIDEO_SLOTS)
+  const faqs = withHelpVideoLinksOn(landingFaqs({ googleEnabled }), videos)
 
   return (
     <>
@@ -99,6 +102,7 @@ export default async function Home() {
         signedIn={signedIn}
         googleEnabled={googleEnabled}
         faqs={faqs}
+        hasHowToVideos={videos.length > 0}
         prices={{
           creator: summarizePlanPrices(prices, 'creator_pro'),
           organization: summarizePlanPrices(prices, 'organization_pro'),

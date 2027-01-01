@@ -8,7 +8,7 @@ import { OPPORTUNITIES_MODES, type OpportunitiesMode, type OpportunitiesSetting 
 const MODES: Record<OpportunitiesMode, { label: string; text: string }> = {
   off: { label: 'Off', text: 'Nobody can open the section.' },
   admins: { label: 'Administrators only', text: 'For testing: platform administrators see it, everyone else sees nothing.' },
-  on: { label: 'On', text: 'Members see it. The usual rules decide who can browse and who can list.' },
+  on: { label: 'On', text: 'Every member sees the listings. The usual rules decide who can apply and who can list.' },
 }
 
 /** Admin › Site settings › Opportunities section: off, administrators only or on. */

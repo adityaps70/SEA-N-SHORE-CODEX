@@ -1,6 +1,6 @@
 import type { ListingStatus, ListingTerm } from './options'
 import { iso, type Query } from './db'
-import { activeMemberSql, CONTENT_COLUMN_NAMES, contentFromRow } from './sql'
+import { activeMemberSql, contentFromRow, contentSelectSql } from './sql'
 import type { ListingCertificate, ListingDocument, ListingVersion, ManagedListing, VersionState } from './types'
 
 type Row = Record<string, unknown>
@@ -49,7 +49,7 @@ export async function readManagedListing(query: Query, opportunityId: string): P
   if (!listing) return null
   const versions = await query(
     `select v.id, v.version_number, v.state, v.submitted_at, v.reviewed_at, v.review_reason, v.warnings, p.full_name as contact_name,
-            ${CONTENT_COLUMN_NAMES.map((column) => `v.${column}`).join(', ')}
+            ${contentSelectSql('v')}
      from public.opportunity_versions v
      left join public.profiles p on p.id = v.contact_profile_id
      where v.opportunity_id = $1 and v.state <> 'superseded'

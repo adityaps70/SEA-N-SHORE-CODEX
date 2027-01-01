@@ -6,7 +6,7 @@ import { LIMITS } from './options'
 import { listingStatus, readManagedListing } from './listing-reader'
 import { publicOfferWarnings } from './public-offer-warnings'
 import { listingTexts, missingForReview, type ListingContent } from './schemas'
-import { activeMemberSql, answersForListingSql, assertListingManager, CONTENT_COLUMN_NAMES, contentFromRow, contentValues } from './sql'
+import { activeMemberSql, answersForListingSql, assertListingManager, contentFromRow, contentSelectSql, contentToStore, hasRegistrationColumns } from './sql'
 import type { DocumentKind, ListingSummary, ManagedListing } from './types'
 import { CERTIFICATE_MISSING, REVIEW_COPY } from './wording'
 
@@ -40,12 +40,13 @@ async function editableVersion(query: Query, opportunityId: string) {
 }
 
 async function insertVersion(query: Query, input: { opportunityId: string; actorId: string; content: ListingContent }) {
+  const { columns, values } = await contentToStore(query, input.content)
   const [row] = await query(
-    `insert into public.opportunity_versions (opportunity_id, version_number, created_by, ${CONTENT_COLUMN_NAMES.join(', ')})
+    `insert into public.opportunity_versions (opportunity_id, version_number, created_by, ${columns.join(', ')})
      values ($1, (select coalesce(max(version_number), 0) + 1 from public.opportunity_versions where opportunity_id = $1), $2,
-             ${CONTENT_COLUMN_NAMES.map((_, index) => `$${index + 3}`).join(', ')})
+             ${columns.map((_, index) => `$${index + 3}`).join(', ')})
      returning id`,
-    [input.opportunityId, input.actorId, ...contentValues(input.content)],
+    [input.opportunityId, input.actorId, ...values],
   )
   return String(row!.id)
 }
@@ -70,6 +71,11 @@ export function createListingRepository(input: RepositoryInput = {}) {
         if (error instanceof Error && error.name === 'OpportunityError') return false
         throw error
       })
+    },
+
+    /** Can the form offer every registration yet, or (before migration 0131) only the CIN and the GST number? */
+    async acceptsEveryRegistration(): Promise<boolean> {
+      return hasRegistrationColumns(read)
     },
 
     async listForOrganization(actorId: string, companyId: string): Promise<ListingSummary[]> {
@@ -174,7 +180,7 @@ export function createListingRepository(input: RepositoryInput = {}) {
         )
         if (existing.length) return
         if (!listing.liveVersionId) refuse('not_editable')
-        const [live] = await query(`select ${CONTENT_COLUMN_NAMES.join(', ')} from public.opportunity_versions where id = $1`, [listing.liveVersionId])
+        const [live] = await query(`select ${contentSelectSql('v')} from public.opportunity_versions v where v.id = $1`, [listing.liveVersionId])
         const versionId = await insertVersion(query, { opportunityId, actorId, content: { ...contentFromRow(live!), notAnOfferConfirmed: false } })
         await query(
           `insert into public.opportunity_documents (version_id, kind, position, storage_path, file_name, size_bytes, show_to_members, uploaded_by)
@@ -190,10 +196,11 @@ export function createListingRepository(input: RepositoryInput = {}) {
         const listing = await lockForManager(query, actorId, opportunityId)
         const versionId = await editableVersion(query, opportunityId)
         await assertContact(query, listing.companyId, content.contactProfileId)
+        const { columns, values } = await contentToStore(query, content)
         await query(
-          `update public.opportunity_versions set ${CONTENT_COLUMN_NAMES.map((column, index) => `${column} = $${index + 2}`).join(', ')}, updated_at = now()
+          `update public.opportunity_versions set ${columns.map((column, index) => `${column} = $${index + 2}`).join(', ')}, updated_at = now()
            where id = $1`,
-          [versionId, ...contentValues(content)],
+          [versionId, ...values],
         )
         // The address follows the title until members have seen it.
         if (!listing.liveVersionId) await query(`update public.opportunities set slug = $2, updated_at = now() where id = $1`, [opportunityId, listingSlug(content.title)])
@@ -209,8 +216,8 @@ export function createListingRepository(input: RepositoryInput = {}) {
       return transaction(async (query) => {
         const listing = await lockForManager(query, actorId, opportunityId)
         const [row] = await query(
-          `select id, state, ${CONTENT_COLUMN_NAMES.join(', ')} from public.opportunity_versions
-           where opportunity_id = $1 and state in ('draft', 'changes_requested')`,
+          `select v.id, v.state, ${contentSelectSql('v')} from public.opportunity_versions v
+           where v.opportunity_id = $1 and v.state in ('draft', 'changes_requested')`,
           [opportunityId],
         )
         if (!row) refuse('nothing_to_submit')

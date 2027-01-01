@@ -137,4 +137,32 @@ describe('mobile edit profile routes', () => {
     expect(mocks.complete).not.toHaveBeenCalled()
     expect(mocks.changeUsername).not.toHaveBeenCalled()
   })
+
+  it('25 Dec: sends { action: "addOrganization" } to the profile change (the profile text path), with the bearer member', async () => {
+    const profile = await import('./route') as unknown as Record<string, Route>
+    mocks.verifyMobileRequest.mockResolvedValue({ user: null, sessionRevoked: false, tokenPresent: false })
+    const post = () => new Request('https://seanshore.example/api/mobile/v1/profile', {
+      method: 'POST',
+      headers: { authorization: 'Bearer t', 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'addOrganization', name: 'Example Shipping', organizationType: 'ship_manager', location: 'Kochi, India', country: 'IN' }),
+    })
+    expect((await profile.POST(post(), undefined)).status).toBe(401)
+    expect(mocks.change).not.toHaveBeenCalled()
+    mocks.verifyMobileRequest.mockResolvedValue({ user: USER, sessionRevoked: false, tokenPresent: true })
+    await profile.POST(post(), undefined)
+    expect(mocks.change).toHaveBeenCalledWith(USER, expect.any(Request))
+    expect(mocks.complete).not.toHaveBeenCalled()
+    expect(mocks.changeUsername).not.toHaveBeenCalled()
+  })
+
+  it('25 Dec: the new list kinds (role, organization_type, country) go to the same taxonomy read, signed-in only', async () => {
+    const taxonomy = await import('../taxonomy/route') as unknown as Record<string, Route>
+    mocks.verifyMobileRequest.mockResolvedValue({ user: null, sessionRevoked: false, tokenPresent: false })
+    expect((await taxonomy.GET(request('taxonomy?kind=role', 'GET'), undefined)).status).toBe(401)
+    expect(mocks.taxonomy).not.toHaveBeenCalled()
+    mocks.verifyMobileRequest.mockResolvedValue({ user: USER, sessionRevoked: false, tokenPresent: true })
+    for (const kind of ['role', 'organization_type', 'country']) await taxonomy.GET(request(`taxonomy?kind=${kind}`, 'GET'), undefined)
+    expect(mocks.taxonomy).toHaveBeenCalledTimes(3)
+    expect(mocks.taxonomy).toHaveBeenCalledWith(USER, expect.any(Request))
+  })
 })
