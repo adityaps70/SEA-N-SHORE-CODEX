@@ -111,8 +111,13 @@ test('Round P3 scales on requests per task up to 8, adds burst steps, pages on p
     const block = terraform.slice(terraform.indexOf(`"aws_cloudwatch_metric_alarm" "${alarm}"`))
     assert.match(block.slice(0, 1500), /alarm_actions\s*=\s*\[aws_sns_topic\.alerts\.arn\]/, alarm)
   }
-  // About ₹1,000 a month on MediaConvert only, emailed at 80% forecast and 100% actual.
-  assert.match(terraform, /resource "aws_budgets_budget" "mediaconvert"[\s\S]*?limit_amount\s*=\s*"11\.40"[\s\S]*?values\s*=\s*\["AWS Elemental MediaConvert"\]/)
+  // MediaConvert only, emailed at 80% forecast and 100% actual. Dec 2026: US$24.00 (course 240 + feed 300 minutes
+  // fully used stay under the 80% email), was US$11.40.
+  assert.match(terraform, /resource "aws_budgets_budget" "mediaconvert"[\s\S]*?limit_amount\s*=\s*"24\.00"[\s\S]*?values\s*=\s*\["AWS Elemental MediaConvert"\]/)
+  assert.match(script, /float\(after\.get\('limit_amount'\) or 0\) != 24\.0/)
+  assert.match(script, /\(\.BudgetLimit\.Amount \| tonumber\) == 24 and/)
+  // An update may change only the emails and the limit, and the limit only to US$24.00.
+  assert.match(script, /set\(changed\) - \{'notification', 'limit_amount'\}/)
   // The runner creates only these, updates the CPU alarm only to 70%/10 min and the target only to 2..8, and verifies live.
   for (const address of ['aws_appautoscaling_policy.requests', 'aws_appautoscaling_policy.requests_burst', 'aws_cloudwatch_metric_alarm.web_requests_burst', 'aws_appautoscaling_policy.cpu_burst', 'aws_cloudwatch_metric_alarm.web_cpu_burst', 'aws_cloudwatch_metric_alarm.web_latency_p95', 'aws_cloudwatch_metric_alarm.lambda_throttles']) {
     assert.ok(script.includes(`'${address}': {('create',)}`), address)

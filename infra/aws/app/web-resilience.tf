@@ -485,12 +485,20 @@ resource "aws_cloudwatch_metric_alarm" "lambda_throttles" {
   tags                = local.common_tags
 }
 
-# Round P3 (Part D): MediaConvert (course lesson and trailer videos) may cost at most about
-# ₹1,000 a month: US$11.40 at ₹88 per dollar. Email at 80% forecast and at 100% actual.
+# Round P3 (Part D): MediaConvert budget. Email at 80% forecast and at 100% actual.
+# Dec 2026 (draft, iPhone videos in the feed): set so that both monthly caps fully used stay under the 80% email,
+# so an email always means something is wrong (Mumbai, normalized minutes, Basic US$0.0075, Professional US$0.012):
+#   course videos, 240 min cap, Basic: 720p MP4 (HD 2) + HLS 720p (HD 2) + HLS 360p (SD 1) = 5 normalized min per
+#     minute; 2.5 + 2.5 + 1.25 = 6.25 for 60 fps sources: 240 x 6.25 x 0.0075 = US$11.25 at most;
+#   feed videos, 300 min cap, Professional (HDR tone mapping uses the color corrector): 720p MP4 at 30 fps (HD 2):
+#     300 x 2 x 0.012 = US$7.20 at most;
+#   together US$18.45; 18.45 / 0.8 = 23.06, so US$24.00 (about ₹2,112 at ₹88 per dollar).
+# When a private training customer's separate 2,000 minutes a month start (at most about ₹6,600 = US$75), raise it to
+# (18.45 + 75) / 0.8 = 116.81, so US$117.00 (about ₹10,296).
 resource "aws_budgets_budget" "mediaconvert" {
   name         = "${local.name_prefix}-mediaconvert-monthly"
   budget_type  = "COST"
-  limit_amount = "11.40"
+  limit_amount = "24.00"
   limit_unit   = "USD"
   time_unit    = "MONTHLY"
 

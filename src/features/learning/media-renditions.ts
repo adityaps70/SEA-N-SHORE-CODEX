@@ -14,7 +14,7 @@ export type RenditionKind = 'course_trailer' | 'lesson_video'
 export type RenditionStatus = 'queued' | 'processing' | 'ready' | 'error' | 'unreferenced'
 
 export const RENDITION_KINDS: readonly RenditionKind[] = ['course_trailer', 'lesson_video']
-/** Source minutes per month the worker may transcode (about US$9 at Basic-tier HD/SD rates, under the US$11.40 budget). */
+/** Source minutes per month the worker may transcode (about US$9 at Basic-tier HD/SD rates, US$11.25 for 60 fps sources; the MediaConvert budget, shared with feed videos, is in web-resilience.tf). */
 export const DEFAULT_MONTHLY_TRANSCODE_MINUTES = 240
 /** Jobs running at once. */
 export const MAX_CONCURRENT_TRANSCODES = 2
