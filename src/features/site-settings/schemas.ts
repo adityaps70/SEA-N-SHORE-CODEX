@@ -226,7 +226,7 @@ export const SITE_SETTING_DEFAULTS: { [K in SiteSettingKey]: SiteSettingValue<K>
   grievance_officer: { name: '', email: '', responseTime: '' },
   about_page: { founders: [], team: [], partners: [], memberNumbers: { enabled: false, members: true, organizations: true, courses: true } },
   // The accounts already linked in the site footer (components/navigation/social-links.ts) until an admin edits them.
-  social_handles: { instagram: 'seaandshore.in', linkedin: '', facebook: 'seaandshore.in', x: 'inseaandshore', youtube: '' },
+  social_handles: { instagram: 'seaandshore.in', linkedin: '', facebook: 'seanshore.in', x: 'inseaandshore', youtube: '' },
   signup_protection: {
     blockedEmailDomains: [...DEFAULT_BLOCKED_EMAIL_DOMAINS],
     reservedWords: [...DEFAULT_RESERVED_WORDS],
