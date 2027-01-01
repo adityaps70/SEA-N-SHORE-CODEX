@@ -153,6 +153,8 @@ function createFakeDatabase() {
     const v = values ?? []
 
     if (text.includes('from public.user_roles')) return v[0] === adminUserId ? [{ allowed: true }] : []
+    // Private training's active course limit (part 5): this trainer's course has no organization, so no limit applies.
+    if (text.includes('join public.company_private_training')) return []
 
     // Course manager locks (details, submit, withdraw, curriculum): ownership enforced via the access SQL.
     if (text.includes('from public.learning_courses course') && text.includes('for update')) {

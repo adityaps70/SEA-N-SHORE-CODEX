@@ -21,6 +21,8 @@ const GATE = /\b(adminActionMfaMissing|requirePlatformAdministratorUser|canUsePl
 const ADMIN_ACTION_MODULES: Array<[path: string, exports: string[]]> = [
   ['src/features/admin/actions.ts', ['reviewCompanyAccessRequest', 'reviewOrganizationApplication', 'moderateContent']],
   ['src/features/admin/membership-actions.ts', ['grantAdminEntitlement', 'revokeAdminEntitlement']],
+  // Company private training, part 5 (owner, 29 Dec 2026): the private training switch and "Give Organization Pro until <date>".
+  ['src/features/admin/private-training-admin-actions.ts', ['savePrivateTraining', 'switchOffPrivateTraining', 'giveOrganizationProUntil']],
   ['src/features/learning/admin-actions.ts', ['reviewMentorApplication', 'reviewCourse']],
   ['src/features/verifications/actions.ts', ['reviewCreatorVerificationApplication']],
   ['src/features/organizations/access-request-actions.ts', ['decideOrganizationAccessRequest']],
@@ -134,7 +136,7 @@ describe('platform-admin server actions are MFA-gated (Round 15)', () => {
 
   it('lists every exported action of the admin-only modules', () => {
     const adminOnly = ADMIN_ACTION_MODULES.filter(([path]) => /(^src\/features\/admin\/|admin-actions\.ts$)/.test(path))
-    expect(adminOnly.length).toBe(25)
+    expect(adminOnly.length).toBe(26)
     for (const [path, names] of adminOnly) {
       const exported = [...read(path).matchAll(/^export async function (\w+)\(/gm)].map((match) => match[1])
       expect(exported.sort(), path).toEqual([...names].sort())
