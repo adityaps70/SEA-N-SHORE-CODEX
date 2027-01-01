@@ -20,6 +20,7 @@ import type {
 import { EMPTY_REACTION_SUMMARY, POST_REACTIONS, reactionCount } from './types'
 import { roleDisplayLabel } from '@/features/roles/taxonomy'
 import { communityImageUrl } from '@/features/community/repository'
+import { feedVideoConversionFromUrl } from './media-policy'
 
 type MaritimeSummaryRow = {
   rank: string | null
@@ -320,8 +321,18 @@ function mapComment(row: FeedCommentRow, signedUrls: Map<string, string>): FeedC
   }
 }
 
-function mapMediaItems(row: FeedPostRow, signedUrls: Map<string, string>) {
-  return mediaRows(row.post_media).map((media, index) => ({
+/** iPhone videos: the conversion state their media URL carries (media.ts resolveFeedMediaUrls). */
+function videoConversionOf(url: string | undefined) {
+  const state = feedVideoConversionFromUrl(url)
+  return state ? { videoConversion: state } : {}
+}
+
+/**
+ * The post's media. iPhone videos: a video whose conversion failed is shown only to its author (with what to do);
+ * everyone else gets the post without it (owner, 30 Dec 2026).
+ */
+function mapMediaItems(row: FeedPostRow, signedUrls: Map<string, string>, viewerIsAuthor = false) {
+  const items = mediaRows(row.post_media).map((media, index) => ({
     id: media.id ?? null,
     storagePath: media.storage_path,
     mimeType: media.mime_type,
@@ -330,11 +341,28 @@ function mapMediaItems(row: FeedPostRow, signedUrls: Map<string, string>) {
     position: Number(media.position ?? index),
     fileName: media.file_name ?? null,
     pageCount: media.page_count == null ? null : Number(media.page_count),
+    ...videoConversionOf(signedUrls.get(media.storage_path)),
   }))
+  return viewerIsAuthor ? items : items.filter((item) => item.videoConversion !== 'failed')
 }
 
-function mapMedia(row: FeedPostRow, signedUrls: Map<string, string>) {
-  return mapMediaItems(row, signedUrls)[0] ?? null
+function mapMedia(row: FeedPostRow, signedUrls: Map<string, string>, viewerIsAuthor = false) {
+  return mapMediaItems(row, signedUrls, viewerIsAuthor)[0] ?? null
+}
+
+/** Whether one of the post's videos failed to convert (iPhone videos; only ever true while the switch is on). */
+function hasFailedVideo(row: FeedPostRow, signedUrls: Map<string, string>) {
+  return mediaRows(row.post_media).some((media) => feedVideoConversionFromUrl(signedUrls.get(media.storage_path)) === 'failed')
+}
+
+/**
+ * iPhone videos (owner, 30 Dec 2026): a post left with nothing to show once its failed video is taken away (no text,
+ * no other media, no poll, repost or job card) is hidden from everyone but its author until the author deletes it or
+ * posts again. Posts always carry text today (posts_body_check), so this is a safety net for the rule.
+ */
+export function emptiedByFailedVideo(row: FeedPostRow, post: FeedPost, signedUrls: Map<string, string>) {
+  if (post.viewerOwns || !hasFailedVideo(row, signedUrls)) return false
+  return !post.body.trim() && !post.mediaItems?.length && !post.media && !post.poll && !post.repostOf && !post.jobShare
 }
 
 function mapPoll(row: FeedPostRow, viewer: FeedViewerState) {
@@ -355,8 +383,10 @@ function mapPoll(row: FeedPostRow, viewer: FeedViewerState) {
   }
 }
 
-function mapRepostSource(row: FeedPostRow | null, viewer: FeedViewerState, signedUrls: Map<string, string>): FeedRepostSource | null {
+function mapRepostSource(row: FeedPostRow | null, viewer: FeedViewerState, signedUrls: Map<string, string>, viewerProfileId = ''): FeedRepostSource | null {
   if (!row || row.post_type === 'repost') return null
+  const author = mapAuthor(row.profiles, signedUrls)
+  const viewerIsAuthor = Boolean(viewerProfileId) && author.id === viewerProfileId
   return {
     id: row.id,
     category: row.category,
@@ -364,9 +394,9 @@ function mapRepostSource(row: FeedPostRow | null, viewer: FeedViewerState, signe
     postType: row.post_type,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
-    author: mapAuthor(row.profiles, signedUrls),
-    media: mapMedia(row, signedUrls),
-    mediaItems: mapMediaItems(row, signedUrls),
+    author,
+    media: mapMedia(row, signedUrls, viewerIsAuthor),
+    mediaItems: mapMediaItems(row, signedUrls, viewerIsAuthor),
     poll: mapPoll(row, viewer),
     mentions: mapMentions(row.post_mentions),
     organizationMentions: mapOrganizationMentions(row.post_organization_mentions),
@@ -400,10 +430,10 @@ export function mapFeedPost(
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     author,
-    media: mapMedia(row, signedUrls),
-    mediaItems: mapMediaItems(row, signedUrls),
+    media: mapMedia(row, signedUrls, viewerOwns),
+    mediaItems: mapMediaItems(row, signedUrls, viewerOwns),
     poll: mapPoll(row, viewer),
-    repostOf: mapRepostSource(repostSource, viewer, signedUrls),
+    repostOf: mapRepostSource(repostSource, viewer, signedUrls, viewerProfileId),
     reactionSummary,
     reactionCount: reactionCount(reactionSummary),
     viewerReaction,

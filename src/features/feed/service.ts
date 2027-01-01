@@ -16,6 +16,7 @@ import { createFeedSocialWriterForClient, type FeedSocialWriter } from './social
 import { roleDisplayLabel } from '@/features/roles/taxonomy'
 import { createSocialActionQuotasForClient, type SocialActionQuotas } from '@/features/social/quotas'
 import type { PostAudience, PostCategory, PostReactionType, ReactionDetailsPage, ReactionTargetType } from './types'
+import { convertedVideoStoragePath, isConvertibleVideoMime } from './media-policy'
 
 /** `quotas` (Round 14, 2.8) counts the member's posts, comments and reactions in the same transaction. */
 type FeedTransaction = <T>(
@@ -304,6 +305,19 @@ async function notifyGroupPost(
   }
 }
 
+/**
+ * What the post stores for one checked upload. An iPhone video (MOV, only accepted while feed video conversion is on)
+ * is stored as the MP4 it is being converted to, and its reserved conversion joins the queue in the same transaction:
+ * the post shows "being prepared" until the MP4 is ready and checked.
+ */
+async function storedPostMedia(repository: FeedRepository, actorId: string, postId: string, media: FeedMediaInput): Promise<FeedMediaInput> {
+  if (!isConvertibleVideoMime(media.mimeType)) return media
+  const converted = convertedVideoStoragePath(media.storagePath)
+  if (!converted) serviceError('feed_media_reference_invalid')
+  if (!await repository.queueVideoConversion(actorId, postId, media.storagePath)) serviceError('feed_video_conversion_unavailable')
+  return { ...media, storagePath: converted, mimeType: 'video/mp4' }
+}
+
 /** The actor must be an active member of a live group to post in it. */
 async function assertCanPostInGroup(repository: FeedRepository, actorId: string, groupId: string) {
   const group = await repository.getGroupPostingAccess(actorId, groupId)
@@ -352,7 +366,7 @@ export function createFeedService(input: {
         ...(post.companyId ? { companyId: post.companyId } : {}),
         ...(post.groupId ? { groupId: post.groupId } : {}),
       })
-      for (const media of post.media ?? []) await repository.insertPostMedia(id, media)
+      for (const media of post.media ?? []) await repository.insertPostMedia(id, await storedPostMedia(repository, actorId, id, media))
       const mentions = post.mentionProfileIds?.length
         ? await repository.insertPostMentions(actorId, id, post.mentionProfileIds)
         : []

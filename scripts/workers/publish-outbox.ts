@@ -26,6 +26,7 @@ import { createMobilePushWorker } from '../../src/features/mobile-push/worker'
 import { mobilePushLogLine } from '../../src/features/mobile-push/log-line'
 import { createProductionAccountSecurityEmailWorker } from '../../src/features/account-security/security-email-runtime'
 import { createMediaTranscodeSweep } from '../../src/features/learning/media-transcode-worker'
+import { createFeedVideoConversionSweep } from '../../src/features/feed/video-conversion-runtime'
 import { createSignupSpikeCheck } from '../../src/features/admin/signup-spike'
 import { SITE_VISIT_CLEANUP_MS, runSiteVisitCleanup } from '../../src/features/site-visits/visit-cleanup'
 import { SEO_SYNC_CHECK_MS, runSeoSyncIfDue } from '../../src/features/seo-dashboard/sync'
@@ -146,6 +147,10 @@ let nextAccountSecurityEmailSweepAt = 0
 const MEDIA_TRANSCODE_SWEEP_MS = 60 * 1000
 let nextMediaTranscodeSweepAt = 0
 const mediaTranscodeSweep = createMediaTranscodeSweep()
+// iPhone videos in the feed (owner-approved, Dec 2026): conversions, once a minute, with the same MediaConvert role.
+// Off unless the worker task also has FEED_VIDEO_CONVERSION_ENABLED=true.
+let nextFeedVideoSweepAt = 0
+const feedVideoConversionSweep = createFeedVideoConversionSweep()
 const accountSecurityEmailWorker = createProductionAccountSecurityEmailWorker()
 // Sign-up protection (owner, 1 Dec), rule 5: once an hour, email the owner once per sign-up spike (more accounts in
 // the last hour than Admin › Settings › Sign-up protection allows). Counts only; nothing is blocked.
@@ -548,6 +553,16 @@ async function runMediaTranscodeSweepIfDue() {
   }
 }
 
+async function runFeedVideoConversionSweepIfDue() {
+  if (!feedVideoConversionSweep || Date.now() < nextFeedVideoSweepAt) return
+  nextFeedVideoSweepAt = Date.now() + MEDIA_TRANSCODE_SWEEP_MS
+  try {
+    await feedVideoConversionSweep()
+  } catch (error) {
+    console.error('[feed_video_conversion_sweep_error]', error instanceof Error ? error.name : 'unknown_error')
+  }
+}
+
 async function runSignupSpikeCheckIfDue() {
   const now = Date.now()
   if (now < nextSignupSpikeCheckAt) return
@@ -610,6 +625,7 @@ async function main() {
       await runNotificationEmailSweepIfDue()
       await runAccountSecurityEmailSweepIfDue()
       await runMediaTranscodeSweepIfDue()
+      await runFeedVideoConversionSweepIfDue()
       await runSignupSpikeCheckIfDue()
       if (consecutiveIdleBatches > 0) await sleep(outboxIdleDelayMs(consecutiveIdleBatches))
       if (result.failed > 0) await sleep(2000)

@@ -7,6 +7,7 @@ import { discoverableProfileSql, testAccountFlagReady } from '@/features/profile
 import { organizationIdOpenSql } from '@/features/organizations/organization-closure'
 import type { FeedCommentRow, FeedPostRow, FeedViewerState, HiddenPostSourceRow } from './mappers'
 import type { FeedCursor, FeedPostType, PostAudience, PostCategory, PostReactionType, ReactionTargetType, RecentlyDeletedPost } from './types'
+import { queueFeedVideoConversion, type Query as FeedVideoQuery } from './video-conversions'
 
 type FeedQuery = (text: string, values?: readonly unknown[]) => Promise<QueryResultRow[]>
 
@@ -1476,6 +1477,11 @@ export function createFeedRepository(input: { query?: FeedQuery; testAccountFlag
     return rows.map((row) => row.storage_path)
   }
 
+  /** iPhone videos: the reserved upload joins the conversion queue with its post (video-conversions.ts). */
+  async function queueVideoConversion(profileId: string, postId: string, sourcePath: string) {
+    return queueFeedVideoConversion(queryRows as FeedVideoQuery, { profileId, postId, sourcePath })
+  }
+
   async function isPostMediaAttached(storagePath: string) {
     const rows = await queryRows(`select exists (select 1 from public.post_media where storage_path = $1) as attached`, [storagePath]) as Array<QueryResultRow & { attached: boolean }>
     return Boolean(rows[0]?.attached)
@@ -1776,6 +1782,7 @@ export function createFeedRepository(input: { query?: FeedQuery; testAccountFlag
     insertPhotoTags,
     deletePhotoTag,
     insertPostMedia,
+    queueVideoConversion,
     isPostMediaAttached,
     listPostedVideoStoragePaths,
     insertPollPost,

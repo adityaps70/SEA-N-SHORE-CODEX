@@ -1,6 +1,14 @@
 import { createMediaUploadUrl } from '@/lib/aws/storage'
+import { query as databaseQuery, withTransaction } from '@/lib/db/client'
 import { createPendingPostMediaUpload, removeFeedImage } from './media'
-import { POST_VIDEO_POSTER_MIME, isOwnedPostMediaStoragePath } from './media-policy'
+import { POST_VIDEO_POSTER_MIME, isConvertibleVideoMime, isOwnedPostMediaStoragePath } from './media-policy'
+import {
+  abandonFeedVideoUpload,
+  reserveFeedVideoConversion,
+  type FeedVideoReservation,
+  type FeedVideoReservationResult,
+  type Query,
+} from './video-conversions'
 import {
   POST_MEDIA_DISCARD_FAILED,
   POST_MEDIA_INVALID,
@@ -31,8 +39,26 @@ function safeErrorCode(error: unknown): string {
   return /^[a-z][a-z0-9_]{0,79}$/.test(message) ? message : 'unknown_error'
 }
 
-/** Signed uploads for a checked batch, all under one post id (a new one unless the batch continues one). */
-export async function createPostMediaUploadsFor(profileId: string, batch: CheckedPostMediaUploadBatch): Promise<PostMediaUploadsResult> {
+const productionQuery: Query = (text, values) => databaseQuery(text, values)
+
+/** iPhone videos: the daily and monthly limits, checked and reserved before the upload is signed (video-conversions.ts). */
+export type PostMediaUploadOptions = {
+  reserveVideoConversion?: (reservation: FeedVideoReservation) => Promise<FeedVideoReservationResult>
+}
+
+const productionUploadOptions: Required<PostMediaUploadOptions> = {
+  reserveVideoConversion: (reservation) => reserveFeedVideoConversion(
+    (work) => withTransaction((client) => work(async (text, values) => (await client.query(text, values)).rows)),
+    reservation,
+  ),
+}
+
+/**
+ * Signed uploads for a checked batch, all under one post id (a new one unless the batch continues one). An iPhone
+ * video (only in a batch checked with conversion on) is signed only after its conversion is reserved: a member at 5
+ * today, or a month at its 300 minutes, gets the words that say MP4 or WebM still works.
+ */
+export async function createPostMediaUploadsFor(profileId: string, batch: CheckedPostMediaUploadBatch, options: PostMediaUploadOptions = productionUploadOptions): Promise<PostMediaUploadsResult> {
   const postId = batch.postId ?? crypto.randomUUID()
   try {
     const uploads = await Promise.all(batch.files.map((file) => createPendingPostMediaUpload({
@@ -41,6 +67,15 @@ export async function createPostMediaUploadsFor(profileId: string, batch: Checke
       mimeType: file.mimeType,
       size: file.size,
     })))
+    for (const [index, upload] of uploads.entries()) {
+      if (!isConvertibleVideoMime(upload.mimeType)) continue
+      const reserve = options.reserveVideoConversion ?? productionUploadOptions.reserveVideoConversion
+      const reserved = await reserve({ profileId, postId, sourcePath: upload.storagePath, sourceBytes: upload.size, video: batch.files[index]?.video })
+      if (!reserved.ok) {
+        console.info('[feed_video_upload_refused]', { reason: reserved.reason })
+        return { ok: false, error: reserved.error }
+      }
+    }
     return { ok: true, uploads }
   } catch (error) {
     console.error('[feed_media_presign_failed]', { errorCode: safeErrorCode(error) })
@@ -78,6 +113,10 @@ export async function discardPendingPostMediaFor(profileId: string, media: Check
   try {
     await assertPendingMediaDiscardableWithAurora(profileId, media.storagePath)
     await removeFeedImage(media.storagePath)
+    // An iPhone video taken out before posting no longer counts against the member's day or the month.
+    if (isConvertibleVideoMime(media.mimeType)) {
+      await abandonFeedVideoUpload(productionQuery, { profileId, sourcePath: media.storagePath }).catch(() => undefined)
+    }
     return { ok: true }
   } catch {
     return { ok: false, error: POST_MEDIA_DISCARD_FAILED }

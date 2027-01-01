@@ -4,7 +4,7 @@ import { requireAwsUser, type AwsVerifiedUser } from '@/features/auth/aws-querie
 import { communityRepository } from '@/features/community/repository'
 import { getPreferredFeedAuthorIds, getPreferredFeedAuthorIdsFor } from '@/features/network/queries'
 import { resolveFeedMediaUrls } from './media'
-import { feedAuthorAvatarPath, feedPhotoTagAvatarPaths, feedPostMediaPaths, hiddenPostPaths, mapFeedPost, mapHiddenPost, organizationLogoUrl, type FeedCommentRow, type FeedPostRow } from './mappers'
+import { emptiedByFailedVideo, feedAuthorAvatarPath, feedPhotoTagAvatarPaths, feedPostMediaPaths, hiddenPostPaths, mapFeedPost, mapHiddenPost, organizationLogoUrl, type FeedCommentRow, type FeedPostRow } from './mappers'
 import { postPermissions } from './post-permissions'
 import { prioritizeRecentFeedRows } from './ranking'
 import { feedRepository, type FeedRepository } from './repository'
@@ -216,7 +216,13 @@ export function createFeedQueries(input: {
       const loaded = (commentsByPost.get(row.id) ?? []).filter((comment) => !comment.deleted_at).length
       return { ...post, commentsComplete: loaded >= post.commentCount }
     })
-    return applyJobShares(await applyGroupModeration(await applyOrganizationPermissions(rows, posts, viewerId), viewerId))
+    const shown = await applyJobShares(await applyGroupModeration(await applyOrganizationPermissions(rows, posts, viewerId), viewerId))
+    return withoutEmptiedPosts(rows, shown, signedUrls)
+  }
+
+  /** iPhone videos: a post with nothing left once its failed video is hidden stays out (mappers.emptiedByFailedVideo). */
+  function withoutEmptiedPosts(rows: FeedPostRow[], posts: FeedPost[], signedUrls: Map<string, string>) {
+    return posts.filter((post, index) => !rows[index] || !emptiedByFailedVideo(rows[index], post, signedUrls))
   }
 
   /**
@@ -237,14 +243,14 @@ export function createFeedQueries(input: {
     const signedUrls = await input.resolveMediaUrls(paths)
     const sourceById = new Map(repostSources.map((row) => [row.id, row] as const))
     const emptyViewer = { postReactions: new Map(), likedPostIds: new Set<string>(), savedPostIds: new Set<string>(), pollVotes: new Map<string, string>() }
-    return applyJobShares(rows.map((row) => ({
+    return withoutEmptiedPosts(rows, await applyJobShares(rows.map((row) => ({
       ...mapFeedPost({
         ...row,
         post_comments: [],
         repost_source: row.repost_of_post_id ? sourceById.get(row.repost_of_post_id) ?? null : null,
       }, emptyViewer, signedUrls),
       comments: [],
-    })))
+    }))), signedUrls)
   }
 
   async function getFeedPage(request: FeedRequest = {}): Promise<FeedPage> {
