@@ -3,6 +3,7 @@ import { query as databaseQuery, withTransaction, type DatabaseQueryClient } fro
 import { createResendEmailClient, loadResendApiKey, ResendApiError, type ResendEmailClient } from '@/lib/email/resend'
 import { withEmailSuppression } from '@/lib/email/suppression'
 import { LEARNING_EMAIL_FROM, learningEmailSiteUrl } from '../learning-email'
+import { note, paragraph, renderEmailFrame } from '@/features/email-design/frame'
 import { consentWording, INVITATION_DAYS } from './crew-rules'
 
 /**
@@ -19,15 +20,16 @@ const MAX_ATTEMPTS = 5
 
 export type CompanyInvitationDelivery = { id: string; email: string; companyName: string; inviterName: string; isMember: boolean }
 
-function escapeHtml(value: string) {
-  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;')
-}
-
-export function companyInvitationEmail(input: { id: string; companyName: string; inviterName: string; isMember: boolean; siteUrl?: string }) {
+/**
+ * `consentSummary` is the sharing sentence of the consent terms the person will see when they open the invitation.
+ * It defaults to today's wording (crew-rules consentWording); a caller that knows the organization's terms version
+ * passes that version's summary, so the email always matches the terms on the invitation page.
+ */
+export function companyInvitationEmail(input: { id: string; companyName: string; inviterName: string; isMember: boolean; siteUrl?: string; consentSummary?: string }) {
   const siteUrl = learningEmailSiteUrl(input.siteUrl)
   const invitationUrl = `${siteUrl}/learn/company-invitations/${encodeURIComponent(input.id)}`
   const signUpUrl = `${siteUrl}/auth/sign-up`
-  const wording = consentWording(input.companyName)
+  const consentSummary = input.consentSummary ?? consentWording(input.companyName).summary
   const message = `${input.inviterName} has invited you to ${input.companyName}'s crew training on Sea N Shore.`
   const how = input.isMember
     ? `Open the invitation to accept or decline. It is open for ${INVITATION_DAYS} days.`
@@ -36,24 +38,23 @@ export function companyInvitationEmail(input: { id: string; companyName: string;
   const actionLabel = input.isMember ? 'Open the invitation' : 'Create my account'
   const text = [
     message,
-    wording.summary,
+    consentSummary,
     how,
     `${actionLabel}: ${actionUrl}`,
     ...(input.isMember ? [] : [`Then open the invitation: ${invitationUrl}`]),
     'If you were not expecting this, you can ignore this email.',
   ].join('\n\n')
-  const html = `<!doctype html><html><body style="margin:0;background:#f7fafb;font-family:Arial,Helvetica,sans-serif;color:#102532">
-<div style="max-width:600px;margin:0 auto;padding:24px">
-<p style="font-weight:bold;color:#071b2d;font-size:18px;margin:0 0 20px">Sea N Shore</p>
-<div style="background:#ffffff;border-radius:16px;padding:24px">
-<p style="margin:0 0 12px;font-size:16px;line-height:1.6">${escapeHtml(message)}</p>
-<p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:#33505f">${escapeHtml(wording.summary)}</p>
-<p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#33505f">${escapeHtml(how)}</p>
-<p style="margin:0 0 16px"><a href="${escapeHtml(actionUrl)}" style="display:inline-block;background:#075e82;color:#ffffff;text-decoration:none;padding:12px 20px;border-radius:10px;font-weight:bold">${escapeHtml(actionLabel)}</a></p>
-${input.isMember ? '' : `<p style="margin:0;font-size:13px"><a href="${escapeHtml(invitationUrl)}" style="color:#075e82">Open the invitation after signing up</a></p>`}
-</div>
-<div style="font-size:12px;color:#607481;padding:16px 4px;line-height:1.5">If you were not expecting this, you can ignore this email.</div>
-</div></body></html>`
+  const html = renderEmailFrame({
+    siteUrl,
+    area: 'Crew training',
+    preheader: `Accept or decline within ${INVITATION_DAYS} days.`,
+    tag: ['Invitation', 'ocean'],
+    title: `${input.companyName} invited you to its crew training`,
+    body: paragraph(message) + note(consentSummary, 'ocean', 'What they can see') + paragraph(how),
+    cta: [actionLabel, actionUrl],
+    ...(input.isMember ? {} : { second: ['Open the invitation after signing up', invitationUrl] as [string, string] }),
+    why: 'If you were not expecting this, you can ignore this email.',
+  })
   return { subject: `${input.companyName} invited you to its crew training on Sea N Shore`, text, html }
 }
 

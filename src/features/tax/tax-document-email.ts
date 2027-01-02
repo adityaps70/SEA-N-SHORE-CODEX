@@ -2,6 +2,7 @@ import type { QueryResultRow } from 'pg'
 import { withTransaction, type DatabaseQueryClient } from '@/lib/db/client'
 import { createResendEmailClient, loadResendApiKey, ResendApiError, type ResendEmailClient } from '@/lib/email/resend'
 import { withEmailSuppression } from '@/lib/email/suppression'
+import { course, facts, paragraph, renderEmailFrame, type FactRow } from '@/features/email-design/frame'
 import { learningEmailSiteUrl } from '@/features/learning/learning-email'
 import { taxMoney } from './gst'
 import { buildCreditNotePdf, buildTaxInvoicePdf, taxDocumentDate, taxDocumentFileName } from './tax-document-pdf'
@@ -31,10 +32,6 @@ type LoadedDocument = {
   email: string | null
 }
 
-function escapeHtml(value: string) {
-  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;')
-}
-
 /** The email that carries a tax invoice or credit note. Names no one: the buyer's name is on the PDF only. */
 export function taxDocumentEmail(input: { invoice: TaxInvoice; note?: TaxCreditNote | null; courseTitle: string; siteUrl?: string }) {
   const { invoice, note } = input
@@ -43,7 +40,8 @@ export function taxDocumentEmail(input: { invoice: TaxInvoice; note?: TaxCreditN
     : `${learningEmailSiteUrl(input.siteUrl)}/learn/my-learning?tab=purchases`
   const lifetime = invoice.lifetimeOrderId !== null
   const purchase = lifetime ? 'the Founding Member plan' : `"${input.courseTitle.trim() || 'your Sea N Shore course'}"`
-  const subject = note ? `Credit note ${note.creditNoteNumber}` : `Your Sea N Shore tax invoice ${invoice.invoiceNumber}`
+  // Owner (2 Jan 2027, approved email design): the one subject that changes.
+  const subject = note ? `Your refund: credit note ${note.creditNoteNumber}` : `Your Sea N Shore tax invoice ${invoice.invoiceNumber}`
   const message = note
     ? `Your purchase of ${purchase} was refunded. Credit note ${note.creditNoteNumber} for ${taxMoney(note.totalMinor, invoice.currency)} against invoice ${invoice.invoiceNumber} dated ${taxDocumentDate(invoice.invoiceDate)} is attached as a PDF.`
     : lifetime
@@ -55,16 +53,54 @@ export function taxDocumentEmail(input: { invoice: TaxInvoice; note?: TaxCreditN
   const footer = 'Beaufort Marine Services LLP (Sea N Shore), GSTIN ' + invoice.supplier.gstin
   const linkLabel = invoice.lifetimeOrderId !== null ? 'Plan & billing' : 'My purchases'
   const text = [message, keep, `${linkLabel}: ${purchasesUrl}`, footer].join('\n\n')
-  const html = `<!doctype html><html><body style="margin:0;background:#f7fafb;font-family:Arial,Helvetica,sans-serif;color:#102532">
-<div style="max-width:600px;margin:0 auto;padding:24px">
-<p style="font-weight:bold;color:#071b2d;font-size:18px;margin:0 0 20px">Sea N Shore</p>
-<div style="background:#ffffff;border-radius:16px;padding:24px">
-<p style="margin:0 0 12px;font-size:16px;line-height:1.6">${escapeHtml(message)}</p>
-<p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#33505f">${escapeHtml(keep)}</p>
-<p style="margin:0"><a href="${escapeHtml(purchasesUrl)}" style="display:inline-block;background:#075e82;color:#ffffff;text-decoration:none;padding:12px 20px;border-radius:10px;font-weight:bold">${escapeHtml(linkLabel)}</a></p>
-</div>
-<div style="font-size:12px;color:#607481;padding:16px 4px;line-height:1.5">${escapeHtml(footer)}</div>
-</div></body></html>`
+  // The approved design: the course (or the plan), the document number and the amount in a table.
+  const siteUrl = learningEmailSiteUrl(input.siteUrl)
+  const courseName = input.courseTitle.trim() || 'Your Sea N Shore course'
+  const total = taxMoney(invoice.totalMinor, invoice.currency)
+  const html = note
+    ? renderEmailFrame({
+      siteUrl,
+      area: 'Refund',
+      preheader: `Credit note ${note.creditNoteNumber} is attached as a PDF.`,
+      tag: ['Refunded', 'ocean'],
+      title: 'Your purchase was refunded',
+      body: (lifetime ? '' : course(courseName))
+        + facts([
+          ...(lifetime ? [['Plan', 'Founding Member'] as FactRow] : []),
+          ['Refund amount', taxMoney(note.totalMinor, invoice.currency), true],
+          ['Credit note', note.creditNoteNumber],
+          ['Against invoice', `${invoice.invoiceNumber}, ${taxDocumentDate(invoice.invoiceDate)}`],
+        ])
+        + paragraph(`The credit note is attached as a PDF. ${keep}`, { size: 15 }),
+      cta: [linkLabel, purchasesUrl],
+      why: footer,
+    })
+    : lifetime
+      ? renderEmailFrame({
+        siteUrl,
+        area: 'Founding Member',
+        gold: true,
+        preheader: 'Your GST tax invoice is attached as a PDF.',
+        tag: ['Founding Member', 'gold'],
+        title: 'Welcome aboard, Founding Member',
+        body: paragraph('Thank you for becoming a Founding Member of Sea N Shore.')
+          + facts([['Plan', 'Creator Pro for life'], ['Tax invoice', invoice.invoiceNumber], ['Total paid', total, true]])
+          + paragraph(`Your GST tax invoice is attached as a PDF. ${keep}`, { size: 15 }),
+        cta: ['Open Plan & billing', purchasesUrl],
+        why: footer,
+      })
+      : renderEmailFrame({
+        siteUrl,
+        area: 'Invoice',
+        preheader: 'Your GST tax invoice is attached as a PDF.',
+        tag: ['Paid', 'green'],
+        title: 'Thank you for your purchase',
+        body: course(courseName)
+          + facts([['Tax invoice', invoice.invoiceNumber], ['Total paid', total, true]])
+          + paragraph(`Your GST tax invoice is attached as a PDF. ${keep}`, { size: 15 }),
+        cta: [linkLabel, purchasesUrl],
+        why: footer,
+      })
   return { subject, text, html }
 }
 

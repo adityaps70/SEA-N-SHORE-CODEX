@@ -12,7 +12,7 @@ import type { PlanTrials2027 } from '@/features/site-settings/schemas'
 import { loadPlanTrialSettings } from './trial-offer'
 import { closeTrialRecord, dueTrialReminders, endTrial, extendTrial, reminderSentPatch, startTrial, trialReminderCopy, trialReminderDedupeKey, type TrialReminder } from './trials'
 import { createChargeNoticeMailer, type ChargeNoticeMailer } from './charge-notice'
-import { mandateTrialReminderCopy } from './trial-emails'
+import { mandateTrialReminderCopy, oldTrialReminderHtml } from './trial-emails'
 
 /**
  * Free trials for Creator Pro and Organization Pro: start (member / organization admin),
@@ -30,21 +30,21 @@ import { mandateTrialReminderCopy } from './trial-emails'
 
 type RunInTransaction = <T>(fn: (client: DatabaseQueryClient) => Promise<T>) => Promise<T>
 
-export type TrialReminderMailer = (input: { to: string; subject: string; text: string }) => Promise<boolean>
+export type TrialReminderMailer = (input: { to: string; subject: string; text: string; html?: string }) => Promise<boolean>
 
 /** Sends through the newsletter's verified SES sender when production sending is on; otherwise a no-op. */
 export function createTrialReminderMailer(env: Record<string, string | undefined> = process.env): TrialReminderMailer | null {
   const config = getNewsletterConfig(env)
   if (!newsletterSendingStatus(config).enabled || !config.fromAddress) return null
   const client = createSesV2Client({ region: config.region })
-  return async ({ to, subject, text }) => {
+  return async ({ to, subject, text, html }) => {
     if (await emailSuppressions.isSuppressed(to)) return false
     await client.sendEmail({
       from: config.fromAddress!,
       to,
       subject,
       text,
-      html: `<p>${text.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</p><p><a href="${config.siteUrl}/settings/billing">Choose a plan</a></p>`,
+      html: html ?? `<p>${text.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</p><p><a href="${config.siteUrl}/settings/billing">Choose a plan</a></p>`,
       configurationSetName: config.configurationSetName,
     })
     return true
@@ -123,7 +123,7 @@ export function createTrialService(deps: {
         await repository.upsertTrialNotification({ recipientId: recipient.profileId, dedupeKey: copy.dedupeKey })
         if (mailer && recipient.email) {
           try {
-            await mailer({ to: recipient.email, subject: copy.subject, text: copy.text })
+            await mailer({ to: recipient.email, subject: copy.subject, text: copy.text, html: oldTrialReminderHtml({ planCode: trial.planCode, daysLeft: reminder.daysLeft, siteUrl: deps.siteUrl }) })
           } catch (error) {
             log('billing_trial_reminder_email_failed', { trialId: trial.id, message: error instanceof Error ? error.message : null })
           }

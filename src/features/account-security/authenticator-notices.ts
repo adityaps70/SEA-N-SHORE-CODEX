@@ -1,7 +1,8 @@
 import { createResendEmailClient, loadResendApiKey, type ResendEmailClient } from '@/lib/email/resend'
 import { withEmailSuppression } from '@/lib/email/suppression'
 import { DEFAULT_PUBLIC_SITE_URL } from '@/config/public-site'
-import { ACCOUNT_EMAIL_FROM } from './security-emails'
+import { paragraph, renderEmailFrame, steps } from '@/features/email-design/frame'
+import { ACCOUNT_EMAIL_FROM, securityWarningNote } from './security-emails'
 
 /**
  * Admin two-step: the security emails a member gets when their authenticator app is replaced, or when a Sea N Shore
@@ -11,10 +12,6 @@ import { ACCOUNT_EMAIL_FROM } from './security-emails'
 export type AuthenticatorNoticeKind = 'replaced' | 'reset_by_admin'
 
 type Sender = Pick<ResendEmailClient, 'sendEmail'>
-
-function escapeHtml(value: string) {
-  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;')
-}
 
 export function authenticatorNotice(kind: AuthenticatorNoticeKind, siteUrl: string = process.env.NEXT_PUBLIC_SITE_URL || DEFAULT_PUBLIC_SITE_URL) {
   const site = siteUrl.trim().replace(/\/+$/, '')
@@ -33,17 +30,21 @@ export function authenticatorNotice(kind: AuthenticatorNoticeKind, siteUrl: stri
   return {
     subject: copy.subject,
     text: [copy.lead, `Two-step verification: ${security}`, `${warning} ${support}`, 'You get this email because it is the address on your Sea N Shore account.'].join('\n\n'),
-    html: `<!doctype html><html><body style="margin:0;background:#f7fafb;font-family:Arial,Helvetica,sans-serif;color:#102532">
-<div style="max-width:600px;margin:0 auto;padding:24px">
-<p style="font-weight:bold;color:#071b2d;font-size:18px;margin:0 0 20px">Sea N Shore</p>
-<div style="background:#ffffff;border-radius:16px;padding:24px">
-<p style="margin:0 0 16px;font-size:16px;line-height:1.6">${escapeHtml(copy.lead)}</p>
-<p style="margin:0 0 20px;font-size:15px;line-height:1.6">${escapeHtml(warning)}</p>
-<p style="margin:0"><a href="${escapeHtml(security)}" style="display:inline-block;background:#075e82;color:#ffffff;text-decoration:none;padding:12px 20px;border-radius:10px;font-weight:bold">Two-step verification</a></p>
-<p style="margin:16px 0 0"><a href="${escapeHtml(support)}" style="color:#075e82">Contact support</a></p>
-</div>
-<div style="font-size:12px;color:#607481;padding:16px 4px;line-height:1.5">You get this email because it is the address on your Sea N Shore account.</div>
-</div></body></html>`,
+    html: renderEmailFrame({
+      siteUrl: site,
+      area: 'Security',
+      preheader: kind === 'replaced' ? 'Your other devices were signed out.' : 'Sign in with your password, then set up an authenticator app again.',
+      tag: ['Security alert', 'red'],
+      title: kind === 'replaced' ? 'Your authenticator app was changed' : 'Your two-step verification was reset',
+      body: kind === 'replaced'
+        ? paragraph(copy.lead) + securityWarningNote()
+        : paragraph('A Sea N Shore administrator reset the two-step verification on your account, and every device was signed out.')
+          + steps(['Sign in with your password.', 'Set up an authenticator app again.'])
+          + securityWarningNote(),
+      cta: [kind === 'replaced' ? 'Check two-step verification' : 'Set up two-step verification', security],
+      second: ['Contact support', support],
+      why: 'You get this email because it is the address on your Sea N Shore account.',
+    }),
   }
 }
 

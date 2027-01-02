@@ -1,4 +1,5 @@
 import { DEFAULT_PUBLIC_SITE_URL } from '@/config/public-site'
+import { facts, paragraph, renderEmailFrame, type FactRow } from '@/features/email-design/frame'
 import { formatMoney } from '@/features/payments/currency'
 import { createResendEmailClient, loadResendApiKey, type ResendEmailClient } from '@/lib/email/resend'
 import { emailSuppressions, isReservedRecipient } from '@/lib/email/suppression'
@@ -24,10 +25,6 @@ export type ChargeNoticeEmail = { subject: string; text: string; html: string }
 
 /** Sends one notice; false when the address is on the do-not-email list (nothing was sent). */
 export type ChargeNoticeMailer = (input: ChargeNoticeEmail & { to: string; idempotencyKey: string; category?: 'billing_charge_notice' | 'billing_setup_email' | 'billing_trial_reminder' }) => Promise<boolean>
-
-function escapeHtml(value: string) {
-  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;')
-}
 
 function formatDate(date: Date, timeZone = 'Asia/Kolkata') {
   return new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone }).format(date)
@@ -74,19 +71,29 @@ export function chargeNoticeEmail(input: ChargeNoticeInput): ChargeNoticeEmail &
   const manage = 'You don’t need to do anything. To stop future payments, turn off auto-renew on your billing page before the payment date.'
   const why = 'You get this email because you set up auto-pay for this plan on Sea N Shore.'
   const paragraphs = [lead, ...(discountLine ? [discountLine] : []), manage]
+  // The approved design: the plan, the amount, the date and the discount in a table.
+  const rows: FactRow[] = [
+    ['Plan', `${plan}, ${which}`],
+    ['Amount', amount, true],
+    ['Payment date', on],
+    ...(!discounted ? [] : leftAfter && leftAfter > 0
+      ? [['Discounted payment', `${cycle} of ${checkout.couponPayments} (${leftAfter} left after this one)`] as FactRow]
+      : [['Discounted payment', `${cycle} of ${checkout.couponPayments}, your last one`] as FactRow, [`From ${nextPaymentOn}`, `${full} ${INTERVAL_EVERY[checkout.interval]}`] as FactRow]),
+  ]
 
   return {
     subject: input.retry ? `${plan}: second attempt, ${amount} will be charged on ${on}` : `${plan}: ${amount} will be charged on ${on}`,
     text: [...paragraphs, billingUrl, why].join('\n\n'),
-    html: `<!doctype html><html><body style="margin:0;background:#f7fafb;font-family:Arial,Helvetica,sans-serif;color:#102532">
-<div style="max-width:600px;margin:0 auto;padding:24px">
-<p style="font-weight:bold;color:#071b2d;font-size:18px;margin:0 0 20px">Sea N Shore</p>
-<div style="background:#ffffff;border-radius:16px;padding:24px">
-${paragraphs.map((paragraph) => `<p style="margin:0 0 16px;font-size:15px;line-height:1.6">${escapeHtml(paragraph)}</p>`).join('\n')}
-<p style="margin:0"><a href="${escapeHtml(billingUrl)}" style="display:inline-block;background:#075e82;color:#ffffff;text-decoration:none;padding:12px 20px;border-radius:10px;font-weight:bold">Open billing</a></p>
-</div>
-<div style="font-size:12px;color:#607481;padding:16px 4px;line-height:1.5">${escapeHtml(why)}</div>
-</div></body></html>`,
+    html: renderEmailFrame({
+      siteUrl,
+      area: 'Billing',
+      preheader: input.retry ? 'This is the second and last automatic attempt for this payment.' : 'You don’t need to do anything.',
+      tag: input.retry ? ['Second attempt', 'amber'] : ['Upcoming payment', 'ocean'],
+      title: `${amount} will be charged on ${on}`,
+      body: (input.retry ? paragraph(lead, { size: 15 }) : '') + facts(rows) + paragraph(manage, { size: 15 }),
+      cta: ['Open billing', billingUrl],
+      why,
+    }),
     discountedPaymentsLeftAfter: leftAfter,
   }
 }

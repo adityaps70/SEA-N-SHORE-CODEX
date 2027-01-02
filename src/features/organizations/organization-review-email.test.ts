@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { SOCIAL_LINKS } from '@/components/navigation/social-links'
 import { organizationReviewMessage } from '@/features/notifications/queries'
 import { ResendApiError } from '@/lib/email/resend'
 import { ORGANIZATION_REVIEW_EMAIL_FROM, organizationReviewSiteUrl, renderOrganizationReviewEmail } from './organization-review-email'
@@ -20,8 +21,10 @@ describe('organization review email', () => {
     expect(approved.text).toContain(`${site}/organizations/placeholder-harbour-crew`)
     const rejected = renderOrganizationReviewEmail({ details: details('rejected', 'Placeholder reason.'), siteUrl: site })
     expect(rejected.text).toContain(`${site}/organizations#update-application`)
+    // The shared email footer's social profile links (SOCIAL_LINKS) are fixed pages on other sites, not site links.
+    const withoutSocialLinks = (html: string) => Object.values(SOCIAL_LINKS).filter(Boolean).reduce((rest, url) => rest.replaceAll(url, ''), html)
     for (const email of [approved, rejected]) {
-      expect(`${email.text}${email.html}`).not.toMatch(/seanshore\.(in|net|com)/)
+      expect(`${email.text}${withoutSocialLinks(email.html)}`).not.toMatch(/seanshore\.(in|net|com)/)
     }
     expect(ORGANIZATION_REVIEW_EMAIL_FROM).toMatch(/@mail\.seanshore\.in>$/)
   })

@@ -21,7 +21,8 @@ describe('lifetime plan invoice email', () => {
     expect(email.text).toContain('Settings, under Plan & billing')
     expect(email.text).toContain('Plan & billing: https://www.example.invalid/settings/billing')
     expect(email.text).not.toContain('course')
-    expect(email.html).toContain('>Plan &amp; billing</a>')
+    expect(email.html).toContain('>Open Plan &amp; billing</a>')
+    expect(email.html).toContain('href="https://www.example.invalid/settings/billing"')
   })
 
   it('names the plan on a credit note', () => {

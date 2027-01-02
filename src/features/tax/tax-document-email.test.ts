@@ -55,7 +55,8 @@ describe('taxDocumentEmail', () => {
     expect(email.text).not.toContain('Fixture Learner')
 
     const credit = taxDocumentEmail({ invoice, note, courseTitle: 'SIRE 2.0 Inspection Readiness' })
-    expect(credit.subject).toBe('Credit note SNC/26-27/000001')
+    // Owner (2 Jan 2027, approved email design): the refund email's subject.
+    expect(credit.subject).toBe('Your refund: credit note SNC/26-27/000001')
     expect(credit.text).toContain('against invoice SNS/26-27/000001 dated 05 Oct 2026')
   })
 })
@@ -83,7 +84,7 @@ describe('createTaxDocumentEmailWorker', () => {
     expect(pdf.getPageCount()).toBe(1)
 
     const second = resend.sendEmail.mock.calls[1]![0]
-    expect(second).toMatchObject({ subject: 'Credit note SNC/26-27/000001', idempotencyKey: `tax-document/credit_note/${note.id}` })
+    expect(second).toMatchObject({ subject: 'Your refund: credit note SNC/26-27/000001', idempotencyKey: `tax-document/credit_note/${note.id}` })
     expect(second.attachments![0]!.filename).toBe('SNC-26-27-000001.pdf')
     expect(repository.markSent).toHaveBeenCalledWith(invoiceDelivery.id, 'email_fixture_1')
     expect(repository.markSent).toHaveBeenCalledWith(noteDelivery.id, 'email_fixture_1')

@@ -1,5 +1,6 @@
 import { SUPPORT_OPERATIONS_EMAIL, supportTicketReference, supportTopicLabel, supportTopicShortLabel } from './topics'
 import { DEFAULT_PUBLIC_SITE_URL } from '@/config/public-site'
+import { note, paragraph, renderEmailFrame } from '@/features/email-design/frame'
 
 /**
  * Round H (H7): the three ticket emails. Plain and short; each names the ticket reference.
@@ -54,6 +55,7 @@ function paragraphs(text: string) {
     .join('')
 }
 
+/** The plain frame of the two internal emails to the operations inbox (members get the shared design frame). */
 function frame(bodyHtml: string, footer: string) {
   return `<!doctype html><html><body style="margin:0;background:#f7fafb;font-family:Arial,Helvetica,sans-serif;color:#102532">
 <div style="max-width:600px;margin:0 auto;padding:24px">
@@ -90,13 +92,20 @@ export function renderSupportEmail(input: SupportEmailInput): RenderedSupportEma
       '',
       'Sea N Shore support',
     ].join('\n')
-    const html = frame(
-      `<p style="margin:0 0 12px">Hello ${escapeHtml(name)},</p>
-<p style="margin:0 0 16px">Sea N Shore support answered your request <strong>${escapeHtml(reference)}</strong> (${escapeHtml(topic)}):</p>
-<div style="border-left:3px solid #c9dde6;padding-left:12px;margin:0 0 16px">${paragraphs(input.body)}</div>
-<p style="margin:0">${escapeHtml(next)}</p>${input.signedIn ? button(link, 'Open my request') : ''}`,
-      `You get this email because you contacted Sea N Shore (${reference}).`,
-    )
+    const html = renderEmailFrame({
+      siteUrl: input.siteUrl,
+      area: 'Support',
+      preheader: `Support answered your request ${reference}.`,
+      tag: [`Request ${reference}`, 'ocean'],
+      title: 'We answered your request',
+      body: paragraph(`Hello ${name},`)
+        + paragraph(`Topic: ${topic}`, { size: 14, color: '#5a7180', mb: 10 })
+        // The staff answer, escaped; its own line breaks are kept, as the old pre-wrap paragraphs did.
+        + note(input.body.trim().replace(/\r\n?/g, '\n'), 'ocean', 'Sea N Shore support wrote').replaceAll('\n', '<br>')
+        + paragraph(next, { size: 15 }),
+      ...(input.signedIn ? { cta: ['Open my request', link] as [string, string] } : {}),
+      why: `You get this email because you contacted Sea N Shore (${reference}).`,
+    })
     return {
       to: email,
       subject: `Re: your Sea N Shore request ${reference}`,

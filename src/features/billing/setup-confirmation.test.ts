@@ -65,7 +65,11 @@ describe('the "auto-pay is set up" email (owner 7 Dec)', () => {
       'https://seanshore.example/settings/billing',
       'You get this email because you set up auto-pay for this plan on Sea N Shore.',
     ].join('\n\n'))
-    expect(email.html).toContain('<ol style=')
+    expect(email.html).toContain('email-logo-white-on-navy.png')
+    expect(email.html).toContain('>₹5</td>')
+    expect(email.html).toContain('>8 Dec 2026</td>')
+    expect(email.html).toContain('>₹10 per day</td>')
+    expect(email.html).toContain('We only take ₹5 for the first 2 payments and email you before each one.')
     expect(email.html).toContain('href="https://seanshore.example/settings/billing"')
   })
 
