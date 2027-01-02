@@ -1,0 +1,171 @@
+name: AWS Founding Member Log Watch
+
+# Owner (2 Jan 2027): watch the web logs for Founding Member checkout errors on the day the plan is switched on
+# (scripts/aws/founding-member-log-watch.sh). Read-only: ecs describe-* and logs filter-log-events only. It reads
+# only when scripts/aws/founding-member-log-watch-action.txt reads "watch-once <sha>" from an owner-merged arm PR,
+# after approval in staging-apply; "plan" checks the script and reads nothing. The log shows error labels, error class
+# names, counts and UTC times only (the repository is public).
+
+on:
+  push:
+    branches:
+      - feat/aws-native-phase-0-1
+    paths:
+      - scripts/aws/founding-member-log-watch.sh
+      - scripts/aws/founding-member-log-watch-action.txt
+      - scripts/aws/founding-member-log-watch.test.mjs
+      - .github/workflows/aws-founding-member-log-watch.yml
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+  actions: read
+
+concurrency:
+  group: sea-n-shore-founding-member-log-watch
+  cancel-in-progress: false
+
+jobs:
+  apply-gate:
+    if: github.ref == 'refs/heads/feat/aws-native-phase-0-1'
+    runs-on: ${{ vars.GATE_RUNNER || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      approval: ${{ steps.apply_guard.outputs.approval }}
+      skip: ${{ steps.plan_scope.outputs.skip }}
+    timeout-minutes: 10
+    steps:
+      # Cost cut 7 (owner-approved 14 Nov; proved in run 43619379498): the tools this gate uses must be on ubuntu-slim;
+      # a missing one fails the gate (it refuses).
+      - name: Check the gate's tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          for tool in bash curl jq python3 git; do
+            command -v "$tool" >/dev/null || { echo "::error::$tool is missing on this runner"; exit 1; }
+          done
+          echo "CUT7_TOOLS bash=${BASH_VERSION} curl=$(curl --version | head -1 | cut -d' ' -f2) $(jq --version) python3=$(python3 -c 'import platform; print(platform.python_version())') $(git --version)"
+      - name: Checkout the guard file
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          sparse-checkout: |
+            scripts/aws/founding-member-log-watch-action.txt
+            scripts/aws/arm-commit-guard.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Decide whether this run reads AWS
+        id: apply_guard
+        shell: bash
+        run: |
+          set -euo pipefail
+          ACTION="$(cut -d' ' -f1 < scripts/aws/founding-member-log-watch-action.txt | tr -d '[:space:]')"
+          case "$ACTION" in
+            plan|discover) echo "approval=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "approval=true" >> "$GITHUB_OUTPUT" ;;
+          esac
+          echo "Guard action: $ACTION"
+
+      - name: Require an owner-merged arm naming the exact SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GUARD_FILE: scripts/aws/founding-member-log-watch-action.txt
+        shell: bash
+        run: bash scripts/aws/arm-commit-guard.sh
+
+      # Actions minutes: a plan (or discover) run only reads AWS, so it is skipped when this push changed none of
+      # this runner's own scripts or tests (only its guard file and/or this workflow, e.g. a rearm).
+      - name: Skip a plan run when none of this runner's scripts changed
+        id: plan_scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GUARD_FILE: scripts/aws/founding-member-log-watch-action.txt
+          RUNNER_FILES: "scripts/aws/founding-member-log-watch.sh scripts/aws/founding-member-log-watch.test.mjs"
+        shell: bash
+        run: |
+          set -euo pipefail
+          SKIP=false
+          ACTION="$(cut -d' ' -f1 < "$GUARD_FILE" | tr -d '[:space:]')"
+          if [[ "$GITHUB_EVENT_NAME" == "push" && ( "$ACTION" == "plan" || "$ACTION" == "discover" ) ]]; then
+            SKIP="$(python3 -c '
+          import fnmatch, json, os, sys, urllib.request
+          event = json.load(open(os.environ["GITHUB_EVENT_PATH"]))
+          watched = os.environ["RUNNER_FILES"].split()
+          before, after = event.get("before") or "", event.get("after") or ""
+          files = None
+          # Cost cut 7 (14 Nov): the files this push changed, from the compare API. It is exact for any push, a pull
+          # request merge included (the commit list in the event is not). Under 300 files only; any doubt runs the plan.
+          if len(before) == 40 and before.strip("0") and len(after) == 40:
+              try:
+                  url = "%s/repos/%s/compare/%s...%s" % (os.environ["GITHUB_API_URL"], os.environ["GITHUB_REPOSITORY"], before, after)
+                  request = urllib.request.Request(url, headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"], "Accept": "application/vnd.github+json"})
+                  data = json.load(urllib.request.urlopen(request, timeout=20))
+                  changed = data.get("files") or []
+                  if data.get("status") == "ahead" and 0 < len(changed) < 300:
+                      files = {f["filename"] for f in changed} | {f["previous_filename"] for f in changed if f.get("previous_filename")}
+              except Exception:
+                  files = None
+          if files is None:
+              commits = event.get("commits") or []
+              listed = {f for c in commits for k in ("added", "modified", "removed") for f in (c.get(k) or [])}
+              # Only a complete, non-empty list of changed files can show that nothing of this runner changed.
+              complete = bool(commits) and len(commits) < 2048 and bool(listed)
+              files = listed if complete else None
+          print("true" if files is not None and not any(fnmatch.fnmatch(f, p) for f in files for p in watched) else "false")
+          ')"
+          fi
+          echo "skip=$SKIP" >> "$GITHUB_OUTPUT"
+          echo "Plan run skipped: $SKIP"
+
+  apply-approval:
+    needs: apply-gate
+    if: needs.apply-gate.outputs.approval == 'true'
+    runs-on: ${{ vars.GATE_RUNNER || 'ubuntu-latest' }}
+    environment: staging-apply
+    timeout-minutes: 10
+    steps:
+      - name: Approved for a run that reads live logs
+        run: echo "Approved in staging-apply."
+
+  founding-member-log-watch:
+    needs:
+      - apply-gate
+      - apply-approval
+    if: ${{ !cancelled() && needs.apply-gate.result == 'success' && needs.apply-gate.outputs.skip != 'true' && (needs.apply-approval.result == 'success' || needs.apply-approval.result == 'skipped') && (github.ref == 'refs/heads/feat/aws-native-phase-0-1') }}
+    runs-on: ubuntu-latest
+    environment: staging
+    timeout-minutes: 350
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      ECS_CLUSTER: ${{ vars.ECS_CLUSTER }}
+      ECS_SERVICE: ${{ vars.ECS_SERVICE }}
+      ECS_TASK_DEFINITION: ${{ vars.ECS_TASK_DEFINITION }}
+      ECS_CONTAINER_NAME: ${{ vars.ECS_CONTAINER_NAME }}
+      GUARD_FILE: scripts/aws/founding-member-log-watch-action.txt
+
+    steps:
+      - name: Checkout exact branch head
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Use Node 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      - name: Verify the read-only log watch contract
+        run: node --test scripts/aws/founding-member-log-watch.test.mjs
+
+      - name: Read the guard action
+        id: action
+        shell: bash
+        run: echo "action=$(cut -d' ' -f1 < "$GUARD_FILE" | tr -d '[:space:]')" >> "$GITHUB_OUTPUT"
+
+      # The watch lasts hours and the role's sessions last one hour, so the script signs in again with the job's
+      # GitHub OIDC token before every check (the same role and token the configure-aws-credentials action uses).
+      - name: Watch the web logs (labels, class names, counts and times only)
+        env:
+          AWS_ROLE_TO_ASSUME: ${{ vars.AWS_ROLE_TO_ASSUME }}
+        shell: bash
+        run: bash scripts/aws/founding-member-log-watch.sh
