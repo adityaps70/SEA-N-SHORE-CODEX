@@ -8,6 +8,7 @@ import { HiringJobForm } from '@/features/jobs/components/hiring-job-form'
 import { HiringJobLifecycleActions } from '@/features/jobs/components/hiring-job-lifecycle-actions'
 import { HiringSubnav } from '@/features/jobs/components/hiring-subnav'
 import { JobCompanyIdentity } from '@/features/jobs/components/job-company-identity'
+import { JobDateFixLink } from '@/features/jobs/components/job-date-fix-link'
 import { hiringRepository, managedJobLifecycle } from '@/features/jobs/hiring-repository'
 import { availableJobActions, jobStatusPresentation, todayIsoDate } from '@/features/jobs/job-lifecycle'
 
@@ -66,7 +67,12 @@ export default async function EditHiringJobPage({
               <h2 id="job-status-heading" className="text-xl font-bold text-navy-950">{job.title}</h2>
               <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${presentation.badgeClassName}`}>{presentation.label}</span>
             </div>
-            <p className="mt-1 text-sm text-muted">{presentation.description}</p>
+            <p className="mt-1 text-sm text-muted" data-testid="job-status-description">{presentation.description}</p>
+            {presentation.fix ? (
+              <div className="mt-3">
+                <JobDateFixLink jobId={jobId} field={presentation.fix.field} label={presentation.fix.label} />
+              </div>
+            ) : null}
           </div>
           <Link href={`/hiring/jobs/${jobId}/applicants`} className="inline-flex min-h-10 shrink-0 items-center self-start rounded-xl border border-mist-200 bg-white px-4 text-sm font-bold text-navy-950 hover:bg-mist-50">
             {jobSummary.applicantCount} applicant{jobSummary.applicantCount === 1 ? '' : 's'}

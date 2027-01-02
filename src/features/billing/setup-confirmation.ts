@@ -33,6 +33,11 @@ export type SetupConfirmationInput = {
   firstScheduledFor: string | null
   /** The first payment, when Cashfree already took it. */
   firstPaidAt: string | null
+  /**
+   * Owner (31 Dec): a plain purchase created with a first charge date (subscription-repository.ts listSetupEmailsDue):
+   * Cashfree took the ₹1 check for it too. False / absent for every mandate created before the fix.
+   */
+  firstChargeSent?: boolean
   siteUrl?: string
 }
 
@@ -90,8 +95,9 @@ export function setupConfirmationLines(input: SetupConfirmationInput): string[] 
   const merchant = checkout.chargeMode === 'merchant'
   const limit = { limitLabel: formatMoney(checkout.amountMinor, 'INR'), per: INTERVAL_LABELS[checkout.interval].per }
   const amountLabel = formatMoney(discounted ? checkout.couponAmountMinor : checkout.amountMinor, 'INR')
-  // The ₹1 check: a first charge scheduled for later (a trial, a plan starting later) or a coupon charged by Sea N Shore.
-  const authorization = merchant || Boolean(checkout.startsAt)
+  // The ₹1 check: a first charge scheduled for later (a trial, a plan starting later), a coupon charged by Sea N Shore,
+  // or (owner 31 Dec) a plain purchase sent with its first charge date.
+  const authorization = merchant || Boolean(checkout.startsAt) || Boolean(input.firstChargeSent)
   const paidOn = formatDate(input.firstPaidAt)
   const notice: FirstChargeNotice = {
     amountLabel,

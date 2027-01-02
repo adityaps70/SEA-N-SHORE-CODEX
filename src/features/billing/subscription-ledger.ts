@@ -5,6 +5,7 @@ import { recordMandateTrial } from './trials'
 import {
   addInterval,
   autoRenewAccessUntil,
+  FIRST_CHARGE_MAX_DAYS,
   firstChargeAccessUntil,
   pastDueAccessUntil,
   type BillingSubject,
@@ -13,6 +14,9 @@ import {
   CLOSED_CHECKOUT_STATUSES,
   CURRENT_ACCESS_STATUSES,
   DUPLICATE_CYCLE_RAW_STATUS,
+  EARLIER_PAYMENT_NOT_KEPT,
+  isSetAsideForEarlierPayment,
+  SET_ASIDE_FOR_EARLIER_PAYMENT,
   type AccessRecord,
   type BillingStore,
   type CheckoutRecord,
@@ -237,7 +241,95 @@ function unchanged(checkout: CheckoutRecord, access: AccessRecord | null, note: 
   return { changed: false, checkout, access, followUps: [], note }
 }
 
+/**
+ * Owner (31 Dec): a plain purchase: Cashfree charges it (not 'merchant'), with no free trial, free-time coupon or later
+ * start. Only such a checkout can carry a sent first charge date (FIRST_CHARGE_SENT_DETAIL); the store is asked only
+ * for these.
+ */
+function isPlainPurchase(checkout: CheckoutRecord) {
+  return checkout.chargeMode !== 'merchant' && !checkout.trialUntil && !checkout.couponFreeUntil && !checkout.startsAt
+}
+
+/**
+ * Owner (31 Dec): Cashfree moved a plain purchase's first charge this much later than the date we sent: recorded once
+ * (first approval) for the billing report. Cashfree's own method rules move it by days (eNACH T+4), never by weeks.
+ */
+const FIRST_CHARGE_MOVED_AUDIT_MS = FIRST_CHARGE_MAX_DAYS * DAY_MS
+
+/**
+ * Owner (31 Dec): the waiting access of an approved, not yet charged plain purchase whose first charge date was sent
+ * to Cashfree, given ONCE per mandate: the same window as firstChargeAccessUntil (the first charge + grace, at least
+ * FIRST_CHARGE_FALLBACK_DAYS, at most FIRST_CHARGE_MAX_DAYS) but counted from the mandate's FIRST approval
+ * (activated_at, kept from the first activation), never from "now". A later re-read of the same mandate (the daily
+ * reconcile, a repeated webhook) therefore works out the same window again instead of a fresh one; once it has passed
+ * it gives nothing (null), and access comes back only through a successful charge (applyMandatePayment).
+ *
+ * The first charge it waits for: Cashfree's next_schedule_date (the date for the method actually used, e.g. eNACH
+ * T+4), else the date we sent. A bank (eNACH) mandate approved late at night: sent T+2, Cashfree's date T+5 at the
+ * latest, + 3 days of grace = T+8, inside the 8 days counted from approval (which is after the checkout started).
+ *
+ * Late approval (after the sent date had passed): whatever date Cashfree then reports, the window still ends at most
+ * FIRST_CHARGE_MAX_DAYS after approval, so it can never become a free period, and nothing here raises a charge.
+ */
+async function waitingAccess(store: BillingStore, actor: LedgerActor, before: CheckoutRecord, current: CheckoutRecord, input: { sentFirstCharge: Date; nextScheduleDate: Date | null; now: Now }) {
+  const firstApproval = time(before.activatedAt)
+  const approvedAt = firstApproval ?? input.now
+  const until = firstChargeAccessUntil(approvedAt, input.nextScheduleDate ?? input.sentFirstCharge)
+  if (!firstApproval && input.nextScheduleDate && input.nextScheduleDate.getTime() - input.sentFirstCharge.getTime() > FIRST_CHARGE_MOVED_AUDIT_MS) {
+    await auditCheckout(store, actor, current, 'first_charge_moved_by_cashfree', current.status, current.status, {
+      firstChargeTimeSent: iso(input.sentFirstCharge),
+      nextScheduleDate: iso(input.nextScheduleDate),
+    })
+  }
+  return until.getTime() > input.now.getTime() ? until : null
+}
+
+/** The earlier mandate can still renew the plan by itself (not cancelled, ended, replaced, paused or failed). */
+function earlierStillRenews(earlier: CheckoutRecord) {
+  return earlier.status === 'active' || earlier.status === 'on_hold'
+}
+
+/** A coupon checkout (free time, or discounted payments raised by Sea N Shore): left as it was (owner 31 Dec). */
+function isCouponCheckout(checkout: CheckoutRecord) {
+  return checkout.chargeMode === 'merchant' || Boolean(checkout.couponFreeUntil)
+}
+
+/**
+ * Owner (31 Dec, after review): a new setup that replaces the member's current auto-renewing mandate (any plan change
+ * or "Use a different payment method": a first charge date sent, a start on the paid-to date, monthly to yearly), approved
+ * for the first time after the mandate it replaces took a payment (its renewal, or Cashfree's own retry of an overdue
+ * one). The owner's rule: keep the earlier mandate (it has just paid) and set the new one aside, so the member is not
+ * charged again; only once Cashfree confirms that payment succeeded (the service asks, confirm_earlier_payment). Null
+ * (the usual approval) when:
+ * - the setup was approved before, replaces nothing, or is a coupon checkout (left as it was);
+ * - the earlier mandate is closed (cancelled, ended, replaced) or paused: the new one is kept as usual, nothing moves;
+ * - no successful payment of the earlier mandate since the new setup started (a pending one is not enough);
+ * - it was already decided that the payment is not kept (EARLIER_PAYMENT_NOT_KEPT).
+ */
+async function earlierPaymentToKeep(store: BillingStore, checkout: CheckoutRecord) {
+  if (checkout.activatedAt || !checkout.replacesCheckoutId || isCouponCheckout(checkout)) return null
+  const earlier = await store.getCheckout(checkout.replacesCheckoutId)
+  if (!earlier || !earlierStillRenews(earlier)) return null
+  const payment = await store.successfulChargeSince(earlier.id, new Date(Date.parse(checkout.createdAt)))
+  if (!payment) return null
+  if (await store.hasCheckoutAudit(checkout.id, EARLIER_PAYMENT_NOT_KEPT)) return null
+  return { earlier, payment }
+}
+
 async function activate(store: BillingStore, checkout: CheckoutRecord, update: MandateUpdate, now: Now, actor: LedgerActor): Promise<LedgerResult> {
+  // Owner (31 Dec): the earlier mandate paid while this setup waited for approval: nothing is approved here yet (no
+  // access, the earlier mandate is not replaced); Cashfree is asked first. Every approval report (webhook, poll, the
+  // daily job) asks again until it is decided, so a failed check is retried.
+  const keep = await earlierPaymentToKeep(store, checkout)
+  if (keep) {
+    return {
+      changed: false, checkout, access: null, note: 'earlier_payment_to_confirm',
+      followUps: [{
+        kind: 'confirm_earlier_payment', checkoutId: checkout.id, earlierCheckoutId: keep.earlier.id,
+        earlierProviderSubscriptionId: keep.earlier.providerSubscriptionId, paymentId: keep.payment.providerPaymentId, cfPaymentId: keep.payment.cfPaymentId,
+      }],
+    }
+  }
   const wasStatus = checkout.status
   // Plan coupons, Part B: on a 'merchant' (ON_DEMAND) mandate Cashfree schedules nothing; the billing job raises each
   // charge from nextChargeAt, so Cashfree's next_schedule_date is not used for it.
@@ -283,6 +375,20 @@ async function activate(store: BillingStore, checkout: CheckoutRecord, update: M
     }
   }
 
+  // Owner (31 Dec): a new auto-pay over a current plan sent with a first charge date (a plan change over a plan paid to
+  // less than ~26 hours ahead, or "Use a different payment method") whose plan was paid further meanwhile by the old
+  // mandate, when that payment was not kept (Cashfree did not confirm it, or the old mandate had closed; a confirmed one
+  // sets this setup aside instead, earlierPaymentToKeep): its first payment then pays the period after that one (never
+  // the same period twice, see applyMandatePayment), and it is audited once for the team to review.
+  if (!checkout.activatedAt && current.replacesCheckoutId && paidThrough && !merchant) {
+    const sent = time(await store.firstChargeTimeSent(current.id))
+    if (sent && paidThrough.getTime() > sent.getTime() + DAY_MS) {
+      await auditCheckout(store, actor, current, 'first_charge_before_paid_through', current.status, current.status, {
+        firstChargeTimeSent: iso(sent), paidThroughAt: iso(paidThrough),
+      })
+    }
+  }
+
   // Auto-pay free trials (owner 10 Dec): approving a trial checkout's mandate starts the subject's one trial (the
   // plan_trials row, terms 'mandate'), ending at the free-until date fixed when the checkout started.
   const trialUntil = time(current.trialUntil)
@@ -309,12 +415,59 @@ async function activate(store: BillingStore, checkout: CheckoutRecord, update: M
   }
 
   const firstCharge = merchant ? time(current.startsAt) : update.nextScheduleDate ?? time(current.startsAt)
-  const accessUntil = paidThrough && paidThrough.getTime() > now.getTime()
-    ? autoRenewAccessUntil(paidThrough)
-    : firstChargeAccessUntil(now, firstCharge)
+  let accessUntil: Date
+  if (paidThrough && paidThrough.getTime() > now.getTime()) {
+    accessUntil = autoRenewAccessUntil(paidThrough)
+  } else {
+    // Owner (31 Dec): a plain purchase created after the first charge date fix gets its waiting days ONCE (see
+    // waitingAccess). Trials, coupons, renewals and every mandate created before the fix keep today's rule below.
+    const sentFirstCharge = isPlainPurchase(current) ? time(await store.firstChargeTimeSent(current.id)) : null
+    if (sentFirstCharge) {
+      const waiting = await waitingAccess(store, actor, checkout, current, { sentFirstCharge, nextScheduleDate: update.nextScheduleDate ?? null, now })
+      if (!waiting) {
+        if (!existing) return { changed: wasStatus !== 'active', checkout: current, access: null, followUps: [], note: 'waiting_access_already_given' }
+        // A current plan from elsewhere (e.g. a team grant) is linked as before; attachAccess never shortens it.
+        accessUntil = now
+      } else {
+        accessUntil = waiting
+      }
+    } else {
+      accessUntil = firstChargeAccessUntil(now, firstCharge)
+    }
+  }
   const { access, replaced } = await attachAccess(store, current, { now, periodStartedAt: now, accessUntil, actor })
   const followUps = await retireReplaced(store, actor, replaced, current)
   return { changed: true, checkout: current, access, followUps }
+}
+
+/**
+ * Owner (31 Dec): Cashfree confirmed that the earlier mandate's payment succeeded. The new setup is set aside: closed as
+ * 'replaced' (never activated, no access), and its mandate cancelled at Cashfree (follow-up, retried by the billing job
+ * with the other replaced mandates, and raised to the team if it fails). The earlier mandate keeps the period it paid
+ * for and its auto-renew; it is never cancelled here. When the earlier mandate has closed meanwhile, or the new setup
+ * was approved the usual way meanwhile, nothing is set aside (null).
+ */
+export async function setAsideForEarlierPayment(store: BillingStore, checkoutId: string, now: Now, actor: LedgerActor = { type: 'system' }): Promise<LedgerResult | null> {
+  const loaded = await store.getCheckout(checkoutId)
+  if (!loaded) return null
+  await store.lockSubject(loaded.subject)
+  const checkout = (await store.getCheckout(checkoutId))!
+  if (isClosed(checkout.status) || checkout.activatedAt || !checkout.replacesCheckoutId) return null
+  const earlier = await store.getCheckout(checkout.replacesCheckoutId)
+  if (!earlier || !earlierStillRenews(earlier)) return null
+  const updated = await setCheckoutStatus(store, actor, checkout, 'replaced', { cancelledAt: iso(now) }, { reason: SET_ASIDE_FOR_EARLIER_PAYMENT, keptCheckoutId: earlier.id })
+  await auditCheckout(store, actor, updated, SET_ASIDE_FOR_EARLIER_PAYMENT, 'replaced', 'replaced', { keptCheckoutId: earlier.id, keptPaidThroughAt: earlier.paidThroughAt })
+  return {
+    changed: true, checkout: updated, access: null, note: SET_ASIDE_FOR_EARLIER_PAYMENT,
+    followUps: [{ kind: 'cancel_mandate', providerSubscriptionId: updated.providerSubscriptionId, checkoutId: updated.id, attention: 'set_aside_mandate_cancel_failed' }],
+  }
+}
+
+/** Owner (31 Dec): the earlier payment is not kept (not confirmed by Cashfree, or its mandate closed): approve as usual. */
+export async function recordEarlierPaymentNotKept(store: BillingStore, checkoutId: string, reason: string, actor: LedgerActor = { type: 'system' }) {
+  const checkout = await store.getCheckout(checkoutId)
+  if (!checkout || await store.hasCheckoutAudit(checkoutId, EARLIER_PAYMENT_NOT_KEPT)) return
+  await auditCheckout(store, actor, checkout, EARLIER_PAYMENT_NOT_KEPT, checkout.status, checkout.status, { reason })
 }
 
 async function markPastDue(store: BillingStore, checkout: CheckoutRecord, failedAt: Date, now: Now, actor: LedgerActor, reason: string | null) {
@@ -565,10 +718,36 @@ export async function applyMandatePayment(store: BillingStore, checkoutId: strin
 
   const linked = await store.getAccessByProviderSubscriptionId(checkout.providerSubscriptionId)
   if (checkout.status === 'replaced' && !isCurrent(linked, now)) {
+    // Owner (31 Dec, after review): the earlier mandate's payment landed after the new setup that replaced it was approved
+    // (any replacement of an auto-renewing mandate: a first charge date sent, a start on the paid-to date, monthly to
+    // yearly; not a coupon checkout). It pays the period after what the plan is paid to (the new mandate's own payment
+    // then pays the one after that), never the same period twice, and the team is told so it can consider a refund.
+    const replacement = await store.findOpenReplacement(checkout.id)
+    const replacementAccess = replacement ? await store.getAccessByProviderSubscriptionId(replacement.providerSubscriptionId) : null
+    if (replacement && !isCouponCheckout(replacement) && isCurrent(replacementAccess, now)) {
+      const creditedStart = later(periodStart, time(replacement.paidThroughAt))!
+      const creditedEnd = addInterval(creditedStart, checkout.interval)
+      record = await store.updatePayment(record.id, { periodStart: iso(creditedStart), periodEnd: iso(creditedEnd) })
+      const credited = await store.updateCheckout(replacement.id, { paidThroughAt: iso(later(time(replacement.paidThroughAt), creditedEnd)!) })
+      const extended = await store.updateAccess(replacementAccess.id, {
+        periodEndsAt: iso(later(time(replacementAccess.periodEndsAt), replacementAccess.cancelAtPeriodEnd ? creditedEnd : autoRenewAccessUntil(creditedEnd))!),
+      })
+      await auditAccess(store, actor, extended, 'period_paid', replacementAccess.status, { paymentId: record.id, periodStart: iso(creditedStart), periodEnd: iso(creditedEnd), paidBy: checkout.id })
+      await auditCheckout(store, actor, checkout, 'charge_on_replaced_mandate_credited', checkout.status, checkout.status, {
+        paymentId: record.id, creditedTo: credited.id, periodStart: iso(creditedStart), periodEnd: iso(creditedEnd),
+      })
+      return {
+        changed: true, checkout, access: extended, payment: record, note: 'replaced_mandate_charged_credited',
+        followUps: [{ kind: 'attention', checkoutId: checkout.id, reason: 'charge_on_replaced_mandate_credited' }],
+      }
+    }
     // Money taken on a mandate we already replaced. Keep it on record for a refund review
     // instead of extending the plan twice.
     await auditCheckout(store, actor, checkout, 'charge_on_replaced_mandate', checkout.status, checkout.status, { paymentId: record.id })
-    return { changed: true, checkout, access: null, followUps: [], payment: record, note: 'replaced_mandate_charged' }
+    // Owner (31 Dec): a new setup set aside because the earlier payment went through must never be charged; if Cashfree
+    // charged it before it could be cancelled, the team is told (and the billing job keeps cancelling it).
+    const followUps: LedgerFollowUp[] = isSetAsideForEarlierPayment(checkout) ? [{ kind: 'attention', checkoutId: checkout.id, reason: 'charge_on_set_aside_mandate' }] : []
+    return { changed: true, checkout, access: null, followUps, payment: record, note: 'replaced_mandate_charged' }
   }
   if ((checkout.status === 'cancelled' || checkout.status === 'ended') && !linked && !checkout.paidThroughAt) {
     // Owner (30 Nov): money taken on a mandate that was closed before it ever gave access, e.g. the setup the

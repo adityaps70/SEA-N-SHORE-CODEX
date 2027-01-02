@@ -8,6 +8,7 @@ import { createNotificationRepository, type NotificationPostPreviewRow, type Not
 import type { NetworkNotification, NetworkNotificationType, NotificationChrome, NotificationPostPreview } from './types'
 import { learningKindOf, learningNotificationCopy } from '@/features/learning/learning-notification-copy'
 import { opportunityNotification } from '@/features/opportunities/notification-copy'
+import { jobClosingSoonMessage, jobClosingSoonPath } from '@/features/jobs/job-closing-soon-copy'
 import type { LearningNotificationDetails } from '@/features/learning/learning-notifications'
 
 const copyByType: Record<NetworkNotificationType, string> = {
@@ -50,6 +51,8 @@ const copyByType: Record<NetworkNotificationType, string> = {
   opportunity_changes_requested: 'asked for changes to your listing',
   opportunity_listing_rejected: 'reviewed your listing',
   opportunity_listing_taken_down: 'took down your listing',
+  // No actor: the words come from jobClosingSoonMessage.
+  job_closing_soon: 'one of your live jobs closes to applications soon',
 }
 
 /** Round GP (Part C): "Sea N Shore verified Harbour Crew." and the like; the reason stays on the email and the page. */
@@ -179,6 +182,7 @@ function destinationFor(row: NotificationRow, actor: ProfileSummary | null, tagg
   if (row.notification_type === 'event_cancelled') return '/events/my'
   if (row.notification_type === 'plan_trial_ending') return '/settings/billing'
   if (row.notification_type === 'job_alert_match') return '/jobs/alerts'
+  if (row.notification_type === 'job_closing_soon') return jobClosingSoonPath(row.details)
   if (row.notification_type === 'organization_review_decided') {
     const decision = (row.details && typeof row.details === 'object' ? row.details as { decision?: unknown } : {}).decision
     if (decision === 'approved' && row.company_slug) return `/organizations/${row.company_slug}`
@@ -221,6 +225,8 @@ function mapNotifications(
           ? planTrialEndingMessage(row.details)
           : row.notification_type === 'job_alert_match'
             ? jobAlertMatchMessage(row.details)
+          : row.notification_type === 'job_closing_soon'
+            ? jobClosingSoonMessage(row.details)
           : row.notification_type === 'organization_review_decided'
             ? organizationReviewMessage(row.details)
           : opportunityNotification(row)?.message ?? (

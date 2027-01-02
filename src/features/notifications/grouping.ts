@@ -15,6 +15,8 @@ const GROUP_FAMILY: Partial<Record<NetworkNotificationType, { family: string; ve
 
 export const IMPORTANT_TYPES: ReadonlySet<NetworkNotificationType> = new Set([
   'post_mention', 'comment_mention', 'photo_tag', 'organization_mention', 'connection_request', 'job_alert_match', 'event_cancelled',
+  // Owner, 29 Dec 2026: a live job closes to applications in 2 days.
+  'job_closing_soon',
 ])
 
 /** Rows must be newest first (as the repository returns them). */

@@ -230,7 +230,21 @@ export type CheckoutInsert = {
   couponPayments?: number | null
   /** Auto-pay free trials: the fixed free-until date of a trial checkout (it equals startsAt without a coupon). */
   trialUntil?: Date | null
+  /**
+   * Owner (31 Dec): a plain purchase's first charge date, sent to Cashfree (plans.ts plainPurchaseFirstChargeAt). Saved
+   * as the checkout's next_charge_at (the date shown before approval) and in its checkout_created audit row
+   * (FIRST_CHARGE_SENT_DETAIL), which is how the ledger knows, with no migration, that this mandate gets the waiting
+   * days once only. Absent on every other checkout and on every checkout created before the fix.
+   */
+  firstChargeAt?: Date | null
 }
+
+/**
+ * Owner (31 Dec): the key, in a checkout's checkout_created audit row (payment_audit_events.details), of the first
+ * charge date sent to Cashfree for a plain purchase. Its presence marks a mandate created after the first charge date
+ * fix; mandates created before it have no such key and keep their old waiting-access rule.
+ */
+export const FIRST_CHARGE_SENT_DETAIL = 'firstChargeTimeSent'
 
 /**
  * Everything the ledger needs from the database, always inside ONE transaction (the
@@ -266,6 +280,32 @@ export type BillingStore = {
    */
   hasSuccessfulChargeWithIds(checkoutId: string, providerPaymentIds: string[], exceptPaymentId: string | null): Promise<boolean>
   audit(entry: PaymentAuditEntry): Promise<void>
+  /**
+   * Owner (31 Dec): the first charge date sent to Cashfree when this plain purchase was created (its checkout_created
+   * audit row, FIRST_CHARGE_SENT_DETAIL), or null: a trial, coupon or renewal checkout, or any checkout created before
+   * the fix.
+   */
+  firstChargeTimeSent(checkoutId: string): Promise<string | null>
+  /**
+   * Owner (31 Dec): is a charge of this mandate still being processed here (a payment row still pending: being raised,
+   * raised, or reported pending by Cashfree)? Never charged twice: a new auto-pay is not set up meanwhile.
+   */
+  hasChargeInFlight(checkoutId: string): Promise<boolean>
+  /**
+   * Owner (31 Dec): has the member started a new auto-pay to replace this mandate (created or waiting for approval,
+   * since `since`)? The billing job then holds this mandate's one retry, so the new mandate and the retry never both
+   * take the overdue payment.
+   */
+  hasOpenReplacement(checkoutId: string, since: Date): Promise<boolean>
+  /**
+   * Owner (31 Dec): the latest successful charge of this mandate taken at or after `since` (when a new setup replacing
+   * it was started), or null.
+   */
+  successfulChargeSince(checkoutId: string, since: Date): Promise<PaymentRecord | null>
+  /** Owner (31 Dec): the open mandate (active, on hold or paused) that replaced this one, if any (the newest). */
+  findOpenReplacement(checkoutId: string): Promise<CheckoutRecord | null>
+  /** Owner (31 Dec): has this checkout an audit entry with this action (a one-time decision recorded on it)? */
+  hasCheckoutAudit(checkoutId: string, action: string): Promise<boolean>
   /** The subject's free trial, whenever it ran (there is at most one, ever). */
   getTrial(subject: BillingSubject): Promise<TrialRecord | null>
   getTrialById(id: string): Promise<TrialRecord | null>
@@ -275,8 +315,34 @@ export type BillingStore = {
 
 export type LedgerActor = { type: 'provider' | 'member' | 'admin' | 'system'; profileId?: string | null }
 
-/** Follow-up work after the transaction commits, e.g. cancelling a replaced mandate at Cashfree. */
-export type LedgerFollowUp = { kind: 'cancel_mandate'; providerSubscriptionId: string; checkoutId: string }
+/**
+ * Follow-up work after the transaction commits, e.g. cancelling a replaced mandate at Cashfree.
+ * - cancel_mandate: `attention` set when a failure must also be raised to the team (BILLING_ATTENTION_LOG).
+ * - confirm_earlier_payment (owner 31 Dec): a new setup was approved after the mandate it replaces took a payment;
+ *   Cashfree is asked whether that payment succeeded before the new mandate is set aside (setAsideForEarlierPayment).
+ * - attention: something the team must look at (already in the audit trail); logged as BILLING_ATTENTION_LOG.
+ */
+export type LedgerFollowUp =
+  | { kind: 'cancel_mandate'; providerSubscriptionId: string; checkoutId: string; attention?: string }
+  | { kind: 'confirm_earlier_payment'; checkoutId: string; earlierCheckoutId: string; earlierProviderSubscriptionId: string; paymentId: string | null; cfPaymentId: string | null }
+  | { kind: 'attention'; checkoutId: string; reason: string }
+
+/** Owner (31 Dec): the log event the team watches for billing cases that need a person (with the audit entry). */
+export const BILLING_ATTENTION_LOG = 'billing_needs_attention'
+
+/** Owner (31 Dec): the audit action that records a new setup set aside because the earlier mandate's payment went through. */
+export const SET_ASIDE_FOR_EARLIER_PAYMENT = 'set_aside_earlier_payment_went_through'
+
+/** Owner (31 Dec): the audit action that records the earlier payment was not confirmed (the new setup goes ahead as usual). */
+export const EARLIER_PAYMENT_NOT_KEPT = 'earlier_payment_not_kept'
+
+/**
+ * Owner (31 Dec): a new setup that was set aside because the earlier mandate's payment went through: 'replaced' (closed,
+ * its mandate cancelled at Cashfree) without ever having been activated. A mandate replaced the usual way was active.
+ */
+export function isSetAsideForEarlierPayment(checkout: Pick<CheckoutRecord, 'status' | 'activatedAt' | 'replacesCheckoutId'>) {
+  return checkout.status === 'replaced' && !checkout.activatedAt && Boolean(checkout.replacesCheckoutId)
+}
 
 export type LedgerResult = {
   changed: boolean
