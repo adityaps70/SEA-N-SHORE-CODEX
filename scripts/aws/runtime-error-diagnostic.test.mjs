@@ -68,3 +68,23 @@ test('the workflow only reads: describe and filter calls, emails redacted, bound
   // head would close the pipe early and fail the step under pipefail.
   assert.doesNotMatch(workflow, /\| head\b/)
 })
+
+test('counts Founding Member and billing error labels with class names, never message text, IDs or emails', () => {
+  const t = 1_798_891_200_000
+  const out = jq('scripts/aws/billing-error-labels.jq', [
+    event('a', t, "founding_member_checkout_start_failed { name: 'FoundingMemberOrderOpenError' } asha@example.com 6f1c2d4e"),
+    event('a', t + 60_000, "founding_member_checkout_start_failed { name: 'FoundingMemberOrderOpenError' }"),
+    event('b', t + 120_000, "cashfree_webhook_failed { message: 'order CF_ORDER_998877 for Asha Rao' }"),
+    event('b', t + 180_000, '[database_query_failed] select * from profiles where id = $1'),
+    event('b', t + 240_000, 'GET /pricing 200'),
+  ])
+  const rows = out.trim().split('\n').map((line) => line.split('\t'))
+  assert.deepEqual(rows.map((row) => row.slice(0, 3)), [
+    ['1', 'cashfree_webhook_failed', '-'],
+    ['1', 'database_query_failed', '-'],
+    ['2', 'founding_member_checkout_start_failed', 'FoundingMemberOrderOpenError'],
+  ])
+  assert.doesNotMatch(out, /example\.com|asha|Asha|6f1c2d4e|CF_ORDER|profiles/)
+  assert.equal(jq('scripts/aws/billing-error-labels.jq', []), '')
+  assert.match(workflow, /jq -r -f scripts\/aws\/billing-error-labels\.jq \/tmp\/events\.json/)
+})

@@ -6,6 +6,8 @@ name: AWS Runtime Error Diagnostic
 # Hotfix (Oct 2026): also the server render errors by digest (the "reference" number the error page shows) with the
 # server-side message, and the CSP report-only summaries (directive, bare blocked host, count) for the last
 # csp_since_hours hours (default 168, the 7-day window before enforcing).
+# Owner (2 Jan 2027): also Founding Member, billing, payment, tax and database error labels by count (labels and error
+# class names only).
 on:
   push:
     branches:
@@ -95,4 +97,9 @@ jobs:
           echo "=== CSP REPORT-ONLY SUMMARIES, LAST ${CSP_SINCE_HOURS} HOURS (count, directive, blocked host, source, section) ==="
           echo "CSP_WINDOW_START=$(date -u -d "@$(( CSP_START_MS / 1000 ))" +%Y-%m-%dT%H:%M:%SZ)"
           jq -r -f scripts/aws/csp-violation-summary.jq /tmp/csp-events.json | awk 'NR <= 60'
+          # Owner (2 Jan 2027): the Founding Member check on the day the plan is switched on. Labels, class names,
+          # counts and times only.
+          echo "=== FOUNDING MEMBER, BILLING, PAYMENT, TAX AND DATABASE ERROR LABELS (count, label, class, first and last UTC) ==="
+          jq -r -f scripts/aws/billing-error-labels.jq /tmp/events.json | sort -k2 | awk 'NR <= 60'
+          echo "BILLING_ERROR_LABEL_ROWS=$(jq -r -f scripts/aws/billing-error-labels.jq /tmp/events.json | grep -c . || true)"
           echo "RUNTIME_ERROR_DIAGNOSTIC_COMPLETE=true"
