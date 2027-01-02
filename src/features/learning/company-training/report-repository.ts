@@ -17,7 +17,8 @@ import { STAFF_COURSE_JOINS, STAFF_COURSE_LIVE_SQL } from './staff-courses-repos
  *   - Everyone else on the list (stopped sharing, or not yet on v2) gets "Not sharing", so the report never tells
  *     whether they opened one.
  * - Seat courses: a row for each assigned seat, as on the dashboard, shown while the member shares (the v1 rule). A
- *   staff-only course is never a seat course, so no course is listed twice.
+ *   staff-only course is never a seat course, so no course is listed twice. The best quiz score is shown only for a
+ *   member active on v2: v1 covered progress, completion and certificates, never quiz scores (owner review, 2 Jan 2027).
  * - Our own courses given from the plan (owner, 30 Dec 2026): a row only for each staff member the organization gave
  *   one to, while they share under the current consent, showing only progress, scores, completion and certificates
  *   from the day it was given (shown_from). A course a paid seat also covers for them is listed once, as the seat.
@@ -156,7 +157,9 @@ const REPORT_CTE = `
              when coalesce(lesson_totals.total, 0) = 0 then 0
              else least(100, round(100.0 * coalesce(lessons_done.done, 0) / lesson_totals.total))::int
            end as progress,
-           best_scores.best as best_quiz_score,
+           -- Quiz scores only for staff active on the current consent (v2). The v1 consent (company-training-v1) never
+           -- covered quiz scores, so a seat course row of a v1 member shows progress, completion and certificate only.
+           case when staff.shares_staff_courses then best_scores.best end as best_quiz_score,
            case when pairs.shown_from is null or enrollment.completed_at >= pairs.shown_from then enrollment.completed_at end as completed_at,
            case when pairs.shown_from is null or certificate.issued_at >= pairs.shown_from then certificate.certificate_number end as certificate_number,
            case when pairs.shown_from is null or certificate.issued_at >= pairs.shown_from then certificate.expires_at end as certificate_expires_at
