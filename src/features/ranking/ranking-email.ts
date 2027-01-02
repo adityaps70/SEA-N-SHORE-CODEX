@@ -1,9 +1,10 @@
 import type { JobAlertEmailPayload } from './job-alerts'
 import { DEFAULT_PUBLIC_SITE_URL } from '@/config/public-site'
+import { item, paragraph, renderEmailFrame, section, type Tone } from '@/features/email-design/frame'
 
 /**
- * Round G: the job alert email (G3) and the weekly digest email (G6). Plain, short, one button per
- * item, and an unsubscribe footer for that topic only. The unsubscribe token is the email's random
+ * Round G: the job alert email (G3) and the weekly digest email (G6), in the shared email frame (approved design,
+ * 2 Jan 2027), with an unsubscribe footer for that topic only. The unsubscribe token is the email's random
  * queue id. Emails name jobs, pages and posts the recipient can already open; never a member's
  * email address, and never anything the recipient could not see on the site.
  */
@@ -44,15 +45,21 @@ export function escapeHtml(value: string) {
 
 export type RenderedEmail = { subject: string; text: string; html: string; headers: Array<{ Name: string; Value: string }> }
 
-/** The shared frame: brand line, body, and the topic's unsubscribe footer. */
-export function emailFrame(input: { siteUrl: string; emailId: string; topic: RankingEmailTopic; bodyHtml: string; footer: string }) {
+/** The topic's frame: the shared email design with this topic's unsubscribe footer, plus the text footer and headers. */
+export function emailFrame(input: {
+  siteUrl: string
+  emailId: string
+  topic: RankingEmailTopic
+  footer: string
+  design: { area: string; preheader: string; tag?: [string, Tone]; title: string; body: string; cta: [string, string] }
+}) {
   const links = rankingUnsubscribeLinks(input.siteUrl, input.emailId)
-  const html = `<!doctype html><html><body style="margin:0;background:#f7fafb;font-family:Arial,Helvetica,sans-serif;color:#102532">
-<div style="max-width:600px;margin:0 auto;padding:24px">
-<p style="font-weight:bold;color:#071b2d;font-size:18px;margin:0 0 20px">Sea N Shore</p>
-<div style="background:#ffffff;border-radius:16px;padding:24px">${input.bodyHtml}</div>
-<div style="font-size:12px;color:#607481;padding:16px 4px;line-height:1.5">${escapeHtml(input.footer)} <a href="${escapeHtml(links.page)}" style="color:#607481">Turn off ${escapeHtml(RANKING_EMAIL_TOPIC_LABELS[input.topic])}</a> · <a href="${escapeHtml(links.settings)}" style="color:#607481">Email settings</a></div>
-</div></body></html>`
+  const html = renderEmailFrame({
+    siteUrl: input.siteUrl,
+    ...input.design,
+    why: input.footer,
+    unsubscribe: { label: RANKING_EMAIL_TOPIC_LABELS[input.topic], url: links.page, settingsUrl: links.settings },
+  })
   const textFooter = `${input.footer} Turn off ${RANKING_EMAIL_TOPIC_LABELS[input.topic]}: ${links.page}\n\nOr choose your emails in Settings: ${links.settings}`
   const headers = [
     { Name: 'List-Unsubscribe', Value: `<${links.oneClick}>` },
@@ -77,7 +84,7 @@ export function jobAlertEmail(input: { emailId: string; payload: JobAlertEmailPa
     const meta = [job.companyName, job.location].filter(Boolean).join(' · ')
     return {
       text: `${job.title}\n${meta}\n${job.label}\n${url}`,
-      html: `<tr><td style="padding:12px 0;border-top:1px solid #e3ecef"><a href="${escapeHtml(url)}" style="color:#075e82;font-weight:bold;font-size:15px;text-decoration:none">${escapeHtml(job.title)}</a><div style="font-size:13px;color:#4a6170;margin-top:2px">${escapeHtml(meta)}</div><div style="font-size:12px;color:#0b6b4f;font-weight:bold;margin-top:4px">${escapeHtml(job.label)}</div></td></tr>`,
+      html: item(job.title, url, meta || undefined, job.label || undefined),
     }
   })
   const alertsUrl = `${siteUrl}/jobs/alerts?src=job_alert`
@@ -87,9 +94,16 @@ export function jobAlertEmail(input: { emailId: string; payload: JobAlertEmailPa
     emailId: input.emailId,
     topic: 'job_alerts',
     footer,
-    bodyHtml: `<p style="margin:0 0 12px;font-size:16px;line-height:1.6">${escapeHtml(intro)}</p>
-${rows.length ? `<table role="presentation" style="width:100%;border-collapse:collapse">${rows.map((row) => row.html).join('')}</table>` : ''}
-<p style="margin:20px 0 0"><a href="${escapeHtml(alertsUrl)}" style="display:inline-block;background:#075e82;color:#ffffff;text-decoration:none;padding:12px 20px;border-radius:10px;font-weight:bold">Manage job alerts</a></p>`,
+    design: {
+      area: 'Jobs',
+      preheader: count ? `${payload.jobs[0]!.title}${count > 1 ? ` and ${count - 1} more` : ''}` : intro,
+      tag: ['Job alert', 'ocean'],
+      title: count ? `${count} new job${count === 1 ? '' : 's'} for you` : 'No new jobs right now',
+      body: paragraph(count ? `${count === 1 ? 'It matches' : 'They match'} your alert “${payload.alertName}” and your profile.` : intro)
+        + rows.map((row) => row.html).join('')
+        + (rows.length ? '<div style="height:10px"></div>' : ''),
+      cta: ['Manage job alerts', alertsUrl],
+    },
   })
   return {
     subject,
@@ -101,17 +115,23 @@ ${rows.length ? `<table role="presentation" style="width:100%;border-collapse:co
 
 type DigestEmailPayload = import('./weekly-digest').DigestPayload
 
+/** "posts, jobs and a course": the preview line lists the sections this week's summary has. */
+function listWords(words: string[]) {
+  return words.length > 1 ? `${words.slice(0, -1).join(', ')} and ${words.at(-1)}` : (words[0] ?? '')
+}
+
 /** Round G (G6): the weekly digest. Text and links only (no images, no tracking pixel); every link carries ?src=digest. */
 export function weeklyDigestEmail(input: { emailId: string; payload: DigestEmailPayload; siteUrl?: string }): RenderedEmail {
   const siteUrl = rankingEmailSiteUrl(input.siteUrl)
   const { payload } = input
   const link = (path: string) => `${siteUrl}${path}${path.includes('?') ? '&' : '?'}src=digest`
-  const sections: Array<{ title: string; items: Array<{ text: string; meta?: string | null; url: string }> }> = [
-    { title: 'Posts you haven’t seen', items: payload.posts.map((post) => ({ text: post.firstLine, meta: post.authorName, url: link(`/posts/${encodeURIComponent(post.id)}`) })) },
-    { title: 'Jobs for you', items: payload.jobs.map((job) => ({ text: job.title, meta: `${job.companyName} · ${job.label}`, url: link(`/jobs/${encodeURIComponent(job.id)}`) })) },
-    { title: 'People you may know', items: payload.people.map((person) => ({ text: person.name, meta: person.reason ?? person.headline, url: link(`/people/${encodeURIComponent(person.slug)}`) })) },
-    { title: 'Events', items: payload.events.map((event) => ({ text: event.title, meta: event.when, url: link(`/events/${encodeURIComponent(event.id)}`) })) },
-    { title: 'A course for you', items: payload.courses.map((course) => ({ text: course.title, meta: course.reason, url: link(`/learn/courses/${encodeURIComponent(course.slug)}`) })) },
+  // `meta` is the text part's wording; `card` splits a job's company and match label for the HTML card, as designed.
+  const sections: Array<{ key: string; title: string; items: Array<{ text: string; meta?: string | null; card?: { meta?: string | null; tag?: string | null }; url: string }> }> = [
+    { key: 'posts', title: 'Posts you haven’t seen', items: payload.posts.map((post) => ({ text: post.firstLine, meta: post.authorName, url: link(`/posts/${encodeURIComponent(post.id)}`) })) },
+    { key: 'jobs', title: 'Jobs for you', items: payload.jobs.map((job) => ({ text: job.title, meta: `${job.companyName} · ${job.label}`, card: { meta: job.companyName, tag: job.label }, url: link(`/jobs/${encodeURIComponent(job.id)}`) })) },
+    { key: 'people', title: 'People you may know', items: payload.people.map((person) => ({ text: person.name, meta: person.reason ?? person.headline, url: link(`/people/${encodeURIComponent(person.slug)}`) })) },
+    { key: 'events', title: 'Events', items: payload.events.map((event) => ({ text: event.title, meta: event.when, url: link(`/events/${encodeURIComponent(event.id)}`) })) },
+    { key: 'a course', title: 'A course for you', items: payload.courses.map((course) => ({ text: course.title, meta: course.reason, url: link(`/learn/courses/${encodeURIComponent(course.slug)}`) })) },
   ].filter((section) => section.items.length)
   const prefix = payload.test ? '[Test] ' : ''
   const subject = `${prefix}Your week on Sea N Shore`
@@ -121,10 +141,15 @@ export function weeklyDigestEmail(input: { emailId: string; payload: DigestEmail
     emailId: input.emailId,
     topic: 'weekly_digest',
     footer,
-    bodyHtml: `<p style="margin:0 0 16px;font-size:16px;line-height:1.6">Here is what is new for you this week.</p>
-${sections.map((section) => `<h2 style="margin:20px 0 8px;font-size:15px;color:#071b2d">${escapeHtml(section.title)}</h2>
-<table role="presentation" style="width:100%;border-collapse:collapse">${section.items.map((item) => `<tr><td style="padding:8px 0;border-top:1px solid #e3ecef"><a href="${escapeHtml(item.url)}" style="color:#075e82;font-weight:bold;text-decoration:none">${escapeHtml(item.text)}</a>${item.meta ? `<div style="font-size:13px;color:#4a6170;margin-top:2px">${escapeHtml(item.meta)}</div>` : ''}</td></tr>`).join('')}</table>`).join('\n')}
-<p style="margin:24px 0 0"><a href="${escapeHtml(link('/home'))}" style="display:inline-block;background:#075e82;color:#ffffff;text-decoration:none;padding:12px 20px;border-radius:10px;font-weight:bold">Open Sea N Shore</a></p>`,
+    design: {
+      area: 'Weekly summary',
+      preheader: sections.length ? `New ${listWords(sections.map((entry) => entry.key))} for you` : 'Here is what is new for you this week.',
+      title: 'Your week on Sea N Shore',
+      body: paragraph('Here is what is new for you this week.', { mb: 4 })
+        + sections.map((entry) => section(entry.title) + entry.items.map((row) => item(row.text, row.url, (row.card ? row.card.meta : row.meta) || undefined, row.card?.tag || undefined)).join('')).join('')
+        + '<div style="height:12px"></div>',
+      cta: ['Open Sea N Shore', link('/home')],
+    },
   })
   const text = [
     'Here is what is new for you this week.',

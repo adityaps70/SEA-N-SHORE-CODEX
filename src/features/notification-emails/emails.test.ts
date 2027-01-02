@@ -66,3 +66,37 @@ describe('unread messages digest email', () => {
     expect(email.text).toContain('You have 1 unread message from Sailor A.')
   })
 })
+
+describe('approved email design (2 Jan 2027)', () => {
+  it('renders every activity email in the shared frame with a person card and the designed heading', () => {
+    const email = activityEmail({ type: 'connection_request', actorName: 'Placeholder Sailor', postId: null, commentId: null, token, siteUrl })
+    expect(email.html).toContain('email-logo-white-on-navy.png')
+    expect(email.html).toContain('>New connection request</h1>')
+    expect(email.html).toContain('>PS</td>')
+    expect(email.html).toContain('>wants to connect with you</div>')
+    expect(email.html).toContain(`href="${siteUrl}/network?tab=requests"`)
+    expect(email.html).toContain(`href="${siteUrl}/settings/notifications"`)
+  })
+
+  it('escapes names in the card and preview line, and wraps long names', () => {
+    const email = activityEmail({ type: 'post_comment', actorName: '<b>x</b>', postId: 'post-1', commentId: null, token, siteUrl })
+    expect(email.html).not.toContain('<b>x</b>')
+    expect(email.html).toContain('&lt;b&gt;x&lt;/b&gt; commented on your post')
+    const long = activityEmail({ type: 'post_comment', actorName: 'Captain '.repeat(9), postId: 'post-1', commentId: null, token, siteUrl })
+    expect(long.html).toContain('word-break:break-word')
+  })
+
+  it('shows the unread count, conversations and senders as facts, never message text', () => {
+    const email = messageDigestEmail({ unreadCount: 5, conversationCount: 3, senderNames: ['Sailor A', '<b>x</b>'], senderCount: 2, token, siteUrl })
+    expect(email.html).toContain('email-logo-white-on-navy.png')
+    expect(email.html).toContain('>You have 5 unread messages</h1>')
+    expect(email.html).toContain('>Unread messages</td>')
+    expect(email.html).toContain('>Conversations</td>')
+    expect(email.html).toContain('Sailor A and &lt;b&gt;x&lt;/b&gt;')
+    expect(email.html).not.toContain('<b>x</b>')
+    expect(email.html).toContain('message text is never included')
+    expect(email.html).toContain(`href="${siteUrl}/messages"`)
+    expect(email.html).toContain(`href="${siteUrl}/email/notifications/unsubscribe?token=payload.signature"`)
+    expect(email.html).toContain('Turn off unread message emails')
+  })
+})
