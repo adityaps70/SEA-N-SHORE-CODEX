@@ -4,6 +4,8 @@ import { requireAwsUser, type AwsVerifiedUser } from '@/features/auth/aws-querie
 import { communityRepository } from '@/features/community/repository'
 import { getPreferredFeedAuthorIds, getPreferredFeedAuthorIdsFor } from '@/features/network/queries'
 import { resolveFeedMediaUrls } from './media'
+import { applyFoundingBadges, type LoadFoundingBadges } from './founding-badges'
+import { listVisibleFoundingBadges } from '@/features/billing/founding-badge-repository'
 import { feedAuthorAvatarPath, feedPhotoTagAvatarPaths, feedPostMediaPaths, hiddenPostPaths, mapFeedPost, mapHiddenPost, organizationLogoUrl, type FeedCommentRow, type FeedPostRow } from './mappers'
 import { postPermissions } from './post-permissions'
 import { prioritizeRecentFeedRows } from './ranking'
@@ -109,6 +111,8 @@ export function createFeedQueries(input: {
   ranking?: RankingGate
   /** Round I (I1): job cards of posts made with "Share to feed", by post id. */
   loadJobShareCards?: LoadJobShareCards
+  /** Founding Member badge holders among these members (owner, 28 Dec 2026). */
+  loadFoundingBadges?: LoadFoundingBadges
 }) {
   const rankedFeed = input.topFeed ?? topFeed
   const preferences = input.preferences ?? feedPreferences
@@ -116,6 +120,7 @@ export function createFeedQueries(input: {
   const loadAccessContext = input.loadAccessContext ?? getAccessContext
   const listAdministeredGroupIds = input.listAdministeredGroupIds ?? communityRepository.listAdministeredGroupIds
   const loadJobShareCards = input.loadJobShareCards ?? jobShareRepository.listFeedJobCards
+  const loadFoundingBadges = input.loadFoundingBadges ?? ((ids: string[]) => listVisibleFoundingBadges(ids))
 
   /** Round I (I1): the job card of each post shared from a job. A failure only leaves the cards out. */
   async function applyJobShares(posts: FeedPost[]) {
@@ -216,7 +221,7 @@ export function createFeedQueries(input: {
       const loaded = (commentsByPost.get(row.id) ?? []).filter((comment) => !comment.deleted_at).length
       return { ...post, commentsComplete: loaded >= post.commentCount }
     })
-    return applyJobShares(await applyGroupModeration(await applyOrganizationPermissions(rows, posts, viewerId), viewerId))
+    return applyFoundingBadges(await applyJobShares(await applyGroupModeration(await applyOrganizationPermissions(rows, posts, viewerId), viewerId)), loadFoundingBadges)
   }
 
   /**
@@ -237,14 +242,14 @@ export function createFeedQueries(input: {
     const signedUrls = await input.resolveMediaUrls(paths)
     const sourceById = new Map(repostSources.map((row) => [row.id, row] as const))
     const emptyViewer = { postReactions: new Map(), likedPostIds: new Set<string>(), savedPostIds: new Set<string>(), pollVotes: new Map<string, string>() }
-    return applyJobShares(rows.map((row) => ({
+    return applyFoundingBadges(await applyJobShares(rows.map((row) => ({
       ...mapFeedPost({
         ...row,
         post_comments: [],
         repost_source: row.repost_of_post_id ? sourceById.get(row.repost_of_post_id) ?? null : null,
       }, emptyViewer, signedUrls),
       comments: [],
-    })))
+    }))), loadFoundingBadges)
   }
 
   async function getFeedPage(request: FeedRequest = {}): Promise<FeedPage> {

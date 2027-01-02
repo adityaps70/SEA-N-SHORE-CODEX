@@ -1,4 +1,5 @@
 import { MainLandmark } from '@/components/layout/main-landmark'
+import { listVisibleFoundingBadges } from '@/features/billing/founding-badge-repository'
 import { postLoadingPriority } from '@/features/feed/post-loading-priority'
 import type { Metadata } from 'next'
 // Round P3: prefetch on intent only (viewport prefetch of these links cost thousands of requests).
@@ -57,7 +58,7 @@ export default async function PublicProfilePage({ params }: { params: Promise<{ 
   if (!profile) notFound()
 
   const viewingSomeoneElse = Boolean(viewer && viewer.id !== profile.id)
-  const [allowIndexing, relationship, portfolio, recommendations, posts, networkSummary, dgProfile, organizations, similarPeople] = await Promise.all([
+  const [allowIndexing, relationship, portfolio, recommendations, posts, networkSummary, dgProfile, organizations, similarPeople, foundingBadges] = await Promise.all([
     allowsSearchIndexing(profile.id),
     viewer && viewingSomeoneElse ? getRelationshipState(profile.id) : null,
     getProfilePortfolioById(profile.id),
@@ -70,6 +71,8 @@ export default async function PublicProfilePage({ params }: { params: Promise<{ 
     getProfileOrganizations(profile.id),
     // Round G (G2): people like this member (same rank band, vessel group or company), separate from People you may know.
     viewer && viewingSomeoneElse ? getPeopleSimilarTo(profile.id).catch(() => []) : Promise.resolve([]),
+    // The Founding Member badge (owner, 28 Dec 2026); no badge if the lookup fails.
+    listVisibleFoundingBadges([profile.id]),
   ])
   const relationshipKey = relationship
     ? `${relationship.following ? 1 : 0}:${relationship.connection.kind}:${relationship.connection.connectionId ?? ''}`
@@ -94,6 +97,7 @@ export default async function PublicProfilePage({ params }: { params: Promise<{ 
         ) : null}
         <ProfileHeader
           profile={profile}
+          foundingMember={foundingBadges.has(profile.id)}
           actions={relationship ? (
             <div className="grid gap-2 sm:flex sm:flex-wrap sm:items-center">
               <RelationshipControls

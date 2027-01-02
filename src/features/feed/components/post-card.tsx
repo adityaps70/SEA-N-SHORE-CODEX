@@ -1,5 +1,6 @@
 'use client'
 
+import { FoundingMemberBadge } from '@/features/billing/components/founding-member-badge'
 import type { PostLoadingPriority } from '../post-loading-priority'
 import { MediaImage } from '@/components/ui/media-image'
 import Link from '@/components/navigation/intent-link'
@@ -115,6 +116,7 @@ function RepostSourceCard({ source, expanded = false }: { source: FeedRepostSour
           <Link href={publishedAsHref(source)} className="font-semibold text-navy-950 hover:text-ocean-700 hover:underline">
             {name}
           </Link>
+          {!organization && source.author.foundingMember ? <FoundingMemberBadge className="ml-2" /> : null}
           <p className="mt-0.5 truncate text-meta text-muted">
             {organization ? 'Organization' : authorContext(source.author)}
           </p>
@@ -550,6 +552,7 @@ export function PostCard({
               >
                 {displayName}
               </Link>
+              {!organization && post.author.foundingMember ? <FoundingMemberBadge /> : null}
               {roleBadge && !organization ? <span className="rounded-md bg-ocean-50 px-1.5 text-xs font-bold text-ocean-700">{roleBadge}</span> : null}
               {isRepost ? <span className="text-meta font-medium text-muted">{repostCommentary ? 'reposted with thoughts' : 'reposted'}</span> : null}
             </div>

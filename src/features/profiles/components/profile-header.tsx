@@ -1,5 +1,6 @@
 'use client'
 
+import { FoundingMemberBadge } from '@/features/billing/components/founding-member-badge'
 import { MediaImage } from '@/components/ui/media-image'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
@@ -147,6 +148,7 @@ export function ProfileHeader({
   badges,
   contactVisibility = 'members',
   registeredOrganization = null,
+  foundingMember = false,
 }: {
   profile: HeaderProfile
   actions?: ReactNode
@@ -156,6 +158,8 @@ export function ProfileHeader({
   badges?: ReactNode
   /** Set on the owner's own profile: the header then edits in place. */
   editHref?: string
+  /** Show the "Founding Member" badge next to the name (owner, 28 Dec 2026): set only when it is held and not hidden. */
+  foundingMember?: boolean
   mediaControls?: ReactNode
   avatarControls?: ReactNode
   contactVisibility?: ContactVisibility
@@ -247,6 +251,7 @@ export function ProfileHeader({
             <h1 className="min-w-0 text-[1.75rem] font-semibold leading-[1.15] tracking-[-.025em] text-navy-950 max-md:text-2xl max-md:font-bold sm:text-[2rem]">
               {profile.fullName}
             </h1>
+            {foundingMember && !editing ? <FoundingMemberBadge size="md" className="shrink-0" /> : null}
             {editable && !editing ? (
               <button
                 ref={editorTriggerRef}

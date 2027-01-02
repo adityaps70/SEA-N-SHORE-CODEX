@@ -81,6 +81,8 @@ export type MobileProfile = {
   id: string
   slug: string
   fullName: string
+  /** Show the "Founding Member" badge next to the name (owner, 28 Dec 2026): lifetime plan holder, not hidden. */
+  foundingMember: boolean
   /**
    * 25 Dec: the label under the profile photo on the website (its header's identity badge, profileIdentityLabel), e.g.
    * "Seafarer" or "Shore Professional"; on every profile, the member's own included.
@@ -219,7 +221,7 @@ export function isSeafarerProfile(profile: Pick<PublicProfile, 'persona' | 'prof
   return profile.persona === 'seafarer' || (!profile.persona && profile.profileType === 'seafarer')
 }
 
-export function toMobileProfile(profile: PublicProfile, viewerId: string, portfolio: ProfilePortfolio = NO_PORTFOLIO): MobileProfile {
+export function toMobileProfile(profile: PublicProfile, viewerId: string, portfolio: ProfilePortfolio = NO_PORTFOLIO, foundingMember = false): MobileProfile {
   const isViewer = profile.id === viewerId
   // The owner's 24 Dec rule, as the website's profile page: the professional record (the Maritime Experience card)
   // only for Seafarer profiles; the member always gets their own. Otherwise every key stays, empty, for older builds.
@@ -228,6 +230,7 @@ export function toMobileProfile(profile: PublicProfile, viewerId: string, portfo
     id: profile.id,
     slug: profile.slug,
     fullName: profile.fullName,
+    foundingMember,
     memberType: profileIdentityLabel(profile),
     headline: profile.headline,
     summary: profile.summary,
@@ -299,6 +302,8 @@ export function createMobileProfiles(dependencies: {
   similarPeopleFor?: (user: AwsVerifiedUser, profileId: string) => Promise<NetworkProfile[]>
   /** The public website origin (absolute logo links). */
   siteOrigin?: () => string
+  /** Founding Member badge holders among these members (owner, 28 Dec 2026); without it, no badges. */
+  foundingBadgesFor?: (profileIds: string[]) => Promise<Set<string>>
 }) {
   return {
     async bySlug(user: AwsVerifiedUser, slug: string) {
@@ -318,12 +323,16 @@ export function createMobileProfiles(dependencies: {
         viewingSomeoneElse && dependencies.similarPeopleFor ? dependencies.similarPeopleFor(user, profile.id).catch(() => []) : [],
       ])
       const origin = dependencies.siteOrigin?.() ?? null
+      const shownSimilar = similar.slice(0, SIMILAR_PEOPLE_LIMIT)
+      const badges = dependencies.foundingBadgesFor
+        ? await dependencies.foundingBadgesFor([profile.id, ...shownSimilar.map((person) => person.id)]).catch(() => new Set<string>())
+        : new Set<string>()
       return mobileJson({
-        profile: toMobileProfile(profile, user.id, portfolio),
+        profile: toMobileProfile(profile, user.id, portfolio, badges.has(profile.id)),
         relationship: relationship ? toMobileProfileRelationship(relationship) : null,
         network: summary ? toMobileProfileNetwork(summary, profile.fullName) : null,
         organizations: origin ? organizations.map((organization) => toMobileProfileOrganization(organization, origin)) : [],
-        similarPeople: similar.slice(0, SIMILAR_PEOPLE_LIMIT).map(toMobileNetworkPerson) satisfies MobileNetworkPerson[],
+        similarPeople: shownSimilar.map((person) => toMobileNetworkPerson(badges.has(person.id) ? { ...person, foundingMember: true } : person)) satisfies MobileNetworkPerson[],
       })
     },
   }

@@ -1,3 +1,4 @@
+import { listVisibleFoundingBadges } from '@/features/billing/founding-badge-repository'
 import { getPeopleSimilarToFor, getRelationshipStateFor } from '@/features/network/queries'
 import { profileQueriesFor } from '@/features/profiles/aws-queries'
 import { organizationLinkRepository } from '@/features/profiles/organization-link-repository'
@@ -20,4 +21,5 @@ export const mobileProfiles = createMobileProfiles({
   organizationsFor: (profileId) => organizationLinkRepository.listProfileOrganizations(profileId),
   similarPeopleFor: (user, profileId) => getPeopleSimilarToFor(user, profileId, 5),
   siteOrigin,
+  foundingBadgesFor: (profileIds) => listVisibleFoundingBadges(profileIds),
 })

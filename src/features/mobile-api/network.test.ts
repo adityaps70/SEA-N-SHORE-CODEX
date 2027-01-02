@@ -58,7 +58,7 @@ describe('mobile network: lists', () => {
         id: memberId, slug: 'placeholder.member', fullName: 'Placeholder Member', headline: 'Second Officer', rank: 'second_officer',
         location: 'Mumbai', avatarUrl: 'https://cdn.example/a.webp',
         relationship: { following: true, connection: { kind: 'connected', connectionId } },
-        since: '2026-12-01T00:00:00.000Z', reason: null, canMessage: null,
+        since: '2026-12-01T00:00:00.000Z', reason: null, canMessage: null, foundingMember: false,
       }],
       received: [], sent: [], incomingRequestCount: 2, totalCount: 1, followView: null,
     })

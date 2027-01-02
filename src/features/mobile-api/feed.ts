@@ -44,6 +44,8 @@ export type MobileAuthor = {
   headline: string | null
   rank: string | null
   currentOrganization: string | null
+  /** Show the "Founding Member" badge next to the name (owner, 28 Dec 2026): lifetime plan holder, not hidden. */
+  foundingMember: boolean
 }
 export type MobileMedia = {
   /** Batch 6: the photo's id, which its `photoTags` name (`mediaId`); null on old posts. */
@@ -146,6 +148,7 @@ export function toMobileAuthor(value: FeedAuthor): MobileAuthor {
     headline: value.headline,
     rank: value.rank,
     currentOrganization: value.currentCompany ?? null,
+    foundingMember: value.foundingMember === true,
   }
 }
 
@@ -258,6 +261,7 @@ export function organizationAsAuthor(organization: FeedOrganization): MobileAuth
     headline: null,
     rank: null,
     currentOrganization: null,
+    foundingMember: false,
   }
 }
 
