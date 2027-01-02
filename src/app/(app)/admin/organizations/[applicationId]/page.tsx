@@ -10,6 +10,10 @@ import { adminRepository } from '@/features/admin/repository'
 import { countryLabel } from '@/features/countries/admin-country-view'
 import { adminMembershipRepository } from '@/features/admin/membership-repository'
 import { AdminEntitlementControlPanel } from '@/features/admin/components/admin-entitlement-control-panel'
+import { AdminOrganizationProGrant } from '@/features/admin/components/admin-organization-pro-grant'
+import { AdminPrivateTrainingPanel } from '@/features/admin/components/admin-private-training-panel'
+import { privateTrainingAdminRepository } from '@/features/learning/company-training/private-training-admin-repository'
+import { includedCoursesRepository } from '@/features/learning/company-training/included-courses-repository'
 import { OrganizationReviewActions } from '@/features/admin/components/organization-review-actions'
 import { allows } from '@/features/country-admins/sections'
 import {
@@ -72,6 +76,15 @@ export default async function AdminOrganizationReviewPage({ params }: { params: 
     ? await adminMembershipRepository.getOrganizationAccessOverview(user.id, review.company.id)
     : null
   if (access.kind === 'platform' && !membership) notFound()
+  // Company private training (owner, 29 Dec 2026): platform administrators only. Shown as unavailable rather than
+  // breaking the page if the private training table is missing (before its migration has run).
+  const privateTraining = access.kind === 'platform'
+    ? await privateTrainingAdminRepository.panel(user.id, review.company.id).catch(() => undefined)
+    : null
+  // Our own public courses free for staff (owner, 30 Dec 2026): left out before migration 0135 has run.
+  const includedCourses = access.kind === 'platform'
+    ? await includedCoursesRepository.adminState(user.id, review.company.id).catch(() => null)
+    : null
   const typeCode = review.company.typeCode
   const details = review.company.details
   const has = (field: Parameters<typeof organizationTypeHasField>[1]) => organizationTypeHasField(typeCode, field)
@@ -244,6 +257,21 @@ export default async function AdminOrganizationReviewPage({ params }: { params: 
           entitlementHistory={membership.entitlementHistory}
         />
       </div>
+
+      <AdminOrganizationProGrant companyId={review.company.id} />
+
+      {privateTraining ? (
+        <AdminPrivateTrainingPanel
+          companyId={review.company.id}
+          verified={privateTraining.verified}
+          closed={privateTraining.closed}
+          settings={privateTraining.settings}
+          usage={privateTraining.usage}
+          included={includedCourses}
+        />
+      ) : (
+        <p className="text-sm text-muted">Private training settings could not be loaded. Reload the page to try again.</p>
+      )}
       </>
       ) : null}
 

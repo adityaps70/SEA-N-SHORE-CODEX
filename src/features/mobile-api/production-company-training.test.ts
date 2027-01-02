@@ -16,6 +16,9 @@ const mocks = vi.hoisted(() => {
     decline: vi.fn(async () => invitation),
     withdraw: vi.fn(async () => true),
     companySlug: vi.fn(async () => 'placeholder-shipping'),
+    staffTrainingForMember: vi.fn(async () => []),
+    acceptNewConsent: vi.fn(async () => ({ changed: true })),
+    startStaffCourse: vi.fn(async () => ({ slug: 'placeholder-staff-course', alreadyEnrolled: false })),
   }
 })
 
@@ -30,6 +33,10 @@ vi.mock('@/features/learning/company-training/crew-repository', () => ({
     invitationsForMember: mocks.invitationsForMember, sharingForMember: mocks.sharingForMember, invitationForMember: mocks.invitationForMember,
     accept: mocks.accept, decline: mocks.decline, withdraw: mocks.withdraw,
   },
+}))
+vi.mock('@/features/learning/company-training/staff-courses-repository', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/features/learning/company-training/staff-courses-repository')>()),
+  staffCoursesRepository: { staffTrainingForMember: mocks.staffTrainingForMember, acceptNewConsent: mocks.acceptNewConsent, startStaffCourse: mocks.startStaffCourse },
 }))
 vi.mock('@/features/learning/company-training/training-repository', () => ({ trainingRepository: { companySlug: mocks.companySlug } }))
 vi.mock('@/lib/images/media-image-src', () => ({ createMediaImageSrc: vi.fn(async () => 'https://media.example/x') }))
@@ -54,18 +61,35 @@ describe('production company crew training (bearer sign-in, no cookie session)',
     expect((await overview.GET!(request(), undefined)).status).toBe(200)
     expect(mocks.invitationsForMember).toHaveBeenCalledWith(USER.id)
     expect(mocks.sharingForMember).toHaveBeenCalledWith(USER.id)
+    expect(mocks.staffTrainingForMember).toHaveBeenCalledWith(USER.id)
     const one = await import(`${BASE}/company-invitations/[id]/route`) as Module
     expect((await one.GET!(request(), byId)).status).toBe(200)
     expect(mocks.invitationForMember).toHaveBeenCalledWith(USER.id, ID)
     const accept = await import(`${BASE}/company-invitations/[id]/accept/route`) as Module
     expect((await accept.POST!(request('POST'), byId)).status).toBe(200)
-    expect(mocks.accept).toHaveBeenCalledWith(USER.id, ID)
+    expect(mocks.accept).toHaveBeenCalledWith(USER.id, ID, null)
+    // The version of the terms the app showed goes with the answer and is what the repository records.
+    const withVersion = new Request('https://seanshore.example/api/mobile/v1/learn/company-training', {
+      method: 'POST', headers: { authorization: 'Bearer t', 'content-type': 'application/json' }, body: JSON.stringify({ consentVersion: 'company-training-v1' }),
+    })
+    expect((await accept.POST!(withVersion, byId)).status).toBe(200)
+    expect(mocks.accept).toHaveBeenLastCalledWith(USER.id, ID, 'company-training-v1')
     const decline = await import(`${BASE}/company-invitations/[id]/decline/route`) as Module
     expect((await decline.POST!(request('POST'), byId)).status).toBe(200)
     expect(mocks.decline).toHaveBeenCalledWith(USER.id, ID)
     const stop = await import(`${BASE}/company-training/[companyId]/stop-sharing/route`) as Module
     expect((await stop.POST!(request('POST'), { params: Promise.resolve({ companyId: ID }) })).status).toBe(200)
     expect(mocks.withdraw).toHaveBeenCalledWith(USER.id, ID)
+    expect(mocks.noCookie).not.toHaveBeenCalled()
+  })
+
+  it('private training: accepts the new terms and starts a staff course for the member behind the bearer token', async () => {
+    const terms = await import(`${BASE}/company-training/[companyId]/accept-terms/route`) as Module
+    expect((await terms.POST!(request('POST'), { params: Promise.resolve({ companyId: ID }) })).status).toBe(200)
+    expect(mocks.acceptNewConsent).toHaveBeenCalledWith(USER.id, ID)
+    const start = await import(`${BASE}/staff-courses/[courseId]/start/route`) as Module
+    expect((await start.POST!(request('POST'), { params: Promise.resolve({ courseId: ID }) })).status).toBe(200)
+    expect(mocks.startStaffCourse).toHaveBeenCalledWith(USER.id, ID)
     expect(mocks.noCookie).not.toHaveBeenCalled()
   })
 })

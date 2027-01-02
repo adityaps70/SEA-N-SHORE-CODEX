@@ -10,6 +10,7 @@ import {
   type MentorReviewDecision,
 } from './admin-repository'
 import { firstPlainIssue, plainIssueMessage } from '@/lib/validation/plain-messages'
+import { ActiveCourseLimitError } from './company-training/private-training-admin-rules'
 import { clearOrganizationPublicPage } from '@/features/organizations/public-page-refresh'
 
 const mentorReviewSchema = z.object({
@@ -72,6 +73,7 @@ function reviewError(error: unknown) {
 }
 
 function courseReviewError(error: unknown) {
+  if (error instanceof ActiveCourseLimitError) return error.userMessage
   const code = error instanceof Error ? error.message : ''
   if (code === 'admin_forbidden') return 'You are not authorized to review learning courses.'
   if (code === 'course_not_found') return 'This learning course could not be found.'

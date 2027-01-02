@@ -15,6 +15,7 @@ import {
   updateCrewTagsAction,
   type CrewActionResult,
 } from '../crew-actions'
+import { stopSharingWording } from '../crew-rules'
 
 /**
  * D3 company training controls. Every control shows the server's plain-words answer next to it and refreshes the
@@ -304,7 +305,7 @@ export function StopSharingButton({ companyId, companyName }: { companyId: strin
         className={secondaryButton}
         disabled={pending}
         onClick={() => {
-          if (window.confirm(`Stop sharing your progress and certificates with ${companyName}? Your courses stay yours. To share again, ${companyName} has to invite you again.`)) run(() => stopSharingAction(companyId))
+          if (window.confirm(stopSharingWording(companyName))) run(() => stopSharingAction(companyId))
         }}
       >
         {pending ? 'Stopping…' : 'Stop sharing'}
@@ -314,7 +315,8 @@ export function StopSharingButton({ companyId, companyName }: { companyId: strin
   )
 }
 
-export function InvitationResponse({ invitationId, children }: { invitationId: string; children?: ReactNode }) {
+/** `consentVersion`: the version of the sharing terms shown above the buttons, sent with the answer and recorded. */
+export function InvitationResponse({ invitationId, consentVersion, children }: { invitationId: string; consentVersion: string; children?: ReactNode }) {
   const router = useRouter()
   const { pending, result, run } = useServerAction()
   if (result?.ok) {
@@ -329,7 +331,7 @@ export function InvitationResponse({ invitationId, children }: { invitationId: s
     <div className="grid gap-3">
       {children}
       <div className="flex flex-wrap gap-3">
-        <button type="button" className={primaryButton} disabled={pending} onClick={() => run(() => acceptCompanyInvitationAction(invitationId))}>
+        <button type="button" className={primaryButton} disabled={pending} onClick={() => run(() => acceptCompanyInvitationAction(invitationId, consentVersion))}>
           {pending ? 'Saving…' : 'Accept and share'}
         </button>
         <button type="button" className={secondaryButton} disabled={pending} onClick={() => run(() => declineCompanyInvitationAction(invitationId))}>Decline</button>

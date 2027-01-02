@@ -36,7 +36,7 @@ export async function refreshLessonMediaUrl(slug: string, lessonId: string): Pro
       return { ok: false, error: 'This lesson is not available in your learning enrollment.' }
     }
     // Round P3: a ready rendition's signed MP4 and HLS playlist, or the uploaded file's fresh lesson URL.
-    const signed = await courseVideoSource(lesson.assetPath, lesson.lessonType === 'video' ? 'lesson' : 'audio')
+    const signed = await courseVideoSource(lesson.assetPath, lesson.lessonType === 'video' ? 'lesson' : 'audio', { staffOnly: course.staffOnly === true })
     return { ok: true, ...signed }
   } catch {
     return { ok: false, error: 'We could not load this material. Please reload the page.' }

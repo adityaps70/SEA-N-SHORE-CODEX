@@ -1,14 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { getVerifiedUser, getMediaObject, isPublicCourseThumbnail } = vi.hoisted(() => ({
+const { getVerifiedUser, getMediaObject, isPublicCourseThumbnail, memberMayViewCourseThumbnail } = vi.hoisted(() => ({
   getVerifiedUser: vi.fn(),
   getMediaObject: vi.fn(),
   isPublicCourseThumbnail: vi.fn(),
+  memberMayViewCourseThumbnail: vi.fn(),
 }))
 
 vi.mock('@/features/auth/queries', () => ({ getVerifiedUser }))
 vi.mock('@/lib/aws/storage', () => ({ getMediaObject }))
-vi.mock('@/features/learning/public-course-repository', () => ({ publicCourseRepository: { isPublicCourseThumbnail } }))
+vi.mock('@/features/learning/public-course-repository', () => ({ publicCourseRepository: { isPublicCourseThumbnail, memberMayViewCourseThumbnail } }))
 
 const userId = '11111111-1111-4111-8111-111111111111'
 const courseId = '22222222-2222-4222-8222-222222222222'
@@ -25,6 +26,7 @@ describe('GET /api/learning-media/[...path]', () => {
     vi.clearAllMocks()
     getVerifiedUser.mockResolvedValue({ id: userId, email: 'captain@example.com' })
     isPublicCourseThumbnail.mockResolvedValue(false)
+    memberMayViewCourseThumbnail.mockResolvedValue(true)
     getMediaObject.mockResolvedValue({
       body: new TextEncoder().encode('image-bytes'),
       contentType: 'image/webp',
@@ -42,6 +44,20 @@ describe('GET /api/learning-media/[...path]', () => {
     )
 
     expect(response.status).toBe(401)
+    expect(getMediaObject).not.toHaveBeenCalled()
+  })
+
+  it('answers 404 to a signed-in member for the cover of a staff-only course they are not allowed into (private training)', async () => {
+    memberMayViewCourseThumbnail.mockResolvedValueOnce(false)
+    const { GET } = await loadRoute()
+
+    const response = await GET(
+      new Request(`https://seaandshore.example/api/learning-media/${path.join('/')}`),
+      { params: Promise.resolve({ path }) },
+    )
+
+    expect(response.status).toBe(404)
+    expect(memberMayViewCourseThumbnail).toHaveBeenCalledWith(path.join('/'), userId)
     expect(getMediaObject).not.toHaveBeenCalled()
   })
 

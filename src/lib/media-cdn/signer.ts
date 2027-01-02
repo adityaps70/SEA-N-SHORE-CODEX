@@ -14,16 +14,19 @@ import { createHash, createPrivateKey, sign, type KeyObject } from 'node:crypto'
  * - `private` (post, message and lesson media): 6-hour windows, so a link copied out of a post a
  *   viewer can no longer see stops working within 12 hours.
  */
-export type MediaCdnAccess = 'public' | 'private' | 'lesson'
+export type MediaCdnAccess = 'public' | 'private' | 'lesson' | 'staff'
 
 /**
  * - `lesson` (Round P3, Part D: paid lesson videos): 1-hour windows; the lesson player fetches a fresh query
  *   before it expires.
+ * - `staff` (private training): 15-minute windows for staff-only course videos.
  */
 export const MEDIA_CDN_WINDOW_SECONDS: Record<MediaCdnAccess, number> = {
   public: 30 * 24 * 60 * 60,
   private: 6 * 60 * 60,
   lesson: 60 * 60,
+  // Private training (29 Dec 2026): staff-only course videos, so a link outlives a removal by 30 minutes at most.
+  staff: 15 * 60,
 }
 
 type Environment = Record<string, string | undefined>

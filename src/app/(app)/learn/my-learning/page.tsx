@@ -21,6 +21,7 @@ import { sessionRepository } from '@/features/learning/sessions/session-reposito
 import { UpcomingSessionsCard } from '@/features/learning/sessions/components/learner-sessions-panel'
 import { CompanyTrainingCard } from '@/features/learning/company-training/components/company-training-card'
 import { crewRepository } from '@/features/learning/company-training/crew-repository'
+import { staffCoursesRepository } from '@/features/learning/company-training/staff-courses-repository'
 import { DeviceTimeZoneSync } from '@/features/learning/sessions/components/device-time-zone-sync'
 import { pluralize } from '@/lib/format'
 
@@ -191,7 +192,7 @@ export default async function MyLearningPage({ searchParams }: MyLearningPagePro
   ])
   // Round C (C1): a course a trainer invited this email address to is enrolled before the list loads.
   await courseInvitationClaims.forProfile(user.id).catch(logLoadFailure('course_invitation_claim_failed'))
-  const [allEnrollments, purchases, certificates, resume, upcomingSessions, companyInvitations, companySharing] = await Promise.all([
+  const [allEnrollments, purchases, certificates, resume, upcomingSessions, companyInvitations, companySharing, staffTraining] = await Promise.all([
     enrollmentRepository.listLearnerEnrollments(user.id),
     coursePaymentRepository.listLearnerPurchases(user.id).catch(logLoadFailure('learner_purchases_load_failed')),
     certificateRepository.listForLearner(user.id).catch(logLoadFailure('learner_certificates_load_failed')),
@@ -202,6 +203,7 @@ export default async function MyLearningPage({ searchParams }: MyLearningPagePro
     // D3: crew training invitations and the companies the learner shares assigned-course progress with.
     crewRepository.invitationsForMember(user.id).catch(logLoadFailure('company_invitations_load_failed')),
     crewRepository.sharingForMember(user.id).catch(logLoadFailure('company_sharing_load_failed')),
+    staffCoursesRepository.staffTrainingForMember(user.id).catch(logLoadFailure('staff_courses_load_failed')),
   ])
   const now = new Date()
   // Incidents (owner, 26 Dec) are not courses: never in the course lists here, only in their own small list.
@@ -285,7 +287,7 @@ export default async function MyLearningPage({ searchParams }: MyLearningPagePro
         </div>
       ) : null}
 
-      <CompanyTrainingCard invitations={companyInvitations ?? []} sharing={companySharing ?? []} />
+      <CompanyTrainingCard invitations={companyInvitations ?? []} sharing={companySharing ?? []} training={staffTraining ?? []} />
 
       <MyLearningTabs
         initialTab={myLearningTabFrom(query.tab)}

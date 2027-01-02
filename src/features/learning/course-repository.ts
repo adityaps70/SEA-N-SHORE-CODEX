@@ -12,7 +12,9 @@ import {
 import { loadCourseCurriculumRows } from './course-snapshot-query'
 import { questionTypeOf, type QuestionType } from './quiz-model'
 import { certificateSettingsFromRow, type CourseCertificateSettings } from './certificate-settings'
-import { liveCourseSql } from './course-publication'
+import { liveCourseSql, privateTrainingOpenSql } from './course-publication'
+import { assertCourseAudienceReady, CourseAudienceCheckError } from './company-training/course-audience-check'
+import { effectiveCourseAudience, type CourseAudience } from './company-training/private-training-rules'
 import { syncFirstPlanWithQuery } from './course-plan-repository'
 
 type CourseQuery = (text: string, values?: readonly unknown[]) => Promise<QueryResultRow[]>
@@ -38,6 +40,9 @@ type OwnedCourseRow = QueryResultRow & {
   hidden_for_plan?: boolean | null
   open_revision_id?: string | null
   open_revision_status?: string | null
+  staff_only?: boolean | null
+  audience?: string | null
+  public_review_requested_at?: string | Date | null
 }
 type OwnedCourseDetailRow = QueryResultRow & {
   certificate_template?: string | null
@@ -263,7 +268,13 @@ export type CourseDraftInput = {
 export type CourseCreateInput = CourseDraftInput & (
   | { publisherType: 'personal'; companyId: null }
   | { publisherType: 'organization'; companyId: string }
-)
+) & {
+  /**
+   * Private training 3c: the answer to "Who is this course for?". Required for an organization course while the
+   * organization has private training on; ignored otherwise.
+   */
+  audience?: CourseAudience | null
+}
 
 export type MentorCourseSummary = {
   id: string
@@ -285,6 +296,10 @@ export type MentorCourseSummary = {
   hiddenForPlan?: boolean
   /** The draft copy being edited for this published course, if any. */
   openRevision?: CourseOpenRevision | null
+  /** Private training 3c: who the course is for ("Staff only" or "Everyone"); null when never answered. */
+  audience?: CourseAudience | null
+  /** A staff-only course waiting for Sea N Shore's review to become public. */
+  publicReviewRequested?: boolean
 }
 
 export type CourseOpenRevision = {
@@ -701,14 +716,32 @@ export function createCourseRepository(input: {
     return true
   }
 
+  /**
+   * Private training 3c (owner, 29 Dec 2026): while the organization has private training on, a new course needs an
+   * answer to "Who is this course for?" (no default). "Only our staff" makes it staff only, so it must be free.
+   * Without private training the question isn't asked and nothing is stored.
+   */
+  async function audienceForNewCourse(companyId: string, draft: CourseDraftInput | CourseCreateInput): Promise<CourseAudience | null> {
+    const rows = await queryRows(`select ${privateTrainingOpenSql('$1::uuid')} as open`, [companyId])
+    if (rows[0]?.open !== true) return null
+    const answer = isCourseCreateInput(draft) ? draft.audience ?? null : null
+    if (answer !== 'staff' && answer !== 'everyone') throw new CourseAudienceCheckError('course_audience_required')
+    if (answer === 'staff' && (draft.accessType !== 'free' || draft.priceMinor !== 0)) {
+      throw new CourseAudienceCheckError('course_staff_only_paid')
+    }
+    return answer
+  }
+
   async function createCourse(actorId: string, draft: CourseDraftInput | CourseCreateInput) {
     const publisherType = isCourseCreateInput(draft) ? draft.publisherType : 'personal'
     const companyId = publisherType === 'organization' && isCourseCreateInput(draft) ? draft.companyId : null
     let mentorId: string | null = null
 
+    let audience: CourseAudience | null = null
     if (publisherType === 'organization') {
       if (!companyId) throw new Error('course_forbidden')
       await requireOrganizationLmsManager(actorId, companyId)
+      audience = await audienceForNewCourse(companyId, draft)
     } else {
       const mentor = await requireActiveMentor(actorId)
       mentorId = mentor.id
@@ -738,16 +771,18 @@ export function createCourseRepository(input: {
          certificate_enabled,
          course_format,
          status,
+         staff_only,
+         audience,
          created_at,
          updated_at
        )
        values (
          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
          $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
-         $21, $22, now(), now()
+         $21, $22, $23, $24, now(), now()
        )
        returning id`,
-      [mentorId, actorId, companyId, ...courseValues(draft), 'draft'],
+      [mentorId, actorId, companyId, ...courseValues(draft), 'draft', audience === 'staff', audience],
     ) as ReturningIdRow[]
     const created = rows[0]
     if (!created) throw new Error('course_create_failed')
@@ -776,6 +811,9 @@ export function createCourseRepository(input: {
          not ${planVisibleSql('course', 'course', { organizationClosure: false })} as hidden_for_plan,
          open_revision.id as open_revision_id,
          open_revision.status as open_revision_status,
+         course.staff_only,
+         course.audience,
+         course.public_review_requested_at,
          course.certificate_template,
          course.certificate_logo_path,
          course.certificate_signature_path,
@@ -824,6 +862,13 @@ export function createCourseRepository(input: {
       openRevision: row.open_revision_id && row.open_revision_status
         ? { courseId: row.open_revision_id, status: asCourseStatus(row.open_revision_status) }
         : null,
+      // Private training 3c: organization courses only (personal courses are never asked).
+      ...(row.company_id
+        ? {
+          audience: effectiveCourseAudience({ staffOnly: row.staff_only === true, audience: row.audience }),
+          publicReviewRequested: Boolean(row.public_review_requested_at),
+        }
+        : {}),
     }))
   }
 
@@ -1064,6 +1109,9 @@ export function createCourseRepository(input: {
       ) {
         throw new CourseEditConflictError(storedRevision)
       }
+
+      // Private training 3c: "Who is this course for?" answered; a staff-only course stays free.
+      if (current.company_id) await assertCourseAudienceReady(txQuery, courseId)
 
       const readinessRows = await loadCourseCurriculumRows<SubmissionReadinessRow>(txQuery, courseId)
       validateSubmissionReadiness(readinessRows)

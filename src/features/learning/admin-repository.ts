@@ -15,6 +15,8 @@ import {
 } from './mentor-application'
 import { applyCourseRevisionWithQuery, revisionChangesFromLiveCourse } from './course-revision-repository'
 import { notifyCourseReviewed } from './learning-notifications'
+import { assertActiveCourseRoom } from './company-training/private-training-admin-repository'
+import { effectiveCourseAudience, type CourseAudience } from './company-training/private-training-rules'
 
 type LearningAdminQuery = (text: string, values?: readonly unknown[]) => Promise<QueryResultRow[]>
 type LearningAdminTransaction = <T>(work: (query: LearningAdminQuery) => Promise<T>) => Promise<T>
@@ -130,6 +132,11 @@ export type CourseReviewItem = {
   review: CourseReviewHistory
   /** Set when this submission is a set of changes to a published course. */
   revisionOf?: { courseId: string; slug: string; title: string } | null
+  /**
+   * Private training 3c: the organization's answer to "Who is this course for?" (a draft revision shows its live
+   * course's). Organization courses only; null or absent shows "Not asked".
+   */
+  audience?: CourseAudience | null
 }
 
 type AdminAuthorizationRow = QueryResultRow & { allowed?: boolean }
@@ -174,6 +181,8 @@ type MentorApplicationReviewRow = QueryResultRow & {
   admin_review_note: string | null
 }
 type CourseReviewRow = QueryResultRow & {
+  staff_only?: boolean | null
+  audience?: string | null
   course_id: string
   mentor_id: string | null
   mentor_user_id: string | null
@@ -568,7 +577,9 @@ export function createLearningAdminRepository(input: {
          course.updated_at,
          course.revision_of_course_id,
          live.slug as live_slug,
-         live.title as live_title
+         live.title as live_title,
+         coalesce(live.staff_only, course.staff_only) as staff_only,
+         case when live.id is null then course.audience else live.audience end as audience
        from public.learning_courses course
        left join public.learning_mentors mentor
          on mentor.id = course.mentor_id
@@ -633,6 +644,9 @@ export function createLearningAdminRepository(input: {
       revisionOf: row.revision_of_course_id && row.live_slug && row.live_title
         ? { courseId: row.revision_of_course_id, slug: row.live_slug, title: row.live_title }
         : null,
+      ...(row.company_id
+        ? { audience: effectiveCourseAudience({ staffOnly: row.staff_only === true, audience: row.audience ?? null }) }
+        : {}),
     }))
   }
 
@@ -775,6 +789,9 @@ export function createLearningAdminRepository(input: {
       }
 
       const persistedStatus: CourseStatus = decision === 'approved' ? 'published' : decision
+      // Private training (owner, 29 Dec 2026): a new live published course of an organization with private training
+      // open must fit its active course limit. Nothing is unpublished; revisions of live courses never get here.
+      if (persistedStatus === 'published' && current !== 'published') await assertActiveCourseRoom(txQuery, courseId)
 
       let updateSql = `update public.learning_courses
          set status = $2,

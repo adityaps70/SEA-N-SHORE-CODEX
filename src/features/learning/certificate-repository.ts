@@ -228,7 +228,7 @@ const CERTIFICATE_SELECT = `
     certificate.signatory_title,
     certificate.hidden_from_profile,
     certificate.issuer_relation,
-    case when course_link.status = 'published' and course_link.removed_at is null then course_link.slug end as course_slug
+    case when course_link.status = 'published' and course_link.removed_at is null and not course_link.staff_only then course_link.slug end as course_slug
   from public.learning_certificates certificate
   left join public.learning_courses course_link on course_link.id = certificate.course_id
 ` as const

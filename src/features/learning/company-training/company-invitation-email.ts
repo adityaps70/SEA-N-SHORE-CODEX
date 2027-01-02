@@ -3,7 +3,9 @@ import { query as databaseQuery, withTransaction, type DatabaseQueryClient } fro
 import { createResendEmailClient, loadResendApiKey, ResendApiError, type ResendEmailClient } from '@/lib/email/resend'
 import { withEmailSuppression } from '@/lib/email/suppression'
 import { LEARNING_EMAIL_FROM, learningEmailSiteUrl } from '../learning-email'
+import { privateTrainingOpenSql } from '../course-publication'
 import { consentWording, INVITATION_DAYS } from './crew-rules'
+import { consentVersionFor, SEAT_COURSES_CONSENT_VERSION, type CompanyTrainingConsentVersion } from './private-training-rules'
 
 /**
  * Company training invitation emails (round D, part 3). The outbox worker sends one email per open invitation (the
@@ -17,17 +19,22 @@ type Sender = Pick<ResendEmailClient, 'sendEmail'>
 
 const MAX_ATTEMPTS = 5
 
-export type CompanyInvitationDelivery = { id: string; email: string; companyName: string; inviterName: string; isMember: boolean }
+/** `consentVersion`: the sharing terms the invitation page will show, by the organization's private training when sent. */
+export type CompanyInvitationDelivery = { id: string; email: string; companyName: string; inviterName: string; isMember: boolean; consentVersion: CompanyTrainingConsentVersion }
 
 function escapeHtml(value: string) {
   return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;')
 }
 
-export function companyInvitationEmail(input: { id: string; companyName: string; inviterName: string; isMember: boolean; siteUrl?: string }) {
+/**
+ * The sharing summary quotes the same consent version the invitation page shows (v2 only while the organization's
+ * private training is open). Without one, the seat-course (v1) terms, as before private training.
+ */
+export function companyInvitationEmail(input: { id: string; companyName: string; inviterName: string; isMember: boolean; siteUrl?: string; consentVersion?: CompanyTrainingConsentVersion }) {
   const siteUrl = learningEmailSiteUrl(input.siteUrl)
   const invitationUrl = `${siteUrl}/learn/company-invitations/${encodeURIComponent(input.id)}`
   const signUpUrl = `${siteUrl}/auth/sign-up`
-  const wording = consentWording(input.companyName)
+  const wording = consentWording(input.companyName, input.consentVersion ?? SEAT_COURSES_CONSENT_VERSION)
   const message = `${input.inviterName} has invited you to ${input.companyName}'s crew training on Sea N Shore.`
   const how = input.isMember
     ? `Open the invitation to accept or decline. It is open for ${INVITATION_DAYS} days.`
@@ -88,7 +95,8 @@ export function createCompanyInvitationEmailRepository(input: { query?: Query; t
              (select company.name from public.companies company where company.id = invitation.company_id) as company_name,
              (select profile.full_name from public.profiles profile where profile.id = invitation.invited_by) as inviter_name,
              exists (select 1 from public.identity_accounts account
-                     where lower(account.email) = invitation.email and account.email_verified = true) as is_member`,
+                     where lower(account.email) = invitation.email and account.email_verified = true) as is_member,
+             ${privateTrainingOpenSql('invitation.company_id')} as private_training_on`,
           [bounded, MAX_ATTEMPTS],
         )
         return rows.map((row) => ({
@@ -97,6 +105,7 @@ export function createCompanyInvitationEmailRepository(input: { query?: Query; t
           companyName: String(row.company_name ?? '').trim() || 'A Sea N Shore organization',
           inviterName: String(row.inviter_name ?? '').trim() || 'A training manager',
           isMember: Boolean(row.is_member),
+          consentVersion: consentVersionFor(row.private_training_on === true),
         }))
       })
     },

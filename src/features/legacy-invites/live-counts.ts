@@ -3,6 +3,7 @@ import { query as databaseQuery } from '@/lib/db/client'
 import { planVisibleSql } from '@/features/billing/plan-visibility'
 import { LIVE_JOB_SQL } from '@/features/jobs/repository'
 import { notIncidentCourseSql } from '@/features/learning/course-categories'
+import { coursePublisherJoinsSql, courseOpenToNewLearnersSql } from '@/features/learning/course-publication'
 
 /**
  * What the final legacy reminder says is on Sea N Shore right now, counted from the database when the email is built
@@ -28,17 +29,8 @@ export const LIVE_COUNT_SQL = {
   courses: `
     select count(*) as count
     from public.learning_courses course
-    left join public.learning_mentors mentor on mentor.id = course.mentor_id
-    left join public.learning_mentor_applications application
-      on application.user_id = mentor.user_id and application.status = 'approved'
-    left join public.companies company on company.id = course.company_id
-    where course.status = 'published'
-      and (
-        (course.company_id is null and mentor.status = 'active' and application.status = 'approved')
-        or (course.company_id is not null and company.is_verified = true)
-      )
-      and course.removed_at is null
-      and ${planVisibleSql('course', 'course')}
+    ${coursePublisherJoinsSql()}
+    where ${courseOpenToNewLearnersSql()}
       and ${notIncidentCourseSql('course')}`,
   upcomingEvents: `
     select count(*) as count

@@ -17,6 +17,7 @@ import { issueMissingTaxDocuments } from '../../src/features/tax/tax-document-re
 import { withTransaction } from '../../src/lib/db/client'
 import { batchRepository } from '../../src/features/learning/batches/batch-repository'
 import { SESSION_REMINDER_SWEEP_MS, sweepSessionReminders } from '../../src/features/learning/sessions/session-reminders'
+import { INCLUDED_SEAT_SWEEP_MS, sweepIncludedSeats } from '../../src/features/learning/company-training/included-courses-repository'
 import { createRankingSweeps } from '../../src/features/ranking/worker'
 import { SITE_HEALTH_PROBE_MS, runSiteHealthProbe } from '../../src/features/ops/site-health-probe'
 import { createSupportEmailSweep } from '../../src/features/support/support-email-sending'
@@ -108,6 +109,10 @@ const BATCH_STATUS_SWEEP_MS = 60 * 60 * 1000
 let nextBatchStatusSweepAt = 0
 // Round D: queue live-session reminders (1 day and 1 hour before) every 5 minutes; the learning email sweep sends them.
 let nextSessionReminderSweepAt = 0
+// Private training (owner, 30 Dec 2026): end free seats of our own courses whose plan, switch or staff place ended over
+// a week ago, hourly, for the report. Access never waits for it. Quiet until migration 0135 has run.
+let nextIncludedSeatSweepAt = 0
+let includedSeatTablesMissingLogged = false
 // Round G: ranking jobs (signal retention hourly, taxonomy backfill daily; each idempotent and time-gated).
 const rankingSweeps = createRankingSweeps()
 // Round H (H1): the outside-in site check (home page and /api/health) once a minute, as CloudWatch metrics.
@@ -402,6 +407,26 @@ async function runSessionReminderSweepIfDue() {
   }
 }
 
+async function runIncludedSeatSweepIfDue() {
+  const now = Date.now()
+  if (now < nextIncludedSeatSweepAt) return
+  nextIncludedSeatSweepAt = now + INCLUDED_SEAT_SWEEP_MS
+
+  try {
+    // Counts only: no names, organizations or courses in the logs.
+    const result = await sweepIncludedSeats()
+    if (!result.ok) {
+      if (!includedSeatTablesMissingLogged) console.info('[company_included_seat_sweep_skipped]', { reason: result.reason })
+      includedSeatTablesMissingLogged = true
+      return
+    }
+    const ended = result.ended.plan_ended + result.ended.switched_off + result.ended.left_staff
+    if (ended > 0) console.info('[company_included_seat_sweep]', result.ended)
+  } catch (error) {
+    console.error('[company_included_seat_sweep_error]', error instanceof Error ? error.message : 'unknown_error')
+  }
+}
+
 async function runSiteVisitCleanupIfDue() {
   const now = Date.now()
   if (now < nextSiteVisitCleanupAt) return
@@ -625,6 +650,7 @@ async function main() {
       await runTaxDocumentEmailSweepIfDue()
       await runBatchStatusSweepIfDue()
       await runSessionReminderSweepIfDue()
+      await runIncludedSeatSweepIfDue()
       await rankingSweeps.runDue()
       await runSupportEmailSweepIfDue()
       await runOrganizationReviewEmailSweepIfDue()

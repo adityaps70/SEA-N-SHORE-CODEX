@@ -1,7 +1,7 @@
 import type { QueryResultRow } from 'pg'
 import { query as databaseQuery, withTransaction, type DatabaseQueryClient } from '@/lib/db/client'
 import { courseBatchMode, resolveEnrolmentBatch } from './batches/batch-repository'
-import { courseOpenToNewLearnersSql, coursePublisherNameSql, learnerCourseAccessSql, publishedCourseVisibilitySql } from './course-publication'
+import { courseOpenToNewLearnersSql, coursePublisherNameSql, effectiveAccessExpiresSql, includedEnrollmentAccessSql, learnerCourseAccessSql, publishedCourseVisibilitySql } from './course-publication'
 import { notifyEnrolled } from './learning-notifications'
 
 type EnrollmentQuery = (text: string, values?: readonly unknown[]) => Promise<QueryResultRow[]>
@@ -138,10 +138,14 @@ export function createEnrollmentRepository(input: { query?: EnrollmentQuery; tra
          enrollment.enrolled_at,
          enrollment.completed_at,
          enrollment.revoked_at,
-         enrollment.access_expires_at
+         -- Change A (30 Dec 2026): a period that ran out reads as open while a free seat keeps it open.
+         ${effectiveAccessExpiresSql('enrollment')} as access_expires_at
        from public.learning_enrollments enrollment
        where enrollment.learner_id = $1
          and enrollment.course_id = $2
+         -- Private training (30 Dec 2026): a free seat's enrolment whose seat no longer opens this paid course is not
+         -- the member's own: the course page offers it to buy, and buying makes it theirs.
+         and ${includedEnrollmentAccessSql('enrollment')}
        limit 1`,
       [learnerId, courseId],
     ) as EnrollmentRow[]
@@ -307,7 +311,7 @@ export function createEnrollmentRepository(input: { query?: EnrollmentQuery; tra
          enrollment.status as enrollment_status,
          enrollment.enrolled_at,
          enrollment.completed_at,
-         enrollment.access_expires_at,
+         ${effectiveAccessExpiresSql('enrollment')} as access_expires_at,
          course.id as course_id,
          course.slug,
          course.title,

@@ -1,6 +1,7 @@
 import type { QueryResultRow } from 'pg'
 import { query as databaseQuery, withTransaction, type DatabaseQueryClient } from '@/lib/db/client'
 import { batchStaffAccessSql, enrollmentAccessOpenSql } from '../course-access'
+import { staffCourseAccessSql } from '../course-publication'
 import { issueCertificateForCompletedEnrollmentWithQuery, issueCertificateForFinalQuizWithQuery } from '../certificate-repository'
 import type { BatchActor } from '../batches/batch-repository'
 import {
@@ -133,7 +134,7 @@ async function learnerBatch(query: Query, learnerId: string, courseId: string) {
      inner join public.learning_courses course on course.id = enrollment.course_id and course.batch_mode = 'batches'
      inner join public.learning_course_batches batch on batch.id = enrollment.batch_id and batch.status <> 'archived'
      where enrollment.learner_id = $1::uuid and enrollment.course_id = $2::uuid
-       and enrollment.status in ('active', 'completed') and ${enrollmentAccessOpenSql('enrollment')}`,
+       and enrollment.status in ('active', 'completed') and ${enrollmentAccessOpenSql('enrollment')} and ${staffCourseAccessSql('course', 'enrollment.learner_id')}`,
     [learnerId, courseId],
   )
   return rows[0] ?? null
@@ -403,7 +404,7 @@ export function createSessionRepository(input: { query?: Query; transaction?: Tr
        inner join public.learning_course_batches batch on batch.id = enrollment.batch_id and batch.status <> 'archived'
        inner join public.learning_batch_sessions session on session.batch_id = batch.id
        where enrollment.learner_id = $1::uuid and enrollment.status in ('active', 'completed')
-         and ${enrollmentAccessOpenSql('enrollment')}
+         and ${enrollmentAccessOpenSql('enrollment')} and ${staffCourseAccessSql('course', 'enrollment.learner_id')}
          and session.status = 'scheduled'
          and session.starts_at + make_interval(mins => session.duration_minutes) > $2::timestamptz
        order by session.starts_at asc
@@ -424,7 +425,7 @@ export function createSessionRepository(input: { query?: Query; transaction?: Tr
               ($3::boolean or ${batchStaffAccessSql('batch', '$1::uuid')}) as is_staff,
               (select enrollment.id from public.learning_enrollments enrollment
                 where enrollment.batch_id = batch.id and enrollment.learner_id = $1::uuid
-                  and enrollment.status in ('active', 'completed') and ${enrollmentAccessOpenSql('enrollment')}) as enrollment_id
+                  and enrollment.status in ('active', 'completed') and ${enrollmentAccessOpenSql('enrollment')} and ${staffCourseAccessSql('course', 'enrollment.learner_id')}) as enrollment_id
        from public.learning_batch_sessions session
        inner join public.learning_course_batches batch on batch.id = session.batch_id
        inner join public.learning_courses course on course.id = batch.course_id
@@ -452,7 +453,7 @@ export function createSessionRepository(input: { query?: Query; transaction?: Tr
               ($3::boolean or ${batchStaffAccessSql('batch', '$1::uuid')}) as is_staff,
               exists (select 1 from public.learning_enrollments enrollment
                 where enrollment.batch_id = batch.id and enrollment.learner_id = $1::uuid
-                  and enrollment.status in ('active', 'completed') and ${enrollmentAccessOpenSql('enrollment')}) as is_learner
+                  and enrollment.status in ('active', 'completed') and ${enrollmentAccessOpenSql('enrollment')} and ${staffCourseAccessSql('course', 'enrollment.learner_id')}) as is_learner
        from public.learning_course_batches batch
        inner join public.learning_courses course on course.id = batch.course_id
        where batch.id = $2::uuid`,

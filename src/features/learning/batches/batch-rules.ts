@@ -150,6 +150,9 @@ export function batchStartLabel(batch: Pick<CourseBatch, 'startsAt' | 'timeZone'
   }
 }
 
+/** Staff-only courses (owner, 29 Dec 2026): only the organization's own team may run a class. */
+export const RUNNER_NOT_TEAM_MEMBER_MESSAGE = "Only people on your organization's team can run a staff-only class. Add them to your team first."
+
 /** What a learner is told when a batch cannot take them (enrolment, checkout, trainer enrolment). */
 export function batchRefusalMessage(code: string): string | null {
   switch (code) {

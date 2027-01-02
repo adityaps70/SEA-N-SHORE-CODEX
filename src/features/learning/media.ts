@@ -7,6 +7,7 @@ import {
 import { prepareMediaForCdn } from '@/lib/media-cdn/prepare-media'
 import { query as databaseQuery } from '@/lib/db/client'
 import { enqueueRendition } from './media-renditions'
+import { privateTrainingUsage } from './company-training/private-training-usage'
 import {
   buildLearningMediaStoragePath,
   isOwnedLearningMediaStoragePath,
@@ -52,7 +53,14 @@ export async function verifyLearningMediaObject(input: {
   kind: LearningMediaKind
   storagePath: string
   alreadyAttached?: boolean
+  /** A new video's length when known before conversion (the lesson's stated length), for the video hours limit. */
+  durationSeconds?: number | null
 }) {
+  // Private training, part 4: a NEW video on a staff-only course must fit the organization's video hours limit
+  // (VideoHoursLimitError). Checked before anything is queued for conversion; files already in the course pass.
+  if (!input.alreadyAttached && isVideoKind(input.kind)) {
+    await privateTrainingUsage.assertVideoHoursRoom(input.courseId, input.durationSeconds ?? null)
+  }
   let stored: Awaited<ReturnType<typeof headMediaObject>>
   try {
     stored = await headMediaObject(input.storagePath)
@@ -96,13 +104,18 @@ export async function verifyLearningMediaObject(input: {
   }
   // Round P3 (Part D): a newly uploaded trailer or lesson video is queued for MediaConvert. The players use the
   // uploaded file until its rendition is ready, so a queueing hiccup never blocks the save.
-  if (!input.alreadyAttached && (input.kind === 'course_trailer' || input.kind === 'lesson_video')) {
+  if (!input.alreadyAttached && isVideoKind(input.kind)) {
     await enqueueRendition(databaseQuery, input.storagePath).catch((error: unknown) => {
       console.error('[learning_media_transcode_enqueue_failed]', { errorName: error instanceof Error ? error.name : 'unknown' })
     })
   }
 
   return stored
+}
+
+/** Course video files: trailers and lesson videos (converted by MediaConvert, counted in video hours). */
+export function isVideoKind(kind: LearningMediaKind) {
+  return kind === 'course_trailer' || kind === 'lesson_video'
 }
 
 const CDN_IMAGE_KINDS: ReadonlySet<LearningMediaKind> = new Set(['course_thumbnail', 'lesson_image'])

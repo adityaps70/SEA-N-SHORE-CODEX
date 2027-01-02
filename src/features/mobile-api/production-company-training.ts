@@ -1,4 +1,5 @@
 import { crewRepository } from '@/features/learning/company-training/crew-repository'
+import { staffCoursesRepository } from '@/features/learning/company-training/staff-courses-repository'
 import { trainingRepository } from '@/features/learning/company-training/training-repository'
 import { createMediaImageSrc } from '@/lib/images/media-image-src'
 import { revalidatePath } from 'next/cache'
@@ -21,8 +22,8 @@ export const mobileCompanyTraining = createMobileCompanyTraining({
   invitationsForMember: (profileId) => crewRepository.invitationsForMember(profileId),
   sharingForMember: (profileId) => crewRepository.sharingForMember(profileId),
   invitationForMember: (profileId, invitationId) => crewRepository.invitationForMember(profileId, invitationId),
-  accept: async (profileId, invitationId) => {
-    const invitation = await crewRepository.accept(profileId, invitationId)
+  accept: async (profileId, invitationId, shownVersion) => {
+    const invitation = await crewRepository.accept(profileId, invitationId, shownVersion)
     await refresh(invitation.companyId)
     return invitation
   },
@@ -35,5 +36,11 @@ export const mobileCompanyTraining = createMobileCompanyTraining({
     await crewRepository.withdraw(profileId, companyId)
     await refresh(companyId)
   },
+  staffTrainingForMember: (profileId) => staffCoursesRepository.staffTrainingForMember(profileId),
+  acceptNewConsent: async (profileId, companyId) => {
+    await staffCoursesRepository.acceptNewConsent(profileId, companyId)
+    await refresh(companyId)
+  },
+  startStaffCourse: (profileId, courseId) => staffCoursesRepository.startStaffCourse(profileId, courseId),
   sign: createMediaImageSrc,
 })

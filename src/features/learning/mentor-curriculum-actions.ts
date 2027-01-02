@@ -6,6 +6,7 @@ import { quizDefinitionSchema } from './quiz-question-schema'
 import { requireAwsUser } from '@/features/auth/aws-queries'
 import { courseEditLockedCopy } from './course-workflow'
 import { verifyLearningMediaObject } from './media'
+import { VideoHoursLimitError } from './company-training/private-training-rules'
 import { learningMediaRepository } from './media-repository'
 import {
   mentorCurriculumRepository,
@@ -120,9 +121,11 @@ async function verifyVideoUpload(userId: string, courseId: string, lesson: Mento
       kind: 'lesson_video',
       storagePath: lesson.assetPath,
       alreadyAttached: await learningMediaRepository.isMediaReferenced(userId, courseId, lesson.assetPath),
+      durationSeconds: lesson.durationSeconds,
     })
     return { ok: true }
-  } catch {
+  } catch (error) {
+    if (error instanceof VideoHoursLimitError) return { ok: false, error: error.userMessage }
     return { ok: false, error: 'We could not verify the uploaded lesson video. Please upload it again.' }
   }
 }

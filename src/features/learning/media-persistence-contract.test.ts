@@ -121,6 +121,8 @@ describe('learning media persistence verification', () => {
       kind: 'lesson_video',
       storagePath: videoPath,
       alreadyAttached: false,
+      // Private training, part 4: the lesson's stated length, for the video hours limit.
+      durationSeconds: 600,
     })
     expect(mocks.verifyLearningMediaObject.mock.invocationCallOrder[0]).toBeLessThan(mocks.updateLesson.mock.invocationCallOrder[0])
   })
