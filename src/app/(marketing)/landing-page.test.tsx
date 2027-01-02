@@ -334,7 +334,7 @@ describe('public landing page', () => {
     expect(blocks.map((block) => block['@type'])).toEqual(['Organization', 'FAQPage'])
     expect(blocks[1].mainEntity.length).toBeGreaterThanOrEqual(8)
     // LinkedIn is the parent company's page: it sits on parentOrganization, not in Sea N Shore's own sameAs.
-    expect(blocks[0].sameAs).toEqual(['https://www.instagram.com/seaandshore.in', 'https://www.facebook.com/seaandshore.in', 'https://x.com/inseaandshore'])
+    expect(blocks[0].sameAs).toEqual(['https://www.instagram.com/seaandshore.in', 'https://www.facebook.com/seanshore.in', 'https://x.com/inseaandshore'])
     expect(blocks[0].parentOrganization).toEqual({
       '@type': 'Organization',
       name: 'Beaufort Marine Services LLP',

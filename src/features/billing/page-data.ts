@@ -1,11 +1,11 @@
 import { z } from 'zod'
 import { canUsePlatformAdminAuthority } from '@/features/admin/mfa-gate'
 import { buildPlanBillingView, formatBillingDate } from './billing-view'
-import { checkoutStateCopy, type CheckPlanCheckoutResult } from './checkout-messages'
+import { checkoutStateCopy, earlierPaymentWentThroughCopy, type CheckPlanCheckoutResult } from './checkout-messages'
 import { PLAN_LABELS, planForSubject, TEST_BILLING_INTERVAL, type BillingSubject } from './plans'
 import { subscriptionRepository, type SubscriptionRepository } from './subscription-repository'
 import { subscriptionService, type SubscriptionService } from './subscription-service'
-import type { CheckoutRecord } from './subscription-types'
+import { isSetAsideForEarlierPayment, type CheckoutRecord } from './subscription-types'
 import { loadPlanTrialSettings, loadTrialOffer, subjectOutsideIndia, type TrialOfferView } from './trial-offer'
 
 /** Server-side data for the billing pages (Creator Pro and Organization Pro). */
@@ -80,6 +80,7 @@ export async function loadCheckoutNotice(checkoutId: string | undefined, subject
         : checkout.status === 'created'
           ? 'waiting'
           : 'closed'
+  if (isSetAsideForEarlierPayment(checkout)) return { checkoutId: checkout.id, notice: earlierPaymentWentThroughCopy(planLabel) }
   const notice = checkoutStateCopy(state, { planLabel, renewsOn: formatBillingDate(checkout.nextChargeAt) })
   if (state === 'waiting') {
     return {

@@ -221,8 +221,38 @@ export function pastDueAccessUntil(paidThrough: Date | null, failedAt: Date) {
  * charge + grace (Cashfree schedules it T+1..T+4 after approval), never less than
  * FIRST_CHARGE_FALLBACK_DAYS and never more than FIRST_CHARGE_MAX_DAYS from now, so an
  * approved-but-never-charged mandate cannot give a free period.
+ *
+ * Owner (31 Dec): for a plain purchase whose first charge date was sent to Cashfree (plainPurchaseFirstChargeAt),
+ * the ledger works this out from the FIRST approval, not from "now", so the waiting days are given once per mandate
+ * (subscription-ledger.ts waitingAccessUntil). Mandates created before that fix keep this rule from "now".
  */
 export const FIRST_CHARGE_MAX_DAYS = 8
+
+/**
+ * Owner (31 Dec): from this IST hour a mandate counts as created "after 9 PM" for Cashfree's first charge date rule.
+ */
+export const FIRST_CHARGE_LATE_HOUR_IST = 21
+/** A small margin past the exact whole days ahead, so the date is never a few seconds short at Cashfree. Same IST day. */
+const FIRST_CHARGE_MARGIN_MS = 15 * 60_000
+
+/**
+ * Owner (31 Dec): the first charge date sent to Cashfree for a plain purchase (no trial, no coupon, no current plan).
+ * Before this fix none was sent, and Cashfree then scheduled the first charge one whole plan interval after approval
+ * (a yearly plan approved on 1 Dec was first charged a year later), with only the ₹1 authorization taken.
+ *
+ * Cashfree's minimum, which this follows: card and UPI T+1, or T+2 when the mandate is created at or after 9 PM IST;
+ * eNACH T+4. The payment method is not known when the mandate is created, so the earliest valid date (the card / UPI
+ * one) is sent: Cashfree's docs say it keeps that date and sets next_schedule_date to the nearest possible debit date
+ * of the method actually used (T+4 for eNACH). The time is the same clock time 1 or 2 whole days later (so the IST
+ * date is exactly T+1 or T+2), plus FIRST_CHARGE_MARGIN_MS without ever moving past that IST day.
+ */
+export function plainPurchaseFirstChargeAt(at: Date) {
+  const istHour = new Date(at.getTime() + IST_OFFSET_MS).getUTCHours()
+  const days = istHour >= FIRST_CHARGE_LATE_HOUR_IST ? 2 : 1
+  const target = at.getTime() + days * DAY_MS + FIRST_CHARGE_MARGIN_MS
+  const lastMomentOfThatDay = istDayStart(at).getTime() + (days + 1) * DAY_MS - 1000
+  return new Date(Math.min(target, lastMomentOfThatDay))
+}
 
 export function firstChargeAccessUntil(now: Date, firstChargeAt: Date | null) {
   const fallback = addDays(now, FIRST_CHARGE_FALLBACK_DAYS)

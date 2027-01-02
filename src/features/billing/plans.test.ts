@@ -14,6 +14,7 @@ import {
   addInterval,
   autoRenewAccessUntil,
   firstChargeAccessUntil,
+  plainPurchaseFirstChargeAt,
   formatRupeesShort,
   pastDueAccessUntil,
   pastTrialCancelBy,
@@ -157,3 +158,15 @@ describe('trialCancelBy (owner 13 Dec: turn auto-renew off at least 2 days befor
     expect(pastTrialCancelBy(new Date('2027-02-07T18:30:00.000Z'), charge)).toBe(true) // 8 Feb, 00:00 IST
   })
 })
+
+describe('the first charge date of a plain purchase (owner 31 Dec)', () => {
+  it('is T+1 in India, T+2 from 9 PM IST, never past the end of that IST day', () => {
+    expect(plainPurchaseFirstChargeAt(new Date('2027-01-05T06:00:00.000Z')).toISOString()).toBe('2027-01-06T06:15:00.000Z')
+    expect(plainPurchaseFirstChargeAt(new Date('2027-01-05T15:29:59.000Z')).toISOString()).toBe('2027-01-06T15:44:59.000Z')
+    expect(plainPurchaseFirstChargeAt(new Date('2027-01-05T15:30:00.000Z')).toISOString()).toBe('2027-01-07T15:45:00.000Z')
+    expect(plainPurchaseFirstChargeAt(new Date('2027-01-05T18:29:00.000Z')).toISOString()).toBe('2027-01-07T18:29:59.000Z')
+    // 00:00 IST on 6 Jan: a new IST day, so T+1 is 7 Jan IST.
+    expect(plainPurchaseFirstChargeAt(new Date('2027-01-05T18:30:00.000Z')).toISOString()).toBe('2027-01-06T18:45:00.000Z')
+  })
+})
+
