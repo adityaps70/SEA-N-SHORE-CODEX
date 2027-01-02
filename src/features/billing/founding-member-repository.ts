@@ -9,6 +9,7 @@ import {
   FOUNDING_MEMBER_OFFER_CODE,
   FOUNDING_MEMBER_PLAN_CODE,
   FOUNDING_MEMBER_PRICE_MINOR,
+  FOUNDING_MEMBER_REFUND_DAYS,
   FoundingOfferClosedError,
   foundingMemberGstSplit,
   foundingOfferState,
@@ -53,6 +54,8 @@ export type LifetimeOrder = {
   id: string
   profileId: string | null
   providerOrderId: string
+  /** Cashfree's payment session for the open order, so a second click reopens the same checkout. */
+  providerSessionId: string | null
   status: LifetimeOrderStatus
   amountMinor: number
   currency: typeof FOUNDING_MEMBER_CURRENCY
@@ -104,11 +107,13 @@ export class LifetimeOrderStateError extends Error {
 }
 
 /**
- * The member has another current plan or trial. Lifetime access starts only once it has been ended (PR 3 stops the
- * auto-pay at Cashfree and ends it in the same step); this module never ends another plan itself.
+ * The member still has a Creator Pro plan on Cashfree auto-pay (monthly, yearly or an auto-pay trial). Lifetime access
+ * starts only once that auto-pay has been stopped at Cashfree and the plan ended (founding-member-service.ts does both
+ * outside the database transaction, then grants again). A trial or plan given without auto-pay is simply ended by
+ * grantLifetimeAccess itself.
  */
 export class LifetimeCurrentPlanError extends Error {
-  constructor(readonly accessId: string) {
+  constructor(readonly accessId: string, readonly billingProvider: string | null = null) {
     super('lifetime_current_plan_exists')
     this.name = 'LifetimeCurrentPlanError'
   }
@@ -123,6 +128,7 @@ export function mapLifetimeOrder(row: Row): LifetimeOrder {
     id: String(row.id),
     profileId: text(row.profile_id),
     providerOrderId: String(row.provider_order_id),
+    providerSessionId: text(row.provider_session_id),
     status: String(row.status) as LifetimeOrderStatus,
     amountMinor: Number(row.amount_minor),
     currency: FOUNDING_MEMBER_CURRENCY,
@@ -450,7 +456,9 @@ export async function markLifetimeOrderRefunded(client: Client, input: {
 /**
  * Starts lifetime access for an honoured paid order: an account_subscriptions Creator Pro row, status 'active',
  * billing_provider 'lifetime', provider_subscription_id = the 'pln_' order id, and no end date. Granting twice returns
- * the same row. Refuses with LifetimeCurrentPlanError while the member has another current plan or trial.
+ * the same row. Another current plan without auto-pay (a no-payment trial, or a plan an admin gave) ends here, now, with
+ * an audit row. A plan on Cashfree auto-pay is never ended here: LifetimeCurrentPlanError, so the service stops the
+ * auto-pay at Cashfree first and then grants again.
  */
 export async function grantLifetimeAccess(client: Client, input: { orderId: string; now: Date; actor?: LifetimeActor }) {
   await lockOffer(client)
@@ -468,12 +476,27 @@ export async function grantLifetimeAccess(client: Client, input: { orderId: stri
        and current_period_ends_at is not null and current_period_ends_at <= $2::timestamptz`,
     [order.profileId, now],
   )
-  const [currentPlan] = await rows(
+  const currentPlans = await rows(
     client,
-    `select id from public.account_subscriptions where profile_id = $1::uuid and status in ${CURRENT_STATUSES_SQL} limit 1 for update`,
+    `select id, billing_provider, plan_code, status from public.account_subscriptions
+     where profile_id = $1::uuid and status in ${CURRENT_STATUSES_SQL}
+     for update`,
     [order.profileId],
   )
-  if (currentPlan) throw new LifetimeCurrentPlanError(String(currentPlan.id))
+  const onAutoPay = currentPlans.find((plan) => text(plan.billing_provider) === 'cashfree')
+  if (onAutoPay) throw new LifetimeCurrentPlanError(String(onAutoPay.id), 'cashfree')
+  for (const plan of currentPlans) {
+    await client.query(
+      `update public.account_subscriptions
+       set status = 'cancelled', current_period_ends_at = $2::timestamptz, cancel_at_period_end = false, updated_at = now()
+       where id = $1::uuid`,
+      [plan.id, now],
+    )
+    await audit(client, input.actor ?? { type: 'system' }, order, 'previous_plan_ended', {
+      fromStatus: order.status,
+      details: { accessId: String(plan.id), billingProvider: text(plan.billing_provider), previousStatus: text(plan.status) },
+    })
+  }
 
   const [access] = await rows(
     client,
@@ -520,6 +543,161 @@ export async function revokeLifetimeAccess(client: Client, input: { orderId: str
   if (!order.accountSubscriptionId || order.accessRevokedAt) return { order, changed: false }
   await revokeAccessLocked(client, order, input.now, input.actor ?? { type: 'system' }, input.why ?? 'revoked')
   return { order: await lockOrder(client, order.id), changed: true }
+}
+
+/** The order with this id, or null. No lock. */
+export async function findLifetimeOrderById(client: Client, orderId: string) {
+  const [row] = await rows(client, `select * from public.lifetime_plan_orders where id = $1::uuid`, [orderId])
+  return row ? mapLifetimeOrder(row) : null
+}
+
+/** The order with this Cashfree order id ("pln_…"), or null. No lock. */
+export async function findLifetimeOrderByProviderOrderId(client: Client, providerOrderId: string) {
+  const [row] = await rows(client, `select * from public.lifetime_plan_orders where provider_order_id = $1::text`, [providerOrderId])
+  return row ? mapLifetimeOrder(row) : null
+}
+
+/** The member's own order, by our id or the Cashfree order id; null for anyone else's. No lock. */
+export async function findLifetimeOrderForProfile(client: Client, input: { profileId: string; orderId?: string; providerOrderId?: string }) {
+  const [row] = input.orderId
+    ? await rows(client, `select * from public.lifetime_plan_orders where id = $1::uuid and profile_id = $2::uuid`, [input.orderId, input.profileId])
+    : await rows(client, `select * from public.lifetime_plan_orders where provider_order_id = $1::text and profile_id = $2::uuid`, [input.providerOrderId ?? '', input.profileId])
+  return row ? mapLifetimeOrder(row) : null
+}
+
+/** Stores Cashfree's payment session, so a second click reopens the same checkout. Only on an open order. */
+export async function attachLifetimeProviderSession(client: Client, input: { orderId: string; providerSessionId: string | null }) {
+  const [row] = await rows(
+    client,
+    `update public.lifetime_plan_orders set provider_session_id = $2::text, updated_at = now()
+     where id = $1::uuid and status = 'created'
+     returning *`,
+    [input.orderId, input.providerSessionId ? input.providerSessionId.slice(0, 1000) : null],
+  )
+  return row ? mapLifetimeOrder(row) : null
+}
+
+/**
+ * A payment attempt failed or the member left Cashfree's page. The order stays open (Cashfree lets them try again on
+ * the same order) and keeps its place until the hold runs out; only the reason is kept.
+ */
+export async function recordLifetimeAttemptFailure(client: Client, input: { orderId: string; reason: string; dropped: boolean }) {
+  const current = await lockOrder(client, input.orderId)
+  if (current.status !== 'created') return { order: current, changed: false }
+  const [row] = await rows(
+    client,
+    `update public.lifetime_plan_orders set failure_reason = $2::text, updated_at = now() where id = $1::uuid returning *`,
+    [current.id, (input.dropped ? 'checkout_dropped' : input.reason || 'payment_failed').slice(0, 500)],
+  )
+  const order = mapLifetimeOrder(row!)
+  await audit(client, { type: 'provider' }, order, 'payment_attempt_failed', { fromStatus: current.status, details: { dropped: input.dropped } })
+  return { order, changed: true }
+}
+
+export type LifetimeRefundRefusal = 'not_paid' | 'refund_in_progress' | 'already_refunded' | 'window_closed' | 'not_owner' | 'too_many_attempts'
+
+export class LifetimeRefundRefusedError extends Error {
+  constructor(readonly reason: LifetimeRefundRefusal) {
+    super(`lifetime_refund_${reason}`)
+    this.name = 'LifetimeRefundRefusedError'
+  }
+}
+
+/** True while a member may still ask for their own full refund: within FOUNDING_MEMBER_REFUND_DAYS of the payment. */
+export function lifetimeRefundWindowOpen(order: Pick<LifetimeOrder, 'paidAt'>, now: Date) {
+  if (!order.paidAt) return false
+  return now.getTime() - new Date(order.paidAt).getTime() <= FOUNDING_MEMBER_REFUND_DAYS * 24 * 60 * 60_000
+}
+
+/**
+ * Marks a full refund as requested before Cashfree is asked (so a double click can never refund twice) and returns the
+ * attempt number for the refund id. A member may ask only for their own order, only within the refund window, and
+ * only for a payment that is being kept; an admin or the system (a payment that must be returned) at any time.
+ */
+export async function requestLifetimeRefund(client: Client, input: {
+  orderId: string
+  actor: LifetimeActor
+  reason: string
+  now: Date
+  /** Set for a member's own request: the window and ownership are checked. */
+  memberProfileId?: string | null
+}) {
+  const current = await lockOrder(client, input.orderId)
+  if (current.status === 'refunded') throw new LifetimeRefundRefusedError('already_refunded')
+  if (current.status !== 'paid' || !current.providerPaymentId || !current.paidAmountMinor) throw new LifetimeRefundRefusedError('not_paid')
+  if (current.refundStatus === 'requested' || current.refundStatus === 'pending' || current.refundStatus === 'processed') throw new LifetimeRefundRefusedError('refund_in_progress')
+  if (input.memberProfileId !== undefined && input.memberProfileId !== null) {
+    if (current.profileId !== input.memberProfileId) throw new LifetimeRefundRefusedError('not_owner')
+    if (!lifetimeRefundWindowOpen(current, input.now)) throw new LifetimeRefundRefusedError('window_closed')
+  }
+  const [counted] = await rows(client, `select refund_attempts from public.lifetime_plan_orders where id = $1::uuid`, [current.id])
+  const attempt = Number(counted?.refund_attempts ?? 0) + 1
+  if (attempt > 20) throw new LifetimeRefundRefusedError('too_many_attempts')
+  const [row] = await rows(
+    client,
+    `update public.lifetime_plan_orders
+     set refund_status = 'requested', refund_attempts = $2::int, refund_requested_at = $3::timestamptz,
+         refund_requested_by = $4::uuid, refund_reason = $5::text, updated_at = now()
+     where id = $1::uuid
+     returning *`,
+    [current.id, attempt, input.now.toISOString(), input.actor.profileId ?? null, input.reason.slice(0, 200)],
+  )
+  const order = mapLifetimeOrder(row!)
+  await audit(client, input.actor, order, 'refund_requested', { fromStatus: current.status, details: { attempt, reason: input.reason.slice(0, 200) } })
+  return { order, attempt, amountMinor: current.paidAmountMinor }
+}
+
+/** Cashfree answered a refund with pending (it finishes later, by webhook) or failed (an admin can try again). */
+export async function recordLifetimeRefundResult(client: Client, input: {
+  orderId: string
+  status: 'pending' | 'failed'
+  providerRefundId?: string | null
+  reason?: string | null
+  actor?: LifetimeActor
+}) {
+  const current = await lockOrder(client, input.orderId)
+  if (current.status !== 'paid' || current.refundStatus === 'processed') return { order: current, changed: false }
+  const [row] = await rows(
+    client,
+    `update public.lifetime_plan_orders
+     set refund_status = $2::text, provider_refund_id = coalesce($3::text, provider_refund_id), updated_at = now()
+     where id = $1::uuid
+     returning *`,
+    [current.id, input.status, input.providerRefundId ?? null],
+  )
+  const order = mapLifetimeOrder(row!)
+  await audit(client, input.actor ?? { type: 'provider' }, order, input.status === 'failed' ? 'refund_failed' : 'refund_pending', {
+    fromStatus: current.status,
+    details: input.reason ? { reason: input.reason.slice(0, 200) } : {},
+  })
+  return { order, changed: true }
+}
+
+/**
+ * A second successful payment on an order that was already paid (Cashfree normally allows only one). It is not kept or
+ * refunded automatically: the audit row and the log line tell an admin to return it from Cashfree's dashboard.
+ */
+export async function recordLifetimeSecondPayment(client: Client, input: { orderId: string; providerPaymentId: string; amountMinor: number | null }) {
+  const current = await lockOrder(client, input.orderId)
+  await audit(client, { type: 'provider' }, current, 'second_payment_received', {
+    fromStatus: current.status,
+    details: { providerPaymentId: input.providerPaymentId, amountMinor: input.amountMinor },
+  })
+  return current
+}
+
+/** Paid orders being kept whose lifetime access has not started yet (a Cashfree auto-pay could not be stopped). */
+export async function listLifetimeOrdersAwaitingAccess(client: Client, limit = 25) {
+  const found = await rows(
+    client,
+    `select * from public.lifetime_plan_orders
+     where status = 'paid' and refund_due_reason is null and access_granted_at is null and profile_id is not null
+       and (refund_status is null or refund_status = 'failed')
+     order by paid_at asc
+     limit $1::int`,
+    [Math.max(1, Math.min(100, Math.trunc(limit)))],
+  )
+  return found.map(mapLifetimeOrder)
 }
 
 /** The settings for pages: the default (off) when they cannot be read or migration 0118 has not run. */

@@ -38,22 +38,30 @@ function escapeHtml(value: string) {
 /** The email that carries a tax invoice or credit note. Names no one: the buyer's name is on the PDF only. */
 export function taxDocumentEmail(input: { invoice: TaxInvoice; note?: TaxCreditNote | null; courseTitle: string; siteUrl?: string }) {
   const { invoice, note } = input
-  const purchasesUrl = `${learningEmailSiteUrl(input.siteUrl)}/learn/my-learning?tab=purchases`
-  const course = input.courseTitle.trim() || 'your Sea N Shore course'
+  const purchasesUrl = invoice.lifetimeOrderId !== null
+    ? `${learningEmailSiteUrl(input.siteUrl)}/settings/billing`
+    : `${learningEmailSiteUrl(input.siteUrl)}/learn/my-learning?tab=purchases`
+  const lifetime = invoice.lifetimeOrderId !== null
+  const purchase = lifetime ? 'the Founding Member plan' : `"${input.courseTitle.trim() || 'your Sea N Shore course'}"`
   const subject = note ? `Credit note ${note.creditNoteNumber}` : `Your Sea N Shore tax invoice ${invoice.invoiceNumber}`
   const message = note
-    ? `Your purchase of "${course}" was refunded. Credit note ${note.creditNoteNumber} for ${taxMoney(note.totalMinor, invoice.currency)} against invoice ${invoice.invoiceNumber} dated ${taxDocumentDate(invoice.invoiceDate)} is attached as a PDF.`
-    : `Thank you for buying "${course}". Your GST tax invoice ${invoice.invoiceNumber} for ${taxMoney(invoice.totalMinor, invoice.currency)} is attached as a PDF.`
-  const keep = 'You can download it again at any time from My Learning, under Purchases.'
+    ? `Your purchase of ${purchase} was refunded. Credit note ${note.creditNoteNumber} for ${taxMoney(note.totalMinor, invoice.currency)} against invoice ${invoice.invoiceNumber} dated ${taxDocumentDate(invoice.invoiceDate)} is attached as a PDF.`
+    : lifetime
+      ? `Thank you for becoming a Founding Member. Your GST tax invoice ${invoice.invoiceNumber} for ${taxMoney(invoice.totalMinor, invoice.currency)} is attached as a PDF.`
+      : `Thank you for buying ${purchase}. Your GST tax invoice ${invoice.invoiceNumber} for ${taxMoney(invoice.totalMinor, invoice.currency)} is attached as a PDF.`
+  const keep = lifetime
+    ? 'You can download it again at any time from Settings, under Plan & billing.'
+    : 'You can download it again at any time from My Learning, under Purchases.'
   const footer = 'Beaufort Marine Services LLP (Sea N Shore), GSTIN ' + invoice.supplier.gstin
-  const text = [message, keep, `My purchases: ${purchasesUrl}`, footer].join('\n\n')
+  const linkLabel = invoice.lifetimeOrderId !== null ? 'Plan & billing' : 'My purchases'
+  const text = [message, keep, `${linkLabel}: ${purchasesUrl}`, footer].join('\n\n')
   const html = `<!doctype html><html><body style="margin:0;background:#f7fafb;font-family:Arial,Helvetica,sans-serif;color:#102532">
 <div style="max-width:600px;margin:0 auto;padding:24px">
 <p style="font-weight:bold;color:#071b2d;font-size:18px;margin:0 0 20px">Sea N Shore</p>
 <div style="background:#ffffff;border-radius:16px;padding:24px">
 <p style="margin:0 0 12px;font-size:16px;line-height:1.6">${escapeHtml(message)}</p>
 <p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#33505f">${escapeHtml(keep)}</p>
-<p style="margin:0"><a href="${escapeHtml(purchasesUrl)}" style="display:inline-block;background:#075e82;color:#ffffff;text-decoration:none;padding:12px 20px;border-radius:10px;font-weight:bold">My purchases</a></p>
+<p style="margin:0"><a href="${escapeHtml(purchasesUrl)}" style="display:inline-block;background:#075e82;color:#ffffff;text-decoration:none;padding:12px 20px;border-radius:10px;font-weight:bold">${escapeHtml(linkLabel)}</a></p>
 </div>
 <div style="font-size:12px;color:#607481;padding:16px 4px;line-height:1.5">${escapeHtml(footer)}</div>
 </div></body></html>`

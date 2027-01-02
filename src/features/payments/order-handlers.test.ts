@@ -38,7 +38,8 @@ describe('order handler registry', () => {
     expect(orderHandlerFor('evt_33333333333343338333333333333333')).toBe(ORDER_HANDLERS.event)
     expect(orderHandlerFor('order_Nb2zVf5ha')).toBe(ORDER_HANDLERS.event)
     expect(orderHandlerFor('crs_33333333333343338333333333333333')).toBe(ORDER_HANDLERS.course)
-    expect(orderHandlerFor('pln_33333333333343338333333333333333')).toBeNull()
+    expect(orderHandlerFor('pln_33333333333343338333333333333333')).toBe(ORDER_HANDLERS.plan)
+    expect(ORDER_HANDLERS.plan).not.toBeNull()
     expect(orderHandlerFor('something_else')).toBeNull()
   })
 
