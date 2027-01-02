@@ -4,6 +4,7 @@ import { createResendEmailClient, loadResendApiKey, ResendApiError, type ResendE
 import { withEmailSuppression } from '@/lib/email/suppression'
 import { courseInvitationClaims } from './course-roster-repository'
 import { LEARNING_EMAIL_FROM, learningEmailSiteUrl } from './learning-email'
+import { course, paragraph, renderEmailFrame } from '@/features/email-design/frame'
 
 /**
  * Course invitations (learning round C, C1): a trainer added someone by email who is not a Sea N Shore member yet.
@@ -19,10 +20,6 @@ const MAX_ATTEMPTS = 5
 
 export type CourseInvitationDelivery = { id: string; email: string; courseTitle: string; courseSlug: string; inviterName: string }
 
-function escapeHtml(value: string) {
-  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;')
-}
-
 export function courseInvitationEmail(input: { courseTitle: string; courseSlug: string; inviterName: string; siteUrl?: string }) {
   const siteUrl = learningEmailSiteUrl(input.siteUrl)
   const signUpUrl = `${siteUrl}/auth/sign-up`
@@ -30,17 +27,17 @@ export function courseInvitationEmail(input: { courseTitle: string; courseSlug: 
   const message = `${input.inviterName} has added you to the course "${input.courseTitle}" on Sea N Shore.`
   const how = 'Create your free Sea N Shore account with this email address and the course will be waiting in My Learning. The invitation is open for 60 days.'
   const text = [message, how, `Create your account: ${signUpUrl}`, `About the course: ${courseUrl}`, 'If you were not expecting this, you can ignore this email.'].join('\n\n')
-  const html = `<!doctype html><html><body style="margin:0;background:#f7fafb;font-family:Arial,Helvetica,sans-serif;color:#102532">
-<div style="max-width:600px;margin:0 auto;padding:24px">
-<p style="font-weight:bold;color:#071b2d;font-size:18px;margin:0 0 20px">Sea N Shore</p>
-<div style="background:#ffffff;border-radius:16px;padding:24px">
-<p style="margin:0 0 12px;font-size:16px;line-height:1.6">${escapeHtml(message)}</p>
-<p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#33505f">${escapeHtml(how)}</p>
-<p style="margin:0 0 16px"><a href="${escapeHtml(signUpUrl)}" style="display:inline-block;background:#075e82;color:#ffffff;text-decoration:none;padding:12px 20px;border-radius:10px;font-weight:bold">Create my account</a></p>
-<p style="margin:0;font-size:13px"><a href="${escapeHtml(courseUrl)}" style="color:#075e82">About the course</a></p>
-</div>
-<div style="font-size:12px;color:#607481;padding:16px 4px;line-height:1.5">If you were not expecting this, you can ignore this email.</div>
-</div></body></html>`
+  const html = renderEmailFrame({
+    siteUrl,
+    area: 'Learning',
+    preheader: 'Create your free account to start.',
+    tag: ['Course invitation', 'ocean'],
+    title: `${input.inviterName} added you to a course`,
+    body: course(input.courseTitle) + paragraph(how),
+    cta: ['Create my account', signUpUrl],
+    second: ['About the course', courseUrl],
+    why: 'If you were not expecting this, you can ignore this email.',
+  })
   return { subject: `You're invited to ${input.courseTitle} on Sea N Shore`, text, html }
 }
 
