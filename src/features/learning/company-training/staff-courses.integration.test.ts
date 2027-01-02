@@ -118,6 +118,12 @@ describe('staff courses in My Learning', () => {
     await db.query(`update public.company_private_training set ends_at = now() - interval '1 minute' where company_id = $1`, [companyId])
     expect((await staffCourses().staffTrainingForMember(active))[0]).toMatchObject({ open: false, courses: [] })
     await expect(staffCourses().startStaffCourse(active, course.courseId)).rejects.toMatchObject({ code: 'staff_training_closed' })
+    // v2 is never recorded while the organization's private training is closed (owner review, 2 Jan 2027).
+    const v1 = await staff(companyId, 'active', 'company-training-v1')
+    await expect(staffCourses().acceptNewConsent(v1, companyId)).rejects.toMatchObject({ code: 'staff_training_closed' })
+    const [kept] = await db.query(`select consent_version from public.company_training_learners where profile_id = $1`, [v1])
+    expect(kept?.consent_version).toBe('company-training-v1')
+    expect(await db.query(`select 1 from public.company_training_consent_events where profile_id = $1`, [v1])).toEqual([])
     const [count] = await db.query(`select count(*)::int as count from public.learning_enrollments where course_id = $1`, [course.courseId])
     expect(Number(count!.count)).toBe(0)
   }, 120_000)

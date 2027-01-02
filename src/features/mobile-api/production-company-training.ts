@@ -22,8 +22,8 @@ export const mobileCompanyTraining = createMobileCompanyTraining({
   invitationsForMember: (profileId) => crewRepository.invitationsForMember(profileId),
   sharingForMember: (profileId) => crewRepository.sharingForMember(profileId),
   invitationForMember: (profileId, invitationId) => crewRepository.invitationForMember(profileId, invitationId),
-  accept: async (profileId, invitationId) => {
-    const invitation = await crewRepository.accept(profileId, invitationId)
+  accept: async (profileId, invitationId, shownVersion) => {
+    const invitation = await crewRepository.accept(profileId, invitationId, shownVersion)
     await refresh(invitation.companyId)
     return invitation
   },

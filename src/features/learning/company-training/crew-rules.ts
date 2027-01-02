@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { PRIVATE_TRAINING_CONSENT_VERSION } from './private-training-rules'
+import { PRIVATE_TRAINING_CONSENT_VERSION, type CompanyTrainingConsentVersion } from './private-training-rules'
 
 /**
  * Company training crew (round D, part 3): who a company may give seats to. Only Sea N Shore members who accepted the
@@ -8,16 +8,33 @@ import { PRIVATE_TRAINING_CONSENT_VERSION } from './private-training-rules'
  */
 
 /**
- * The consent a member gives a company (private training, owner, 29 Dec 2026): v2 adds the company's own staff
- * courses, which of them it requires, their due dates and the best quiz score. v1 covered seat courses only. Staff who
- * accepted v1 keep sharing seat courses; they accept v2 once before they first open a staff-only course.
+ * The consent a member gives a company. v1 (round D) covers seat courses only. v2 (private training, owner, 29 Dec 2026)
+ * adds the company's own staff courses, which of them it requires, their due dates and the best quiz score. Which one an
+ * invitation shows and records depends on the organization (consentVersionFor): v2 only while its private training is
+ * open. Staff who accepted v1 keep sharing seat courses; they accept v2 once before they first open a staff-only course.
  */
-export const CONSENT_VERSION = PRIVATE_TRAINING_CONSENT_VERSION
 export const INVITATION_DAYS = 30
 export const INVITE_BATCH_MAX = 50
 export const INVITES_PER_DAY = 300
 
-export function consentWording(companyName: string) {
+export type ConsentWording = { shares: string[]; neverShares: string[]; summary: string }
+
+/** The wording of one consent version. v1 is word for word what members were shown before private training. */
+export function consentWording(companyName: string, version: CompanyTrainingConsentVersion): ConsentWording {
+  if (version !== PRIVATE_TRAINING_CONSENT_VERSION) {
+    return {
+      shares: [
+        `The courses ${companyName} assigns you with a seat`,
+        'Your progress and completion in those courses',
+        'The certificate for each of those courses (number, issue date and expiry)',
+      ],
+      neverShares: [
+        'Your other courses, purchases and certificates',
+        'Your quiz answers, messages, posts and the rest of your profile',
+      ],
+      summary: `${companyName} will see your progress and certificates for the courses it assigns you, and nothing else. You can stop sharing at any time from My Learning.`,
+    }
+  }
   return {
     shares: [
       `The courses ${companyName} assigns you with a seat`,
@@ -66,6 +83,7 @@ export type CrewRefusal =
   | 'invitation_not_found'
   | 'invitation_other_email'
   | 'invitation_closed'
+  | 'consent_changed'
   | 'crew_member_not_found'
 
 export class CrewError extends Error {
@@ -102,6 +120,8 @@ export function crewRefusalMessage(code: CrewRefusal, limit?: number) {
       return 'This invitation was sent to a different email address. Sign in with the account for that address to answer it.'
     case 'invitation_closed':
       return 'This invitation is no longer open. Ask the organization to invite you again.'
+    case 'consent_changed':
+      return 'The sharing terms for this invitation changed while you were reading them. Please read the updated terms and accept again.'
     case 'crew_member_not_found':
       return 'We could not find this crew member. Refresh the page and try again.'
   }

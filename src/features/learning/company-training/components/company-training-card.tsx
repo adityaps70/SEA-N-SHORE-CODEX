@@ -2,7 +2,7 @@ import Link from 'next/link'
 import { ArrowRight, Building2, CalendarDays, Check, EyeOff, Lock, ShieldCheck } from 'lucide-react'
 import type { MemberInvitation, MemberSharing } from '../crew-repository'
 import { consentWording } from '../crew-rules'
-import { STAFF_CLASS_WAITING } from '../private-training-rules'
+import { PRIVATE_TRAINING_CONSENT_VERSION, STAFF_CLASS_WAITING } from '../private-training-rules'
 import type { StaffCourseClass, StaffTraining } from '../staff-courses-repository'
 import { AcceptStaffConsentButton, StartStaffCourseButton } from './staff-course-controls'
 import { StopSharingButton } from './training-controls'
@@ -117,7 +117,8 @@ export function staffClassDates(batch: Pick<StaffCourseClass, 'startsAt' | 'ends
 
 /** Staff who accepted the first version accept the updated terms once before opening a staff-only course. */
 function NewConsent({ companyId, companyName }: { companyId: string; companyName: string }) {
-  const wording = consentWording(companyName)
+  // Shown only while the organization's private training is open (StaffTrainingBlock), so always the v2 terms.
+  const wording = consentWording(companyName, PRIVATE_TRAINING_CONSENT_VERSION)
   return (
     <div className="mt-2 grid gap-3">
       <p className="text-sm text-navy-900">{companyName} has training courses for its staff. Before you open them, please accept the updated sharing terms.</p>

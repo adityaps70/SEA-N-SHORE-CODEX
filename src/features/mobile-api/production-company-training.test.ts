@@ -67,7 +67,13 @@ describe('production company crew training (bearer sign-in, no cookie session)',
     expect(mocks.invitationForMember).toHaveBeenCalledWith(USER.id, ID)
     const accept = await import(`${BASE}/company-invitations/[id]/accept/route`) as Module
     expect((await accept.POST!(request('POST'), byId)).status).toBe(200)
-    expect(mocks.accept).toHaveBeenCalledWith(USER.id, ID)
+    expect(mocks.accept).toHaveBeenCalledWith(USER.id, ID, null)
+    // The version of the terms the app showed goes with the answer and is what the repository records.
+    const withVersion = new Request('https://seanshore.example/api/mobile/v1/learn/company-training', {
+      method: 'POST', headers: { authorization: 'Bearer t', 'content-type': 'application/json' }, body: JSON.stringify({ consentVersion: 'company-training-v1' }),
+    })
+    expect((await accept.POST!(withVersion, byId)).status).toBe(200)
+    expect(mocks.accept).toHaveBeenLastCalledWith(USER.id, ID, 'company-training-v1')
     const decline = await import(`${BASE}/company-invitations/[id]/decline/route`) as Module
     expect((await decline.POST!(request('POST'), byId)).status).toBe(200)
     expect(mocks.decline).toHaveBeenCalledWith(USER.id, ID)

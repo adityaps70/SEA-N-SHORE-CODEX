@@ -6,6 +6,25 @@
 /** The consent that covers the company's own staff courses. Staff accept it once before they first open one. */
 export const PRIVATE_TRAINING_CONSENT_VERSION = 'company-training-v2'
 
+/** The consent that covers seat courses only (round D). Shown while private training is off for the organization. */
+export const SEAT_COURSES_CONSENT_VERSION = 'company-training-v1'
+
+export type CompanyTrainingConsentVersion = typeof SEAT_COURSES_CONSENT_VERSION | typeof PRIVATE_TRAINING_CONSENT_VERSION
+
+export const COMPANY_TRAINING_CONSENT_VERSIONS: readonly CompanyTrainingConsentVersion[] = [SEAT_COURSES_CONSENT_VERSION, PRIVATE_TRAINING_CONSENT_VERSION]
+
+/**
+ * The consent an invitation shows and records (owner review of the release, 2 Jan 2027): v2 only while private training
+ * is open for that organization (switched on, before its end date: privateTrainingOpenSql), otherwise v1, as before.
+ */
+export function consentVersionFor(privateTrainingOpen: boolean): CompanyTrainingConsentVersion {
+  return privateTrainingOpen ? PRIVATE_TRAINING_CONSENT_VERSION : SEAT_COURSES_CONSENT_VERSION
+}
+
+export function isCompanyTrainingConsentVersion(value: unknown): value is CompanyTrainingConsentVersion {
+  return typeof value === 'string' && (COMPANY_TRAINING_CONSENT_VERSIONS as readonly string[]).includes(value)
+}
+
 /** Consent versions that open staff-only courses (later versions are added here, never removed). */
 export const STAFF_COURSE_CONSENT_VERSIONS = [PRIVATE_TRAINING_CONSENT_VERSION] as const
 

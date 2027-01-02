@@ -42,7 +42,7 @@ describe('company crew training never uses the website cookie session', () => {
 
   it('wires every repository call to the member id the app route passes, and offers no company-side action', () => {
     const wiring = readFileSync('src/features/mobile-api/production-company-training.ts', 'utf8')
-    for (const call of ['invitationsForMember(profileId)', 'sharingForMember(profileId)', 'invitationForMember(profileId, invitationId)', 'crewRepository.accept(profileId, invitationId)', 'crewRepository.decline(profileId, invitationId)', 'crewRepository.withdraw(profileId, companyId)']) {
+    for (const call of ['invitationsForMember(profileId)', 'sharingForMember(profileId)', 'invitationForMember(profileId, invitationId)', 'crewRepository.accept(profileId, invitationId, shownVersion)', 'crewRepository.decline(profileId, invitationId)', 'crewRepository.withdraw(profileId, companyId)']) {
       expect(wiring).toContain(call)
     }
     expect(wiring).not.toMatch(/\b(invite|assignSeats|buySeats|seatRepository)\b/)

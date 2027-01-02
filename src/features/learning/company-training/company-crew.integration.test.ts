@@ -75,7 +75,8 @@ async function setup(seats = 5, months: number | null = 12) {
 async function join(companyId: string, admin: string, person: { profileId: string; email: string }, tags: { vessel?: string; rank?: string } = {}) {
   await crewRepository.invite({ actorId: admin }, companyId, { emails: [person.email], vessel: tags.vessel ?? null, rank: tags.rank ?? null })
   const [invitation] = await db.query(`select id from public.company_training_invitations where company_id = $1 and email = $2 and status = 'pending'`, [companyId, person.email])
-  await crewRepository.accept(person.profileId, String(invitation!.id))
+  // Private training is off in these fixtures, so the invitation shows (and the member accepts) the v1 terms.
+  await crewRepository.accept(person.profileId, String(invitation!.id), 'company-training-v1')
   return String(invitation!.id)
 }
 
@@ -90,19 +91,23 @@ describe('company training crew, seats and dashboard (D3)', () => {
 
     const [invitation] = await db.query(`select id from public.company_training_invitations where email = $1`, [invited.email])
     const invitationId = String(invitation!.id)
-    await expect(crewRepository.accept(stranger.profileId, invitationId)).rejects.toMatchObject({ code: 'invitation_other_email' })
+    await expect(crewRepository.accept(stranger.profileId, invitationId, 'company-training-v1')).rejects.toMatchObject({ code: 'invitation_other_email' })
     expect(await crewRepository.invitationsForMember(invited.profileId)).toEqual([expect.objectContaining({ id: invitationId, companyId })])
     expect(await crewRepository.invitationsForMember(stranger.profileId)).toEqual([])
 
-    await crewRepository.accept(invited.profileId, invitationId)
+    expect((await crewRepository.invitationForMember(invited.profileId, invitationId)).consentVersion).toBe('company-training-v1')
+    await crewRepository.accept(invited.profileId, invitationId, 'company-training-v1')
     const [learner] = await db.query(`select status, vessel, rank, consent_version from public.company_training_learners where company_id = $1 and profile_id = $2`, [companyId, invited.profileId])
-    expect(learner).toEqual({ status: 'active', vessel: 'MT Fixture Star', rank: 'Second Officer', consent_version: 'company-training-v2' })
-    await expect(crewRepository.accept(invited.profileId, invitationId)).rejects.toMatchObject({ code: 'invitation_closed' })
+    // Private training is off for this organization, so the seat-course (v1) terms are recorded (owner review, 2 Jan 2027).
+    expect(learner).toEqual({ status: 'active', vessel: 'MT Fixture Star', rank: 'Second Officer', consent_version: 'company-training-v1' })
+    await expect(crewRepository.accept(invited.profileId, invitationId, 'company-training-v1')).rejects.toMatchObject({ code: 'invitation_closed' })
     expect(await crewRepository.invite({ actorId: admin }, companyId, { emails: [invited.email] })).toEqual({ invited: 0, alreadyInCrew: 1, alreadyInvited: 0 })
 
     await crewRepository.withdraw(invited.profileId, companyId)
     const events = await db.query(`select event, source from public.company_training_consent_events where company_id = $1 and profile_id = $2 order by created_at, event desc`, [companyId, invited.profileId])
     expect(events).toEqual([{ event: 'granted', source: 'invitation' }, { event: 'withdrawn', source: 'my_learning' }])
+    const versions = await db.query(`select distinct consent_version from public.company_training_consent_events where company_id = $1 and profile_id = $2`, [companyId, invited.profileId])
+    expect(versions).toEqual([{ consent_version: 'company-training-v1' }])
     await expect(db.query(`update public.company_training_consent_events set event = 'granted' where profile_id = $1`, [invited.profileId])).rejects.toThrow(/cannot be changed/)
     await expect(db.query(`delete from public.company_training_consent_events where profile_id = $1`, [invited.profileId])).rejects.toThrow(/cannot be changed/)
 
@@ -110,7 +115,7 @@ describe('company training crew, seats and dashboard (D3)', () => {
     const emails = createCompanyInvitationEmailRepository()
     const batch = await emails.claimBatch(10)
     const newcomer = batch.find((delivery) => delivery.email === 'not-a-member-yet@example.test')
-    expect(newcomer).toMatchObject({ isMember: false, companyName: expect.stringContaining('Fixture Crewing') })
+    expect(newcomer).toMatchObject({ isMember: false, companyName: expect.stringContaining('Fixture Crewing'), consentVersion: 'company-training-v1' })
     expect((await emails.claimBatch(10)).find((delivery) => delivery.email === 'not-a-member-yet@example.test')).toBeUndefined()
   }, 120_000)
 
@@ -214,5 +219,89 @@ describe('company training crew, seats and dashboard (D3)', () => {
     await db.query(`insert into public.company_members (company_id, user_id, role, approved_at) values ($1, $2, 'recruiter', now())`, [companyId, recruiter])
     await expect(trainingDashboardRepository.dashboard({ actorId: recruiter }, companyId)).rejects.toMatchObject({ code: 'company_training_not_allowed' })
     await expect(crewRepository.list({ actorId: recruiter }, companyId)).rejects.toMatchObject({ code: 'company_training_not_allowed' })
+  }, 120_000)
+})
+
+describe('the consent version an invitation shows and records (owner review, 2 Jan 2027)', () => {
+  async function invitationFor(companyId: string, admin: string, person: { email: string }) {
+    await crewRepository.invite({ actorId: admin }, companyId, { emails: [person.email] })
+    const [invitation] = await db.query(`select id from public.company_training_invitations where company_id = $1 and email = $2 and status = 'pending'`, [companyId, person.email])
+    return String(invitation!.id)
+  }
+  const switchOn = (companyId: string, endsIn = "interval '1 year'") => db.query(
+    `insert into public.company_private_training (company_id, enabled, staff_limit, video_hours_limit, ends_at) values ($1, true, 100, 25, now() + ${endsIn})
+     on conflict (company_id) do update set enabled = true, ends_at = excluded.ends_at`,
+    [companyId],
+  )
+  const recorded = async (companyId: string, profileId: string) => ({
+    learner: (await db.query(`select consent_version from public.company_training_learners where company_id = $1 and profile_id = $2`, [companyId, profileId]))[0]?.consent_version ?? null,
+    events: (await db.query(`select event, consent_version from public.company_training_consent_events where company_id = $1 and profile_id = $2`, [companyId, profileId])),
+  })
+
+  it('shows and records v1 while private training is off, and v2 only while it is open', async () => {
+    const { companyId, admin } = await setup(1)
+    const off = await member('Fixture Switch Off')
+    const offInvitation = await invitationFor(companyId, admin, off)
+    expect((await crewRepository.invitationForMember(off.profileId, offInvitation)).consentVersion).toBe('company-training-v1')
+    await crewRepository.accept(off.profileId, offInvitation, 'company-training-v1')
+    expect(await recorded(companyId, off.profileId)).toEqual({ learner: 'company-training-v1', events: [{ event: 'granted', consent_version: 'company-training-v1' }] })
+
+    await switchOn(companyId)
+    const on = await member('Fixture Switch On')
+    const onInvitation = await invitationFor(companyId, admin, on)
+    expect((await crewRepository.invitationForMember(on.profileId, onInvitation)).consentVersion).toBe('company-training-v2')
+    await crewRepository.accept(on.profileId, onInvitation, 'company-training-v2')
+    expect(await recorded(companyId, on.profileId)).toEqual({ learner: 'company-training-v2', events: [{ event: 'granted', consent_version: 'company-training-v2' }] })
+    // Switching on later does not change what the first member agreed to.
+    expect((await recorded(companyId, off.profileId)).learner).toBe('company-training-v1')
+  }, 120_000)
+
+  it('goes back to v1 once private training is past its end date or switched off', async () => {
+    const { companyId, admin } = await setup(1)
+    await switchOn(companyId, "interval '-1 minute'")
+    const expired = await member('Fixture Expired')
+    const expiredInvitation = await invitationFor(companyId, admin, expired)
+    expect((await crewRepository.invitationForMember(expired.profileId, expiredInvitation)).consentVersion).toBe('company-training-v1')
+
+    await switchOn(companyId)
+    await db.query(`update public.company_private_training set enabled = false where company_id = $1`, [companyId])
+    const switchedOff = await member('Fixture Switched Off')
+    const offInvitation = await invitationFor(companyId, admin, switchedOff)
+    expect((await crewRepository.invitationForMember(switchedOff.profileId, offInvitation)).consentVersion).toBe('company-training-v1')
+  }, 120_000)
+
+  it('refuses the answer, saving nothing, when the terms changed after they were shown', async () => {
+    const { companyId, admin } = await setup(1)
+    const person = await member('Fixture Changed Terms')
+    const invitationId = await invitationFor(companyId, admin, person)
+    const shown = (await crewRepository.invitationForMember(person.profileId, invitationId)).consentVersion
+    expect(shown).toBe('company-training-v1')
+    await switchOn(companyId)
+    await expect(crewRepository.accept(person.profileId, invitationId, shown)).rejects.toMatchObject({ code: 'consent_changed' })
+    expect(await recorded(companyId, person.profileId)).toEqual({ learner: null, events: [] })
+    const [still] = await db.query(`select status from public.company_training_invitations where id = $1`, [invitationId])
+    expect(still).toEqual({ status: 'pending' })
+    // Re-reading shows v2; accepting that records v2.
+    await crewRepository.accept(person.profileId, invitationId, 'company-training-v2')
+    expect((await recorded(companyId, person.profileId)).learner).toBe('company-training-v2')
+
+    // The other way: shown v2, then switched off before accepting.
+    const other = await member('Fixture Changed Back')
+    const otherInvitation = await invitationFor(companyId, admin, other)
+    expect((await crewRepository.invitationForMember(other.profileId, otherInvitation)).consentVersion).toBe('company-training-v2')
+    await db.query(`update public.company_private_training set ends_at = now() - interval '1 minute' where company_id = $1`, [companyId])
+    await expect(crewRepository.accept(other.profileId, otherInvitation, 'company-training-v2')).rejects.toMatchObject({ code: 'consent_changed' })
+    expect(await recorded(companyId, other.profileId)).toEqual({ learner: null, events: [] })
+  }, 120_000)
+
+  it('emails the same version the invitation page will show', async () => {
+    const { companyId, admin } = await setup(1)
+    const emails = createCompanyInvitationEmailRepository()
+    await emails.claimBatch(25)
+    await crewRepository.invite({ actorId: admin }, companyId, { emails: ['fixture-version-off@example.test'] })
+    expect((await emails.claimBatch(25)).find((delivery) => delivery.email === 'fixture-version-off@example.test')).toMatchObject({ consentVersion: 'company-training-v1' })
+    await switchOn(companyId)
+    await crewRepository.invite({ actorId: admin }, companyId, { emails: ['fixture-version-on@example.test'] })
+    expect((await emails.claimBatch(25)).find((delivery) => delivery.email === 'fixture-version-on@example.test')).toMatchObject({ consentVersion: 'company-training-v2' })
   }, 120_000)
 })

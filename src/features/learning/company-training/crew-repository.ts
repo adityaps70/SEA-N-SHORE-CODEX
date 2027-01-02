@@ -3,7 +3,8 @@ import { query as databaseQuery, withTransaction, type DatabaseQueryClient } fro
 import { privateTrainingOpenSql } from '../course-publication'
 import { CREW_CSV_MAX_ROWS } from './crew-csv'
 import { loadTrainingCompany, type Query, type TrainingActor } from './company-access'
-import { CONSENT_VERSION, CrewError, INVITATION_DAYS, INVITE_BATCH_MAX, INVITES_PER_DAY } from './crew-rules'
+import { CrewError, INVITATION_DAYS, INVITE_BATCH_MAX, INVITES_PER_DAY } from './crew-rules'
+import { consentVersionFor, type CompanyTrainingConsentVersion } from './private-training-rules'
 
 /**
  * Company training crew (round D, part 3). A company invites people by email; a Sea N Shore member whose verified email
@@ -210,10 +211,14 @@ async function audit(query: Query, actorId: string, action: string, companyId: s
   )
 }
 
-async function consentEvent(query: Query, input: { companyId: string; profileId: string; event: 'granted' | 'withdrawn'; source: 'invitation' | 'my_learning' | 'company_removed' }) {
+/**
+ * Records a consent event with the version it concerns: for 'granted', the version the member was shown and accepted;
+ * for 'withdrawn', the version they had accepted (the learner row's consent_version).
+ */
+async function consentEvent(query: Query, input: { companyId: string; profileId: string; event: 'granted' | 'withdrawn'; source: 'invitation' | 'my_learning' | 'company_removed'; consentVersion: string }) {
   await query(
     `insert into public.company_training_consent_events (company_id, profile_id, event, consent_version, source) values ($1::uuid, $2::uuid, $3, $4, $5)`,
-    [input.companyId, input.profileId, input.event, CONSENT_VERSION, input.source],
+    [input.companyId, input.profileId, input.event, input.consentVersion, input.source],
   )
 }
 
@@ -358,11 +363,11 @@ export function createCrewRepository(input: { query?: Query; transaction?: Trans
       await loadTrainingCompany(tx, actor, companyId, { manage: true })
       const rows = await tx(
         `update public.company_training_learners set status = 'removed', removed_at = now(), updated_at = now()
-         where company_id = $1::uuid and profile_id = $2::uuid and status <> 'removed' returning status`,
+         where company_id = $1::uuid and profile_id = $2::uuid and status <> 'removed' returning status, consent_version`,
         [companyId, profileId],
       )
       if (!rows[0]) throw new CrewError('crew_member_not_found')
-      await consentEvent(tx, { companyId, profileId, event: 'withdrawn', source: 'company_removed' })
+      await consentEvent(tx, { companyId, profileId, event: 'withdrawn', source: 'company_removed', consentVersion: String(rows[0].consent_version) })
       await audit(tx, actor.actorId, 'company_training.crew_removed', companyId, {})
     })
   }
@@ -400,7 +405,8 @@ export function createCrewRepository(input: { query?: Query; transaction?: Trans
     const rows = await run(
       `select invitation.id, invitation.company_id, invitation.status, invitation.expires_at, invitation.vessel, invitation.rank,
               invitation.email in (${MEMBER_EMAILS_SQL}) as mine,
-              company.name as company_name, company.slug as company_slug, company.logo_path, inviter.full_name as inviter_name
+              company.name as company_name, company.slug as company_slug, company.logo_path, inviter.full_name as inviter_name,
+              ${privateTrainingOpenSql('invitation.company_id')} as private_training_on
        from public.company_training_invitations invitation
        inner join public.companies company on company.id = invitation.company_id
        left join public.profiles inviter on inviter.id = invitation.invited_by
@@ -424,15 +430,24 @@ export function createCrewRepository(input: { query?: Query; transaction?: Trans
       } satisfies MemberInvitation,
       status: String(row.status) as CrewInvitation['status'],
       open,
+      /** The consent this invitation shows and records now: v2 only while the organization's private training is open. */
+      consentVersion: consentVersionFor(row.private_training_on === true),
       tags: { vessel: row.vessel ? String(row.vessel) : null, rank: row.rank ? String(row.rank) : null },
     }
   }
 
-  /** The member accepts: they join the crew and their consent is recorded. */
-  async function accept(profileId: string, invitationId: string) {
+  /**
+   * The member accepts: they join the crew and their consent is recorded. `shownVersion` is the consent version the page
+   * or app showed them; when the organization's terms changed since (private training switched on, off or past its end
+   * date), nothing is saved and they are asked to read the terms again. The version recorded is exactly the one shown.
+   * `null` only for app builds that do not send it yet: they showed the version this invitation returned just before.
+   */
+  async function accept(profileId: string, invitationId: string, shownVersion: CompanyTrainingConsentVersion | null) {
     return transaction(async (tx) => {
       const found = await invitationForMember(profileId, invitationId, tx, true)
       if (!found.open) throw new CrewError('invitation_closed')
+      if (shownVersion !== null && shownVersion !== found.consentVersion) throw new CrewError('consent_changed')
+      const consentVersion = shownVersion ?? found.consentVersion
       const companyId = found.invitation.companyId
       await tx(
         `insert into public.company_training_learners (company_id, profile_id, status, vessel, rank, invitation_id, consent_version, consented_at)
@@ -441,7 +456,7 @@ export function createCrewRepository(input: { query?: Query; transaction?: Trans
            set status = 'active', vessel = coalesce(excluded.vessel, company_training_learners.vessel),
                rank = coalesce(excluded.rank, company_training_learners.rank), invitation_id = excluded.invitation_id,
                consent_version = excluded.consent_version, consented_at = now(), withdrawn_at = null, removed_at = null, updated_at = now()`,
-        [companyId, profileId, found.tags.vessel, found.tags.rank, invitationId, CONSENT_VERSION],
+        [companyId, profileId, found.tags.vessel, found.tags.rank, invitationId, consentVersion],
       )
       await tx(
         `update public.company_training_invitations set status = 'accepted', accepted_profile_id = $2::uuid, responded_at = now(), updated_at = now()
@@ -454,7 +469,7 @@ export function createCrewRepository(input: { query?: Query; transaction?: Trans
          where company_id = $1::uuid and status = 'pending' and email in (${MEMBER_EMAILS_SQL.replace('$1', '$2')})`,
         [companyId, profileId],
       )
-      await consentEvent(tx, { companyId, profileId, event: 'granted', source: 'invitation' })
+      await consentEvent(tx, { companyId, profileId, event: 'granted', source: 'invitation', consentVersion })
       await audit(tx, profileId, 'company_training.invitation_accepted', companyId, {})
       return found.invitation
     })
@@ -501,11 +516,11 @@ export function createCrewRepository(input: { query?: Query; transaction?: Trans
     return transaction(async (tx) => {
       const rows = await tx(
         `update public.company_training_learners set status = 'withdrawn', withdrawn_at = now(), updated_at = now()
-         where company_id = $1::uuid and profile_id = $2::uuid and status = 'active' returning company_id`,
+         where company_id = $1::uuid and profile_id = $2::uuid and status = 'active' returning company_id, consent_version`,
         [companyId, profileId],
       )
       if (!rows[0]) throw new CrewError('crew_member_not_found')
-      await consentEvent(tx, { companyId, profileId, event: 'withdrawn', source: 'my_learning' })
+      await consentEvent(tx, { companyId, profileId, event: 'withdrawn', source: 'my_learning', consentVersion: String(rows[0].consent_version) })
       await audit(tx, profileId, 'company_training.sharing_withdrawn', companyId, {})
     })
   }

@@ -47,7 +47,8 @@ export default async function CompanyInvitationPage({ params }: { params: Promis
 
 function InvitationBody({ found, invitationId }: { found: Awaited<ReturnType<typeof crewRepository.invitationForMember>>; invitationId: string }) {
   const { invitation } = found
-  const wording = consentWording(invitation.companyName)
+  // v1 or v2, by whether the organization's private training is open now; the same version is sent with the answer.
+  const wording = consentWording(invitation.companyName, found.consentVersion)
   return (
     <>
       <div className="flex items-center gap-3">
@@ -62,7 +63,7 @@ function InvitationBody({ found, invitationId }: { found: Awaited<ReturnType<typ
       </p>
 
       {found.open ? (
-        <InvitationResponse invitationId={invitationId}>
+        <InvitationResponse invitationId={invitationId} consentVersion={found.consentVersion}>
           <div className="mt-5 grid gap-4 sm:grid-cols-2">
             <div className="rounded-xl bg-emerald-50 p-4">
               <p className="flex items-center gap-2 text-sm font-bold text-emerald-900"><ShieldCheck aria-hidden="true" className="size-4" /> {invitation.companyName} will see</p>

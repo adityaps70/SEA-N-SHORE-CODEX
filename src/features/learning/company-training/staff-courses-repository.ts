@@ -160,15 +160,19 @@ export function createStaffCoursesRepository(input: { query?: Query; transaction
     })
   }
 
-  /** Active staff who accepted v1 accept v2 (one tap). Accepting it again is harmless. */
+  /**
+   * Active staff who accepted v1 accept v2 (one tap). Accepting it again is harmless. Only while the organization's
+   * private training is open: v2 is never recorded for an organization with it off or past its end date.
+   */
   async function acceptNewConsent(profileId: string, companyId: string) {
     return transaction(async (tx) => {
       const [learner] = await tx(
-        `select status, consent_version from public.company_training_learners
+        `select status, consent_version, ${privateTrainingOpenSql('$1::uuid')} as open from public.company_training_learners
          where company_id = $1::uuid and profile_id = $2::uuid for update`,
         [companyId, profileId],
       )
       if (!learner || learner.status !== 'active') throw new StaffCourseError('staff_member_not_found')
+      if (learner.open !== true) throw new StaffCourseError('staff_training_closed')
       if (STAFF_COURSE_CONSENT_VERSIONS.includes(String(learner.consent_version) as (typeof STAFF_COURSE_CONSENT_VERSIONS)[number])) return { changed: false }
       await tx(
         `update public.company_training_learners set consent_version = $3, consented_at = now(), updated_at = now()
