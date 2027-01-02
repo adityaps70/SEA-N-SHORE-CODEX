@@ -1,6 +1,12 @@
 import type { Metadata } from 'next'
 import { readOwnFoundingBadge } from '@/features/billing/founding-badge-repository'
 import { FoundingBadgeVisibility } from '@/features/billing/components/founding-badge-visibility'
+import { FoundingMemberCard } from '@/features/billing/components/founding-member-card'
+import { FoundingMemberCheckout } from '@/features/billing/components/founding-member-checkout'
+import { FoundingMemberPlanStatus } from '@/features/billing/components/founding-member-plan-status'
+import { foundingCurrentPlan } from '@/features/billing/founding-member-current-plan'
+import { createFoundingMemberRepository, type FoundingCardState } from '@/features/billing/founding-member-repository'
+import { getGatewayByName } from '@/features/payments/provider'
 import Link from 'next/link'
 import { MobilePageBar } from '@/components/navigation/mobile-page-bar'
 import { ShieldCheck } from 'lucide-react'
@@ -46,7 +52,7 @@ export default async function BillingSettingsPage({ searchParams }: { searchPara
   const params = (await searchParams) ?? {}
   const requestedPlan = first(params.plan)
   const subject = { kind: 'profile' as const, profileId: user.id }
-  const [access, organizationData, view, checkoutNotice, prices, payments, closedOrganizations, foundingBadge] = await Promise.all([
+  const [access, organizationData, view, checkoutNotice, prices, payments, closedOrganizations, foundingBadge, founding, cashfreeReady] = await Promise.all([
     getAccessContext(user.id),
     Promise.all([
       organizationRepository.listUserOrganizations(user.id),
@@ -67,6 +73,10 @@ export default async function BillingSettingsPage({ searchParams }: { searchPara
     Promise.resolve().then(() => organizationRepository.listUserClosedOrganizations(user.id)).catch(() => [] as Array<{ id: string; name: string; closedAt: string }>),
     // The Founding Member badge switch shows only to its holders (owner, 28 Dec 2026).
     readOwnFoundingBadge(user.id),
+    // Founding Member (owner, 29 Dec 2026): the card while the switch is on and before its end date, or the buyer's own
+    // plan. Website only. A failed read hides it.
+    createFoundingMemberRepository().card(user.id, new Date()).catch((): FoundingCardState => ({ visible: false })),
+    getGatewayByName('cashfree').then(Boolean).catch(() => false),
   ])
   const [organizations, application] = organizationData ?? [[], { kind: 'none' as const }]
   const organizationPath = organizationData ? resolveOrganizationProPath({ access, organizations, application }) : null
@@ -118,6 +128,17 @@ export default async function BillingSettingsPage({ searchParams }: { searchPara
       highlight={wantsOrganizationPro}
     />
   )
+  const wantsFounding = requestedPlan === 'founding_member'
+  const foundingSection = founding.visible ? (
+    <FoundingMemberCard
+      state={founding}
+      action={founding.status === 'member'
+        ? <FoundingMemberPlanStatus order={founding.order} />
+        : <FoundingMemberCheckout paymentsConfigured={cashfreeReady} currentPlan={foundingCurrentPlan(view)} blockedMessage={access.accountActive ? null : 'Your account is restricted right now, so plans can’t be bought. Contact the Sea N Shore team for help.'} />}
+    />
+  ) : null
+  const foundingFirst = Boolean(founding.visible && (wantsFounding || founding.status === 'member'))
+
   const paymentRows = payments ? paymentHistoryRows(payments) : []
   const history = paymentRows.length || !payments ? (
     <PaymentHistory
@@ -143,15 +164,19 @@ export default async function BillingSettingsPage({ searchParams }: { searchPara
 
       {foundingBadge.holds ? <FoundingBadgeVisibility initialHidden={foundingBadge.hidden} /> : null}
 
+      {foundingFirst ? foundingSection : null}
+
       {wantsOrganizationPro ? (
         <>
           {organizationSection}
           {creatorSection}
+          {foundingFirst ? null : foundingSection}
           {history}
         </>
       ) : (
         <>
           {creatorSection}
+          {foundingFirst ? null : foundingSection}
           {history}
           {organizationSection}
         </>

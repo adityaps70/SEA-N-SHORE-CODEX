@@ -111,6 +111,7 @@ export default async function AdminBillingPage({ searchParams }: { searchParams?
       />
 
       <p className="text-sm"><Link href="/admin/billing/coupons" className="font-semibold text-ocean-700 hover:underline">Coupons →</Link></p>
+      <p className="text-sm"><Link href="/admin/billing/founding-members" className="font-semibold text-ocean-700 hover:underline">Founding Members →</Link></p>
 
       {/* Owner (31 Dec): billing cases a person should look at. The list never charges, refunds or cancels anything. */}
       <AdminPanel>

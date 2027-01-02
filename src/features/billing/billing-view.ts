@@ -526,8 +526,11 @@ export function buildPlanBillingView(input: {
     return {
       ...base,
       state: 'manual',
-      statusLabel: 'Active — given by the Sea N Shore team',
-      statusHelp: accessUntil
+      // A Founding Member lifetime row (billing_provider 'lifetime', owner 1 Jan 2027): paid once, not given by the team.
+      statusLabel: current.billingProvider === 'lifetime' ? 'Active — Founding Member, for life' : 'Active — given by the Sea N Shore team',
+      statusHelp: current.billingProvider === 'lifetime'
+        ? 'Paid once as a Founding Member. There are no renewals and no further payments for this plan.'
+        : accessUntil
         ? `No payment is set up for this plan. It stays active until ${accessUntil}. You can set up auto-renew to start after that date.`
         : 'No payment is set up for this plan and it has no end date.',
       current: { interval: null, priceLabel: null, renewsOn: null, accessUntil, paidThrough: accessUntil, paidUntil: null, paymentMethod: null, autoRenew: false },

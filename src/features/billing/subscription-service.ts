@@ -46,15 +46,16 @@ import { siteSettingsRepository } from '@/features/site-settings/repository'
 import type { PlanTrials2027 } from '@/features/site-settings/schemas'
 import { syncPlanContentVisibility } from './plan-visibility'
 import { INTERVAL_LABELS, PLAN_LABELS, planForSubject, plainPurchaseFirstChargeAt, type BillingInterval, type BillingSubject, type PaidPlanCode } from './plans'
-import { applyCancellation, applyMandatePayment, applyMandateUpdate, expireAllLapsedAccess, paymentListTime, recordEarlierPaymentNotKept, setAsideForEarlierPayment } from './subscription-ledger'
+import { applyCancellation, applyMandatePayment, applyMandateUpdate, closeOpenMandatesForLifetimePlan, expireAllLapsedAccess, MANDATE_OVER_AT_CASHFREE, paymentListTime, recordEarlierPaymentNotKept, setAsideForEarlierPayment } from './subscription-ledger'
 import { subscriptionRepository, type SubscriptionRepository } from './subscription-repository'
 import { createSqlBillingStore } from './subscription-store'
-import { BILLING_ATTENTION_LOG, CLOSED_CHECKOUT_STATUSES, isSetAsideForEarlierPayment, OPEN_CHECKOUT_STATUSES, TRIAL_BILLING_PROVIDER, type BillingStore, type CheckoutRecord, type LedgerFollowUp, type LedgerResult, type PaymentRecord } from './subscription-types'
+import { BILLING_ATTENTION_LOG, CLOSED_CHECKOUT_STATUSES, isSetAsideForEarlierPayment, LIFETIME_PLAN_MANDATE_CANCEL_FAILED, LIFETIME_PLAN_MANDATE_CLOSED, OPEN_CHECKOUT_STATUSES, TRIAL_BILLING_PROVIDER, type BillingStore, type CheckoutRecord, type LedgerFollowUp, type LedgerResult, type PaymentRecord } from './subscription-types'
 import { parseSubscriptionWebhook } from './subscription-webhook'
 import { runTrialSweep } from './trial-service'
 import { loadPlanTrialSettings, subjectOutsideIndia as defaultSubjectOutsideIndia } from './trial-offer'
 import { TrialNotAvailableError, trialEligibility, trialOffer } from './trials'
 import { currentSiteOrigin } from '@/lib/site-url-request'
+import { foundingOrderBlockingPlanCheckout } from './founding-member-repository'
 
 export class BillingNotConfiguredError extends Error {
   constructor() { super('billing_not_configured'); this.name = 'BillingNotConfiguredError' }
@@ -116,6 +117,13 @@ function gatewayError(error: unknown) {
 }
 export class NothingToCancelError extends Error {
   constructor() { super('nothing_to_cancel'); this.name = 'NothingToCancelError' }
+}
+/**
+ * Founding Member review (owner, 1 Jan 2027): a new Creator Pro auto-pay is refused while the member has a Founding
+ * Member payment open (its Cashfree checkout may still be paid) or paid (kept, or being returned).
+ */
+export class FoundingMemberOrderOpenError extends Error {
+  constructor(readonly code: 'open' | 'paid') { super(`founding_member_order_${code}`); this.name = 'FoundingMemberOrderOpenError' }
 }
 
 export type StartedSubscriptionCheckout = {
@@ -227,6 +235,16 @@ export function createSubscriptionService(deps: {
   trialSettings?: () => Promise<PlanTrials2027>
   /** Auto-pay free trials: is this member / organization outside India (a failed read is India)? */
   subjectOutsideIndia?: (subject: BillingSubject) => Promise<boolean>
+  /**
+   * Founding Member review (1 Jan 2027): the member's Founding Member order that blocks a new Creator Pro auto-pay:
+   * 'open' (may still be paid) or 'paid', else null (founding-member-repository foundingOrderBlockingPlanCheckout).
+   */
+  foundingMemberOrder?: (profileId: string, at: Date) => Promise<'open' | 'paid' | null>
+  /**
+   * Founding Member review (1 Jan 2027): the hourly billing job also finishes paid Founding Member orders still waiting
+   * for their lifetime access (founding-member-service finishWaitingOrders).
+   */
+  finishFoundingMemberOrders?: () => Promise<{ checked: number; started: number }>
 } = {}) {
   const loadConfig = deps.loadConfig ?? (() => loadCashfreeConfig())
   const createClient = deps.createClient ?? ((config: CashfreeConfig) => createCashfreeSubscriptionsClient(config, cashfreeReportingFetch('pg')))
@@ -250,6 +268,10 @@ export function createSubscriptionService(deps: {
     ?? (async () => (await siteSettingsRepository.get('partial_discount_coupons')).enabledForMembers)
   const trialSettings = deps.trialSettings
   const subjectOutsideIndia = deps.subjectOutsideIndia ?? defaultSubjectOutsideIndia
+  const foundingMemberOrder = deps.foundingMemberOrder ?? ((profileId: string, at: Date) => foundingOrderBlockingPlanCheckout(profileId, at))
+  // Loaded when the job runs: the Founding Member service itself is built on the subscriptionService singleton below.
+  const finishFoundingMemberOrders = deps.finishFoundingMemberOrders
+    ?? (async () => (await import('./founding-member-runtime')).foundingMemberService.finishWaitingOrders())
 
   /**
    * Auto-pay free trials (owner 10 Dec): the free-until date of a trial checkout started at `at`, fixed now (it is the
@@ -316,6 +338,10 @@ export function createSubscriptionService(deps: {
       } catch (error) {
         // The billing job retries replaced mandates that Cashfree has not cancelled yet.
         log('billing_replaced_mandate_cancel_failed', { checkoutId: followUp.checkoutId, message: error instanceof Error ? error.message : null })
+        // Founding Member review (1 Jan 2027): a mandate closed for a lifetime plan that Cashfree refuses to cancel may
+        // already be over there (cancelled by the member, or a setup link that ran out): its status is read and recorded,
+        // and only a mandate that can still take money is raised to the team.
+        if (followUp.attention === LIFETIME_PLAN_MANDATE_CANCEL_FAILED && await overAtCashfree(client, followUp.checkoutId, followUp.providerSubscriptionId)) continue
         if (followUp.attention) {
           // Owner (31 Dec): never leave both mandates active: the team is told every time this cancel fails.
           await transaction((tx) => storeFor(tx).audit({
@@ -326,6 +352,18 @@ export function createSubscriptionService(deps: {
           log(BILLING_ATTENTION_LOG, { reason: followUp.attention, checkoutId: followUp.checkoutId })
         }
       }
+    }
+  }
+
+  /** Reads a mandate at Cashfree and records its status; true when it can take no more money. Never throws. */
+  async function overAtCashfree(client: CashfreeSubscriptionsClient, checkoutId: string, providerSubscriptionId: string) {
+    try {
+      const subscription = await client.getSubscription(providerSubscriptionId)
+      await transaction((tx) => applyMandateUpdate(storeFor(tx), checkoutId, statusUpdate(subscription), now(), { type: 'provider' }))
+      return MANDATE_OVER_AT_CASHFREE.includes(subscription.status.toUpperCase())
+    } catch (error) {
+      log('billing_mandate_status_check_failed', { checkoutId, message: error instanceof Error ? error.message : null })
+      return false
     }
   }
 
@@ -444,6 +482,10 @@ export function createSubscriptionService(deps: {
      */
     paymentMethodChange?: boolean
   }): Promise<StartedSubscriptionCheckout> {
+    if (input.subject.kind === 'profile') {
+      const founding = await foundingMemberOrder(input.subject.profileId, now())
+      if (founding) throw new FoundingMemberOrderOpenError(founding)
+    }
     const { config, client } = await requireClient()
     const plan = planForSubject(input.subject)
     const price = await adminAwarePrice(plan, input.interval, Boolean(input.allowAdminOnlyPrices))
@@ -1151,10 +1193,33 @@ export function createSubscriptionService(deps: {
   }
 
   /**
+   * Founding Member review (owner, 1 Jan 2027): after the member's lifetime plan has started, every open mandate of
+   * theirs is closed (ledger closeOpenMandatesForLifetimePlan) and cancelled at Cashfree; a failed cancel is raised to the
+   * team and retried by the billing job. Nothing happens unless the lifetime plan is current. Returns how many mandates
+   * were closed.
+   */
+  async function closeMandatesForLifetimePlan(subject: BillingSubject, known?: { client: CashfreeSubscriptionsClient; environment: CashfreeConfig['environment'] }) {
+    const results = await transaction((tx) => closeOpenMandatesForLifetimePlan(storeFor(tx), subject, now()))
+    if (!results.length) return 0
+    let cashfree = known ?? null
+    if (!cashfree) {
+      const config = await loadConfig()
+      cashfree = config ? { client: createClient(config), environment: config.environment } : null
+    }
+    for (const result of results) {
+      await runFollowUps(cashfree && cashfree.environment === result.checkout.environment ? cashfree.client : null, result.followUps)
+    }
+    await syncContent(subject)
+    return results.length
+  }
+
+  /**
    * The billing job (hourly from the outbox worker, or POST /api/billing/cashfree/jobs):
    * 1. expire plans whose paid period and grace are over,
    * 2. re-read open mandates from Cashfree (missed webhooks, closed tabs) and finish
    *    cancelling mandates we replaced,
+   * 2a. Founding Member (1 Jan 2027): close and cancel at Cashfree every open mandate of a member whose lifetime plan is
+   *    current (closeMandatesForLifetimePlan), and finish paid Founding Member orders still waiting for access,
    * 2b. close charges never raised on a closed mandate, and cancel at Cashfree again the raised charges still pending
    *    on a closed 'merchant' mandate (cancelRaisedChargesOnClosedMandates),
    * 3. raise the charges that are due on 'merchant' mandates (Plan coupons Part B: 1–99% coupon checkouts only), and
@@ -1173,7 +1238,17 @@ export function createSubscriptionService(deps: {
       return { closed: 0, reminders: 0, failures: 1 }
     })
     const config = await loadConfig()
-    const summary = { expired, trialsClosed: trials.closed, trialReminders: trials.reminders, reconciled: 0, paymentsApplied: 0, chargesRaised: 0, chargesClosed: 0, chargesCancelled: 0, chargeNotices: 0, setupEmails: 0, failures: trials.failures, configured: Boolean(config) }
+    // Founding Member review (1 Jan 2027): paid Founding Member orders still waiting for lifetime access, tried again
+    // every hour (and listed in "Needs attention" after 2 hours).
+    const founding = await finishFoundingMemberOrders().catch((error: unknown) => {
+      log('billing_founding_orders_failed', { message: error instanceof Error ? error.message : null })
+      return { checked: 0, started: 0, failed: true }
+    })
+    const summary = {
+      expired, trialsClosed: trials.closed, trialReminders: trials.reminders, reconciled: 0, paymentsApplied: 0, chargesRaised: 0, chargesClosed: 0,
+      chargesCancelled: 0, chargeNotices: 0, setupEmails: 0, lifetimeMandatesClosed: 0, foundingOrdersChecked: founding.checked,
+      foundingOrdersStarted: founding.started, failures: trials.failures + ('failed' in founding ? 1 : 0), configured: Boolean(config),
+    }
     if (!config) return summary
     const client = createClient(config)
 
@@ -1181,9 +1256,10 @@ export function createSubscriptionService(deps: {
       if (checkout.environment !== config.environment) continue
       try {
         if (checkout.status === 'replaced') {
+          const closedForLifetime = await transaction((tx) => storeFor(tx).hasCheckoutAudit(checkout.id, LIFETIME_PLAN_MANDATE_CLOSED))
           await runFollowUps(client, [{
             kind: 'cancel_mandate', providerSubscriptionId: checkout.providerSubscriptionId, checkoutId: checkout.id,
-            ...(isSetAsideForEarlierPayment(checkout) ? { attention: 'set_aside_mandate_cancel_failed' } : {}),
+            ...(closedForLifetime ? { attention: LIFETIME_PLAN_MANDATE_CANCEL_FAILED } : isSetAsideForEarlierPayment(checkout) ? { attention: 'set_aside_mandate_cancel_failed' } : {}),
           }])
         } else {
           const refreshed = await refreshCheckout(checkout.id, { force: true })
@@ -1198,6 +1274,24 @@ export function createSubscriptionService(deps: {
       } catch (error) {
         summary.failures += 1
         log('billing_reconcile_failed', { checkoutId: checkout.id, message: error instanceof Error ? error.message : null })
+      }
+    }
+
+    // Founding Member review (1 Jan 2027): members whose lifetime plan is current with a mandate still open (the close
+    // after the grant failed, or a setup was started meanwhile): closed and cancelled at Cashfree, then retried above.
+    let lifetimeSubjects: BillingSubject[] = []
+    try {
+      lifetimeSubjects = await repository.listLifetimeMembersWithOpenMandates(at, options.limit ?? 50)
+    } catch (error) {
+      summary.failures += 1
+      log('billing_lifetime_mandates_list_failed', { message: error instanceof Error ? error.message : null })
+    }
+    for (const subject of lifetimeSubjects) {
+      try {
+        summary.lifetimeMandatesClosed += await closeMandatesForLifetimePlan(subject, { client, environment: config.environment })
+      } catch (error) {
+        summary.failures += 1
+        log('billing_lifetime_mandates_close_failed', { message: error instanceof Error ? error.message : null })
       }
     }
 
@@ -1602,6 +1696,7 @@ export function createSubscriptionService(deps: {
     restartCheckout,
     handleWebhook,
     runSweep,
+    closeMandatesForLifetimePlan,
   }
 }
 

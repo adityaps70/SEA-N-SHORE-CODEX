@@ -24,6 +24,7 @@ import {
   findLifetimeOrderForProfile,
   grantLifetimeAccess,
   LifetimeCurrentPlanError,
+  lifetimeOrdersReady,
   listLifetimeOrdersAwaitingAccess,
   markLifetimeOrderPaid,
   markLifetimeOrderRefunded,
@@ -104,6 +105,12 @@ export function createFoundingMemberService(deps: {
    * with endNow). Resolves when there is nothing left to stop.
    */
   stopAutoPay: (profileId: string) => Promise<void>
+  /**
+   * Founding Member review (owner, 1 Jan 2027): once lifetime access has started, closes EVERY open Creator Pro mandate
+   * of the member and cancels it at Cashfree (subscription-service closeMandatesForLifetimePlan); the billing job
+   * repeats it if this fails.
+   */
+  closeOpenMandates?: (profileId: string) => Promise<unknown>
   transaction?: Transaction
   log?: (message: string, details?: Record<string, unknown>) => void
   siteUrl?: () => string | null
@@ -116,6 +123,18 @@ export function createFoundingMemberService(deps: {
   const siteUrl = deps.siteUrl ?? (() => siteUrlFromEnvironment())
   const returnSiteUrl = deps.returnSiteUrl ?? (async () => siteUrl())
   const now = deps.now ?? (() => new Date())
+  const closeOpenMandates = deps.closeOpenMandates ?? (async () => undefined)
+
+  /** After lifetime access started (committed): every other open mandate closed and cancelled. Never throws. */
+  async function afterLifetimeStarted(profileId: string | null, orderId: string) {
+    if (!profileId) return
+    try {
+      await closeOpenMandates(profileId)
+    } catch (error) {
+      // The billing job closes them on its next run (listLifetimeMembersWithOpenMandates).
+      log('founding_member_mandates_close_failed', { orderId, message: error instanceof Error ? error.name : null })
+    }
+  }
 
   async function cashfree() {
     const gateway = await deps.getGateway()
@@ -208,6 +227,7 @@ export function createFoundingMemberService(deps: {
       await deps.stopAutoPay(order.profileId)
       const state = await transaction((client) => grantInside(client, orderId, { type: 'system' }))
       if (state === 'finishing') log('founding_member_handover_waiting', { orderId, reason: 'auto_pay_still_current' })
+      else await afterLifetimeStarted(order.profileId, orderId)
       return state
     } catch (error) {
       log('founding_member_handover_failed', { orderId, message: error instanceof Error ? error.name : null })
@@ -246,7 +266,9 @@ export function createFoundingMemberService(deps: {
     if (current.status !== 'paid' || current.refundDueReason) return { state: stateOf(current) }
     if (current.accessGrantedAt) return { state: stateOf(current) }
     const state = await grantInside(client, current.id, actor)
-    return state === 'active' ? { state } : { state, afterCommit: async () => { await finishAccess(current.id) } }
+    return state === 'active'
+      ? { state, afterCommit: async () => { await afterLifetimeStarted(current.profileId, current.id) } }
+      : { state, afterCommit: async () => { await finishAccess(current.id) } }
   }
 
   function stateOf(order: LifetimeOrder): FoundingCheckoutOutcome['state'] {
@@ -404,9 +426,12 @@ export function createFoundingMemberService(deps: {
     return { handled: true, revalidatePaths }
   }
 
-  /** Paid orders still waiting for access (a stopped auto-pay that failed), tried again. For the admin list and jobs. */
+  /**
+   * Paid orders still waiting for access (a stopped auto-pay that failed), tried again. Run every hour by the billing job
+   * (subscription-service runSweep) and by the admin "Finish". Nothing to do before migration 0118.
+   */
   async function finishWaitingOrders(limit = 10) {
-    const waiting = await transaction((client) => listLifetimeOrdersAwaitingAccess(client, limit))
+    const waiting = await transaction(async (client) => (await lifetimeOrdersReady(client)) ? listLifetimeOrdersAwaitingAccess(client, limit) : [])
     let started = 0
     for (const order of waiting) {
       if ((await finishAccess(order.id)) === 'active') started += 1

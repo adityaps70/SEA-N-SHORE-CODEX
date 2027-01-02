@@ -11,7 +11,10 @@ import {
   PLAN_SECONDARY_ACTION_CLASS,
   PlanCards,
 } from '@/features/billing/components/plan-cards'
+import { FOUNDING_PLAN_RETURN_PATH, FoundingMemberCard } from '@/features/billing/components/founding-member-card'
+import { createFoundingMemberRepository } from '@/features/billing/founding-member-repository'
 import { ORGANIZATION_PRO_CHOOSER_HREF } from '@/features/billing/organization-pro-path'
+import { authHrefWithReturn } from '@/lib/auth/return-path'
 import { loadPublicPlanPrices } from '@/features/billing/public-prices'
 import { metaDescription } from '@/lib/seo/meta'
 
@@ -27,16 +30,23 @@ export const metadata: Metadata = {
 // (features/billing/plan-price-cache.ts) that an admin price change expires at once.
 export const dynamic = 'force-dynamic'
 
-async function isSignedIn() {
+async function signedInProfileId() {
   try {
-    return Boolean(await getVerifiedUser())
+    return (await getVerifiedUser())?.id ?? null
   } catch {
-    return false
+    return null
   }
 }
 
 export default async function PricingPage() {
-  const [{ prices, available }, signedIn] = await Promise.all([loadPublicPlanPrices(), isSignedIn()])
+  const profileId = await signedInProfileId()
+  const signedIn = Boolean(profileId)
+  // Founding Member (owner, 29 Dec 2026): shown only while the admin switch is on and before its end date (a buyer
+  // always sees their own). Website only. A failed read hides it.
+  const [{ prices, available }, founding] = await Promise.all([
+    loadPublicPlanPrices(),
+    createFoundingMemberRepository().card(profileId, new Date()),
+  ])
 
   const creatorAction = signedIn ? (
     <Link href="/settings/billing?plan=creator_pro#creator-pro" className={PLAN_ACTION_CLASS}>Get Creator Pro</Link>
@@ -58,6 +68,19 @@ export default async function PricingPage() {
     <>
       <p className="text-sm leading-6 text-white/80">Bought for a verified organization page. Sign in, then choose the organization to upgrade.</p>
       <Link href="/auth/sign-in" className={`mt-3 ${PLAN_DARK_ACTION_CLASS}`}>Sign in to buy</Link>
+    </>
+  )
+
+  const foundingAction = !founding.visible ? null : founding.status === 'member' ? (
+    <Link href={FOUNDING_PLAN_RETURN_PATH} className={PLAN_SECONDARY_ACTION_CLASS}>See your Founding Member plan</Link>
+  ) : signedIn ? (
+    <Link href={FOUNDING_PLAN_RETURN_PATH} className={PLAN_ACTION_CLASS}>Become a Founding Member</Link>
+  ) : (
+    <>
+      <p className="text-sm leading-6 text-muted">
+        Buying needs a Sea N Shore account. New here? <TextLink href={authHrefWithReturn('/auth/sign-up', FOUNDING_PLAN_RETURN_PATH)}>Create a free account</TextLink>, and you come straight back to this plan.
+      </p>
+      <Link href={authHrefWithReturn('/auth/sign-in', FOUNDING_PLAN_RETURN_PATH)} className={`mt-3 ${PLAN_ACTION_CLASS}`}>Sign in to buy</Link>
     </>
   )
 
@@ -93,6 +116,8 @@ export default async function PricingPage() {
         organizationAction={organizationAction}
         unavailablePriceText="Price shown before you pay"
       />
+
+      {founding.visible ? <FoundingMemberCard state={founding} action={foundingAction} /> : null}
 
       <section aria-labelledby="events-courses" className="rounded-[1.75rem] border border-mist-100 bg-white p-5 shadow-[var(--shadow-card)] sm:p-8">
         <h2 id="events-courses" className="text-2xl font-bold text-navy-950">Paid events and courses</h2>

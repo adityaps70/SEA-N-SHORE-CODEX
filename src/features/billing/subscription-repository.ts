@@ -4,7 +4,8 @@ import { recordPaymentAudit } from '@/features/payments/audit'
 import type { CashfreeMode } from '@/features/payments/types'
 import { isBillingInterval, isPublicBillingInterval, type BillingInterval, type BillingSubject, type PaidPlanCode } from './plans'
 import { mapAccess, mapCheckout, mapPayment, mapPlanPrice, mapTrial } from './subscription-store'
-import { FIRST_CHARGE_SENT_DETAIL, SUBJECT_PAYMENTS_LIMIT, type AccessRecord, type CheckoutRecord, type PaymentRecord, type PlanPrice, type TrialRecord, type TrialTerms } from './subscription-types'
+import { LIFETIME_BILLING_PROVIDER } from './founding-member'
+import { FIRST_CHARGE_SENT_DETAIL, OPEN_CHECKOUT_STATUSES, SUBJECT_PAYMENTS_LIMIT, type AccessRecord, type CheckoutRecord, type PaymentRecord, type PlanPrice, type TrialRecord, type TrialTerms } from './subscription-types'
 
 /** A timestamp column (a Date from pg, or text) as an ISO string; null when empty or not a time. */
 function isoOrNull(value: unknown) {
@@ -350,6 +351,27 @@ export function createSubscriptionRepository(input: { query?: Query } = {}) {
   }
 
   /**
+   * Founding Member review (1 Jan 2027): members whose Founding Member (lifetime) plan is current and who still have an
+   * open mandate (any open status, any age). The billing job closes and cancels those mandates.
+   */
+  async function listLifetimeMembersWithOpenMandates(now: Date, limit = 50): Promise<BillingSubject[]> {
+    const rows = await queryRows(
+      `select distinct checkout.profile_id
+       from public.subscription_checkouts checkout
+       join public.account_subscriptions lifetime
+         on lifetime.profile_id = checkout.profile_id
+        and lifetime.billing_provider = '${LIFETIME_BILLING_PROVIDER}'
+        and lifetime.status in ('trialing', 'active', 'past_due')
+        and (lifetime.current_period_ends_at is null or lifetime.current_period_ends_at > $1::timestamptz)
+       where checkout.profile_id is not null
+         and checkout.status = any($2::text[])
+       limit $3::int`,
+      [now.toISOString(), [...OPEN_CHECKOUT_STATUSES], limit],
+    )
+    return rows.map((row) => ({ kind: 'profile' as const, profileId: String(row.profile_id) }))
+  }
+
+  /**
    * Charges the billing job raises: active mandates whose next renewal is due within `horizonHours`. With
    * `merchantOnly` (Plan coupons Part B, the normal case) only 'merchant' checkouts (1–99% coupons) are listed, so a
    * mandate Cashfree charges by itself is never charged by the app. Without it (global charge mode = merchant) every
@@ -624,6 +646,7 @@ export function createSubscriptionRepository(input: { query?: Query } = {}) {
     getCheckoutByProviderSubscriptionId,
     findReusableCheckout,
     listCheckoutsToReconcile,
+    listLifetimeMembersWithOpenMandates,
     listChargesDue,
     listChargeNoticesDue,
     listStrandedCharges,

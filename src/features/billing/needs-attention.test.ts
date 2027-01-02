@@ -5,19 +5,23 @@ import {
   BANK_MANDATE_EXTRA_DAYS,
   closedMandateChargeItem,
   firstChargeMovedItem,
+  foundingOrderWaitingItem,
   isNeedsAttentionKey,
   LATE_PAYMENT_DAYS,
   lateAllowanceDays,
+  lifetimeMandateItem,
   latePaymentItem,
   lowestExpectedMinor,
   needsAttentionItems,
   paymentDueAt,
+  REFUND_REVIEW_ACTIONS,
   refundReviewItem,
   setAsideCancelFailedItem,
   shortPaymentItem,
   splitChecked,
   type NeedsAttentionCandidates,
 } from './needs-attention'
+import type { LifetimeOrder } from './founding-member-repository'
 import type { CheckoutRecord, PaymentRecord } from './subscription-types'
 
 /**
@@ -112,7 +116,7 @@ describe('(b) charges on a closed mandate, from the data', () => {
   })
 
   it('is one item with the audit row for the same payment (the audit row wins)', () => {
-    const candidates: NeedsAttentionCandidates = { setAsideCancelFailed: [], refundReview: [], closedMandateCharges: [], latePayments: [], firstChargeMoved: [], shortPayments: [] }
+    const candidates: NeedsAttentionCandidates = { setAsideCancelFailed: [], refundReview: [], closedMandateCharges: [], latePayments: [], firstChargeMoved: [], shortPayments: [], lifetimeMandates: [], foundingOrdersWaiting: [] }
     candidates.refundReview.push({ checkout: checkout({ status: 'replaced' }), subjectName: 'audited', eventId: '3', action: 'charge_on_replaced_mandate', flaggedAt: DUE, paymentId: payment().id, payment: payment() })
     candidates.closedMandateCharges.push({ checkout: checkout({ status: 'replaced' }), subjectName: 'from data', payment: payment(), closedAt: '2027-01-09T00:00:00.000Z' })
     const items = needsAttentionItems(candidates, at(DUE, 1))
@@ -235,7 +239,7 @@ describe('(e) a payment for less than the price', () => {
 })
 
 describe('the list', () => {
-  const empty = (): NeedsAttentionCandidates => ({ setAsideCancelFailed: [], refundReview: [], closedMandateCharges: [], latePayments: [], firstChargeMoved: [], shortPayments: [] })
+  const empty = (): NeedsAttentionCandidates => ({ setAsideCancelFailed: [], refundReview: [], closedMandateCharges: [], latePayments: [], firstChargeMoved: [], shortPayments: [], lifetimeMandates: [], foundingOrdersWaiting: [] })
 
   it('has one item per key (the audited case wins), newest first', () => {
     const candidates = empty()
@@ -276,5 +280,66 @@ describe('the list never changes billing', () => {
       expect(source).not.toMatch(/\b(update|delete\s+from|insert\s+into)\s+public\./i)
       expect(source).not.toMatch(/cashfree-subscriptions|subscription-service|subscription-ledger|trial-service|notifications|mailer|sendEmail/)
     }
+  })
+})
+
+describe('Founding Member review (owner, 1 Jan 2027)', () => {
+  const lifetimeMandate = (triggers: ('approved' | 'reread' | 'charged' | 'lifetime_started')[], overrides: Partial<CheckoutRecord> = {}, cancelFailures = 0) =>
+    lifetimeMandateItem({ checkout: checkout({ status: 'replaced', ...overrides }), subjectName: 'Placeholder Member', triggers, closedAt: DUE, cancelFailures })
+
+  it('(f) lists a mandate approved, re-read or charged while lifetime is current, cancelled at Cashfree or not', () => {
+    for (const trigger of ['approved', 'reread', 'charged'] as const) {
+      const open = lifetimeMandate([trigger], { providerStatus: 'ACTIVE' }, 2)
+      expect(open).toMatchObject({ key: 'lifetime_mandate:55555555-5555-4555-8555-555555555555', kind: 'lifetime_mandate', at: DUE, amountMinor: 9900 })
+      expect(open?.reason).toContain('the Founding Member plan was not changed')
+      expect(open?.reason).toContain('failed 2 times')
+      expect(lifetimeMandate([trigger], { providerStatus: 'CANCELLED' })?.reason).toContain('Cashfree reports it cancelled')
+    }
+    expect(lifetimeMandate(['lifetime_started', 'charged'])?.reason).toContain('took a payment')
+  })
+
+  it('(f) lists a mandate closed when lifetime started only while Cashfree has not cancelled it', () => {
+    expect(lifetimeMandate(['lifetime_started'], { providerStatus: 'ACTIVE' }, 1)?.reason).toContain('failed once')
+    expect(lifetimeMandate(['lifetime_started'], { providerStatus: 'CANCELLED' })).toBeNull()
+    expect(lifetimeMandate(['lifetime_started'], { providerStatus: 'LINK_EXPIRED' })).toBeNull()
+    expect(lifetimeMandate(['lifetime_started'], { status: 'cancelled', providerStatus: 'ACTIVE' })).toBeNull()
+  })
+
+  it('a charge while lifetime is current is a refund review', () => {
+    expect(REFUND_REVIEW_ACTIONS).toContain('charge_while_lifetime_plan')
+    const item = refundReviewItem({ checkout: checkout({ status: 'replaced' }), subjectName: 'Placeholder Member', eventId: '9', action: 'charge_while_lifetime_plan', flaggedAt: DUE, paymentId: payment().id, payment: payment() })
+    expect(item).toMatchObject({ kind: 'refund_review', amountMinor: 9900 })
+    expect(item?.reason).toContain('Founding Member plan')
+  })
+
+  function order(overrides: Partial<LifetimeOrder> = {}): LifetimeOrder {
+    return {
+      id: '99999999-9999-4999-8999-999999999999', profileId: MEMBER, providerOrderId: 'pln_placeholder', providerSessionId: null, status: 'paid',
+      amountMinor: 5_000_000, currency: 'INR', gstRateBasisPoints: 1800, taxableMinor: 4_237_288, gstMinor: 762_712, seatHeldUntil: null,
+      termsVersion: '2027-01-v1', termsAcceptedAt: DUE, billingStateCode: '27', billingCompany: null, billingGstin: null,
+      providerPaymentId: 'cfpay_placeholder', paidAt: DUE, paidAmountMinor: 5_000_000, failureReason: null, refundDueReason: null, refundStatus: null,
+      providerRefundId: null, refundedAt: null, accountSubscriptionId: null, accessGrantedAt: null, accessRevokedAt: null, createdAt: DUE, ...overrides,
+    }
+  }
+  const HOUR = 60 * 60 * 1000
+  const waiting = (overrides: Partial<LifetimeOrder> = {}, hoursLater = 3) => foundingOrderWaitingItem({ order: order(overrides), buyerName: 'Placeholder Member' }, at(DUE, 0, hoursLater * HOUR))
+
+  it('(g) lists a paid order still without lifetime access more than 2 hours after the payment', () => {
+    expect(waiting({}, 2)).toBeNull()
+    const item = waiting({}, 2 + 1 / 60)
+    expect(item).toMatchObject({ key: 'founding_order_waiting:99999999-9999-4999-8999-999999999999', kind: 'founding_order_waiting', amountMinor: 5_000_000, at: DUE, interval: null, environment: null, providerSubscriptionId: 'pln_placeholder', subjectHref: `/admin/users/${MEMBER}` })
+    expect(item?.reason).toContain('2 hours ago')
+    expect(waiting({}, 5)?.reason).toContain('5 hours ago')
+    expect(isNeedsAttentionKey(item!.key)).toBe(true)
+    expect(isNeedsAttentionKey('lifetime_mandate:55555555-5555-4555-8555-555555555555')).toBe(true)
+  })
+
+  it('(g) never lists an order with access, being refunded, refunded or not paid', () => {
+    expect(waiting({ accessGrantedAt: DUE })).toBeNull()
+    expect(waiting({ refundDueReason: 'wrong_amount' })).toBeNull()
+    expect(waiting({ refundStatus: 'pending' })).toBeNull()
+    expect(waiting({ status: 'refunded' })).toBeNull()
+    expect(waiting({ status: 'created', paidAt: null })).toBeNull()
+    expect(waiting({ refundStatus: 'failed' })).not.toBeNull()
   })
 })

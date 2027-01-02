@@ -5,10 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   listActivePrices: vi.fn(),
   getVerifiedUser: vi.fn(),
+  // Founding Member card (owner, 29 Dec 2026): hidden unless a test says otherwise.
+  foundingCard: vi.fn(async (): Promise<unknown> => ({ visible: false })),
 }))
 
 vi.mock('@/features/billing/subscription-repository', () => ({ subscriptionRepository: { listActivePrices: mocks.listActivePrices } }))
 vi.mock('@/features/auth/queries', () => ({ getVerifiedUser: mocks.getVerifiedUser }))
+vi.mock('@/features/billing/founding-member-repository', () => ({ createFoundingMemberRepository: () => ({ card: mocks.foundingCard }) }))
 // Round 14 (3.8): prices go through Next's data cache, which only exists inside a Next server.
 // Pass straight through so every render reads the mocked repository (cache: plan-price-cache.test.ts).
 vi.mock('next/cache', () => ({
@@ -43,6 +46,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   mocks.listActivePrices.mockResolvedValue(PRICES)
   mocks.getVerifiedUser.mockResolvedValue(null)
+  mocks.foundingCard.mockResolvedValue({ visible: false })
 })
 
 describe('/pricing (public checkout page for the payment gateway)', () => {
@@ -140,5 +144,65 @@ describe('/pricing trial wording switches at 1 Jan 2027 00:00 IST (auto-pay tria
     expect(within(card('Organization Pro')).getByText('1 month free')).toBeInTheDocument()
     expect(within(card('Creator Pro')).getByText('Start with a 1-month free trial. Auto-pay is set up at checkout; turn it off at least 2 days before the trial ends and you pay nothing.')).toBeInTheDocument()
     expect(document.body).not.toHaveTextContent(/no payment details|[23] months free/i)
+  })
+})
+
+describe('/pricing: Founding Member card (owner, 29 Dec 2026)', () => {
+  const ENDS_AT = '2027-03-31T18:29:00.000Z' // 31 March 2027, 11:59 PM India time (the default last date)
+  const OPEN = { visible: true, status: 'open', seatLimit: 10, seatsLeft: 7, endsAt: ENDS_AT }
+  const RETURN = '/settings/billing?plan=founding_member#founding-member'
+  const founding = () => screen.getByRole('region', { name: 'Founding Member' })
+
+  it('is not shown while the switch is off (or the setting cannot be read)', async () => {
+    render(await PricingPage())
+    expect(screen.queryByRole('heading', { name: 'Founding Member' })).toBeNull()
+    expect(mocks.foundingCard).toHaveBeenCalledWith(null, expect.any(Date))
+  })
+
+  it('shows the price, what it gives and the real places left, next to Creator Pro as it is', async () => {
+    mocks.foundingCard.mockResolvedValue(OPEN)
+    render(await PricingPage())
+    expect(founding()).toHaveTextContent('₹50,000')
+    expect(founding()).toHaveTextContent('once · GST included')
+    expect(founding()).toHaveTextContent('Creator Pro for life')
+    expect(founding()).toHaveTextContent('Founding Member badge')
+    expect(founding()).toHaveTextContent('Full refund if you ask within 7 days')
+    expect(founding()).toHaveTextContent('7 of 10 places left')
+    // The last date from the Admin setting, in India time.
+    expect(founding()).toHaveTextContent('Available until 31 March 2027')
+    expect(card('Creator Pro')).toHaveTextContent('₹99 / month')
+    expect(card('Creator Pro')).toHaveTextContent('or ₹999 / year')
+  })
+
+  it('lets signed-out visitors see it and brings them back to the plan after sign-in or sign-up', async () => {
+    mocks.foundingCard.mockResolvedValue(OPEN)
+    render(await PricingPage())
+    const next = encodeURIComponent(RETURN)
+    expect(within(founding()).getByRole('link', { name: 'Sign in to buy' })).toHaveAttribute('href', `/auth/sign-in?next=${next}`)
+    expect(within(founding()).getByRole('link', { name: 'Create a free account' })).toHaveAttribute('href', `/auth/sign-up?next=${next}`)
+  })
+
+  it('sends signed-in members to the checkout in Plan & billing', async () => {
+    mocks.getVerifiedUser.mockResolvedValue({ id: 'user-1' })
+    mocks.foundingCard.mockResolvedValue(OPEN)
+    render(await PricingPage())
+    expect(mocks.foundingCard).toHaveBeenCalledWith('user-1', expect.any(Date))
+    expect(within(founding()).getByRole('link', { name: 'Become a Founding Member' })).toHaveAttribute('href', RETURN)
+  })
+
+  it('says Sold out with no buy button when every place is taken', async () => {
+    mocks.foundingCard.mockResolvedValue({ ...OPEN, status: 'sold_out', seatsLeft: 0 })
+    render(await PricingPage())
+    expect(founding()).toHaveTextContent('Sold out')
+    expect(within(founding()).queryByRole('link')).toBeNull()
+    expect(within(founding()).queryByRole('button')).toBeNull()
+  })
+
+  it('shows a buyer a link to their own plan', async () => {
+    mocks.getVerifiedUser.mockResolvedValue({ id: 'user-1' })
+    mocks.foundingCard.mockResolvedValue({ ...OPEN, status: 'member', order: null })
+    render(await PricingPage())
+    expect(founding()).toHaveTextContent('Your plan')
+    expect(within(founding()).getByRole('link', { name: 'See your Founding Member plan' })).toHaveAttribute('href', RETURN)
   })
 })

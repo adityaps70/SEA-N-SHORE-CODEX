@@ -306,6 +306,11 @@ export type BillingStore = {
   findOpenReplacement(checkoutId: string): Promise<CheckoutRecord | null>
   /** Owner (31 Dec): has this checkout an audit entry with this action (a one-time decision recorded on it)? */
   hasCheckoutAudit(checkoutId: string, action: string): Promise<boolean>
+  /**
+   * Founding Member review (1 Jan 2027): every open mandate of the subject (created, waiting for approval at any age,
+   * active with or without access, on hold, paused), oldest first.
+   */
+  listOpenCheckouts(subject: BillingSubject): Promise<CheckoutRecord[]>
   /** The subject's free trial, whenever it ran (there is at most one, ever). */
   getTrial(subject: BillingSubject): Promise<TrialRecord | null>
   getTrialById(id: string): Promise<TrialRecord | null>
@@ -329,6 +334,20 @@ export type LedgerFollowUp =
 
 /** Owner (31 Dec): the log event the team watches for billing cases that need a person (with the audit entry). */
 export const BILLING_ATTENTION_LOG = 'billing_needs_attention'
+
+/**
+ * Founding Member review (owner, 1 Jan 2027): the ledger never changes a member's current Founding Member (lifetime)
+ * plan. A mandate approved, re-read or charged while that plan is current, or still open when it starts, gives no access:
+ * it is closed as 'replaced' (so the billing job keeps cancelling it at Cashfree until Cashfree confirms) and this audit
+ * action is written on it, with `trigger` (LifetimeMandateTrigger) in its details. Admin › Billing › "Needs attention"
+ * lists it (needs-attention.ts).
+ */
+export const LIFETIME_PLAN_MANDATE_CLOSED = 'mandate_closed_for_lifetime_plan'
+/** Cancelling such a mandate at Cashfree failed (one audit row per failure; the billing job tries again every hour). */
+export const LIFETIME_PLAN_MANDATE_CANCEL_FAILED = 'lifetime_mandate_cancel_failed'
+/** A successful charge on such a mandate: it gave no access and is kept on record for a refund (details: paymentId). */
+export const CHARGE_WHILE_LIFETIME_PLAN = 'charge_while_lifetime_plan'
+export type LifetimeMandateTrigger = 'approved' | 'reread' | 'charged' | 'lifetime_started'
 
 /** Owner (31 Dec): the audit action that records a new setup set aside because the earlier mandate's payment went through. */
 export const SET_ASIDE_FOR_EARLIER_PAYMENT = 'set_aside_earlier_payment_went_through'
