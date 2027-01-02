@@ -70,3 +70,33 @@ export function courseOpenToNewLearnersSql(
     and ${courseAlias}.removed_at is null
     and ${planVisibleSql('course', courseAlias)}`
 }
+
+/**
+ * Listed: open to new learners and discoverable, so shown in course lists, search, recommendations, guides and the
+ * sitemap. A course that is open but not discoverable still opens by its link.
+ */
+export function courseListedSql(
+  courseAlias = 'course',
+  mentorAlias = 'mentor',
+  applicationAlias = 'application',
+  companyAlias = 'company',
+) {
+  return `${courseOpenToNewLearnersSql(courseAlias, mentorAlias, applicationAlias, companyAlias)}
+    and ${courseAlias}.is_discoverable = true`
+}
+
+/**
+ * The joins the visibility rules above read: the course's mentor, that mentor's approved application and the
+ * publishing company. Left joins, so a course row is never dropped by the join itself.
+ */
+export function coursePublisherJoinsSql(
+  courseAlias = 'course',
+  mentorAlias = 'mentor',
+  applicationAlias = 'application',
+  companyAlias = 'company',
+) {
+  return `left join public.learning_mentors ${mentorAlias} on ${mentorAlias}.id = ${courseAlias}.mentor_id
+    left join public.learning_mentor_applications ${applicationAlias}
+      on ${applicationAlias}.user_id = ${mentorAlias}.user_id and ${applicationAlias}.status = 'approved'
+    left join public.companies ${companyAlias} on ${companyAlias}.id = ${courseAlias}.company_id`
+}

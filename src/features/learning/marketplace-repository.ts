@@ -1,6 +1,6 @@
 import { createSharedCache } from '@/lib/server/shared-cache'
 import type { QueryResultRow } from 'pg'
-import { planVisibleSql } from '@/features/billing/plan-visibility'
+import { courseListedSql, courseOpenToNewLearnersSql } from './course-publication'
 import { query as databaseQuery } from '@/lib/db/client'
 import { isSyntheticDiscoveryText } from '@/lib/public-discovery'
 import { organizationLogoUrl } from '@/features/organizations/organization-page-profile'
@@ -134,23 +134,9 @@ left join public.companies company
  * Listed and open to new learners: also drops courses removed with their owner's account
  * and courses whose owner's plan ended (see course-publication / billing/plan-visibility).
  */
-const marketplaceVisibility = `course.status = 'published'
-  and (
-    (
-      course.company_id is null
-      and mentor.status = 'active'
-      and application.status = 'approved'
-    )
-    or (
-      course.company_id is not null
-      and company.is_verified = true
-    )
-  )
-  and course.removed_at is null
-  and ${planVisibleSql('course', 'course')}`
+const marketplaceVisibility = courseOpenToNewLearnersSql()
 
-const marketplaceDiscoveryVisibility = `${marketplaceVisibility}
-  and course.is_discoverable = true`
+const marketplaceDiscoveryVisibility = courseListedSql()
 
 /**
  * Incidents (owner, 26 Dec): an Incident Investigation course is an incident, listed on its own (listPublishedIncidents)

@@ -8,6 +8,7 @@ import { displayName } from '@/features/profiles/display-name'
 import { organizationIdOpenSql } from '@/features/organizations/organization-closure'
 import { discoverableProfileSql, testAccountFlagReady } from '@/features/profiles/test-account-flag'
 import { incidentCourseSql } from '@/features/learning/course-categories'
+import { courseListedSql, coursePublisherJoinsSql } from '@/features/learning/course-publication'
 
 /**
  * Round G (G4): one SQL statement per keystroke over public.search_documents.
@@ -88,12 +89,9 @@ export function searchTerms(raw: string, options: { fullText?: boolean } = {}): 
 }
 
 const JOB_OPEN = `j.status = 'published' and j.deleted_at is null and ${planVisibleSql('job', 'j')} and (j.apply_until is null or j.apply_until >= current_date)`
-const COURSE_OPEN = `course.status = 'published' and course.removed_at is null and course.is_discoverable = true and ${planVisibleSql('course', 'course')}
-  and ((course.company_id is null and exists (
-          select 1 from public.learning_mentors mentor
-          join public.learning_mentor_applications application on application.user_id = mentor.user_id and application.status = 'approved'
-          where mentor.id = course.mentor_id and mentor.status = 'active'))
-       or (course.company_id is not null and exists (select 1 from public.companies course_company where course_company.id = course.company_id and course_company.is_verified = true)))`
+// The catalogue's own rule (learning/course-publication courseListedSql), read inside an exists over the course.
+const COURSE_OPEN = courseListedSql()
+const COURSE_JOINS = coursePublisherJoinsSql()
 const EVENT_OPEN = `e.status = 'published' and e.removed_at is null and e.end_at > now() and ${planVisibleSql('event', 'e')}`
 
 /** The feed's post rules (deleted, author active, blocks both ways, private communities, hides, mutes). */
@@ -218,7 +216,7 @@ visible as materialized (
       when 'org' then exists (select 1 from public.companies org where org.id = c.entity_id and ${listableOrganizationSql('org')})
       when 'community' then exists (select 1 from public.community_groups g where g.id = c.entity_id and g.archived_at is null and not g.is_load_test)
       when 'job' then exists (select 1 from public.jobs j where j.id = c.entity_id and ${JOB_OPEN})
-      when 'course' then exists (select 1 from public.learning_courses course where course.id = c.entity_id and ${COURSE_OPEN})
+      when 'course' then exists (select 1 from public.learning_courses course ${COURSE_JOINS} where course.id = c.entity_id and ${COURSE_OPEN})
       when 'event' then exists (select 1 from public.events e where e.id = c.entity_id and ${EVENT_OPEN})
       when 'post' then exists (
         select 1 from public.posts p join public.profiles author on author.id = p.author_id
