@@ -1,4 +1,12 @@
 import { BUSINESS } from '@/config/business'
+import {
+  POST_CONVERTIBLE_VIDEO_MAX_BYTES,
+  POST_CONVERTIBLE_VIDEO_MIME,
+  POST_VIDEO_MAX_BYTES,
+  POST_VIDEO_MAX_SECONDS,
+  postMediaPickerHint,
+} from '@/features/feed/media-policy'
+import { feedVideoConversionEnabled } from '@/features/feed/video-conversion-switch'
 import { APP_VIEW_PAGES } from '@/features/app-view/paths'
 import { MOBILE_API_VERSION } from './http'
 import { appleSignInConfig } from './apple/config'
@@ -18,6 +26,11 @@ import { mobileCognitoClientId } from './mobile-client'
  *   the store app's; `redirectUris` adds the staff test build's (older apps read only `redirectUri`). `apple` is true
  *   once the server has its Sign in with Apple settings (apple/config.ts) and the app's client; the app shows the
  *   Apple button only then.
+ *
+ * - `feedMedia` (Dec 2026): which videos the post composer accepts, with the website composer's own hint words
+ *   (`videoHint`), so the app shows the same. MP4 or WebM up to 100 MB; while iPhone video conversion is switched on
+ *   (FEED_VIDEO_CONVERSION_ENABLED) also iPhone videos (MOV, `video/quicktime`) up to 200 MB. Every video up to 3
+ *   minutes. Added fields only.
  *
  * No secrets and nothing member-specific: this answer is public.
  */
@@ -69,6 +82,19 @@ export function mobileSignInConfig(environment: Environment = process.env) {
   return { google, apple }
 }
 
+/** What the app's post composer accepts and says (the website composer's rules and words). */
+export function mobileFeedMediaConfig(environment: Environment = process.env) {
+  const convertibleVideos = feedVideoConversionEnabled(environment)
+  return {
+    videoHint: postMediaPickerHint({ convertibleVideos }),
+    videoTypes: convertibleVideos ? ['video/mp4', 'video/webm', POST_CONVERTIBLE_VIDEO_MIME] : ['video/mp4', 'video/webm'],
+    videoMaxBytes: POST_VIDEO_MAX_BYTES,
+    /** iPhone (MOV) videos, converted before they show; null while conversion is off (none accepted). */
+    convertedVideoMaxBytes: convertibleVideos ? POST_CONVERTIBLE_VIDEO_MAX_BYTES : null,
+    videoMaxSeconds: POST_VIDEO_MAX_SECONDS,
+  }
+}
+
 export function mobileConfig(siteOrigin: string, environment: Environment = process.env) {
   const links = Object.fromEntries(
     Object.entries(LEGAL_PATHS).map(([key, path]) => [key, new URL(path, siteOrigin).toString()]),
@@ -87,5 +113,6 @@ export function mobileConfig(siteOrigin: string, environment: Environment = proc
     },
     operator: BUSINESS.legalName,
     signIn: mobileSignInConfig(environment),
+    feedMedia: mobileFeedMediaConfig(environment),
   }
 }

@@ -8,6 +8,7 @@ import { FeedSkeleton } from '@/features/feed/components/home-feed'
 import { StreamedDiscoveryRail, StreamedHomeFeed } from '@/features/feed/components/home-streamed-sections'
 import { PostComposer } from '@/features/feed/components/post-composer'
 import { parseComposeRequest } from '@/features/feed/compose-request'
+import { feedVideoConversionEnabled } from '@/features/feed/video-conversion-switch'
 import { getPeopleYouMayKnow } from '@/features/network/queries'
 import { PEOPLE_SUGGESTION_LIMITS } from '@/features/network/recommendations'
 import type { NetworkProfile } from '@/features/network/types'
@@ -64,7 +65,7 @@ export default async function HomePage({
       </Suspense>
       {/* On phones the trigger card is hidden: the Post tab's Create sheet opens the composer. */}
       <div id="feed-composer" className="scroll-mt-24">
-        <PostComposer profile={profile} defaultCategory={category} composeRequest={composeRequest} hideTriggerOnPhones />
+        <PostComposer profile={profile} defaultCategory={category} composeRequest={composeRequest} hideTriggerOnPhones videoConversion={feedVideoConversionEnabled()} />
       </div>
       <div className="mt-4 max-md:mt-1">
         <Suspense fallback={<FeedSkeleton />}>

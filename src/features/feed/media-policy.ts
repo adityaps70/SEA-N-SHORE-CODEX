@@ -19,8 +19,26 @@ export const POST_MEDIA_MIME_EXTENSION = {
 
 export type PostMediaMime = keyof typeof POST_MEDIA_MIME_EXTENSION
 
+/**
+ * iPhone videos (owner-approved, Dec 2026): QuickTime `.mov` files, usually HEVC and often HDR or Dolby Vision, which
+ * many browsers cannot play. They are accepted only while feed video conversion is switched on
+ * (FEED_VIDEO_CONVERSION_ENABLED, ./video-conversion-switch.ts), up to 200 MB, and are converted to an H.264 MP4 before
+ * the post shows the video. MP4 and WebM keep their 100 MB limit, and every feed video its 3-minute limit.
+ */
+export const POST_CONVERTIBLE_VIDEO_MIME = 'video/quicktime'
+export const POST_CONVERTIBLE_VIDEO_EXTENSION = 'mov'
+export const POST_CONVERTIBLE_VIDEO_MAX_BYTES = 200 * 1024 * 1024
+export type PostConvertibleVideoMime = typeof POST_CONVERTIBLE_VIDEO_MIME
+/** What a member may upload: the media a post stores, plus an iPhone video while conversion is on. */
+export type PostUploadMime = PostMediaMime | PostConvertibleVideoMime
+
+/** `convertibleVideos`: feed video conversion is switched on (off by default; see ./video-conversion-switch.ts). */
+export type PostMediaPolicyOptions = { convertibleVideos?: boolean }
+
+export const POST_CONVERTIBLE_VIDEO_TOO_LARGE_MESSAGE = 'iPhone (MOV) videos must be 200 MB or smaller. MP4 and WebM videos must be 100 MB or smaller.'
+
 export type PostMediaMetadataValidation =
-  | { ok: true; mimeType: PostMediaMime; extension: string }
+  | { ok: true; mimeType: PostUploadMime; extension: string }
   | { ok: false; error: string }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
@@ -29,20 +47,37 @@ export function isVideoPostMediaMime(value: string): value is 'video/mp4' | 'vid
   return value === 'video/mp4' || value === 'video/webm'
 }
 
+export function isConvertibleVideoMime(value: string): value is PostConvertibleVideoMime {
+  return value === POST_CONVERTIBLE_VIDEO_MIME
+}
+
 function isPostMediaMime(value: string): value is PostMediaMime {
   return Object.prototype.hasOwnProperty.call(POST_MEDIA_MIME_EXTENSION, value)
+}
+
+/** The file extension an upload of this type is stored with. */
+export function postUploadExtension(mimeType: PostUploadMime): string {
+  return isConvertibleVideoMime(mimeType) ? POST_CONVERTIBLE_VIDEO_EXTENSION : POST_MEDIA_MIME_EXTENSION[mimeType]
 }
 
 export function validatePostMediaMetadata(input: {
   mimeType: string
   size: number
-}): PostMediaMetadataValidation {
+}, options: PostMediaPolicyOptions = {}): PostMediaMetadataValidation {
   if (!Number.isFinite(input.size) || !Number.isInteger(input.size) || input.size <= 0) {
     return { ok: false, error: 'Media file size is invalid.' }
   }
 
+  if (options.convertibleVideos && isConvertibleVideoMime(input.mimeType)) {
+    if (input.size > POST_CONVERTIBLE_VIDEO_MAX_BYTES) return { ok: false, error: POST_CONVERTIBLE_VIDEO_TOO_LARGE_MESSAGE }
+    return { ok: true, mimeType: input.mimeType, extension: POST_CONVERTIBLE_VIDEO_EXTENSION }
+  }
+
   if (!isPostMediaMime(input.mimeType)) {
-    return { ok: false, error: 'Choose a JPEG, PNG, WebP, MP4, WebM, or PDF file.' }
+    return {
+      ok: false,
+      error: options.convertibleVideos ? 'Choose a JPEG, PNG, WebP, MP4, WebM, MOV, or PDF file.' : 'Choose a JPEG, PNG, WebP, MP4, WebM, or PDF file.',
+    }
   }
 
   if (input.mimeType === 'application/pdf') {
@@ -85,24 +120,24 @@ export function validatePostVideoDetails(details: { durationSeconds: number; wid
 export function buildPostMediaStoragePath(input: {
   profileId: string
   postId: string
-  mimeType: PostMediaMime
+  mimeType: PostUploadMime
   objectId?: string
 }): string {
   const objectId = input.objectId ?? crypto.randomUUID()
-  return `${input.profileId}/${input.postId}/${objectId}.${POST_MEDIA_MIME_EXTENSION[input.mimeType]}`
+  return `${input.profileId}/${input.postId}/${objectId}.${postUploadExtension(input.mimeType)}`
 }
 
 export function isOwnedPostMediaStoragePath(input: {
   profileId: string
   postId: string
   storagePath: string
-  mimeType: PostMediaMime
+  mimeType: PostUploadMime
 }): boolean {
   const parts = input.storagePath.split('/')
   if (parts.length !== 3 || parts[0] !== input.profileId || parts[1] !== input.postId) return false
 
   const filename = parts[2] ?? ''
-  const extension = POST_MEDIA_MIME_EXTENSION[input.mimeType]
+  const extension = postUploadExtension(input.mimeType)
   const suffix = `.${extension}`
   if (!filename.endsWith(suffix)) return false
 
@@ -134,4 +169,31 @@ export function parsePostVideoStoragePath(storagePath: string): { profileId: str
 export function postVideoPosterStoragePath(videoStoragePath: string): string | null {
   const video = parsePostVideoStoragePath(videoStoragePath)
   return video ? `${video.profileId}/${video.postId}/${video.objectId}.poster.jpg` : null
+}
+
+/**
+ * The MP4 an iPhone video becomes: the same folder and object id with `.mp4`, so the post stores this path from the
+ * start and the poster (`<objectId>.poster.jpg`) is shared by both. Null for anything but an owned-shape `.mov` path.
+ */
+export function convertedVideoStoragePath(sourcePath: string): string | null {
+  const parts = sourcePath.split('/')
+  if (parts.length !== 3) return null
+  const [profileId, postId, filename] = parts
+  const match = (filename ?? '').match(/^([0-9a-f-]+)\.mov$/i)
+  if (!profileId || !postId || !match?.[1]) return null
+  if (![profileId, postId, match[1]].every((value) => UUID_PATTERN.test(value))) return null
+  return `${profileId}/${postId}/${match[1]}.mp4`
+}
+
+/** The composer's "Photo / Video" hint (the app reads the same words from GET /api/mobile/v1/config). */
+export function postMediaPickerHint(options: PostMediaPolicyOptions = {}): string {
+  return options.convertibleVideos
+    ? 'Up to 10 photos · MP4 or WebM video up to 100 MB · iPhone (MOV) video up to 200 MB · videos up to 3 minutes'
+    : 'Up to 10 photos · MP4 or WebM video, up to 100 MB'
+}
+
+/** The composer's file picker types. */
+export function postMediaAcceptTypes(options: PostMediaPolicyOptions = {}): string {
+  const base = 'image/jpeg,image/png,image/webp,video/mp4,video/webm'
+  return options.convertibleVideos ? `${base},video/quicktime,.mov` : base
 }

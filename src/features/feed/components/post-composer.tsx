@@ -19,12 +19,17 @@ import { COMPOSER_PREFILL_EVENT, type ComposeRequest, type ComposerPrefill } fro
 import { applyMarkdownFormat, type MarkdownFormat } from '../markdown'
 import { loadPostingOrganizations } from '../organization-post-actions'
 import {
+  POST_CONVERTIBLE_VIDEO_MIME,
   POST_DOCUMENT_MAX_PAGES,
   POST_IMAGE_MAX_COUNT,
+  convertedVideoStoragePath,
+  isConvertibleVideoMime,
   isVideoPostMediaMime,
+  postMediaAcceptTypes,
+  postMediaPickerHint,
   validatePostVideoDetails,
   validatePostMediaMetadata,
-  type PostMediaMime,
+  type PostUploadMime,
 } from '../media-policy'
 import { readPdfPageCount } from '../pdf-page-count'
 import { readVideoDetails } from '../video-details'
@@ -39,7 +44,6 @@ import { cn } from '@/lib/cn'
 import { useUnsavedInput } from '@/hooks/use-unsaved-changes-warning'
 
 const initialState: PostComposerState = {}
-const POST_MEDIA_ACCEPT = 'image/jpeg,image/png,image/webp,video/mp4,video/webm'
 const POST_DOCUMENT_ACCEPT = 'application/pdf'
 const POST_CHARACTER_LIMIT = 5000
 /** Post buttons go flat grey until there is something to post. */
@@ -60,9 +64,11 @@ type ComposerMedia = {
   localUrl: string
   postId: string | null
   storagePath: string | null
-  mimeType: PostMediaMime
+  mimeType: PostUploadMime
   size: number
   pageCount: number | null
+  /** iPhone videos: what the browser read from the file (sent with the upload request). */
+  videoDetails?: { durationSeconds: number; width: number; height: number } | null
   progress: number
   status: 'requesting' | 'uploading' | 'ready' | 'error'
   error?: string
@@ -115,6 +121,25 @@ function bodyWithTopicTags(body: string, topicTags: string) {
 
 function isImageMime(mimeType: string) {
   return mimeType === 'image/jpeg' || mimeType === 'image/png' || mimeType === 'image/webp'
+}
+
+/**
+ * iPhone videos (while conversion is on): some browsers give a `.mov` file no type; it is uploaded as QuickTime so the
+ * signed upload and the stored file agree. Every other file is left as it is.
+ */
+export function withConvertibleVideoType(file: File, convertibleVideos: boolean): File {
+  if (!convertibleVideos || file.type || !/\.mov$/i.test(file.name)) return file
+  return new File([file], file.name, { type: POST_CONVERTIBLE_VIDEO_MIME, lastModified: file.lastModified })
+}
+
+/** The details sent with an iPhone video's upload request; anything the browser could not read is left null. */
+function convertibleVideoDetails(details: { durationSeconds: number; width: number; height: number }) {
+  const whole = (value: number) => Number.isInteger(value) && value > 0 ? value : null
+  return {
+    durationSeconds: Number.isFinite(details.durationSeconds) && details.durationSeconds > 0 ? details.durationSeconds : null,
+    width: whole(details.width),
+    height: whole(details.height),
+  }
 }
 
 function mediaStatus(media: ComposerMedia) {
@@ -263,6 +288,7 @@ export function PostComposer({
   composeRequest,
   hideTriggerOnPhones = false,
   group,
+  videoConversion = false,
 }: {
   profile: ComposerProfile
   defaultCategory?: PostCategory
@@ -278,6 +304,11 @@ export function PostComposer({
   composeRequest?: ComposeRequest
   /** Home on phones: no "Start a post" card (the Post tab's Create sheet opens the composer). */
   hideTriggerOnPhones?: boolean
+  /**
+   * iPhone videos (MOV, up to 200 MB) are accepted and converted: FEED_VIDEO_CONVERSION_ENABLED on the server
+   * (features/feed/video-conversion-switch.ts). Off by default: MP4 or WebM up to 100 MB, as before.
+   */
+  videoConversion?: boolean
 }) {
   const router = useRouter()
   const pollIdPrefix = useId()
@@ -567,7 +598,7 @@ export function PostComposer({
     })
   }
 
-  async function uploadFiles(files: Array<{ file: File; pageCount: number | null }>, options: { appendImages?: boolean } = {}) {
+  async function uploadFiles(files: Array<{ file: File; pageCount: number | null; videoDetails?: ComposerMedia['videoDetails'] }>, options: { appendImages?: boolean } = {}) {
     const existingImages = options.appendImages
       ? mediaStateRef.current.filter((item) => isImageMime(item.mimeType) && item.status === 'ready')
       : []
@@ -577,14 +608,15 @@ export function PostComposer({
 
     const sequence = uploadSequenceRef.current + 1
     uploadSequenceRef.current = sequence
-    const pendingItems: ComposerMedia[] = files.map(({ file, pageCount }) => ({
+    const pendingItems: ComposerMedia[] = files.map(({ file, pageCount, videoDetails }) => ({
       file,
       localUrl: URL.createObjectURL(file),
       postId: null,
       storagePath: null,
-      mimeType: file.type as PostMediaMime,
+      mimeType: file.type as PostUploadMime,
       size: file.size,
       pageCount,
+      videoDetails: videoDetails ?? null,
       progress: 0,
       status: 'requesting',
       taggedProfileIds: [],
@@ -595,11 +627,13 @@ export function PostComposer({
 
     const target = await createPostMediaUploads({
       ...(existingPostId ? { postId: existingPostId } : {}),
-      files: files.map(({ file, pageCount }) => ({
+      files: files.map(({ file, pageCount, videoDetails }) => ({
         mimeType: file.type,
         size: file.size,
         fileName: file.name,
         pageCount,
+        // iPhone videos only: the length and frame size the browser read (finite numbers only).
+        ...(isConvertibleVideoMime(file.type) && videoDetails ? convertibleVideoDetails(videoDetails) : {}),
       })),
     })
 
@@ -646,10 +680,14 @@ export function PostComposer({
         }
         updateMediaByUrl(item.localUrl, (current) => ({ ...current, progress: 100, status: 'ready', error: undefined }))
         // Round H (H1): a poster frame captured from the local file, stored next to the video.
-        // Best effort, in the background: a post never waits for it.
-        if (isVideoPostMediaMime(item.mimeType) && item.storagePath) {
+        // Best effort, in the background: a post never waits for it. An iPhone video's poster is stored next to the
+        // MP4 it becomes (the same name), so the feed's poster flow is unchanged.
+        const posterVideoPath = item.storagePath && isConvertibleVideoMime(item.mimeType)
+          ? convertedVideoStoragePath(item.storagePath)
+          : item.storagePath && isVideoPostMediaMime(item.mimeType) ? item.storagePath : null
+        if (posterVideoPath) {
           void uploadVideoPoster({
-            videoStoragePath: item.storagePath,
+            videoStoragePath: posterVideoPath,
             source: item.file,
             createUpload: (input) => createPostVideoPosterUpload(input),
           })
@@ -673,7 +711,7 @@ export function PostComposer({
     // pass through; a photo the browser cannot decode is refused.
     let files: File[]
     try {
-      files = await Promise.all(picked.map((file) => downscaleImage(file, 'post')))
+      files = await Promise.all(picked.map((file) => downscaleImage(withConvertibleVideoType(file, videoConversion), 'post')))
     } catch (prepareError) {
       setMediaError(imageReencodeErrorMessage(prepareError, 'We could not upload this media. Please try again.'))
       if (mediaInputRef.current) mediaInputRef.current.value = ''
@@ -697,7 +735,7 @@ export function PostComposer({
     }
 
     for (const file of files) {
-      const validation = validatePostMediaMetadata({ mimeType: file.type, size: file.size })
+      const validation = validatePostMediaMetadata({ mimeType: file.type, size: file.size }, { convertibleVideos: videoConversion })
       if (!validation.ok) {
         setMediaError(validation.error)
         if (mediaInputRef.current) mediaInputRef.current.value = ''
@@ -705,22 +743,25 @@ export function PostComposer({
       }
     }
 
-    // Round P3: feed videos are capped at 3 minutes; above 720p is allowed with a hint.
-    const video = files.length === 1 && files[0] && isVideoPostMediaMime(files[0].type) ? files[0] : null
+    // Round P3: feed videos are capped at 3 minutes; above 720p is allowed with a hint. An iPhone video is converted
+    // to 720p, so it gets no hint.
+    const video = files.length === 1 && files[0] && (isVideoPostMediaMime(files[0].type) || (videoConversion && isConvertibleVideoMime(files[0].type))) ? files[0] : null
     let videoHint: string | null = null
+    let videoDetails: ComposerMedia['videoDetails'] = null
     if (video) {
-      const details = validatePostVideoDetails(await readVideoDetails(video))
+      videoDetails = await readVideoDetails(video)
+      const details = validatePostVideoDetails(videoDetails)
       if (!details.ok) {
         setMediaError(details.error)
         if (mediaInputRef.current) mediaInputRef.current.value = ''
         return
       }
-      videoHint = details.hint
+      videoHint = isConvertibleVideoMime(video.type) ? null : details.hint
     }
 
     const appendImages = allNewImages && existingImages.length > 0
     setMediaNotice(videoHint)
-    await uploadFiles(files.map((file) => ({ file, pageCount: null })), { appendImages })
+    await uploadFiles(files.map((file) => ({ file, pageCount: null, ...(file === video ? { videoDetails } : {}) })), { appendImages })
   }
 
   async function chooseDocument(file: File | undefined) {
@@ -974,7 +1015,7 @@ export function PostComposer({
                           <X aria-hidden="true" className="size-4" />
                         </button>
                       </div>
-                    ) : media.length === 1 && isVideoPostMediaMime(media[0]?.mimeType ?? '') ? (
+                    ) : media.length === 1 && (isVideoPostMediaMime(media[0]?.mimeType ?? '') || isConvertibleVideoMime(media[0]?.mimeType ?? '')) ? (
                       <div>
                         <div className="flex items-center justify-between gap-3 border-b border-mist-100 px-3 py-2">
                           <div className="min-w-0">
@@ -1067,6 +1108,12 @@ export function PostComposer({
                 ) : null}
               </div>
 
+              {/* iPhone videos: phones show which videos are accepted too (the toolbar has no room for the hint there). */}
+              {videoConversion ? (
+                <p data-testid="composer-media-hint-phone" className="hidden px-4 pt-2 text-xs text-muted max-md:order-last max-md:block">
+                  {postMediaPickerHint({ convertibleVideos: true })}
+                </p>
+              ) : null}
               <div data-testid="composer-toolbar" className="flex flex-wrap items-center gap-1 border-t border-mist-100 px-5 py-3 max-md:order-last max-md:shrink-0 max-md:flex-nowrap max-md:px-2 max-md:pb-[calc(0.5rem+env(safe-area-inset-bottom))] max-md:pt-1.5">
                 <div className="max-md:order-5">
                   <EmojiPicker onSelect={(emoji) => setBody((current) => `${current}${current && !current.endsWith(' ') ? ' ' : ''}${emoji}`)} />
@@ -1077,7 +1124,7 @@ export function PostComposer({
                   id="post-media"
                   type="file"
                   multiple
-                  accept={POST_MEDIA_ACCEPT}
+                  accept={postMediaAcceptTypes({ convertibleVideos: videoConversion })}
                   className="sr-only"
                   disabled={mode === 'poll'}
                   onChange={(event) => void choosePhotoVideo(Array.from(event.target.files ?? []))}
@@ -1086,7 +1133,7 @@ export function PostComposer({
                   <ImagePlus aria-hidden="true" className="size-5 text-ocean-700 max-md:size-6 max-md:text-navy-800" />
                   <span className="max-md:sr-only">Photo / Video</span>
                 </label>
-                <span className="hidden text-xs text-muted sm:inline max-md:!hidden">Up to 10 photos · MP4 or WebM video, up to 100 MB</span>
+                <span className="hidden text-xs text-muted sm:inline max-md:!hidden">{postMediaPickerHint({ convertibleVideos: videoConversion })}</span>
 
                 <input
                   ref={documentInputRef}

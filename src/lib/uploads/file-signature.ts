@@ -60,6 +60,9 @@ export function matchesFileSignature(mimeType: string, bytes: Uint8Array) {
     case 'audio/mp4':
     case 'audio/x-m4a':
       return startsWithBytes(bytes, ascii('ftyp'), 4)
+    case 'video/quicktime':
+      // iPhone videos start with an `ftyp` box (brand `qt  `); older QuickTime files may open with another atom.
+      return ['ftyp', 'moov', 'mdat', 'wide', 'free', 'skip'].some((atom) => startsWithBytes(bytes, ascii(atom), 4))
     case 'video/webm':
     case 'audio/webm':
       return startsWithBytes(bytes, [0x1a, 0x45, 0xdf, 0xa3])

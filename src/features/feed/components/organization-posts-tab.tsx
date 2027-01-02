@@ -120,6 +120,7 @@ export function OrganizationPostsTab({
           profile={composer.profile}
           postingOrganizations={composer.organizations}
           defaultOrganizationId={composer.organization.id}
+          videoConversion={composer.videoConversion ?? false}
           onPosted={load}
         />
       ) : null}

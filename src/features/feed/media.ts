@@ -14,10 +14,12 @@ import {
   POST_DOCUMENT_MAX_PAGES,
   buildPostMediaStoragePath,
   isOwnedPostMediaStoragePath,
+  isConvertibleVideoMime,
   validatePostMediaMetadata,
-  type PostMediaMime,
+  type PostUploadMime,
 } from './media-policy'
 import { verifyStoredUploadSignature } from '@/lib/uploads/verify-stored-upload'
+import { feedVideoConversionEnabled } from './video-conversion-switch'
 
 function buildFirstPartyMediaUrl(path: string): string {
   const encodedPath = path
@@ -65,14 +67,14 @@ export async function createPendingPostMediaUpload(input: {
 }): Promise<{
   postId: string
   storagePath: string
-  mimeType: PostMediaMime
+  mimeType: PostUploadMime
   size: number
   uploadUrl: string
 }> {
   const metadata = validatePostMediaMetadata({
     mimeType: input.mimeType,
     size: input.size,
-  })
+  }, { convertibleVideos: feedVideoConversionEnabled() })
   if (!metadata.ok) throw new Error('feed_media_policy_invalid')
 
   const postId = input.postId ?? crypto.randomUUID()
@@ -106,7 +108,7 @@ export async function verifyPendingPostMedia(input: {
   const metadata = validatePostMediaMetadata({
     mimeType: input.mimeType,
     size: input.size,
-  })
+  }, { convertibleVideos: feedVideoConversionEnabled() })
   if (!metadata.ok) throw new Error('feed_media_policy_invalid')
 
   const ownedPath = isOwnedPostMediaStoragePath({
@@ -153,6 +155,9 @@ export async function verifyPendingPostMedia(input: {
       throw new Error('feed_media_document_page_mismatch')
     }
   }
+
+  // An iPhone video is never served as uploaded: the MP4 it is converted to gets its CDN copy once it is checked.
+  if (isConvertibleVideoMime(metadata.mimeType)) return
 
   // Round P3 (B7, Part D): a photo's WebP sizes or a video's CDN copy, before the post is saved.
   try {

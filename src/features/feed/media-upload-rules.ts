@@ -2,11 +2,15 @@ import { z } from 'zod'
 import {
   POST_DOCUMENT_MAX_PAGES,
   POST_IMAGE_MAX_COUNT,
+  POST_VIDEO_MAX_SECONDS,
   POST_VIDEO_POSTER_MAX_BYTES,
+  POST_VIDEO_TOO_LONG_MESSAGE,
+  isConvertibleVideoMime,
   parsePostVideoStoragePath,
   postVideoPosterStoragePath,
   validatePostMediaMetadata,
-  type PostMediaMime,
+  type PostMediaPolicyOptions,
+  type PostUploadMime,
 } from './media-policy'
 
 /**
@@ -28,30 +32,52 @@ const postMediaUploadBatchSchema = z.object({
     size: z.number().int().positive(),
     fileName: z.string().trim().min(1).max(255),
     pageCount: z.number().int().min(1).max(POST_DOCUMENT_MAX_PAGES).nullable().optional(),
+    /**
+     * iPhone videos (only while conversion is on): what the device read from the file, used to refuse a video over 3
+     * minutes before it uploads, to count it against the monthly conversion minutes, and to size the converted video.
+     * Optional: a device that cannot read them leaves them out.
+     */
+    durationSeconds: z.number().positive().max(24 * 60 * 60).nullable().optional(),
+    width: z.number().int().positive().max(16_384).nullable().optional(),
+    height: z.number().int().positive().max(16_384).nullable().optional(),
   })).min(1).max(POST_IMAGE_MAX_COUNT),
 })
+
+export type CheckedPostMediaUploadFile = {
+  mimeType: PostUploadMime
+  size: number
+  /** iPhone videos only: what the device read (null when it could not). */
+  video?: { durationSeconds: number | null; width: number | null; height: number | null }
+}
 
 export type CheckedPostMediaUploadBatch = {
   ok: true
   postId: string | undefined
-  files: Array<{ mimeType: PostMediaMime; size: number }>
+  files: CheckedPostMediaUploadFile[]
 }
 
 /**
  * The website's rules for one upload batch, checked before the member is looked up: up to 10 photos (JPEG, PNG, WebP,
  * 5 MiB each), or one video (MP4 or WebM, 100 MB), or one PDF (25 MB, 1–50 pages, the page count read on the device).
+ * With feed video conversion on (`convertibleVideos`), one iPhone video (MOV, 200 MB, up to 3 minutes) is accepted too.
  */
-export function checkPostMediaUploadBatch(input: unknown): CheckedPostMediaUploadBatch | { ok: false; error: string } {
+export function checkPostMediaUploadBatch(input: unknown, options: PostMediaPolicyOptions = {}): CheckedPostMediaUploadBatch | { ok: false; error: string } {
   const parsed = postMediaUploadBatchSchema.safeParse(input)
   if (!parsed.success) return { ok: false, error: `Choose up to ${POST_IMAGE_MAX_COUNT} supported media files.` }
 
   const validated = parsed.data.files.map((file) => ({
     file,
-    metadata: validatePostMediaMetadata({ mimeType: file.mimeType, size: file.size }),
+    metadata: validatePostMediaMetadata({ mimeType: file.mimeType, size: file.size }, options),
   }))
   const files: CheckedPostMediaUploadBatch['files'] = []
   for (const { file, metadata } of validated) {
     if (!metadata.ok) return { ok: false, error: metadata.error }
+    if (isConvertibleVideoMime(metadata.mimeType)) {
+      const durationSeconds = file.durationSeconds ?? null
+      if (durationSeconds !== null && durationSeconds > POST_VIDEO_MAX_SECONDS + 0.5) return { ok: false, error: POST_VIDEO_TOO_LONG_MESSAGE }
+      files.push({ mimeType: metadata.mimeType, size: file.size, video: { durationSeconds, width: file.width ?? null, height: file.height ?? null } })
+      continue
+    }
     files.push({ mimeType: metadata.mimeType, size: file.size })
   }
 
@@ -93,12 +119,14 @@ export function checkPostVideoPosterUpload(input: unknown): CheckedPostVideoPost
 const discardPendingPostMediaSchema = z.object({
   postId: z.string().uuid(),
   storagePath: z.string().min(1).max(500),
-  mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp', 'video/mp4', 'video/webm', 'application/pdf']),
+  mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp', 'video/mp4', 'video/webm', 'application/pdf', 'video/quicktime']),
 })
 
 export type CheckedDiscardPendingPostMedia = { ok: true } & z.infer<typeof discardPendingPostMediaSchema>
 
-export function checkDiscardPendingPostMedia(input: unknown): CheckedDiscardPendingPostMedia | { ok: false; error: string } {
+/** An iPhone video (MOV) upload can be discarded only while feed video conversion is on (it cannot exist otherwise). */
+export function checkDiscardPendingPostMedia(input: unknown, options: PostMediaPolicyOptions = {}): CheckedDiscardPendingPostMedia | { ok: false; error: string } {
   const parsed = discardPendingPostMediaSchema.safeParse(input)
-  return parsed.success ? { ok: true, ...parsed.data } : { ok: false, error: POST_MEDIA_INVALID }
+  if (!parsed.success || (isConvertibleVideoMime(parsed.data.mimeType) && !options.convertibleVideos)) return { ok: false, error: POST_MEDIA_INVALID }
+  return { ok: true, ...parsed.data }
 }
