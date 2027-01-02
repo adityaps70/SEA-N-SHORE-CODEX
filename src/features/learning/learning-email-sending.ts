@@ -3,6 +3,7 @@ import { finalizeExpiredQuizSessions } from './learner-quiz-repository'
 import { query as databaseQuery, withTransaction as databaseTransaction, type DatabaseQueryClient } from '@/lib/db/client'
 import { createResendEmailClient, loadResendApiKey, ResendApiError, type ResendEmailClient } from '@/lib/email/resend'
 import { withEmailSuppression } from '@/lib/email/suppression'
+import { announcementAccessStillOpenSql } from './course-announcement-repository'
 import { LEARNING_EMAIL_FROM, learningEmail } from './learning-email'
 import { LEARNING_NOTIFICATION_KINDS, sweepReleasedLessons, sweepSubmissionsToGrade, type LearningNotificationDetails, type LearningNotificationKind, sweepExpiringCertificates } from './learning-notifications'
 
@@ -30,6 +31,11 @@ export type LearningEmailDelivery = {
   email: string | null
   emailEnabled: boolean
   stale: boolean
+  /**
+   * False when an announcement's recipient may no longer open its course (removed from a staff-only course's staff
+   * list, or the free seat ended, after it was posted). Always true for every other kind.
+   */
+  accessOpen?: boolean
 }
 
 type ClaimedRow = QueryResultRow & {
@@ -40,6 +46,7 @@ type ClaimedRow = QueryResultRow & {
   email: string | null
   email_enabled: boolean
   stale: boolean
+  access_open: boolean
 }
 
 function runtimeTransaction<T>(work: (query: Query) => Promise<T>) {
@@ -89,7 +96,11 @@ export function createLearningEmailRepository(input: { query?: Query; transactio
                        from public.notification_email_preferences preference
                        where preference.profile_id = email.recipient_id
                          and preference.category = 'learning'), true) as email_enabled,
-             email.created_at < now() - make_interval(hours => $3::int) as stale`,
+             email.created_at < now() - make_interval(hours => $3::int) as stale,
+             case when email.kind = 'announcement' then
+               coalesce(email.payload->>'courseId', '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+               and ${announcementAccessStillOpenSql(`(case when coalesce(email.payload->>'courseId', '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (email.payload->>'courseId')::uuid end)`, 'email.recipient_id')}
+             else true end as access_open`,
           [bounded, MAX_ATTEMPTS, STALE_AFTER_HOURS],
         ) as ClaimedRow[]
         return rows.flatMap((row): LearningEmailDelivery[] => {
@@ -103,6 +114,7 @@ export function createLearningEmailRepository(input: { query?: Query; transactio
             email: row.email,
             emailEnabled: row.email_enabled !== false,
             stale: row.stale === true || !details?.courseTitle,
+            accessOpen: row.access_open !== false,
           }]
         })
       })
@@ -208,6 +220,10 @@ export function createLearningEmailWorker(input: {
   }
 
   async function sendOne(delivery: LearningEmailDelivery, sender: Sender) {
+    if (delivery.accessOpen === false) {
+      await repository.markSkipped(delivery.id, 'course_access_ended')
+      return 'skipped' as const
+    }
     if (!delivery.emailEnabled) {
       await repository.markSkipped(delivery.id, 'learning_emails_off')
       return 'skipped' as const

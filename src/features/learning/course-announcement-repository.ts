@@ -1,7 +1,7 @@
 import type { QueryResultRow } from 'pg'
 import { query as databaseQuery, withTransaction as databaseTransaction, type DatabaseQueryClient } from '@/lib/db/client'
 import { courseManagerAccessSql } from './course-access'
-import { learnerCourseAccessSql } from './course-publication'
+import { includedEnrollmentAccessSql, learnerCourseAccessSql, staffCourseAccessSql } from './course-publication'
 import { announcementExcerpt, notifyCourseAnnouncement } from './learning-notifications'
 
 /**
@@ -79,15 +79,46 @@ const RECENT_COUNT_SQL = `select count(*)::int as count
  * Who hears an announcement: every learner with an active or completed enrolment (revoked ones never; learners whose
  * access period ended still do). Course-team access (enrolment source 'admin') is the course's own staff, not
  * learners, and members whose account is suspended or being deleted are left out.
+ *
+ * Private training (owner review of the release, 2 Jan 2027): on a staff-only course only people the staff rule lets
+ * in hear it (staffCourseAccessSql: on the staff list under the private-training consent, while the organization's
+ * private training is open), so someone removed from the staff list gets neither the bell notice nor the email even
+ * though their enrolment is still active. An enrolment that a free seat created hears it only while that free seat
+ * still opens the course (includedEnrollmentAccessSql). Every other enrolment on a public course passes both rules
+ * unchanged. The email is checked again when it is sent (ANNOUNCEMENT_ACCESS_STILL_OPEN_SQL).
  */
 const RECIPIENTS_SQL = `select enrollment.learner_id
   from public.learning_enrollments enrollment
   inner join public.profiles learner on learner.id = enrollment.learner_id
+  inner join public.learning_courses course on course.id = enrollment.course_id
   where enrollment.course_id = $1
     and enrollment.status in ('active', 'completed')
     and enrollment.enrollment_source <> 'admin'
     and learner.account_status::text not in ('suspended', 'deletion_requested')
+    and ${staffCourseAccessSql('course', 'enrollment.learner_id')}
+    and ${includedEnrollmentAccessSql('enrollment')}
   order by enrollment.learner_id`
+
+/**
+ * The same two access rules as RECIPIENTS_SQL, checked again when a queued announcement email is sent, so staff
+ * removed (or a free seat that ended) after the announcement was posted get no email. `courseIdExpression` is the
+ * course id and `profileExpression` the recipient. A course that no longer exists sends nothing. Only the staff rule
+ * and the free-seat rule are checked, so public courses behave exactly as before.
+ */
+export function announcementAccessStillOpenSql(courseIdExpression: string, profileExpression: string) {
+  return `(exists (
+      select 1 from public.learning_courses course
+      where course.id = ${courseIdExpression}
+        and ${staffCourseAccessSql('course', profileExpression)}
+    )
+    and not exists (
+      select 1 from public.learning_enrollments enrollment
+      where enrollment.course_id = ${courseIdExpression}
+        and enrollment.learner_id = ${profileExpression}
+        and enrollment.status in ('active', 'completed')
+        and not ${includedEnrollmentAccessSql('enrollment')}
+    ))`
+}
 
 export function createCourseAnnouncementRepository(input: { query?: Query; transaction?: Transaction } = {}) {
   const queryRows: Query = input.query ?? ((text, values) => databaseQuery<QueryResultRow>(text, values))
