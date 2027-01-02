@@ -149,6 +149,12 @@ function trialsPanel() {
 }
 
 describe('Admin › Billing › Free trials from 1 Jan 2027', () => {
+  it('says new trials are 1 month with auto-pay, not the old 3 and 2 months', async () => {
+    await renderPage()
+    expect(screen.getByText(/New free trials are 1 month, with auto-pay set up at checkout\./)).toBeInTheDocument()
+    expect(screen.queryByText(/starts with \d+ months free/)).not.toBeInTheDocument()
+  })
+
   it('shows the switch moment, not in effect yet, both switches off and nobody early by default', async () => {
     await renderPage()
     const panel = within(trialsPanel())
