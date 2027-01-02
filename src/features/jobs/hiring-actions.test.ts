@@ -295,7 +295,8 @@ describe('hiring server actions', () => {
 
   it('preserves a legacy joining-until value when editing through the simplified form', async () => {
     const legacyJoiningUntil = isoDate(45)
-    mocks.getManagedJob.mockResolvedValueOnce(managedJob({ joiningUntil: legacyJoiningUntil }))
+    // The joining date is saved unchanged (owner, 2 Jan 2027: a new joining date clears joining-until; tested below).
+    mocks.getManagedJob.mockResolvedValueOnce(managedJob({ joiningFrom: updateInput().joiningFrom, joiningUntil: legacyJoiningUntil }))
 
     await expect(updateHiringJob(jobId, updateInput({ joiningUntil: isoDate(90) }))).resolves.toEqual({ ok: true })
     expect(mocks.updateJob).toHaveBeenCalledWith(
@@ -660,7 +661,8 @@ describe('drafts save with only a title (hotfix P2)', () => {
     expect(result).toEqual({ ok: false, error: 'Maximum salary must be at least the minimum salary.' })
     await expect(createHiringJob(createInput({ departmentKey: null, acceptedRoleKeys: [] }))).resolves.toEqual({ ok: false, error: 'Choose the department for this job.' })
     const published = await createHiringJob(createInput({ description: 'Full command.', joiningFrom: past }))
-    expect(published).toEqual({ ok: false, error: expect.stringMatching(/^Before you publish: 2 things to fix\. Describe the role in at least 120 characters.*The joining date can’t be in the past\./) })
+    // The fixture's last date to apply is after this past joining date: one more problem, named once (owner, 29 Dec 2026).
+    expect(published).toEqual({ ok: false, error: expect.stringMatching(/^Before you publish: 3 things to fix\. Describe the role in at least 120 characters.*The joining date can’t be in the past\..*People can’t apply after the joining date\. Change one of the dates\.$/) })
     expect(mocks.createJob).not.toHaveBeenCalled()
   })
 
@@ -702,5 +704,64 @@ describe('drafts save with only a title (hotfix P2)', () => {
     await expect(updateHiringJob(jobId, updateInput(), 'save')).resolves.toMatchObject({ ok: false, code: 'session_expired' })
     expect(error).not.toHaveBeenCalled()
     error.mockRestore()
+  })
+})
+
+describe('the joining date and the last date to apply when saving (owner, 29 Dec 2026)', () => {
+  const sameDates = 'People can’t apply after the joining date. Change one of the dates.'
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.requireAwsUser.mockResolvedValue({ id: 'recruiter-1', cognitoSub: 'sub-1', email: null })
+    mocks.createJob.mockResolvedValue(jobId)
+    mocks.updateJob.mockResolvedValue(undefined)
+    mocks.changeJobStatus.mockResolvedValue(undefined)
+  })
+
+  it('refuses a new job whose last date to apply is after its joining date, naming the problem once (point 2)', async () => {
+    await expect(createHiringJob(createInput({ joiningFrom: isoDate(20), joiningUntil: null, applyUntil: isoDate(25) }))).resolves.toEqual({ ok: false, error: sameDates })
+    expect(mocks.createJob).not.toHaveBeenCalled()
+    await expect(createHiringJob(createInput({ joiningFrom: isoDate(25), joiningUntil: null, applyUntil: isoDate(25) }))).resolves.toEqual({ ok: true, jobId })
+  })
+
+  it('refuses an edit that moves the last date to apply past the joining date (point 2)', async () => {
+    mocks.getManagedJob.mockResolvedValue(managedJob({ joiningFrom: isoDate(20), applyUntil: isoDate(10) }))
+    await expect(updateHiringJob(jobId, updateInput({ joiningFrom: isoDate(20), joiningUntil: null, applyUntil: isoDate(25) }))).resolves.toEqual({ ok: false, error: sameDates })
+    expect(mocks.updateJob).not.toHaveBeenCalled()
+  })
+
+  it('saves other edits to the reported job: live, joining date passed, last date to apply after it (point 3)', async () => {
+    const joining = isoDate(-1)
+    const applyUntil = isoDate(2)
+    mocks.getManagedJob.mockResolvedValue(managedJob({ joiningFrom: joining, applyUntil }))
+    await expect(updateHiringJob(jobId, updateInput({ joiningFrom: joining, joiningUntil: null, applyUntil, summary: 'Changed summary' }))).resolves.toEqual({ ok: true })
+    expect(mocks.updateJob).toHaveBeenCalledWith('recruiter-1', jobId, expect.objectContaining({ summary: 'Changed summary', joiningFrom: joining, applyUntil }), { expectedStatus: 'published', nextStatus: 'published' })
+  })
+
+  it('checks a new apply-by date chosen when republishing against the saved joining date (point 2)', async () => {
+    mocks.getManagedJob.mockResolvedValue(managedJob({ status: 'closed', joiningFrom: isoDate(20), applyUntil: past }))
+    mocks.getManagedEditableJob.mockResolvedValue({ id: jobId, companyId, status: 'closed', ...updateInput({ joiningFrom: isoDate(20), joiningUntil: null, applyUntil: past }) })
+    await expect(changeHiringJobStatus(jobId, 'republish', { applyUntil: isoDate(25) })).resolves.toEqual({
+      ok: false,
+      error: `${sameDates} Open the job with Edit to finish it.`,
+    })
+    expect(mocks.changeJobStatus).not.toHaveBeenCalled()
+    await expect(changeHiringJobStatus(jobId, 'republish', { applyUntil: isoDate(15) })).resolves.toEqual({ ok: true })
+  })
+
+  it('reopens an older job that its joining-until date closed, once a new future joining date is saved (owner, 2 Jan 2027)', async () => {
+    mocks.getManagedJob.mockResolvedValue(managedJob({ joiningFrom: isoDate(-20), joiningUntil: isoDate(-5), applyUntil: null }))
+    const joining = isoDate(15)
+    await expect(updateHiringJob(jobId, updateInput({ joiningFrom: joining, joiningUntil: isoDate(-5), applyUntil: null }))).resolves.toEqual({ ok: true })
+    const saved = mocks.updateJob.mock.calls[0]![2] as HiringJobUpdateInput
+    expect(saved).toMatchObject({ joiningFrom: joining, joiningUntil: null })
+    const { jobClosedReason, todayIsoDate } = await import('./job-lifecycle')
+    expect(jobClosedReason({ applyUntil: saved.applyUntil, joiningFrom: saved.joiningFrom, joiningUntil: saved.joiningUntil ?? null }, todayIsoDate())).toBeNull()
+  })
+
+  it('checks a new joining date against the last date to apply, not the old joining-until date it replaces', async () => {
+    mocks.getManagedJob.mockResolvedValue(managedJob({ joiningFrom: isoDate(-20), joiningUntil: isoDate(30), applyUntil: isoDate(20) }))
+    await expect(updateHiringJob(jobId, updateInput({ joiningFrom: isoDate(10), applyUntil: isoDate(20) }))).resolves.toEqual({ ok: false, error: sameDates })
+    expect(mocks.updateJob).not.toHaveBeenCalled()
   })
 })

@@ -2,6 +2,7 @@ import type { PaymentAuditEntry } from '@/features/payments/audit'
 import { subjectKey, type BillingSubject } from '../plans'
 import {
   CURRENT_ACCESS_STATUSES,
+  FIRST_CHARGE_SENT_DETAIL,
   type AccessRecord,
   type BillingStore,
   type CheckoutRecord,
@@ -100,7 +101,7 @@ export function createMemoryBillingStore(clock: () => Date = () => new Date()) {
         couponPayments: input.chargeMode === 'merchant' ? input.couponPayments ?? null : null,
         adminTest: input.price.adminOnly === true,
         trialUntil: input.trialUntil?.toISOString() ?? null,
-        nextChargeAt: null,
+        nextChargeAt: input.firstChargeAt?.toISOString() ?? null,
         paidThroughAt: null,
         replacesCheckoutId: input.replacesCheckoutId,
         failureReason: null,
@@ -112,7 +113,10 @@ export function createMemoryBillingStore(clock: () => Date = () => new Date()) {
         updatedAt: stamp(),
       }
       checkouts.set(row.id, row)
-      audits.push({ actorType: 'member', actorProfileId: input.createdBy, subjectType: 'subscription_checkout', subjectId: row.id, action: 'checkout_created' })
+      audits.push({
+        actorType: 'member', actorProfileId: input.createdBy, subjectType: 'subscription_checkout', subjectId: row.id, action: 'checkout_created',
+        ...(input.firstChargeAt ? { details: { [FIRST_CHARGE_SENT_DETAIL]: input.firstChargeAt.toISOString() } } : {}),
+      })
       return { ...row }
     },
     async getCheckout(id) {
@@ -199,6 +203,34 @@ export function createMemoryBillingStore(clock: () => Date = () => new Date()) {
     async audit(entry) {
       audits.push(entry)
     },
+    async firstChargeTimeSent(checkoutId) {
+      const entry = audits.find((row) => row.subjectType === 'subscription_checkout' && row.subjectId === checkoutId && row.action === 'checkout_created'
+        && typeof row.details?.[FIRST_CHARGE_SENT_DETAIL] === 'string')
+      return (entry?.details?.[FIRST_CHARGE_SENT_DETAIL] as string | undefined) ?? null
+    },
+    async hasChargeInFlight(checkoutId) {
+      return [...payments.values()].some((row) => row.checkoutId === checkoutId && row.paymentType === 'CHARGE' && row.status === 'pending')
+    },
+    async successfulChargeSince(checkoutId, since) {
+      const when = (row: PaymentRecord) => Date.parse(row.paidAt ?? row.createdAt)
+      const found = [...payments.values()]
+        .filter((row) => row.checkoutId === checkoutId && row.paymentType === 'CHARGE' && row.status === 'success' && when(row) >= since.getTime())
+        .sort((a, b) => when(b) - when(a))[0]
+      return found ? { ...found } : null
+    },
+    async findOpenReplacement(checkoutId) {
+      const found = [...checkouts.values()]
+        .filter((row) => row.replacesCheckoutId === checkoutId && ['active', 'on_hold', 'paused'].includes(row.status))
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0]
+      return found ? { ...found } : null
+    },
+    async hasCheckoutAudit(checkoutId, action) {
+      return audits.some((row) => row.subjectType === 'subscription_checkout' && row.subjectId === checkoutId && row.action === action)
+    },
+    async hasOpenReplacement(checkoutId, since) {
+      return [...checkouts.values()].some((row) => row.replacesCheckoutId === checkoutId && ['created', 'pending_approval'].includes(row.status)
+        && Date.parse(row.createdAt) > since.getTime())
+    },
     async getTrial(subject) {
       const row = [...trials.values()].find((entry) => sameSubject(entry.subject, subject))
       return row ? { ...row } : null
@@ -248,7 +280,9 @@ export function createMemoryBillingStore(clock: () => Date = () => new Date()) {
     audits,
     locks,
     /** Seeds a checkout row as if checkout had started. */
-    seedCheckout(input: { price: PlanPrice; subject: BillingSubject; id?: string; providerSubscriptionId?: string; startsAt?: Date | null; couponFreeUntil?: string | null; trialUntil?: string | null; chargeMode?: 'auto' | 'merchant'; couponAmountMinor?: number | null; couponPayments?: number | null; status?: CheckoutRecord['status']; paidThroughAt?: string | null; nextChargeAt?: string | null; environment?: 'sandbox' | 'production' }) {
+    seedCheckout(input: { price: PlanPrice; subject: BillingSubject; id?: string; providerSubscriptionId?: string; startsAt?: Date | null; couponFreeUntil?: string | null; trialUntil?: string | null; chargeMode?: 'auto' | 'merchant'; couponAmountMinor?: number | null; couponPayments?: number | null; status?: CheckoutRecord['status']; paidThroughAt?: string | null; nextChargeAt?: string | null; environment?: 'sandbox' | 'production'; activatedAt?: string | null
+      /** Owner (31 Dec): seeds the checkout_created audit row of a plain purchase created after the first charge date fix. */
+      firstChargeTimeSent?: string | null }) {
       const id = input.id ?? nextId()
       const row: CheckoutRecord = {
         id,
@@ -278,12 +312,15 @@ export function createMemoryBillingStore(clock: () => Date = () => new Date()) {
         failureReason: null,
         lastCheckedAt: null,
         lastStatusEventAt: null,
-        activatedAt: null,
+        activatedAt: input.activatedAt ?? null,
         cancelledAt: null,
         createdAt: stamp(),
         updatedAt: stamp(),
       }
       checkouts.set(id, row)
+      if (input.firstChargeTimeSent) {
+        audits.push({ actorType: 'member', subjectType: 'subscription_checkout', subjectId: id, action: 'checkout_created', details: { [FIRST_CHARGE_SENT_DETAIL]: input.firstChargeTimeSent } })
+      }
       return row
     },
     seedAccess(input: Omit<AccessRecord, 'id' | 'createdAt' | 'updatedAt'>) {

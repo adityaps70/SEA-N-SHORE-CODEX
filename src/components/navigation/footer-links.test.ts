@@ -81,7 +81,7 @@ describe('footer links', () => {
     expect(configuredSocialLinks()).toEqual([
       { key: 'linkedin', href: 'https://www.linkedin.com/company/beaufort-marine-services', label: 'LinkedIn' },
       { key: 'instagram', href: 'https://www.instagram.com/seaandshore.in', label: 'Instagram' },
-      { key: 'facebook', href: 'https://www.facebook.com/seaandshore.in', label: 'Facebook' },
+      { key: 'facebook', href: 'https://www.facebook.com/seanshore.in', label: 'Facebook' },
       { key: 'x', href: 'https://x.com/inseaandshore', label: 'X' },
     ])
     expect(configuredSocialLinks({ linkedin: 'https://www.linkedin.com/company/example', instagram: 'not-a-url', youtube: '', facebook: '', x: '' }))

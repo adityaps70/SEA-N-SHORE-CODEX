@@ -39,7 +39,7 @@ function job(overrides: Partial<ShareJob> = {}): ShareJob {
 }
 
 const SETTINGS: ShareSettings = {
-  socials: { instagram: 'seaandshore.in', linkedin: '', facebook: 'seaandshore.in', x: 'inseaandshore', youtube: '' },
+  socials: { instagram: 'seaandshore.in', linkedin: '', facebook: 'seanshore.in', x: 'inseaandshore', youtube: '' },
   partners: [{ name: 'Partner One', logoPath: 'site/about/11111111-1111-4111-8111-111111111111.png' }],
 }
 
@@ -71,7 +71,7 @@ describe('job share image: content (Round I, I1)', () => {
       { key: 'apply_by', label: 'Apply by', value: 'Nov 5, 2026' },
     ])
     expect(content.qrUrl).toBe('https://seanshore.in/jobs/7d3f1c2a-1111-4222-8333-444455556666?src=share_image')
-    expect(content.footer).toEqual({ siteHost: 'seanshore.in', socials: ['Instagram @seaandshore.in', 'Facebook @seaandshore.in', 'X @inseaandshore'] })
+    expect(content.footer).toEqual({ siteHost: 'seanshore.in', socials: ['Instagram @seaandshore.in', 'Facebook @seanshore.in', 'X @inseaandshore'] })
     // Never a job id or reference on the image itself (only inside the QR link).
     const visible = JSON.stringify({ ...content, qrUrl: null, applyUrl: null })
     expect(visible).not.toContain('7d3f1c2a')
@@ -131,7 +131,7 @@ describe('job share image: auto-fit (Round I, I1)', () => {
 
   it.each(SHARE_SIZE_KEYS)('%s: shows all three default social handles inside the footer, never cut', (size) => {
     const layout = layoutShareImage(buildShareContent(job(), options(), SETTINGS, SITE), size)
-    expect(layout.footer.socials).toEqual(['Instagram @seaandshore.in', 'Facebook @seaandshore.in', 'X @inseaandshore'])
+    expect(layout.footer.socials).toEqual(['Instagram @seaandshore.in', 'Facebook @seanshore.in', 'X @inseaandshore'])
     expect(layout.footer.socialLines.length).toBeLessThanOrEqual(2)
     for (const line of layout.footer.socialLines) expect(measureText(line, 'body', layout.footer.socialSize)).toBeLessThanOrEqual(layout.footer.textWidth)
     expect(layout.checks.filter((check) => !check.ok)).toEqual([])

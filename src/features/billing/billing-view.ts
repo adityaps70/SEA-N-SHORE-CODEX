@@ -1,5 +1,5 @@
 import { chargeAttemptFromPaymentId, SCHEDULED_START_MIN_MS } from './billing-config'
-import type { FirstChargeNotice } from './checkout-messages'
+import { EARLIER_PAYMENT_WENT_THROUGH_MESSAGE, type FirstChargeNotice } from './checkout-messages'
 import { chargeAmountForCycle, discountProgressLine, hasStoredDiscount } from './plan-coupons'
 import {
   BILLING_INTERVALS,
@@ -9,6 +9,7 @@ import {
   TRIAL_MONTHS,
   mandateTrialEndsAt,
   pastTrialCancelBy,
+  plainPurchaseFirstChargeAt,
   trialCancelBy,
   trialDaysLeft,
   trialEndsAt,
@@ -17,7 +18,7 @@ import {
   type PaidPlanCode,
 } from './plans'
 import type { SubjectBilling } from './subscription-repository'
-import { DUPLICATE_CYCLE_RAW_STATUS, paymentShownAt, SUBJECT_PAYMENTS_LIMIT, TRIAL_BILLING_PROVIDER, type CheckoutRecord, type PaymentRecord, type PlanPrice } from './subscription-types'
+import { DUPLICATE_CYCLE_RAW_STATUS, isSetAsideForEarlierPayment, paymentShownAt, SUBJECT_PAYMENTS_LIMIT, TRIAL_BILLING_PROVIDER, type CheckoutRecord, type PaymentRecord, type PlanPrice } from './subscription-types'
 import {
   cancelledMandateTrialLine,
   mandateTrialButtonLabel,
@@ -103,6 +104,11 @@ export type PlanBillingView = {
      */
     discount?: { nextPayment: string; progress: string } | null
   } | null
+  /**
+   * Owner (31 Dec): the member's latest new payment method was set aside because the payment on their current auto-pay
+   * went through meanwhile; the exact message to show (EARLIER_PAYMENT_WENT_THROUGH_MESSAGE).
+   */
+  earlierPaymentNotice?: { checkoutId: string; message: string } | null
   /** A mandate waiting for the customer or their bank. */
   pending: {
     checkoutId: string
@@ -140,6 +146,12 @@ export type PlanBillingView = {
     choosePlan: boolean
     /** When choosing now, the new plan starts on this date (end of the current one). */
     chooseStartsOn: string | null
+    /**
+     * Owner (31 Dec): with no current plan, the earliest day the first payment of a plan bought now is taken (plans.ts
+     * plainPurchaseFirstChargeAt, formatted), for "What you'll see when you set up auto-pay". The checkout fixes the
+     * date again on the click and the confirmation shows that one.
+     */
+    plainFirstChargeOn?: string | null
     cancelAutoRenew: boolean
     switchToYearly: boolean
     resumeAutoRenew: boolean
@@ -461,6 +473,7 @@ export function buildPlanBillingView(input: {
     })) as PlanBillingView['prices'],
     yearlySavingLabel,
     pending,
+    ...(pendingSource && isSetAsideForEarlierPayment(pendingSource) ? { earlierPaymentNotice: { checkoutId: pendingSource.id, message: EARLIER_PAYMENT_WENT_THROUGH_MESSAGE } } : {}),
     history,
     trial,
     ...(input.adminTestPrice?.adminOnly && input.adminTestPrice.planCode === plan
@@ -480,7 +493,10 @@ export function buildPlanBillingView(input: {
         : (ended ? `Your ${planLabel} plan ended on ${ended}.` : 'You are on the free Sea N Shore Member plan.'),
       current: null,
       endedOn: ended,
-      actions: { choosePlan: true, chooseStartsOn: null, cancelAutoRenew: false, switchToYearly: false, resumeAutoRenew: false, updatePaymentMethod: false },
+      actions: {
+        choosePlan: true, chooseStartsOn: null, cancelAutoRenew: false, switchToYearly: false, resumeAutoRenew: false, updatePaymentMethod: false,
+        plainFirstChargeOn: formatBillingDate(plainPurchaseFirstChargeAt(now).toISOString()),
+      },
     }
   }
 
@@ -635,7 +651,10 @@ export function buildPlanBillingView(input: {
       cancelAutoRenew: true,
       switchToYearly: monthlyNow && Boolean(year),
       resumeAutoRenew: false,
-      updatePaymentMethod: false,
+      // Owner (31 Dec): a new payment method on a paid-up plan starts when the paid period ends (its first payment is
+      // that day). Not while the first payment is still to come, nor while coupon discounts are still running (a new
+      // mandate is charged the plan price).
+      updatePaymentMethod: !firstChargePending && !progress,
     },
   }
 }
@@ -654,5 +673,11 @@ function pendingFirstCharge(checkout: CheckoutRecord): FirstChargeNotice | null 
   if (hasStoredDiscount(checkout)) {
     return { amountLabel: formatMoney(checkout.couponAmountMinor, 'INR'), on, discounted: true, discountPayments: checkout.couponPayments, ...mandateLimit(checkout) }
   }
-  return on ? { amountLabel: formatMoney(checkout.amountMinor, 'INR'), on, ...mandateLimit(checkout) } : null
+  if (on) return { amountLabel: formatMoney(checkout.amountMinor, 'INR'), on, ...mandateLimit(checkout) }
+  // Owner (31 Dec): a plain purchase created with a first charge date: before approval only it has next_charge_at
+  // (the date sent to Cashfree), so its first payment is "on or after" that day. Older setups have none: unchanged.
+  const plain = checkout.chargeMode !== 'merchant' && !checkout.trialUntil && !checkout.couponFreeUntil && checkout.status !== 'active'
+    ? formatBillingDate(checkout.nextChargeAt)
+    : null
+  return plain ? { amountLabel: formatMoney(checkout.amountMinor, 'INR'), on: plain, onOrAfter: true, ...mandateLimit(checkout) } : null
 }
