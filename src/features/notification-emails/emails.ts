@@ -1,9 +1,10 @@
 import { NOTIFICATION_EMAIL_COPY, type ActivityNotificationType, type NotificationEmailKind } from './kinds'
 import { DEFAULT_PUBLIC_SITE_URL } from '@/config/public-site'
+import { facts, paragraph, person, renderEmailFrame, type FactRow } from '@/features/email-design/frame'
 
 /**
- * Round H (H3): the member activity emails. Same frame as the other transactional emails (brand line, one white
- * card, one button, a footer), plus a text part. Each email names only what the in-app notification already says:
+ * Round H (H3): the member activity emails, in the shared email frame (approved design, 2 Jan 2027), plus a text
+ * part. Each email names only what the in-app notification already says:
  * the other member's name and what they did. Never a message, comment or post text, and never an email address.
  * The footer and the List-Unsubscribe headers (RFC 8058 one-click) turn off this email's type only.
  */
@@ -29,15 +30,6 @@ export function notificationUnsubscribeLinks(siteUrl: string, token: string) {
   }
 }
 
-function escapeHtml(value: string) {
-  return value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;')
-}
-
 /** A member's display name, on one line and bounded, for subjects and copy. */
 export function safeName(value: string | null | undefined) {
   const flat = (value ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim()
@@ -53,19 +45,22 @@ function frame(input: {
   lines: string[]
   action: { label: string; url: string }
   note?: string
+  /** The HTML card: header label, preview line, heading and body blocks. The text part keeps `lines` and `note`. */
+  design: { area: string; preheader: string; title: string; body: string }
 }): RenderedNotificationEmail {
   const links = notificationUnsubscribeLinks(input.siteUrl, input.token)
   const turnOff = NOTIFICATION_EMAIL_COPY[input.kind].turnOff
   const footer = 'You get this email because of your email settings on Sea N Shore.'
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(input.subject)}</title></head><body style="margin:0;background:#f7fafb;font-family:Arial,Helvetica,sans-serif;color:#102532">
-<div style="max-width:600px;margin:0 auto;padding:24px">
-<p style="font-weight:bold;color:#071b2d;font-size:18px;margin:0 0 20px">Sea N Shore</p>
-<div style="background:#ffffff;border-radius:16px;padding:24px">
-${input.lines.map((line) => `<p style="margin:0 0 16px;font-size:16px;line-height:1.6">${escapeHtml(line)}</p>`).join('\n')}
-${input.note ? `<p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#334a57">${escapeHtml(input.note)}</p>\n` : ''}<p style="margin:4px 0 0"><a href="${escapeHtml(input.action.url)}" style="display:inline-block;background:#075e82;color:#ffffff;text-decoration:none;padding:12px 20px;border-radius:10px;font-weight:bold">${escapeHtml(input.action.label)}</a></p>
-</div>
-<div style="font-size:12px;color:#4f6472;padding:16px 4px;line-height:1.5">${escapeHtml(footer)} <a href="${escapeHtml(links.page)}" style="color:#4f6472">Turn off ${escapeHtml(turnOff)}</a> · <a href="${escapeHtml(links.settings)}" style="color:#4f6472">Email settings</a></div>
-</div></body></html>`
+  const html = renderEmailFrame({
+    siteUrl: input.siteUrl,
+    area: input.design.area,
+    preheader: input.design.preheader,
+    title: input.design.title,
+    body: input.design.body,
+    cta: [input.action.label, input.action.url],
+    why: footer,
+    unsubscribe: { label: turnOff, url: links.page, settingsUrl: links.settings },
+  })
   const text = [
     ...input.lines,
     ...(input.note ? [input.note] : []),
@@ -84,13 +79,14 @@ ${input.note ? `<p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#
   }
 }
 
-const ACTIVITY_COPY: Record<ActivityNotificationType, { kind: Exclude<NotificationEmailKind, 'messages'>; did: string; action: string }> = {
-  connection_request: { kind: 'connection_requests', did: 'wants to connect with you on Sea N Shore', action: 'See the request' },
-  post_comment: { kind: 'comments', did: 'commented on your post', action: 'View the comment' },
-  comment_reply: { kind: 'comments', did: 'replied to your comment', action: 'View the reply' },
-  post_mention: { kind: 'mentions', did: 'mentioned you in a post', action: 'View the post' },
-  comment_mention: { kind: 'mentions', did: 'mentioned you in a comment', action: 'View the comment' },
-  photo_tag: { kind: 'mentions', did: 'tagged you in a photo', action: 'View the photo' },
+/** `did` is the subject and text wording; `card` and `title` are the approved design's person card and heading. */
+const ACTIVITY_COPY: Record<ActivityNotificationType, { kind: Exclude<NotificationEmailKind, 'messages'>; did: string; card: string; title: string; action: string }> = {
+  connection_request: { kind: 'connection_requests', did: 'wants to connect with you on Sea N Shore', card: 'wants to connect with you', title: 'New connection request', action: 'See the request' },
+  post_comment: { kind: 'comments', did: 'commented on your post', card: 'commented on your post', title: 'New comment on your post', action: 'View the comment' },
+  comment_reply: { kind: 'comments', did: 'replied to your comment', card: 'replied to your comment', title: 'New reply to your comment', action: 'View the reply' },
+  post_mention: { kind: 'mentions', did: 'mentioned you in a post', card: 'mentioned you in a post', title: 'You were mentioned in a post', action: 'View the post' },
+  comment_mention: { kind: 'mentions', did: 'mentioned you in a comment', card: 'mentioned you in a comment', title: 'You were mentioned in a comment', action: 'View the comment' },
+  photo_tag: { kind: 'mentions', did: 'tagged you in a photo', card: 'tagged you in a photo', title: 'You were tagged in a photo', action: 'View the photo' },
 }
 
 export function activityKindFor(type: ActivityNotificationType) {
@@ -123,6 +119,7 @@ export function activityEmail(input: {
     subject: `${name} ${copy.did}`,
     lines: [`${name} ${copy.did}.`],
     action: { label: copy.action, url: `${siteUrl}${activityPath(input)}` },
+    design: { area: 'Network', preheader: `${name} ${copy.card}`, title: copy.title, body: person(name, copy.card) },
   })
 }
 
@@ -156,13 +153,22 @@ export function messageDigestEmail(input: {
   const line = from
     ? `You have ${messages}${conversations > 1 ? ` in ${conversations} conversations` : ''} from ${from}.`
     : `You have ${messages}${conversations > 1 ? ` in ${conversations} conversations` : ''}.`
+  const note = 'For your privacy, message text is never included in emails. We send at most one of these an hour.'
+  const rows: FactRow[] = [['Unread messages', String(count), true], ['Conversations', String(conversations)]]
+  if (from) rows.push(['From', from])
   return frame({
     siteUrl,
     kind: 'messages',
     token: input.token,
     subject,
     lines: [line],
-    note: 'For your privacy, message text is never included in emails. We send at most one of these an hour.',
+    note,
     action: { label: 'Open Messages', url: `${siteUrl}/messages` },
+    design: {
+      area: 'Messages',
+      preheader: from ? `From ${from}` : line,
+      title: `You have ${messages}`,
+      body: facts(rows) + paragraph(note, { size: 14, color: '#5a7180' }),
+    },
   })
 }
