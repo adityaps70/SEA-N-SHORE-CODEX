@@ -315,7 +315,8 @@ export function StopSharingButton({ companyId, companyName }: { companyId: strin
   )
 }
 
-export function InvitationResponse({ invitationId, children }: { invitationId: string; children?: ReactNode }) {
+/** `consentVersion`: the version of the sharing terms shown above the buttons, sent with the answer and recorded. */
+export function InvitationResponse({ invitationId, consentVersion, children }: { invitationId: string; consentVersion: string; children?: ReactNode }) {
   const router = useRouter()
   const { pending, result, run } = useServerAction()
   if (result?.ok) {
@@ -330,7 +331,7 @@ export function InvitationResponse({ invitationId, children }: { invitationId: s
     <div className="grid gap-3">
       {children}
       <div className="flex flex-wrap gap-3">
-        <button type="button" className={primaryButton} disabled={pending} onClick={() => run(() => acceptCompanyInvitationAction(invitationId))}>
+        <button type="button" className={primaryButton} disabled={pending} onClick={() => run(() => acceptCompanyInvitationAction(invitationId, consentVersion))}>
           {pending ? 'Saving…' : 'Accept and share'}
         </button>
         <button type="button" className={secondaryButton} disabled={pending} onClick={() => run(() => declineCompanyInvitationAction(invitationId))}>Decline</button>

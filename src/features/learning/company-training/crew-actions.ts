@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { requireAwsUser } from '@/features/auth/aws-queries'
 import { crewRepository } from './crew-repository'
 import { crewRefusalMessage, crewTagsSchema, parseInviteEmails } from './crew-rules'
+import { isCompanyTrainingConsentVersion } from './private-training-rules'
 import { seatRepository } from './seat-repository'
 import { seatRefusalMessage } from './seat-rules'
 import { trainingRepository } from './training-repository'
@@ -147,11 +148,13 @@ export async function reassignSeatAction(companyId: string, input: { seatId: str
   }
 }
 
-export async function acceptCompanyInvitationAction(invitationId: string): Promise<CrewActionResult> {
+/** `consentVersion` is the version of the sharing terms the invitation page showed; it is what gets recorded. */
+export async function acceptCompanyInvitationAction(invitationId: string, consentVersion: string): Promise<CrewActionResult> {
   if (!uuid.safeParse(invitationId).success) return { ok: false, error: crewRefusalMessage('invitation_not_found') }
+  if (!isCompanyTrainingConsentVersion(consentVersion)) return { ok: false, error: crewRefusalMessage('consent_changed') }
   try {
     const user = await requireAwsUser()
-    const invitation = await crewRepository.accept(user.id, invitationId)
+    const invitation = await crewRepository.accept(user.id, invitationId, consentVersion)
     refreshMember()
     await refreshCompany(invitation.companyId)
     return { ok: true, message: invitationAcceptedMessage(invitation.companyName) }

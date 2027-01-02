@@ -6,7 +6,9 @@ export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
 /** Mobile app (API v1, batch 8): accept a crew training invitation (features/mobile-api/company-training.ts). */
-export const POST = withMobileAuth<{ params: Promise<{ id: string }> }>(verifyMobileRequest, async ({ user }, { params }) => {
+export const POST = withMobileAuth<{ params: Promise<{ id: string }> }>(verifyMobileRequest, async ({ request, user }, { params }) => {
   const { id } = await params
-  return mobileCompanyTraining.accept(user, id)
+  // Optional body { consentVersion }: the version of the sharing terms the member was shown (older builds send none).
+  const body: unknown = await request.json().catch(() => null)
+  return mobileCompanyTraining.accept(user, id, body)
 })

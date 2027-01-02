@@ -72,7 +72,8 @@ describe('mobile company crew training routes', () => {
     await all.invitation.GET!(request(), byId)
     expect(mocks.invitation).toHaveBeenCalledWith(USER, ID)
     await all.accept.POST!(request('POST'), byId)
-    expect(mocks.accept).toHaveBeenCalledWith(USER, ID)
+    // No body (older app builds): no consent version is passed on.
+    expect(mocks.accept).toHaveBeenCalledWith(USER, ID, null)
     await all.decline.POST!(request('POST'), byId)
     expect(mocks.decline).toHaveBeenCalledWith(USER, ID)
     await all.stop.POST!(request('POST'), byCompany)

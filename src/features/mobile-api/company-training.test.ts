@@ -12,7 +12,7 @@ function setup(overrides: Partial<MobileCompanyTrainingDependencies> = {}) {
   const deps: MobileCompanyTrainingDependencies = {
     invitationsForMember: vi.fn(async () => [invitation]),
     sharingForMember: vi.fn(async () => [{ companyId: COMPANY, companyName: 'Placeholder Shipping', companySlug: 'placeholder-shipping', status: 'active' as const, consentedAt: '2026-12-01T00:00:00.000Z', withdrawnAt: null, courses: 2 }]),
-    invitationForMember: vi.fn(async () => ({ invitation, status: 'pending' as const, open: true })),
+    invitationForMember: vi.fn(async () => ({ invitation, status: 'pending' as const, open: true, consentVersion: 'company-training-v1' as const })),
     accept: vi.fn(async () => invitation),
     decline: vi.fn(async () => invitation),
     withdraw: vi.fn(async () => true),
@@ -40,7 +40,8 @@ describe('mobile Learn: company crew training (member side)', () => {
     const body = await (await training.invitation(viewer, INVITE)).json()
     expect(body.status).toBe('pending')
     expect(body.open).toBe(true)
-    expect(body.consent).toEqual(consentWording('Placeholder Shipping'))
+    expect(body.consent).toEqual(consentWording('Placeholder Shipping', 'company-training-v1'))
+    expect(body.consentVersion).toBe('company-training-v1')
     expect(deps.invitationForMember).toHaveBeenCalledWith(viewer.id, INVITE)
     const other = await setup({ invitationForMember: vi.fn(async () => { throw new CrewError('invitation_other_email') }) }).training.invitation(viewer, INVITE)
     expect(other.status).toBe(403)
@@ -52,7 +53,7 @@ describe('mobile Learn: company crew training (member side)', () => {
   it('accepts and declines with the website’s messages', async () => {
     const { training, deps } = setup()
     expect(await (await training.accept(viewer, INVITE)).json()).toEqual({ message: "You joined Placeholder Shipping's crew training. Courses it assigns you appear in My Learning." })
-    expect(deps.accept).toHaveBeenCalledWith(viewer.id, INVITE)
+    expect(deps.accept).toHaveBeenCalledWith(viewer.id, INVITE, null)
     expect(await (await training.decline(viewer, INVITE)).json()).toEqual({ message: 'Declined. Placeholder Shipping has not been given anything.' })
     expect(deps.decline).toHaveBeenCalledWith(viewer.id, INVITE)
   })
@@ -78,8 +79,42 @@ describe('mobile Learn: company crew training (member side)', () => {
     const { training, deps } = setup({ staffTrainingForMember: vi.fn(async () => [staff]) })
     const body = await (await training.overview(viewer)).json()
     expect(body.sharing[0].stopSharingWording).toBe(stopSharingWording('Placeholder Shipping'))
-    expect(body.staffTraining).toEqual([{ ...staff, consent: consentWording('Placeholder Shipping') }])
+    expect(body.staffTraining).toEqual([{ ...staff, consent: consentWording('Placeholder Shipping', 'company-training-v2') }])
     expect(deps.staffTrainingForMember).toHaveBeenCalledWith(viewer.id)
+  })
+
+  it('shows the v1 terms and version while private training is off, and v2 only while it is open', async () => {
+    const off = await (await setup().training.invitation(viewer, INVITE)).json()
+    expect(off.consentVersion).toBe('company-training-v1')
+    expect(off.consent.shares.join(' ')).not.toMatch(/quiz score|own staff/)
+    const open = setup({ invitationForMember: vi.fn(async () => ({ invitation, status: 'pending' as const, open: true, consentVersion: 'company-training-v2' as const })) })
+    const on = await (await open.training.invitation(viewer, INVITE)).json()
+    expect(on.consentVersion).toBe('company-training-v2')
+    expect(on.consent).toEqual(consentWording('Placeholder Shipping', 'company-training-v2'))
+    // Staff courses of a closed training never ask for (or show) the v2 terms.
+    const closedStaff = { companyId: COMPANY, companyName: 'Placeholder Shipping', companySlug: 'placeholder-shipping', sharing: 'active' as const, open: false, needsNewConsent: true, canAcceptNewConsent: true, courses: [] }
+    const closed = await (await setup({ staffTrainingForMember: vi.fn(async () => [closedStaff]) }).training.overview(viewer)).json()
+    expect(closed.staffTraining[0].consent).toBeNull()
+  })
+
+  it('accepts with the version the member was shown, and refuses (409) when the terms changed', async () => {
+    const { training, deps } = setup()
+    expect((await training.accept(viewer, INVITE, { consentVersion: 'company-training-v2' })).status).toBe(200)
+    expect(deps.accept).toHaveBeenCalledWith(viewer.id, INVITE, 'company-training-v2')
+    const changed = setup({ accept: vi.fn(async () => { throw new CrewError('consent_changed') }) })
+    const refused = await changed.training.accept(viewer, INVITE, { consentVersion: 'company-training-v1' })
+    expect(refused.status).toBe(409)
+    expect((await refused.json()).error).toMatchObject({ code: 'conflict', message: 'The sharing terms for this invitation changed while you were reading them. Please read the updated terms and accept again.' })
+    const unknown = setup()
+    expect((await unknown.training.accept(viewer, INVITE, { consentVersion: 'company-training-v9' })).status).toBe(409)
+    expect(unknown.deps.accept).not.toHaveBeenCalled()
+  })
+
+  it('refuses the updated terms while the training is closed (409)', async () => {
+    const closed = setup({ acceptNewConsent: vi.fn(async () => { throw new StaffCourseError('staff_training_closed') }) })
+    const response = await closed.training.acceptTerms(viewer, COMPANY)
+    expect(response.status).toBe(409)
+    expect((await response.json()).error.message).toBe('This training is closed.')
   })
 
   it('accepts the updated sharing terms for the bearer member only', async () => {

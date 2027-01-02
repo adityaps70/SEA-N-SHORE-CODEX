@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { consentWording, crewTagsSchema, parseInviteEmails } from './crew-rules'
+import { consentWording, crewRefusalMessage, crewTagsSchema, parseInviteEmails } from './crew-rules'
+import { consentVersionFor, isCompanyTrainingConsentVersion } from './private-training-rules'
 import { trainingCsv, type AssignedSeat } from './dashboard-repository'
 
 describe('company training crew rules (D3)', () => {
@@ -17,11 +18,38 @@ describe('company training crew rules (D3)', () => {
   })
 
   it('names what is shared and what never is', () => {
-    const wording = consentWording('Fixture Shipping')
-    expect(wording.shares.join(' ')).toContain('progress')
-    expect(wording.shares.join(' ')).toContain('certificate')
-    expect(wording.neverShares.join(' ')).toContain('other courses')
-    expect(wording.summary).toContain('nothing else')
+    for (const version of ['company-training-v1', 'company-training-v2'] as const) {
+      const wording = consentWording('Fixture Shipping', version)
+      expect(wording.shares.join(' ')).toContain('progress')
+      expect(wording.shares.join(' ')).toContain('certificate')
+      expect(wording.neverShares.join(' ')).toContain('other courses')
+      expect(wording.summary).toContain('nothing else')
+    }
+  })
+
+  it('keeps the v1 terms word for word while private training is off, and shows v2 only while it is open', () => {
+    expect(consentVersionFor(false)).toBe('company-training-v1')
+    expect(consentVersionFor(true)).toBe('company-training-v2')
+    expect(consentWording('Fixture Shipping', 'company-training-v1')).toEqual({
+      shares: [
+        'The courses Fixture Shipping assigns you with a seat',
+        'Your progress and completion in those courses',
+        'The certificate for each of those courses (number, issue date and expiry)',
+      ],
+      neverShares: [
+        'Your other courses, purchases and certificates',
+        'Your quiz answers, messages, posts and the rest of your profile',
+      ],
+      summary: 'Fixture Shipping will see your progress and certificates for the courses it assigns you, and nothing else. You can stop sharing at any time from My Learning.',
+    })
+    const v2 = consentWording('Fixture Shipping', 'company-training-v2')
+    expect(v2.shares.join(' ')).toContain('best quiz score')
+    expect(v2.shares.join(' ')).toContain('publishes for its own staff')
+    expect(consentWording('Fixture Shipping', 'company-training-v1').shares.join(' ')).not.toMatch(/quiz score|own staff|due dates/)
+    expect(isCompanyTrainingConsentVersion('company-training-v1')).toBe(true)
+    expect(isCompanyTrainingConsentVersion('company-training-v3')).toBe(false)
+    expect(isCompanyTrainingConsentVersion(null)).toBe(false)
+    expect(crewRefusalMessage('consent_changed')).toContain('read the updated terms')
   })
 })
 
