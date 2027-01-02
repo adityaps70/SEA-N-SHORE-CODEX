@@ -1,4 +1,5 @@
 import { DEFAULT_PUBLIC_SITE_URL } from '@/config/public-site'
+import { facts, note, paragraph, renderEmailFrame, type FactRow } from '@/features/email-design/frame'
 import { formatMoney } from '@/features/payments/currency'
 import { formatBillingDate } from './billing-view'
 import { INTERVAL_LABELS, MANDATE_TRIAL_REMINDER_DAYS, pastTrialCancelBy, PLAN_LABELS, trialCancelBy, type BillingInterval, type PaidPlanCode } from './plans'
@@ -31,31 +32,12 @@ export function autoRenewSetting(planCode: PaidPlanCode) {
   return planCode === 'organization_pro' ? 'the organization’s Plan & billing' : 'Settings → Membership & billing'
 }
 
+function siteUrlOf(siteUrl?: string) {
+  return (siteUrl || process.env.NEXT_PUBLIC_SITE_URL || DEFAULT_PUBLIC_SITE_URL).trim().replace(/\/+$/, '')
+}
+
 function siteBillingUrl(siteUrl?: string) {
-  const site = (siteUrl || process.env.NEXT_PUBLIC_SITE_URL || DEFAULT_PUBLIC_SITE_URL).trim().replace(/\/+$/, '')
-  return `${site}/settings/billing`
-}
-
-function escapeHtml(value: string) {
-  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;')
-}
-
-/** The same frame as the other billing emails (charge notice, "auto-pay is set up"). */
-export function billingEmailHtml(input: { paragraphs: string[]; list?: string[]; billingUrl: string; why: string }) {
-  const list = input.list?.length
-    ? `<ol style="margin:0 0 16px;padding-left:22px;font-size:15px;line-height:1.6">
-${input.list.map((line) => `<li style="margin:0 0 6px">${escapeHtml(line)}</li>`).join('\n')}
-</ol>\n`
-    : ''
-  return `<!doctype html><html><body style="margin:0;background:#f7fafb;font-family:Arial,Helvetica,sans-serif;color:#102532">
-<div style="max-width:600px;margin:0 auto;padding:24px">
-<p style="font-weight:bold;color:#071b2d;font-size:18px;margin:0 0 20px">Sea N Shore</p>
-<div style="background:#ffffff;border-radius:16px;padding:24px">
-${input.paragraphs.map((paragraph) => `<p style="margin:0 0 16px;font-size:15px;line-height:1.6">${escapeHtml(paragraph)}</p>`).join('\n')}
-${list}<p style="margin:0"><a href="${escapeHtml(input.billingUrl)}" style="display:inline-block;background:#075e82;color:#ffffff;text-decoration:none;padding:12px 20px;border-radius:10px;font-weight:bold">Open billing</a></p>
-</div>
-<div style="font-size:12px;color:#607481;padding:16px 4px;line-height:1.5">${escapeHtml(input.why)}</div>
-</div></body></html>`
+  return `${siteUrlOf(siteUrl)}/settings/billing`
 }
 
 function trialReminderWhy(planCode: PaidPlanCode) {
@@ -129,10 +111,33 @@ export function mandateTrialReminderCopy(input: MandateTrialReminderInput): Mand
   const body = `${lead} ${payment} ${cancel}`
   const billingUrl = siteBillingUrl(input.siteUrl)
   const why = trialReminderWhy(input.planCode)
+  // The approved design: the plan, the amount and the date in a table; how to pay nothing in a note.
+  const amount = formatMoney(input.firstCharge.amountMinor, 'INR')
+  const discounted = Boolean(input.firstCharge.discounted)
+  const every = `every ${INTERVAL_LABELS[input.firstCharge.interval].noun}`
+  const rows: FactRow[] = [
+    ['Plan', `${plan}, ${INTERVAL_LABELS[input.firstCharge.interval].adjective.toLowerCase()}`],
+    [discounted ? 'Will be taken by auto-pay (your discounted price)' : 'Will be taken by auto-pay', amount, true],
+    ['Payment date', `${date}, then ${discounted ? 'a payment ' : ''}${every} until you cancel`],
+  ]
+  const html = renderEmailFrame({
+    siteUrl: siteUrlOf(input.siteUrl),
+    area: 'Billing',
+    preheader: `${amount} will be taken on ${date}. ${late ? TRIAL_LATE_CANCEL_SENTENCE : `Turn off auto-renew by ${cancelBy} to pay nothing.`}`,
+    tag: ['Reminder', 'amber'],
+    title: lead.replace(/\.$/, ''),
+    body: facts(rows)
+      + (discounted ? paragraph('We email you before each payment.', { size: 15 }) : '')
+      + (late
+        ? note(TRIAL_LATE_CANCEL_SENTENCE, 'amber', 'Turning off auto-renew now')
+        : note(`Turn off auto-renew in ${autoRenewSetting(input.planCode)} by ${cancelBy}. Pro stays on until ${date}.`, 'amber', 'To pay nothing')),
+    cta: ['Open billing', billingUrl],
+    why,
+  })
   return {
     subject: `Your ${coupon ? 'free time' : 'free trial'} ends ${when}`,
     text: [body, billingUrl, why].join('\n\n'),
-    html: billingEmailHtml({ paragraphs: [body], billingUrl, why }),
+    html,
     notification: `${lead} ${formatMoney(input.firstCharge.amountMinor, 'INR')} will be taken automatically by auto-pay ${when}. ${late ? TRIAL_LATE_CANCEL_SENTENCE : `To pay nothing, turn off auto-renew by ${cancelBy}.`}`,
   }
 }
@@ -187,9 +192,55 @@ export function trialSetupEmail(input: TrialSetupInput & { siteUrl?: string }, a
   const lead = `Your free trial of ${plan} has started, and auto-pay (${which}) is set up.`
   const lines = trialSetupLines(input, authorizationLine)
   const why = 'You get this email because you set up auto-pay for this plan on Sea N Shore.'
+  // The approved design: the trial's dates and price in a table, how to pay nothing below it, the ₹1 check in a note.
+  const date = formatBillingDate(input.firstChargeOn) ?? input.firstChargeOn
+  const cancelBy = trialCancelByDate(input.firstChargeOn)
+  const amount = formatMoney(input.firstChargeAmountMinor, 'INR')
+  const trial = input.monthLong === false ? 'free trial' : 'free month'
+  const rows: FactRow[] = [
+    ['Free until', date, true],
+    ['Then', input.discountLine ? `${amount}, your discounted price, by auto-pay` : `${amount} ${INTERVAL_LABELS[input.interval].per}, by auto-pay`],
+    ['First payment', date],
+    ['To pay nothing, turn off auto-renew by', cancelBy],
+  ]
+  const noteLines = [...(input.discountLine ? [input.discountLine] : []), ...(input.bankAccount ? [] : [authorizationLine])]
+  const noteTitle = input.bankAccount ? 'About the limit' : input.discountLine ? 'About the ₹1 and the limit' : 'About the ₹1'
+  const html = renderEmailFrame({
+    siteUrl: siteUrlOf(input.siteUrl),
+    area: 'Billing',
+    preheader: `Free until ${date}. Turn off auto-renew by ${cancelBy} to pay nothing.`,
+    tag: ['Free trial', 'green'],
+    title: `Your free trial of ${plan} has started`,
+    body: (input.couponFreeTime ? paragraph(`Free until ${date}: your ${trial}, then your coupon’s free time.`, { size: 15 }) : '')
+      + facts(rows)
+      + paragraph(`Auto-pay (${which}) is set up. You can turn off auto-renew in ${autoRenewSetting(input.planCode)}. Pro stays on until ${date}. We’ll email you ${trialReminderDaysText(MANDATE_TRIAL_REMINDER_DAYS)} before the first payment.`, { size: 15 })
+      + (noteLines.length ? note(noteLines.join(' '), 'ocean', noteTitle) : ''),
+    cta: ['Open billing', billingUrl],
+    why,
+  })
   return {
     subject: `Your free trial of ${plan} has started`,
     text: [lead, lines.map((line, index) => `${index + 1}. ${line}`).join('\n'), billingUrl, why].join('\n\n'),
-    html: billingEmailHtml({ paragraphs: [lead], list: lines, billingUrl, why }),
+    html,
   }
+}
+
+/**
+ * The reminder of a trial on the old terms (trials.ts trialReminderCopy keeps its words) in the approved frame:
+ * choose a plan, and what happens if you do nothing.
+ */
+export function oldTrialReminderHtml(input: { planCode: PaidPlanCode; daysLeft: number; siteUrl?: string }) {
+  const plan = PLAN_LABELS[input.planCode]
+  const when = input.daysLeft <= 1 ? 'tomorrow' : `in ${input.daysLeft} days`
+  return renderEmailFrame({
+    siteUrl: siteUrlOf(input.siteUrl),
+    area: 'Billing',
+    preheader: `Choose a plan to keep ${plan}.`,
+    tag: [input.daysLeft <= 1 ? '1 day left' : `${input.daysLeft} days left`, 'amber'],
+    title: `Your ${plan} free trial ends ${when}`,
+    body: paragraph(`Choose a plan to keep ${plan}. The first payment is only taken on the day the trial ends.`)
+      + note(`Your account returns to the free plan, and anything published with ${plan} is locked, not deleted.`, 'ocean', 'If you do nothing'),
+    cta: ['Choose a plan', siteBillingUrl(input.siteUrl)],
+    why: 'You get this email because you have a free trial on Sea N Shore.',
+  })
 }

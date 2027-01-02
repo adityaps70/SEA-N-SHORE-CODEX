@@ -124,7 +124,7 @@ describe('GST invoice, email and credit note (C4)', () => {
     expect(sent).toHaveLength(2)
     expect(sent[1]).toMatchObject({
       to: 'fixture-tax-buyer@example.test',
-      subject: `Credit note ${notes[0]!.credit_note_number}`,
+      subject: `Your refund: credit note ${notes[0]!.credit_note_number}`,
       idempotencyKey: `tax-document/credit_note/${noteId}`,
     })
     expect(sent[1]!.attachments![0]!.filename).toBe(`${String(notes[0]!.credit_note_number).replaceAll('/', '-')}.pdf`)

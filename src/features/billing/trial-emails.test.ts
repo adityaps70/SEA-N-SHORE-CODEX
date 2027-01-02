@@ -35,7 +35,7 @@ describe('auto-pay trial reminders (7 days and 3 days before the first payment, 
       'You get this email because your Sea N Shore account has a free trial with auto-pay.',
     ].join('\n\n'))
     expect(copy.notification).toBe('Your free month of Creator Pro ends on 9 Feb 2027. ₹99 will be taken automatically by auto-pay on 9 Feb 2027. To pay nothing, turn off auto-renew by 7 Feb 2027.')
-    expect(copy.html).toContain('Your free month of Creator Pro ends on 9 Feb 2027.')
+    expect(copy.html).toContain('Your free month of Creator Pro ends on 9 Feb 2027</h1>')
     expect(copy.html).toContain('href="https://seanshore.example/settings/billing"')
     expect(`${copy.subject} ${copy.text} ${copy.notification}`).not.toContain('!')
   })
@@ -131,7 +131,10 @@ describe('the "auto-pay is set up" email of a trial checkout: the trial has star
       'https://seanshore.example/settings/billing',
       'You get this email because you set up auto-pay for this plan on Sea N Shore.',
     ])
-    expect(email.html).toContain('<ol style=')
+    expect(email.html).toContain('>Free until</td>')
+    expect(email.html).toContain('>9 Feb 2027</td>')
+    expect(email.html).toContain('>7 Feb 2027</td>')
+    expect(email.html).toContain('>₹99 per month, by auto-pay</td>')
   })
 
   it('a bank account: no ₹1 check', () => {

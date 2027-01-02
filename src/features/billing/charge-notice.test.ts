@@ -13,7 +13,7 @@ describe('the advance notice before a discounted charge', () => {
     expect(email.text).toContain('This is discounted payment 1 of 3. 2 of 3 discounted payments left after this one.')
     expect(email.text).toContain('https://seanshore.example/settings/billing')
     expect(email.discountedPaymentsLeftAfter).toBe(2)
-    expect(email.html).toContain('2 of 3 discounted payments left after this one.')
+    expect(email.html).toContain('(2 left after this one)')
   })
 
   it('says when it is the last discounted payment and the full price from the next one', () => {
