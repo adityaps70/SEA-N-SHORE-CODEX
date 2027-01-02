@@ -15,6 +15,7 @@ export function sampleInvoice(overrides: Partial<TaxInvoice> & { supplyType?: Su
     invoiceNumber: 'SNS/26-27/000001',
     financialYear: '2026-27',
     orderId: '22222222-2222-4222-8222-222222222222',
+    lifetimeOrderId: null,
     buyerProfileId: '33333333-3333-4333-8333-333333333333',
     invoiceDate: '2026-10-05',
     issuedAt: '2026-10-05T06:30:00.000Z',

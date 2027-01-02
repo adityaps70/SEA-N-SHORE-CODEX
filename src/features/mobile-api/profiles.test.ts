@@ -154,9 +154,9 @@ describe('GET /api/mobile/v1/profiles/:slug sections', () => {
   it('keeps the existing fields, and empty sections when the member has none', async () => {
     const { profiles } = setup({ portfolio: { experiences: [], credentials: [], learningCertificates: [] } })
     const result = await body<{ profile: Record<string, unknown> }>(await profiles.bySlug(viewer, 'placeholder.member'))
-    // Part B5 added availableFrom and openToShoreCareer, and 25 Dec memberType; every other field is as before.
+    // Part B5 added availableFrom and openToShoreCareer, 25 Dec memberType and 28 Dec foundingMember; every other field is as before.
     expect(Object.keys(result.profile).sort()).toEqual([
-      'availableFrom', 'avatarUrl', 'certificates', 'coverUrl', 'currentCompany', 'currentVessel', 'experience', 'fullName', 'headline', 'id',
+      'availableFrom', 'avatarUrl', 'certificates', 'coverUrl', 'currentCompany', 'currentVessel', 'experience', 'foundingMember', 'fullName', 'headline', 'id',
       'isViewer', 'location', 'memberType', 'openToShoreCareer', 'rank', 'sailingExperienceYears', 'skills', 'slug', 'summary', 'tradingAreas', 'vesselTypes',
     ])
     expect(result.profile).toMatchObject({ experience: [], certificates: [], skills: ['ECDIS'] })
@@ -206,7 +206,7 @@ describe('GET /api/mobile/v1/profiles/:slug: availability, Organizations and Peo
     expect(result.similarPeople).toHaveLength(5)
     expect(result.similarPeople[0]).toEqual({
       id: '00000000-0000-4000-8000-000000000001', slug: 'member-1', fullName: 'Member 1', headline: null, rank: null, location: null, avatarUrl: null,
-      relationship: { following: false, connection: { kind: 'none', connectionId: null } }, since: null, reason: null, canMessage: null,
+      relationship: { following: false, connection: { kind: 'none', connectionId: null } }, since: null, reason: null, canMessage: null, foundingMember: false,
     })
     expect(organizationsFor).toHaveBeenCalledWith(MEMBER_ID)
     expect(similarPeopleFor).toHaveBeenCalledWith(viewer, MEMBER_ID)
@@ -325,5 +325,47 @@ describe('GET /api/mobile/v1/profiles/:slug: memberType, the label under the pho
     const header = readFileSync('src/features/profiles/components/profile-header.tsx', 'utf8')
     expect(header).toMatch(/const identityLabel = profileIdentityLabel\(profile\)/)
     expect(readFileSync('src/features/mobile-api/profiles.ts', 'utf8')).toMatch(/memberType: profileIdentityLabel\(profile\),/)
+  })
+})
+
+describe('GET /api/mobile/v1/profiles/:slug: Founding Member badge (owner, 28 Dec 2026)', () => {
+  const FOUNDER = '00000000-0000-4000-8000-0000000000f1'
+  const SIMILAR_FOUNDER = '00000000-0000-4000-8000-000000000002'
+  const person = (id: string): NetworkProfile => ({
+    id, slug: `member-${id.slice(-1)}`, fullName: `Member ${id.slice(-1)}`, headline: null, rank: null, location: null, avatarUrl: null,
+    relationship: { following: false, connection: { kind: 'none', connectionId: null } },
+  } as unknown as NetworkProfile)
+
+  function withBadges(foundingBadgesFor?: (ids: string[]) => Promise<Set<string>>) {
+    return createMobileProfiles({
+      profileQueriesFor: () => ({ getAwsPublicProfileBySlug: vi.fn(async () => profile({ id: FOUNDER })) }),
+      relationshipFor: vi.fn(async () => ({ following: false, connection: { kind: 'none' as const, connectionId: null } })),
+      networkSummary: vi.fn(async () => null),
+      similarPeopleFor: vi.fn(async () => ['1', '2', '3'].map((n) => person(`00000000-0000-4000-8000-00000000000${n}`))),
+      ...(foundingBadgesFor ? { foundingBadgesFor } : {}),
+    })
+  }
+
+  it('marks the profile and the similar people who hold it, looked up together once', async () => {
+    const lookup = vi.fn(async () => new Set([FOUNDER, SIMILAR_FOUNDER]))
+    const result = await body<{ profile: { foundingMember: boolean }; similarPeople: Array<{ id: string; foundingMember: boolean }> }>(await withBadges(lookup).bySlug(viewer, 'placeholder.member'))
+    expect(lookup).toHaveBeenCalledTimes(1)
+    expect(lookup).toHaveBeenCalledWith([FOUNDER, '00000000-0000-4000-8000-000000000001', SIMILAR_FOUNDER, '00000000-0000-4000-8000-000000000003'])
+    expect(result.profile.foundingMember).toBe(true)
+    expect(result.similarPeople.map((item) => [item.id, item.foundingMember])).toEqual([
+      ['00000000-0000-4000-8000-000000000001', false],
+      [SIMILAR_FOUNDER, true],
+      ['00000000-0000-4000-8000-000000000003', false],
+    ])
+  })
+
+  it('says false, and still answers, when nobody holds it, the lookup fails or is not wired', async () => {
+    for (const profiles of [withBadges(async () => new Set()), withBadges(async () => { throw new Error('database unavailable') }), withBadges()]) {
+      const response = await profiles.bySlug(viewer, 'placeholder.member')
+      expect(response.status).toBe(200)
+      const result = await body<{ profile: { foundingMember: boolean }; similarPeople: Array<{ foundingMember: boolean }> }>(response)
+      expect(result.profile.foundingMember).toBe(false)
+      expect(result.similarPeople.every((item) => item.foundingMember === false)).toBe(true)
+    }
   })
 })

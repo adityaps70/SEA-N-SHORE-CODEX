@@ -10,7 +10,7 @@ import { EarlyAccessManager, PlanTrialSwitch, TestTrialDaysForm, type EarlyAcces
 import { AdminTrialsList } from '@/features/billing/components/admin-trials-list'
 import { AdminNeedsAttention } from '@/features/billing/components/admin-needs-attention'
 import { needsAttentionRepository } from '@/features/billing/needs-attention-repository'
-import { INTERVAL_LABELS, PLAN_LABELS, PAID_PLAN_CODES, BILLING_INTERVALS, TRIAL_MONTHS } from '@/features/billing/plans'
+import { INTERVAL_LABELS, PLAN_LABELS, PAID_PLAN_CODES, BILLING_INTERVALS } from '@/features/billing/plans'
 import { subscriptionRepository } from '@/features/billing/subscription-repository'
 import { subscriptionService } from '@/features/billing/subscription-service'
 import { adminTrialSummary, formatSwitchMoment, mandateTrialsInEffect, parseTrialTypeFilter, TRIAL_TYPE_FILTERS } from '@/features/billing/trial-admin'
@@ -111,6 +111,7 @@ export default async function AdminBillingPage({ searchParams }: { searchParams?
       />
 
       <p className="text-sm"><Link href="/admin/billing/coupons" className="font-semibold text-ocean-700 hover:underline">Coupons →</Link></p>
+      <p className="text-sm"><Link href="/admin/billing/founding-members" className="font-semibold text-ocean-700 hover:underline">Founding Members →</Link></p>
 
       {/* Owner (31 Dec): billing cases a person should look at. The list never charges, refunds or cancels anything. */}
       <AdminPanel>
@@ -137,7 +138,7 @@ export default async function AdminBillingPage({ searchParams }: { searchParams?
       <AdminPanel>
         <div className="border-b border-mist-100 px-4 py-3">
           <h3 className="font-semibold text-navy-950">Prices</h3>
-          <p className="text-sm text-muted">Amounts in rupees, charged every month, six months or year until the subscriber cancels. Creator Pro starts with {TRIAL_MONTHS.creator_pro} months free, Organization Pro with {TRIAL_MONTHS.organization_pro}.</p>
+          <p className="text-sm text-muted">Amounts in rupees, charged every month, six months or year until the subscriber cancels. New free trials are 1 month, with auto-pay set up at checkout.</p>
         </div>
         <ul className="divide-y divide-mist-100">
           {PAID_PLAN_CODES.flatMap((plan) => BILLING_INTERVALS.map((interval) => {

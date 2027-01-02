@@ -138,6 +138,8 @@ export function toMobileHiddenPost(post: HiddenPost, posters: ReadonlyMap<string
       headline: null,
       rank: null,
       currentOrganization: null,
+      // Hidden posts list only names the author; no badge there.
+      foundingMember: false,
     },
     organization: organization ? { slug: organization.slug, name: organization.name, logoUrl: organization.logoUrl } : null,
     thumbnail: hiddenThumbnail(post.thumbnail, posters),

@@ -96,8 +96,8 @@ const CASHFREE_INTERVALS: Record<BillingInterval, { intervals: number; type: 'DA
 
 /**
  * The smallest mandate authorisation Cashfree allows, in rupees, refunded after approval.
- * Used when the first charge is scheduled later (a free trial, or a plan that starts when the
- * current one ends): nobody pays before the free period ends.
+ * Used whenever a first charge date is sent (a free trial, a plan that starts when the current one ends, and from
+ * 31 Dec a plain purchase, charged T+1..T+4): nobody pays the plan price before that date.
  */
 export const MANDATE_AUTHORIZATION_RUPEES = 1
 
@@ -390,7 +390,13 @@ export function createCashfreeSubscriptionsClient(
       planId: string
       customer: { name: string; email: string; phoneE164: string }
       returnUrl: string | null
-      /** First renewal charge; omit to let Cashfree schedule it right after approval. */
+      /**
+       * The first charge date (subscription_first_charge_time). Owner (31 Dec): always set for a PERIODIC mandate the
+       * member pays for (a plain purchase gets plainPurchaseFirstChargeAt in plans.ts). Without it Cashfree does NOT
+       * charge right after approval: it takes only the authorization and schedules the first charge one whole plan
+       * interval later (seen in production: a yearly mandate approved on 1 Dec was first due on 1 Dec of the next
+       * year). Null only for an ON_DEMAND mandate (authorizationOnly) and, unchanged, an admin-only test price.
+       */
       firstChargeAt: Date | null
       paymentMethods: readonly string[]
       note: string
@@ -414,8 +420,8 @@ export function createCashfreeSubscriptionsClient(
         plan_details: { plan_id: input.planId },
         authorization_details: {
           payment_methods: [...input.paymentMethods],
-          // A scheduled first charge (free trial, plan starting later): only the minimum
-          // authorisation amount, refunded by Cashfree after the mandate is approved.
+          // A first charge date is sent (free trial, plan starting later, and from 31 Dec every plain purchase): only
+          // the minimum authorisation amount, refunded by Cashfree after the mandate is approved.
           // Sandbox check: an ON_DEMAND mandate (Part B, authorizationOnly) is set up with the same refundable ₹1
           // authorization and no subscription_first_charge_time; the app raises the first charge after approval.
           ...(input.firstChargeAt || input.authorizationOnly ? { authorization_amount: MANDATE_AUTHORIZATION_RUPEES, authorization_amount_refund: true } : {}),

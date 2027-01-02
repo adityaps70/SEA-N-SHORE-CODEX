@@ -1,4 +1,5 @@
 import Link from 'next/link'
+import { listVisibleFoundingBadges } from '@/features/billing/founding-badge-repository'
 import type { Metadata } from 'next'
 import { PROFILE_EDIT_LINK_CARDS } from '@/features/jobs/apply-gate'
 import { redirect } from 'next/navigation'
@@ -40,7 +41,7 @@ export default async function OwnProfilePage({
   searchParams?: Promise<{ registered?: string | string[]; edit?: string | string[]; job?: string | string[] }>
 } = {}) {
   const user = await requireAwsUser()
-  const [profile, portfolio, recommendations, access, organizations, networkSummary, dgProfile, pendingOrganizations] = await Promise.all([
+  const [profile, portfolio, recommendations, access, organizations, networkSummary, dgProfile, pendingOrganizations, foundingBadges] = await Promise.all([
     getOwnProfile(),
     getOwnProfilePortfolio({ withCertificates: true }),
     getPeopleYouMayKnow(),
@@ -49,6 +50,8 @@ export default async function OwnProfilePage({
     getProfileNetworkSummary(user.id, user.id).catch(() => null),
     getOwnDgProfileDocument(user.id).catch(() => null),
     getPendingProfileOrganizations(user.id),
+    // The Founding Member badge (owner, 28 Dec 2026): shown here as others see it, so not when the member hid it.
+    listVisibleFoundingBadges([user.id]),
   ])
   if (!profile) redirect('/onboarding')
   const isSeafarer = profile.persona ? profile.persona === 'seafarer' : profile.profileType === 'seafarer'
@@ -74,6 +77,7 @@ export default async function OwnProfilePage({
         <RankSelectionPrompt profile={profile} />
         <ProfileHeader
           profile={profile}
+          foundingMember={foundingBadges.has(profile.id)}
           editHref="inline"
           contactVisibility={profile.contactVisibility}
           registeredOrganization={registeredOrganization}

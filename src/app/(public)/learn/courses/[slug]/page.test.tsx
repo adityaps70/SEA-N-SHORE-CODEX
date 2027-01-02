@@ -22,6 +22,8 @@ const mocks = vi.hoisted(() => ({
   listRecentListPriceSales: vi.fn(async () => [] as unknown[]),
   getPublisherCard: vi.fn(async () => null as unknown),
   getCertificatePreviewSettings: vi.fn(async () => null as unknown),
+  // The owner's 24 Dec rule: who a block stands between with the viewer (default: nobody).
+  blockedReviewersAmong: vi.fn(async () => new Set<string>()),
 }))
 
 vi.mock('next/navigation', () => ({ notFound: mocks.notFound, useRouter: () => ({ push: mocks.push, refresh: mocks.refresh }) }))
@@ -33,6 +35,7 @@ vi.mock('@/features/auth/queries', () => ({ getVerifiedUser: mocks.requireAwsUse
 vi.mock('@/features/learning/public-course-repository', () => ({ publicCourseRepository: { getPublicCurriculum: mocks.getPublicCurriculum } }))
 vi.mock('@/lib/aws/storage', () => ({ createMediaReadUrl: mocks.createMediaReadUrl }))
 vi.mock('@/features/learning/course-rating-repository', () => ({ courseRatingRepository: { getPublicReviews: mocks.getPublicReviews, getOwnerReplyView: mocks.getOwnerReplyView } }))
+vi.mock('@/features/learning/course-review-blocks', () => ({ blockedReviewersAmong: mocks.blockedReviewersAmong }))
 vi.mock('@/features/learning/course-review-reply-actions', () => ({ saveCourseReviewReply: vi.fn(), deleteCourseReviewReply: vi.fn() }))
 vi.mock('@/features/moderation/actions', () => ({ reportContent: vi.fn() }))
 vi.mock('@/features/learning/course-page-repository', () => ({
@@ -446,6 +449,26 @@ describe('/learn/courses/[slug]', () => {
 
     const notice = screen.getByRole('region', { name: 'Refund on its way' })
     expect(notice).toHaveTextContent('We received ₹20,000 on 27 Sept 2026, 10:05 am but could not unlock the course. You already had this course, so this was a duplicate payment. The Sea N Shore team will refund the full amount to your original payment method.')
+  })
+
+  it('hides a blocked person\'s whole review but keeps the average and count (owner\'s 24 Dec rule)', async () => {
+    const reviewer = (id: string, name: string) => ({ id, slug: null, name })
+    mocks.getPublicReviews.mockResolvedValueOnce({
+      averageRating: 4.5,
+      reviewCount: 2,
+      reviews: [
+        { id: 'review-a', rating: 5, body: 'Clear and practical.', reviewedAt: '2026-12-01T00:00:00.000Z', reviewer: reviewer('member-a', 'Asha Rao'), reply: null },
+        { id: 'review-b', rating: 4, body: 'Text from a blocked member.', reviewedAt: '2026-12-02T00:00:00.000Z', reviewer: reviewer('member-b', 'Blocked Member'), reply: null },
+      ],
+    })
+    mocks.blockedReviewersAmong.mockResolvedValueOnce(new Set(['member-b']))
+    render(await PublishedCoursePage({ params: Promise.resolve({ slug: freeCourse.slug }) }))
+    const section = document.getElementById('course-reviews') as HTMLElement
+    expect(within(section).getByText('Clear and practical.')).toBeInTheDocument()
+    expect(section.textContent).not.toContain('Text from a blocked member.')
+    expect(section.textContent).not.toContain('Blocked Member')
+    expect(section.textContent).toContain('2 ratings')
+    expect(mocks.blockedReviewersAmong).toHaveBeenCalledWith('learner-1', ['member-a', 'member-b'])
   })
 
   it('does not load purchase state for free courses', async () => {

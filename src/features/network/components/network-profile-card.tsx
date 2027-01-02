@@ -1,5 +1,6 @@
 'use client'
 
+import { FoundingMemberBadge } from '@/features/billing/components/founding-member-badge'
 import { MediaImage } from '@/components/ui/media-image'
 import { useState } from 'react'
 import Link from '@/components/navigation/intent-link'
@@ -85,6 +86,7 @@ export function NetworkProfileCard({
         >
           {profile.fullName}
         </Link>
+        {profile.foundingMember ? <div className="mt-1 flex justify-center"><FoundingMemberBadge /></div> : null}
         <p className="mt-1 h-10 line-clamp-2 text-sm leading-5 text-muted max-md:h-9 max-md:text-[13px] max-md:leading-[1.125rem]">
           {profile.headline ?? profile.summary ?? 'Maritime professional'}
         </p>

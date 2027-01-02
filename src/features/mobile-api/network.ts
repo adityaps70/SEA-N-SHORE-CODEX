@@ -46,6 +46,8 @@ export type MobileNetworkPerson = {
   reason: string | null
   /** Following list: whether Message is offered (the server still decides when it is pressed). */
   canMessage: boolean | null
+  /** Show the "Founding Member" badge next to the name (owner, 28 Dec 2026): lifetime plan holder, not hidden. */
+  foundingMember: boolean
 }
 
 export type MobileNetworkPage = {
@@ -76,6 +78,7 @@ export function toMobileNetworkPerson(profile: NetworkProfile): MobileNetworkPer
     since: profile.relationshipSince ?? null,
     reason: profile.suggestionReason ?? null,
     canMessage: profile.canMessage ?? null,
+    foundingMember: profile.foundingMember === true,
   }
 }
 

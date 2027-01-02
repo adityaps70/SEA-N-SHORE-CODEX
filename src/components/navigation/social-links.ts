@@ -12,7 +12,8 @@ export const SOCIAL_LINKS = {
   linkedin: 'https://www.linkedin.com/company/beaufort-marine-services',
   instagram: 'https://www.instagram.com/seaandshore.in',
   youtube: '',
-  facebook: 'https://www.facebook.com/seaandshore.in',
+  // Owner (1 Jan 2027): the official Facebook page is facebook.com/seanshore.in.
+  facebook: 'https://www.facebook.com/seanshore.in',
   x: 'https://x.com/inseaandshore',
 } as const
 

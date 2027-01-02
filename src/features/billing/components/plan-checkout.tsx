@@ -48,7 +48,14 @@ export type PlanCheckoutProps = {
   blockedMessage?: string | null
   /** The new plan starts when the current one ends, on this date. */
   startsOn?: string | null
+  /**
+   * Owner (31 Dec): with no current plan, the earliest day the first payment is taken if bought now (formatted), shown
+   * as "on or after" with the ₹1 check. Not for a trial, a coupon or a plan starting later.
+   */
+  plainFirstChargeOn?: string | null
   submitLabel?: string
+  /** Owner (31 Dec): "Use a different payment method": the same plan on a new mandate. */
+  paymentMethodChange?: boolean
   /** Called when the person closes the panel (e.g. the "Switch to yearly" drawer). */
   onCancel?: () => void
   /** How often to ask the server while the customer approves (tests shorten it). */
@@ -195,7 +202,7 @@ export function PlanCheckout(props: PlanCheckoutProps) {
     setPhase('starting')
     let result: Awaited<ReturnType<typeof startPlanCheckoutAction>>
     try {
-      result = await startPlanCheckoutAction({ target: props.target, interval, ...(contact ?? {}), ...(coupon ? { couponCode: coupon.code } : {}), ...(props.trial ? { trial: true } : {}) })
+      result = await startPlanCheckoutAction({ target: props.target, interval, ...(contact ?? {}), ...(coupon ? { couponCode: coupon.code } : {}), ...(props.trial ? { trial: true } : {}), ...(props.paymentMethodChange ? { paymentMethodChange: true } : {}) })
     } catch {
       result = { ok: false, error: 'We couldn’t reach Sea N Shore. Check your connection and try again. No money was taken.' }
     }
@@ -287,7 +294,10 @@ export function PlanCheckout(props: PlanCheckoutProps) {
 
   const amount = props.prices[interval] ?? null
   const priceText = amount !== null ? `${formatMoney(amount, 'INR')} ${INTERVAL_LABELS[interval].per}` : null
-  const setup = setupFor({ amount, interval, startsOn: props.trial?.freeUntil ?? props.startsOn ?? null, couponFirstCharge: coupon ? coupon.firstCharge : undefined })
+  const setup = setupFor({
+    amount, interval, startsOn: props.trial?.freeUntil ?? props.startsOn ?? null, couponFirstCharge: coupon ? coupon.firstCharge : undefined,
+    plainFirstChargeOn: props.trial ? null : props.plainFirstChargeOn ?? null,
+  })
   // Auto-pay free trials: the price taken after the free time (a Part B coupon's discounted first payments first).
   const afterTrialPrice = coupon?.discount && coupon.firstCharge?.discounted && priceText
     ? `${coupon.firstCharge.amountLabel} ${INTERVAL_LABELS[interval].per}${coupon.firstCharge.discountPayments ? ` for ${coupon.firstCharge.discountPayments === 1 ? 'the first payment' : `the first ${coupon.firstCharge.discountPayments} payments`}` : ''}, then ${priceText}`

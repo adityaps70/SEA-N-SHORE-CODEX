@@ -8,7 +8,7 @@ import { DEFAULT_BLOCKED_EMAIL_DOMAINS, DEFAULT_RESERVED_WORDS, nameWords, norma
  * content). Pure, safe to import from client and server code.
  */
 
-export const SITE_SETTING_KEYS = ['grievance_officer', 'about_page', 'social_handles', 'signup_protection', 'partial_discount_coupons', 'plan_trials_2027', 'opportunities', 'platform_courses_company'] as const
+export const SITE_SETTING_KEYS = ['grievance_officer', 'about_page', 'social_handles', 'signup_protection', 'partial_discount_coupons', 'plan_trials_2027', 'opportunities', 'platform_courses_company', 'founding_member_plan'] as const
 export type SiteSettingKey = (typeof SITE_SETTING_KEYS)[number]
 
 const optionalText = (max: number, message: string) => z.string().trim().max(max, { error: message })
@@ -221,6 +221,41 @@ export const platformCoursesCompanySchema = z.object({
 })
 export type PlatformCoursesCompany = z.infer<typeof platformCoursesCompanySchema>
 
+/** The most places an administrator may set for the Founding Member plan. */
+export const FOUNDING_MEMBER_SEAT_LIMIT_MAX = 1000
+
+/**
+ * The last moment to buy the Founding Member plan (owner, 1 Jan 2027): 31 March 2027, 11:59 PM India time
+ * (2027-03-31T23:59:00+05:30). The default the Admin setting starts from; Admin can change it.
+ */
+export const FOUNDING_MEMBER_DEFAULT_ENDS_AT = '2027-03-31T18:29:00.000Z'
+
+/**
+ * Founding Member, Lifetime (owner, Dec 2026): a one-time Creator Pro plan sold on the website only. Off by default.
+ * - enabled: the switch. While off, nothing shows on the plans page and no order can be created; existing plans,
+ *   trials and prices are not affected either way.
+ * - seatLimit: how many places are sold (10; owner, 28 Dec 2026). Paid places plus places held by an open checkout count; a refunded place
+ *   goes back.
+ * - endsAt: no new order from this moment (a payment started before it is still honoured). It must be set before the
+ *   switch can be turned on, so the offer is never open without an end.
+ * A failed read, or a stored value that no longer validates, is the default: off.
+ */
+export const foundingMemberPlanSchema = z.object({
+  enabled: z.boolean().default(false),
+  seatLimit: z.number()
+    .int({ error: 'Enter a whole number of places.' })
+    .min(1, { error: 'Use at least 1 place.' })
+    .max(FOUNDING_MEMBER_SEAT_LIMIT_MAX, { error: `Use at most ${FOUNDING_MEMBER_SEAT_LIMIT_MAX.toLocaleString('en-IN')} places.` })
+    .default(10),
+  endsAt: z.iso.datetime({ offset: true, error: 'Enter a valid end date and time.' })
+    .transform((value) => new Date(value).toISOString())
+    .nullable()
+    .default(null),
+}).superRefine((value, context) => {
+  if (value.enabled && !value.endsAt) context.addIssue({ code: 'custom', path: ['endsAt'], message: 'Set the end date before switching the Founding Member plan on.' })
+})
+export type FoundingMemberPlanSetting = z.infer<typeof foundingMemberPlanSchema>
+
 export const SITE_SETTING_SCHEMAS = {
   grievance_officer: grievanceOfficerSchema,
   about_page: aboutPageSchema,
@@ -230,6 +265,7 @@ export const SITE_SETTING_SCHEMAS = {
   plan_trials_2027: planTrials2027Schema,
   opportunities: opportunitiesSettingSchema,
   platform_courses_company: platformCoursesCompanySchema,
+  founding_member_plan: foundingMemberPlanSchema,
 } as const satisfies Record<SiteSettingKey, z.ZodType>
 
 export type SiteSettingValue<K extends SiteSettingKey> = z.infer<(typeof SITE_SETTING_SCHEMAS)[K]>
@@ -238,7 +274,7 @@ export const SITE_SETTING_DEFAULTS: { [K in SiteSettingKey]: SiteSettingValue<K>
   grievance_officer: { name: '', email: '', responseTime: '' },
   about_page: { founders: [], team: [], partners: [], memberNumbers: { enabled: false, members: true, organizations: true, courses: true } },
   // The accounts already linked in the site footer (components/navigation/social-links.ts) until an admin edits them.
-  social_handles: { instagram: 'seaandshore.in', linkedin: '', facebook: 'seaandshore.in', x: 'inseaandshore', youtube: '' },
+  social_handles: { instagram: 'seaandshore.in', linkedin: '', facebook: 'seanshore.in', x: 'inseaandshore', youtube: '' },
   signup_protection: {
     blockedEmailDomains: [...DEFAULT_BLOCKED_EMAIL_DOMAINS],
     reservedWords: [...DEFAULT_RESERVED_WORDS],
@@ -253,6 +289,9 @@ export const SITE_SETTING_DEFAULTS: { [K in SiteSettingKey]: SiteSettingValue<K>
   opportunities: { mode: 'off' },
   // Empty until a platform administrator chooses the organization: nothing is included.
   platform_courses_company: { companyId: null },
+  // Off, 10 places, last date 31 March 2027 11:59 PM IST (owner, 1 Jan 2027): the owner switches it on in Admin.
+  // A saved value keeps its own end date (the schema does not fill one in), so it can never be on without one.
+  founding_member_plan: { enabled: false, seatLimit: 10, endsAt: FOUNDING_MEMBER_DEFAULT_ENDS_AT },
 }
 
 /** A stored value read through its schema; anything that no longer validates reads as the default. */

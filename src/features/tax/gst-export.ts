@@ -1,6 +1,7 @@
 import type { QueryResultRow } from 'pg'
 import type { DatabaseQueryClient } from '@/lib/db/client'
 import { csvCell } from '@/features/newsletter/csv'
+import { INVOICE_ORDER_REFERENCE_SQL } from './tax-document-repository'
 
 /**
  * The monthly GST document register for the accountant (C4): every tax invoice dated in the month and every credit
@@ -53,7 +54,7 @@ function dateOnly(value: unknown) {
   return String(value).slice(0, 10)
 }
 
-const ORDER_REFERENCE = `coalesce((select o.provider_order_id from public.course_payment_orders o where o.id = invoice.order_id), invoice.order_id::text)`
+const ORDER_REFERENCE = INVOICE_ORDER_REFERENCE_SQL
 
 export async function listGstDocumentsForMonth(client: Client, month: string): Promise<GstExportRow[]> {
   if (!isExportMonth(month)) throw new Error('gst_export_month_invalid')

@@ -31,6 +31,7 @@ import { createSignupSpikeCheck } from '../../src/features/admin/signup-spike'
 import { SITE_VISIT_CLEANUP_MS, runSiteVisitCleanup } from '../../src/features/site-visits/visit-cleanup'
 import { SEO_SYNC_CHECK_MS, runSeoSyncIfDue } from '../../src/features/seo-dashboard/sync'
 import { inspectionAddresses, pageSpeedAddresses } from '../../src/features/seo-dashboard/addresses'
+import { JOB_CLOSING_REMINDER_SWEEP_MS, createJobClosingReminderSweep } from '../../src/features/jobs/job-closing-reminders'
 
 const busName = process.env.SOCIAL_EVENT_BUS_NAME
 if (!busName) throw new Error('SOCIAL_EVENT_BUS_NAME is required')
@@ -156,6 +157,12 @@ const accountSecurityEmailWorker = createProductionAccountSecurityEmailWorker()
 // the last hour than Admin › Settings › Sign-up protection allows). Counts only; nothing is blocked.
 const signupSpikeCheck = createSignupSpikeCheck()
 let nextSignupSpikeCheckAt = 0
+// Owner, 29 Dec 2026: once an hour, tell the poster of each live job that closes to applications within 2 days (its
+// joining date or last date to apply), in the app. Idempotent (one notice per job and date); waits quietly until the
+// job_closing_soon notification type is added (features/jobs/job-closing-reminders.ts). Counts-only logs.
+const jobClosingReminderSweep = createJobClosingReminderSweep()
+let nextJobClosingReminderSweepAt = 0
+let jobClosingReminderDisabledLogged = false
 let stopping = false
 process.on('SIGTERM', () => { stopping = true })
 process.on('SIGINT', () => { stopping = true })
@@ -586,6 +593,23 @@ async function runSignupSpikeCheckIfDue() {
   }
 }
 
+async function runJobClosingReminderSweepIfDue() {
+  const now = Date.now()
+  if (now < nextJobClosingReminderSweepAt) return
+  nextJobClosingReminderSweepAt = now + JOB_CLOSING_REMINDER_SWEEP_MS
+  try {
+    const result = await jobClosingReminderSweep()
+    if ('disabled' in result) {
+      if (!jobClosingReminderDisabledLogged) console.info('[job_closing_reminder_sweep]', { disabled: result.disabled })
+      jobClosingReminderDisabledLogged = true
+      return
+    }
+    if (result.notified > 0) console.info('[job_closing_reminder_sweep]', result)
+  } catch (error) {
+    console.error('[job_closing_reminder_sweep_error]', error instanceof Error ? error.message : 'unknown_error')
+  }
+}
+
 /**
  * App pushes in their own loop (owner, 26 Dec 2026: under 15 seconds from sending to the phone): a sweep every 5
  * seconds, whatever the outbox loop is doing. One sweep at a time; runMobilePushSweepIfDue logs its own errors.
@@ -637,6 +661,7 @@ async function main() {
       await runAccountSecurityEmailSweepIfDue()
       await runMediaTranscodeSweepIfDue()
       await runSignupSpikeCheckIfDue()
+      await runJobClosingReminderSweepIfDue()
       if (consecutiveIdleBatches > 0) await sleep(outboxIdleDelayMs(consecutiveIdleBatches))
       if (result.failed > 0) await sleep(2000)
     } catch (error) {

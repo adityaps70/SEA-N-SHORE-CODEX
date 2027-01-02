@@ -14,6 +14,10 @@ const mocks = vi.hoisted(() => ({
   listActivePrices: vi.fn(),
   // Round H (H7): Payment history (default: no payments).
   listForProfile: vi.fn(async () => [] as unknown[]),
+  // Founding Member card (owner, 29 Dec 2026): hidden unless a test says otherwise.
+  foundingCard: vi.fn(async (): Promise<unknown> => ({ visible: false })),
+  startFounding: vi.fn(),
+  refundFounding: vi.fn(),
 }))
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn(), push: vi.fn() }) }))
@@ -28,6 +32,13 @@ vi.mock('@/features/billing/payment-history', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/features/billing/payment-history')>()),
   paymentHistoryRepository: { listForProfile: mocks.listForProfile },
 }))
+vi.mock('@/features/billing/founding-member-repository', () => ({ createFoundingMemberRepository: () => ({ card: mocks.foundingCard }) }))
+vi.mock('@/features/billing/founding-member-actions', () => ({
+  startFoundingMemberCheckoutAction: mocks.startFounding,
+  confirmFoundingMemberPaymentAction: vi.fn(),
+  requestFoundingMemberRefundAction: mocks.refundFounding,
+}))
+vi.mock('@/features/payments/provider', () => ({ getGatewayByName: async () => ({ name: 'cashfree' }) }))
 vi.mock('@/features/billing/actions', () => ({
   startPlanCheckoutAction: vi.fn(),
   checkPlanCheckoutAction: vi.fn(),
@@ -96,6 +107,7 @@ beforeEach(() => {
   mocks.getUserOrganizationState.mockResolvedValue({ kind: 'none' })
   mocks.getAccessContext.mockResolvedValue(access([{ companyId: OCEANIC.id, role: 'owner' }]))
   mocks.listUserOrganizations.mockResolvedValue([OCEANIC])
+  mocks.foundingCard.mockResolvedValue({ visible: false })
 })
 
 describe('billing settings surface', () => {
@@ -279,5 +291,114 @@ describe('Membership & billing from 1 Jan 2027 (auto-pay trials, PR 4)', () => {
 
     render(await BillingSettingsPage({ searchParams: params('creator_pro') }))
     expect(screen.getByRole('button', { name: 'Start your 1-month free trial' })).toBeInTheDocument()
+  })
+})
+
+describe('Plan & billing: Founding Member card (owner, 29 Dec 2026)', () => {
+  const ENDS_AT = '2027-03-31T18:29:00.000Z' // 31 March 2027, 11:59 PM India time (the default last date)
+  const OPEN = { visible: true, status: 'open', seatLimit: 10, seatsLeft: 3, endsAt: ENDS_AT }
+  const founding = () => screen.getByRole('region', { name: 'Founding Member' })
+
+  it('is not shown while the switch is off', async () => {
+    render(await BillingSettingsPage({ searchParams: params() }))
+    expect(screen.queryByRole('region', { name: 'Founding Member' })).toBeNull()
+  })
+
+  it('shows the terms with a box to tick; Pay stays off until it is ticked', async () => {
+    mocks.foundingCard.mockResolvedValue(OPEN)
+    render(await BillingSettingsPage({ searchParams: params('founding_member') }))
+    expect(founding()).toHaveTextContent('3 of 10 places left')
+    expect(founding()).toHaveTextContent('Available until 31 March 2027')
+    // The terms are approved (2027-01-v1): no draft note.
+    expect(founding()).not.toHaveTextContent('Draft wording')
+    expect(within(founding()).getByRole('group', { name: 'Billing details' })).toBeInTheDocument()
+    expect(within(founding()).getByRole('button', { name: 'Accept the terms to continue' })).toBeDisabled()
+
+    fireEvent.click(within(founding()).getByRole('checkbox'))
+    expect(within(founding()).getByRole('button', { name: 'Pay ₹50,000 and become a Founding Member' })).toBeEnabled()
+    // Asked for by name (?plan=founding_member), it comes before Creator Pro.
+    expect(sectionOrder()[0]).toBe('Founding Member')
+  })
+
+  const NOTE = 'Your current Creator Pro plan ends when Founding Member starts. Unused time is not refunded. If you later take the 7-day refund, your old plan does not come back.'
+  const planNote = () => within(founding()).queryByRole('note', { name: 'Your current plan' })
+  const TERMS_LINE = 'If you had another Creator Pro plan before, it does not come back after a refund. You can subscribe again.'
+
+  it('names a yearly member’s plan and its end date above Pay', async () => {
+    mocks.foundingCard.mockResolvedValue(OPEN)
+    mocks.loadPlanBillingView.mockResolvedValue({
+      ...freeCreatorView,
+      state: 'active',
+      autoPayTrial: null,
+      current: { interval: 'year', priceLabel: '₹999 per year', renewsOn: '1 Nov 2027', accessUntil: '1 Nov 2027', paidThrough: '1 Nov 2027', paidUntil: '1 Nov 2027', paymentMethod: 'UPI', autoRenew: true },
+    })
+    render(await BillingSettingsPage({ searchParams: params('founding_member') }))
+    expect(planNote()).toHaveTextContent(NOTE)
+    expect(planNote()).toHaveTextContent('Your plan now: Creator Pro yearly, until 1 Nov 2027.')
+    expect(within(founding()).getByRole('region', { name: 'Founding Member terms' })).toHaveTextContent(TERMS_LINE)
+    // Above the Pay button.
+    const pay = within(founding()).getByRole('button', { name: 'Accept the terms to continue' })
+    expect(planNote()!.compareDocumentPosition(pay)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+  })
+
+  it('names a trial member’s free trial and the day it ends', async () => {
+    mocks.foundingCard.mockResolvedValue(OPEN)
+    mocks.loadPlanBillingView.mockResolvedValue({ ...freeCreatorView, state: 'trialing', autoPayTrial: null, trial: { ...freeCreatorView.trial, endsOn: '20 Jan 2027' } })
+    render(await BillingSettingsPage({ searchParams: params('founding_member') }))
+    expect(planNote()).toHaveTextContent(NOTE)
+    expect(planNote()).toHaveTextContent('Your plan now: Creator Pro free trial, until 20 Jan 2027.')
+    expect(within(founding()).getByRole('region', { name: 'Founding Member terms' })).toHaveTextContent(TERMS_LINE)
+  })
+
+  it('shows no note to a member without a plan', async () => {
+    mocks.foundingCard.mockResolvedValue(OPEN)
+    render(await BillingSettingsPage({ searchParams: params('founding_member') }))
+    expect(planNote()).toBeNull()
+    expect(founding()).not.toHaveTextContent('Unused time is not refunded')
+    // The terms (the same for everyone) still carry the refund line.
+    expect(within(founding()).getByRole('region', { name: 'Founding Member terms' })).toHaveTextContent(TERMS_LINE)
+  })
+
+  it('says Sold out with no checkout when every place is taken', async () => {
+    mocks.foundingCard.mockResolvedValue({ ...OPEN, status: 'sold_out', seatsLeft: 0 })
+    render(await BillingSettingsPage({ searchParams: params() }))
+    expect(founding()).toHaveTextContent('Sold out')
+    expect(within(founding()).queryByRole('button')).toBeNull()
+    expect(within(founding()).queryByRole('checkbox')).toBeNull()
+  })
+
+  it('shows a buyer their plan, the invoice and the refund button while the 7 days are open', async () => {
+    mocks.foundingCard.mockResolvedValue({
+      ...OPEN,
+      status: 'member',
+      order: {
+        id: '33333333-3333-4333-8333-333333333333',
+        paidAt: '2027-01-05T06:00:00.000Z',
+        accessStarted: true,
+        refundable: true,
+        refundUntil: '2027-01-12T06:00:00.000Z',
+        refundStatus: null,
+        invoiceId: '44444444-4444-4444-8444-444444444444',
+      },
+    })
+    render(await BillingSettingsPage({ searchParams: params() }))
+    expect(founding()).toHaveTextContent('Your plan')
+    expect(founding()).toHaveTextContent('You are a Founding Member since 5 January 2027')
+    expect(within(founding()).getByRole('link', { name: 'Download your GST invoice (PDF)' })).toHaveAttribute('href', '/api/learn/invoices/44444444-4444-4444-8444-444444444444')
+    expect(sectionOrder()[0]).toBe('Founding Member')
+
+    fireEvent.click(within(founding()).getByRole('button', { name: 'Ask for a full refund (until 12 January 2027)' }))
+    expect(founding()).toHaveTextContent('This cannot be undone')
+    expect(within(founding()).getByRole('button', { name: 'Keep my plan' })).toBeInTheDocument()
+  })
+
+  it('has no refund button once the 7 days have passed', async () => {
+    mocks.foundingCard.mockResolvedValue({
+      ...OPEN,
+      status: 'member',
+      order: { id: '33333333-3333-4333-8333-333333333333', paidAt: '2027-01-05T06:00:00.000Z', accessStarted: true, refundable: false, refundUntil: '2027-01-12T06:00:00.000Z', refundStatus: null, invoiceId: null },
+    })
+    render(await BillingSettingsPage({ searchParams: params() }))
+    expect(within(founding()).queryByRole('button', { name: /refund/i })).toBeNull()
   })
 })

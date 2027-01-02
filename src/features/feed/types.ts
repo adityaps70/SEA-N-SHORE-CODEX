@@ -75,6 +75,8 @@ export type FeedAuthor = {
   headline: string | null
   rank: string | null
   currentCompany: string | null
+  /** Shows the "Founding Member" badge: lifetime plan holder who has not hidden it. Absent means no badge. */
+  foundingMember?: boolean
 }
 
 /** The organization a post was published as. The person stays the stored author. */

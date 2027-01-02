@@ -33,6 +33,7 @@ const ADMIN_ACTION_MODULES: Array<[path: string, exports: string[]]> = [
   // Plan coupons (owner, 30 Nov): Admin › Billing › Coupons.
   // Owner (2 Dec): the "Partial-discount coupons for members" switch.
   ['src/features/billing/plan-coupon-actions.ts', ['createPlanCouponAction', 'setPlanCouponDisabledAction', 'setPartialDiscountCouponsAction']],
+  ['src/features/billing/founding-member-admin-actions.ts', ['saveFoundingMemberSettingsAction', 'refundFoundingMemberOrderAction', 'finishFoundingMemberOrderAction']],
   // Auto-pay free trials (owner, 10 Dec): Admin › Billing › Free trials from 1 Jan 2027.
   ['src/features/billing/trial-admin-actions.ts', ['setPlanTrialSwitchAction', 'addEarlyAccessAction', 'removeEarlyAccessAction', 'setTestTrialDaysAction']],
   // Owner (31 Dec): Admin › Billing › Needs attention › Mark as checked.
