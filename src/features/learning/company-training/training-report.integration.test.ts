@@ -262,7 +262,7 @@ describe('the private training report', () => {
     ])
   }, 180_000)
 
-  it('keeps the v1 rule for seat courses: any sharing crew member shows progress, someone who stopped does not', async () => {
+  it('keeps the v1 rule for seat courses: sharing crew show progress, completion and certificate, quiz scores only on v2', async () => {
     const { companyId, owner } = await organization()
     const mentor = await fixtures.createActiveMentor(db.query)
     const course = await fixtures.createPublishedCourse(db.query, mentor, { priceMinor: 100_000 })
@@ -272,7 +272,7 @@ describe('the private training report', () => {
       [course.courseId],
     )
     const { order } = await coursePaymentRepository.prepareSeatCheckoutOrder({
-      profileId: owner, companyId, courseId: course.courseId, provider: 'cashfree', quantity: 3,
+      profileId: owner, companyId, courseId: course.courseId, provider: 'cashfree', quantity: 5,
       billing: { stateCode: '27', company: 'Placeholder Marine Org LLP', gstin: '27AASFB2030K1ZE' },
     })
     await db.transaction((query) => coursePaymentRepository.confirmPaidOrder({ query: async (text: string, values?: readonly unknown[]) => ({ rows: await query(text, values) }) } as never, {
@@ -281,18 +281,44 @@ describe('the private training report', () => {
     const v1Sharing = await staff(companyId, 'Placeholder Golf Crew', { consentVersion: 'company-training-v1', vessel: 'MV Placeholder Three' })
     const stopped = await staff(companyId, 'Placeholder Hotel Crew', { vessel: 'MV Placeholder Three' })
     const leaving = await staff(companyId, 'Placeholder India Crew')
-    const outcomes = await seatRepository.assign({ actorId: owner }, companyId, { courseId: course.courseId, profileIds: [v1Sharing, stopped, leaving] })
+    const v1Completed = await staff(companyId, 'Placeholder Juliet Crew', { consentVersion: 'company-training-v1', vessel: 'MV Placeholder Three' })
+    const v2Sharing = await staff(companyId, 'Placeholder Kappa Crew', { vessel: 'MV Placeholder Three' })
+    const outcomes = await seatRepository.assign({ actorId: owner }, companyId, { courseId: course.courseId, profileIds: [v1Sharing, stopped, leaving, v1Completed, v2Sharing] })
     expect(outcomes.every((outcome) => outcome.ok)).toBe(true)
-    const [enrollment] = await db.query(`select id from public.learning_enrollments where course_id = $1 and learner_id = $2`, [course.courseId, v1Sharing])
-    await fixtures.completeLessons(db.query, String(enrollment!.id), [course.lessons.intro!, course.lessons.video!, course.lessons.checklist!])
-    await quizAttempts(course, String(enrollment!.id), v1Sharing, [70, 50])
+    const enrollmentOf = async (learnerId: string) => {
+      const [row] = await db.query(`select id from public.learning_enrollments where course_id = $1 and learner_id = $2`, [course.courseId, learnerId])
+      return String(row!.id)
+    }
+    const enrollment = { id: await enrollmentOf(v1Sharing) }
+    await fixtures.completeLessons(db.query, enrollment.id, [course.lessons.intro!, course.lessons.video!, course.lessons.checklist!])
+    await quizAttempts(course, enrollment.id, v1Sharing, [70, 50])
+    const v1CompletedEnrollment = await enrollmentOf(v1Completed)
+    await quizAttempts(course, v1CompletedEnrollment, v1Completed, [80])
+    await complete(course, v1CompletedEnrollment, v1Completed, { number: 'SNS-2026-ABC000000001', expiresAt: '2028-11-20T06:00:00Z' })
+    const v2Enrollment = await enrollmentOf(v2Sharing)
+    await fixtures.completeLessons(db.query, v2Enrollment, [course.lessons.intro!, course.lessons.video!, course.lessons.checklist!])
+    await quizAttempts(course, v2Enrollment, v2Sharing, [60, 85])
     await db.query(`update public.company_training_learners set status = 'withdrawn', withdrawn_at = now() where company_id = $1 and profile_id = $2`, [companyId, stopped])
     await db.query(`update public.company_training_learners set status = 'removed', removed_at = now() where company_id = $1 and profile_id = $2`, [companyId, leaving])
 
     const report = await reports().report({ actorId: owner }, companyId, NO_REPORT_FILTERS)
+    // v1 never covered quiz scores (owner review, 2 Jan 2027): v1 rows keep progress, completion and certificate only.
     expect(report.rows).toEqual([
-      expect.objectContaining({ profileId: v1Sharing, courseKind: 'seat', courseTitle: 'Placeholder Seat Course', status: 'in_progress', progress: 50, bestQuizScore: 70 }),
+      expect.objectContaining({ profileId: v1Sharing, courseKind: 'seat', courseTitle: 'Placeholder Seat Course', status: 'in_progress', progress: 50, bestQuizScore: null }),
       expect.objectContaining({ profileId: stopped, courseKind: 'seat', status: 'not_sharing', progress: null, bestQuizScore: null }),
+      expect.objectContaining({
+        profileId: v1Completed, courseKind: 'seat', status: 'completed', progress: 100, bestQuizScore: null,
+        completedAt: '2026-11-20T06:00:00.000Z', certificateNumber: 'SNS-2026-ABC000000001', certificateExpiresAt: '2028-11-20T06:00:00.000Z',
+      }),
+      expect.objectContaining({ profileId: v2Sharing, courseKind: 'seat', status: 'in_progress', progress: 50, bestQuizScore: 85 }),
+    ])
+
+    const csv = await reports().exportCsv({ actorId: owner }, companyId, NO_REPORT_FILTERS)
+    expect(csv.trim().split('\r\n').slice(1)).toEqual([
+      'Placeholder Golf Crew,,MV Placeholder Three,Placeholder Seat Course,,In progress,50,,,,',
+      'Placeholder Hotel Crew,,MV Placeholder Three,Placeholder Seat Course,,Not sharing,,,,,',
+      'Placeholder Juliet Crew,,MV Placeholder Three,Placeholder Seat Course,,Completed,100,,2026-11-20,SNS-2026-ABC000000001,2028-11-20',
+      'Placeholder Kappa Crew,,MV Placeholder Three,Placeholder Seat Course,,In progress,50,85,,,',
     ])
   }, 180_000)
 
