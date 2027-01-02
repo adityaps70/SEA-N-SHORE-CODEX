@@ -1,3 +1,4 @@
+import { note, paragraph, renderEmailFrame } from '@/features/email-design/frame'
 import { ORGANIZATION_PRO_TOOLS_NOTE } from './organization-pro-note'
 import type { OrganizationReviewNoticeDetails } from './organization-review-notice'
 
@@ -10,15 +11,6 @@ import type { OrganizationReviewNoticeDetails } from './organization-review-noti
 export const ORGANIZATION_REVIEW_EMAIL_FROM = 'Sea N Shore <organizations@mail.seanshore.in>'
 
 export type RenderedOrganizationReviewEmail = { subject: string; text: string; html: string }
-
-function escapeHtml(value: string) {
-  return value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;')
-}
 
 /** A subject or name can never carry a line break into a header. */
 function oneLine(value: string) {
@@ -73,17 +65,30 @@ export function renderOrganizationReviewEmail(input: { details: OrganizationRevi
     'You get this email because you asked Sea N Shore to verify this organization.',
   ].join('\n')
 
-  const html = `<!doctype html><html><body style="margin:0;background:#f7fafb;font-family:Arial,Helvetica,sans-serif;color:#102532">
-<div style="max-width:600px;margin:0 auto;padding:24px">
-<p style="font-weight:bold;color:#071b2d;font-size:18px;margin:0 0 20px">Sea N Shore</p>
-<div style="background:#ffffff;border-radius:16px;padding:24px">
-<p style="margin:0 0 12px;line-height:1.6">${escapeHtml(copy.lead)}</p>
-${copy.note ? `<p style="margin:0 0 12px;line-height:1.6">${escapeHtml(copy.note)}</p>` : ''}
-${reason ? `<p style="margin:16px 0 4px;font-weight:bold">The reviewer wrote:</p><p style="margin:0 0 12px;line-height:1.6;white-space:pre-wrap">${escapeHtml(reason)}</p>` : ''}
-<p style="margin:20px 0 0"><a href="${escapeHtml(copy.link)}" style="display:inline-block;background:#0b5c7a;color:#ffffff;text-decoration:none;font-weight:bold;padding:10px 16px;border-radius:8px">${escapeHtml(copy.linkLabel)}</a></p>
-</div>
-<div style="font-size:12px;color:#607481;padding:16px 4px;line-height:1.5">You get this email because you asked Sea N Shore to verify this organization.</div>
-</div></body></html>`
+  const design = input.details.decision === 'approved'
+    ? { tag: ['Verified', 'green'] as const, title: `${name} is verified`, preheader: 'Your page is now public.', lead: copy.lead }
+    : input.details.decision === 'rejected'
+      ? {
+        tag: ['Not verified', 'red'] as const,
+        title: `We could not verify ${name}`,
+        preheader: 'You can correct the details and send them again.',
+        lead: `${copy.lead} You can correct them and send them again.`,
+      }
+      : { tag: ['Changes needed', 'amber'] as const, title: 'A few changes are needed', preheader: 'See what the reviewer wrote.', lead: copy.lead }
+  const reasonTone = input.details.decision === 'rejected' ? 'red' : 'amber'
+  const html = renderEmailFrame({
+    siteUrl: input.siteUrl,
+    area: 'Organizations',
+    preheader: design.preheader,
+    tag: [design.tag[0], design.tag[1]],
+    title: design.title,
+    body: paragraph(design.lead)
+      + (copy.note ? note(copy.note, 'ocean', 'What you can do next') : '')
+      // Keeps the reviewer's own line breaks, as the old pre-wrap paragraph did.
+      + (reason ? note(reason.replace(/\r\n?/g, '\n'), reasonTone, 'The reviewer wrote').replaceAll('\n', '<br>') : ''),
+    cta: [copy.linkLabel, copy.link],
+    why: 'You get this email because you asked Sea N Shore to verify this organization.',
+  })
 
   return { subject: oneLine(copy.subject), text, html }
 }

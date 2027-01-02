@@ -2,6 +2,7 @@ import { createResendEmailClient, loadResendApiKey, ResendApiError, type ResendE
 import { withEmailSuppression } from '@/lib/email/suppression'
 import type { AccountQuery, AccountTransaction } from './types'
 import { DEFAULT_PUBLIC_SITE_URL } from '@/config/public-site'
+import { facts, note, paragraph, renderEmailFrame } from '@/features/email-design/frame'
 
 /**
  * Round H (H3): account security notices, queued in public.account_security_emails and sent by the outbox worker
@@ -15,8 +16,9 @@ const MAX_ATTEMPTS = 5
 
 type Sender = Pick<ResendEmailClient, 'sendEmail'>
 
-function escapeHtml(value: string) {
-  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;')
+/** The red "If this wasn’t you" box every security email ends with (approved email design, 2 Jan 2027). */
+export function securityWarningNote() {
+  return note('Contact support straight away, so we can protect your account.', 'red', 'If this wasn’t you')
 }
 
 function siteUrlOf(siteUrl?: string) {
@@ -31,16 +33,18 @@ export function emailChangedNotice(input: { maskedNewEmail: string; siteUrl?: st
   return {
     subject: 'Your Sea N Shore email address was changed',
     text: [message, `${warning} ${support}`, 'You get this email because it was the address on your Sea N Shore account.'].join('\n\n'),
-    html: `<!doctype html><html><body style="margin:0;background:#f7fafb;font-family:Arial,Helvetica,sans-serif;color:#102532">
-<div style="max-width:600px;margin:0 auto;padding:24px">
-<p style="font-weight:bold;color:#071b2d;font-size:18px;margin:0 0 20px">Sea N Shore</p>
-<div style="background:#ffffff;border-radius:16px;padding:24px">
-<p style="margin:0 0 16px;font-size:16px;line-height:1.6">${escapeHtml(message)}</p>
-<p style="margin:0 0 20px;font-size:15px;line-height:1.6">${escapeHtml(warning)}</p>
-<p style="margin:0"><a href="${escapeHtml(support)}" style="display:inline-block;background:#075e82;color:#ffffff;text-decoration:none;padding:12px 20px;border-radius:10px;font-weight:bold">Contact support</a></p>
-</div>
-<div style="font-size:12px;color:#607481;padding:16px 4px;line-height:1.5">You get this email because it was the address on your Sea N Shore account.</div>
-</div></body></html>`,
+    html: renderEmailFrame({
+      siteUrl,
+      area: 'Security',
+      preheader: warning,
+      tag: ['Security alert', 'red'],
+      title: 'Your email address was changed',
+      body: paragraph('The email address on your Sea N Shore account was changed.')
+        + facts([['New email address', input.maskedNewEmail]])
+        + securityWarningNote(),
+      cta: ['Contact support', support],
+      why: 'You get this email because it was the address on your Sea N Shore account.',
+    }),
   }
 }
 
