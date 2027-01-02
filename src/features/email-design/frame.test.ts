@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { BUSINESS } from '@/config/business'
 import { codeBox, facts, initials, note, person, renderEmailFrame } from './frame'
 
 const base = { siteUrl: 'https://seanshore.net/', area: 'Billing', preheader: 'Preview line', title: 'Title', body: '<p>Body</p>', why: 'Why you get this.' }
@@ -13,7 +14,7 @@ describe('shared email frame (approved design, 2 Jan 2027)', () => {
     expect(html).toContain('src="https://seanshore.net/brand/email/email-mark-teal.png" width="32" alt=""')
     expect(html).toContain('href="https://seanshore.net/help"')
     expect(html).toContain('https://www.facebook.com/seanshore.in')
-    expect(html).toContain('Beaufort Marine Services LLP, Panvel, Maharashtra, India')
+    expect(html).toContain(`${BUSINESS.legalName}, Panvel, Maharashtra, India`)
     expect(html).toContain('<div style="display:none;max-height:0;overflow:hidden;opacity:0">Preview line</div>')
   })
 
