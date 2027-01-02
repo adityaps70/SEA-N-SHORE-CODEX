@@ -17,7 +17,7 @@ const ALLOWED: { reason: string; files?: RegExp; line: RegExp }[] = [
   { reason: 'From addresses stay on mail.seanshore.in until the owner moves them (about 2 weeks after the switch)', line: /<[a-z]+@mail\.seanshore\.in>/ },
   { reason: 'synthetic phone sign-in identities are stored data, not links', line: /@auth\.seaandshore\.in\b/ },
   { reason: 'calendar UIDs must never change (a new UID duplicates the event in every calendar)', files: /^src\/(app\/\(app\)\/events\/\[eventId\]\/calendar\/route|features\/learning\/sessions\/session-calendar)\.ts$/, line: /(UID:\$\{event\.id\}@seaandshore\.in|learning-session-\$\{session\.id\}@seanshore\.in)/ },
-  { reason: 'Instagram and Facebook account names, not our domain', line: /(instagram|facebook)\.com\/seaandshore\.in|instagram: 'seaandshore\.in'|e\.g\. seaandshore\.in|for example seaandshore\.in/ },
+  { reason: 'Instagram and Facebook account names, not our domain (Facebook page facebook.com/seanshore.in, owner 1 Jan 2027)', line: /(instagram|facebook)\.com\/seaandshore\.in|facebook\.com\/seanshore\.in|instagram: 'seaandshore\.in'|facebook: 'seanshore\.in'|e\.g\. seaandshore\.in|for example seaandshore\.in/ },
   { reason: 'the finished legacy seaandshore.in campaign (owner: leave as is)', files: /^src\/(features\/legacy-invites\/|app\/\(marketing\)\/email\/legacy\/)/, line: /./ },
   // Run 44995638740: a Lambda's code hash covers its comments, so rewording one redeploys it. These two comments stay
   // as deployed until each Lambda is next changed for its own reason (the serve step must not redeploy them).

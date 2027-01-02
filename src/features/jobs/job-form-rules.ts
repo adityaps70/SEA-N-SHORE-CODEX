@@ -1,5 +1,6 @@
 import { acceptedRolesLabel, normaliseLegacyRank, roleByKey } from '@/features/roles/taxonomy'
 import { pluralize } from '@/lib/format'
+import { formatLifecycleDate } from './job-lifecycle'
 import { locationKind } from './job-location'
 
 /**
@@ -77,6 +78,19 @@ export type JobFormRuleOptions = {
   today?: string
   /** The joining date already saved on the job: an unchanged past date does not block other edits. */
   savedJoiningFrom?: string | null
+  /**
+   * The last date to apply already saved on the job. With savedJoiningFrom, dates saved before the "no applying after
+   * the joining date" check came in stay editable: unchanged, they are a warning; changed, an error. Leave it out for
+   * a new job or a draft, where the check is always an error.
+   */
+  savedApplyUntil?: string | null
+  /**
+   * The job's saved joining-until date (older jobs only; the form has no field for it): it ends the joining window
+   * while the joining date is unchanged. Saving a new joining date clears it (hiring-actions.ts updateHiringJob).
+   */
+  joiningUntil?: string | null
+  /** The job is live now: a joining date that has passed is a warning (the job is closed to applications). */
+  live?: boolean
 }
 
 export type JobPublishRuleOptions = JobFormRuleOptions & {
@@ -85,6 +99,19 @@ export type JobPublishRuleOptions = JobFormRuleOptions & {
   /** Check the last date to apply here (the form); the server leaves it to job-lifecycle.ts. Default true. */
   checkApplyUntil?: boolean
 }
+
+/** Owner, 29 Dec 2026: shown next to both date fields when the last date to apply is after the joining date. */
+export const APPLY_AFTER_JOINING_MESSAGE = 'People can’t apply after the joining date. Change one of the dates.'
+
+/** Owner, 29 Dec 2026: the hint under Joining date. */
+export const JOINING_DATE_HINT = 'Applications close after this date. Leave empty if it is not fixed.'
+
+/** Owner, 29 Dec 2026: a live job whose joining date has passed still saves, with this warning. */
+export function joiningPassedWarning(date: string) {
+  return `The joining date (${formatLifecycleDate(date)}) has passed, so this job is closed to applications. Choose a new joining date to reopen it, or leave it empty.`
+}
+
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/
 
 const collapse = (value: string) => value.trim().replace(/\s+/g, ' ').toLocaleLowerCase('en')
 const isWorldwide = (region: string) => locationKind(region) === 'worldwide'
@@ -147,6 +174,27 @@ export function validateJobForm(values: JobFormValues, options: JobFormRuleOptio
   const joining = values.joiningFrom?.trim() || null
   if (joining && /^\d{4}-\d{2}-\d{2}$/.test(joining) && joining < today && joining !== options.savedJoiningFrom) {
     errors.push({ field: 'joiningFrom', message: 'The joining date can’t be in the past. Pick today or a later date.' })
+  }
+
+  const keepsJoiningWindow = joining === (options.savedJoiningFrom ?? null)
+  const joiningEnd = (keepsJoiningWindow ? options.joiningUntil?.trim() : null) || joining
+  const applyUntil = values.applyUntil?.trim() || null
+
+  // Owner, 29 Dec 2026: a live job whose saved joining date has passed no longer takes applications. Saving other
+  // changes still works; the warning says why the job is closed.
+  if (options.live && joiningEnd && ISO_DAY.test(joiningEnd) && joiningEnd < today && joining === (options.savedJoiningFrom ?? null)) {
+    warnings.push({ field: 'joiningFrom', message: joiningPassedWarning(joiningEnd) })
+  }
+
+  // Owner, 29 Dec 2026: a job closes after its joining date (job-lifecycle.ts jobClosedReason), so a later last date to
+  // apply only misleads. It is a field error, shown on both dates; dates saved before this check stay editable
+  // (a warning) until either one is changed.
+  if (applyUntil && joiningEnd && ISO_DAY.test(applyUntil) && ISO_DAY.test(joiningEnd) && applyUntil > joiningEnd) {
+    const unchanged = options.savedApplyUntil !== undefined
+      && applyUntil === options.savedApplyUntil
+      && joining === (options.savedJoiningFrom ?? null)
+    const issues = unchanged ? warnings : errors
+    issues.push({ field: 'joiningFrom', message: APPLY_AFTER_JOINING_MESSAGE }, { field: 'applyUntil', message: APPLY_AFTER_JOINING_MESSAGE })
   }
 
   errors.push(...locationIssues(values))

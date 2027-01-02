@@ -117,7 +117,7 @@ describe('hiring repository lifecycle', () => {
       moderationRemoved: false,
     })
     expect(managedJobLifecycle(job!)).toEqual({
-      status: 'closed', deleted: false, moderationRemoved: false, applyUntil: '2026-09-01', joiningUntil: null, applicantCount: 3, canDelete: true,
+      status: 'closed', deleted: false, moderationRemoved: false, applyUntil: '2026-09-01', joiningUntil: null, joiningFrom: null, applicantCount: 3, canDelete: true,
     })
     const text = seen[0]!.text
     expect(text).toContain('where j.deleted_at is null')

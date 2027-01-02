@@ -8,6 +8,7 @@ import { HiringJobLifecycleActions } from '@/features/jobs/components/hiring-job
 import { HiringJobRowMenu } from '@/features/jobs/components/hiring-job-row-menu'
 import { HiringSubnav } from '@/features/jobs/components/hiring-subnav'
 import { JobCompanyIdentity } from '@/features/jobs/components/job-company-identity'
+import { JobDateFixLink } from '@/features/jobs/components/job-date-fix-link'
 import { hiringRepository, managedJobLifecycle, type ManagedHiringJobSummary } from '@/features/jobs/hiring-repository'
 import { JobShareButton } from '@/features/jobs/share/components/job-share-button'
 import { jobShareService } from '@/features/jobs/share/share-runtime'
@@ -159,7 +160,13 @@ export default async function HiringJobsPage({
                   </div>
                   {/* Round H (H7): urgent lasts 14 days from when it was set. */}
                   {urgentWindowLabel(job.urgent, job.urgentSince) ? <p className="mt-1 text-xs font-semibold text-amber-800">{urgentWindowLabel(job.urgent, job.urgentSince)}</p> : null}
-                  <p className="mt-1 text-sm text-muted max-md:hidden">{presentation.description}</p>
+                  {/* Owner, 29 Dec 2026: a live job closed by a date says which, on phones too, with a way to change it. */}
+                  <p className={`mt-1 text-sm text-muted ${presentation.fix ? '' : 'max-md:hidden'}`}>{presentation.description}</p>
+                  {presentation.fix ? (
+                    <div className="mt-2">
+                      <JobDateFixLink jobId={job.id} field={presentation.fix.field} label={presentation.fix.label} />
+                    </div>
+                  ) : null}
                   {job.hiddenForPlan ? <PlanHiddenBanner companyId={job.companyId} className="mt-3" /> : null}
                   <div className="mt-3 flex flex-wrap gap-2 text-xs font-semibold text-muted max-md:hidden">
                     <span className="rounded-full border border-mist-100 px-2.5 py-1">{job.domain === 'sea' ? 'Sea job' : 'Shore job'}</span>
